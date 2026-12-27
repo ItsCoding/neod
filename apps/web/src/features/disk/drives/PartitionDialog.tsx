@@ -47,7 +47,7 @@ export function bytesOfGb(text: string): number | null {
 
 /**
  * Make a new table of one to four partitions on a drive and a file system on each: sizes of all but the last; the last takes the
- * rest. Everything on the drive is erased: the device name is typed by hand and the sign-in is asked for when the owner presses
+ * rest. Everything on the drive is erased: the phrase is typed by hand and the sign-in is asked for when the owner presses
  * the button. The helper checks that the sizes fit and judges the drive again as root.
  */
 export function PartitionDialog({

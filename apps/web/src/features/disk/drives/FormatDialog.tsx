@@ -94,7 +94,7 @@ export function erasedLines(drive: Drive, target?: DrivePartition): string[] {
 }
 
 /**
- * Format a whole drive (`target` undefined: the partition table goes too) or one partition. Needs the device name typed by hand and
+ * Format a whole drive (`target` undefined: the partition table goes too) or one partition. Needs the phrase typed by hand and
  * the sign-in confirmation (asked when the owner presses the button); the helper judges the drive again as root.
  */
 export function FormatDialog({
@@ -114,7 +114,6 @@ export function FormatDialog({
 	const toast = useToast();
 	const available = formatsOf(formats);
 	const path = target?.path ?? drive.path;
-	const device = deviceName(drive.path);
 	const { phrase, help } = confirmPhrase(drive);
 	const [fs, setFs] = useState<DriveFs>(
 		drive.removable && available.includes("exfat") ? "exfat" : "ext4",

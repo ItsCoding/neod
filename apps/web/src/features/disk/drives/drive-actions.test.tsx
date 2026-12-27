@@ -370,7 +370,7 @@ describe("Format", () => {
 		return { user, dialog };
 	};
 
-	it("says what is erased and keeps Format off until the device name is typed", async () => {
+	it("says what is erased and keeps Format off until the phrase is typed", async () => {
 		const { user, dialog } = await openFormat([stick()]);
 		expect(within(dialog).getByText("Everything on it is erased")).toBeTruthy();
 		const erased = within(dialog).getByRole("list", { name: "What is erased" });
