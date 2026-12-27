@@ -39,6 +39,7 @@
 	"tests/integration-real/compose-wall-stacks.test.ts": 123,
 	"tests/integration-real/compose-wall.test.ts": 109,
 	"tests/integration-real/console.test.ts": 55,
+	"tests/integration-real/data-disks.test.ts": 420,
 	"tests/integration-real/desktop-forward-auth.spike.test.ts": 68,
 	"tests/integration-real/desktop-services.test.ts": 124,
 	"tests/integration-real/dev-target.test.ts": 42,
