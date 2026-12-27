@@ -2,14 +2,12 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Duplex } from "node:stream";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createRealHelper } from "../../packages/host/src/helper-client.js";
-import type { HelperClient } from "../../packages/host/src/ports.js";
 import {
 	DriveList,
 	driveLayoutDigest,
 } from "../../packages/shared/src/drives.js";
+import { helperAs, NODE, RELAY, SOCKET } from "./helper-relay.js";
 import {
 	container,
 	install,
@@ -28,24 +26,6 @@ import {
 // host with a real root disk, LVM, RAID, LUKS or USB (the mock host and the fixtures of apps/server/src/helper/drives.test.ts
 // cover the parsing; the NUC has the real thing).
 const remote = `/var/tmp/neo-drives-test-${process.pid}`;
-const NODE = "/opt/neo/node/bin/node";
-const SOCKET = "/run/neo-helper/helper.sock";
-const RELAY = `const s=require("net").connect(process.argv[1]);s.on("error",()=>process.exit(3));process.stdin.pipe(s);s.pipe(process.stdout);s.on("close",()=>process.exit(0));`;
-
-/** A duplex stream wired to the helper's socket by a process in the container running as `user`. */
-const relayAs = (user: string) => (): Duplex => {
-	const child = spawn(
-		"docker",
-		["exec", "-i", "-u", user, container, NODE, "-e", RELAY, SOCKET],
-		{ stdio: ["pipe", "pipe", "ignore"] },
-	);
-	const stream = Duplex.from({ readable: child.stdout, writable: child.stdin });
-	stream.on("close", () => child.kill());
-	return stream;
-};
-
-const helperAs = (user: string, timeoutMs = 30_000): HelperClient =>
-	createRealHelper({ connect: relayAs(user), timeoutMs });
 
 describe.skipIf(skipRealHost)("disk.drives on the dev target", () => {
 	let work = "";
