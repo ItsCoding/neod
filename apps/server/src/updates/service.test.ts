@@ -1102,6 +1102,21 @@ describe("the feed", () => {
 		expect(service.underWay()).toBe(true);
 	});
 
+	test("an update refused after its download was given a place gives that place back", async () => {
+		const why = "A disk is being set up or formatted. Wait until that is done.";
+		const feed = fakeFeed(signedBuild(key, { version: NEW }));
+		let asked = 0;
+		const { service } = withFeed(feed, {
+			restartBlocked: () => (++asked === 2 ? why : null),
+		});
+		await service.check();
+		await expect(service.update(NEW, WHO)).rejects.toMatchObject({
+			message: why,
+		});
+		await service.update(NEW, WHO);
+		expect(service.underWay()).toBe(true);
+	});
+
 	test("a hardware check on the box holds neod's own update back, with the reason, and lets it go when the check is over", async () => {
 		const feed = fakeFeed(signedBuild(key, { version: NEW }));
 		let reason: string | null =

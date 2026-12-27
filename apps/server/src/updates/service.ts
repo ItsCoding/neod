@@ -733,7 +733,14 @@ export class NeoUpdateService {
 		}
 		const id = randomBytes(8).toString("hex");
 		// asked again with nothing awaited before the row, which is what work of the other side looks for
-		this.refuseWhileRestartCuts();
+		try {
+			this.refuseWhileRestartCuts();
+		} catch (error) {
+			// the place taken for the download above is given back, or the next try would find it taken
+			if (downloadId !== null)
+				await this.d.uploads.abandon(downloadId).catch(() => undefined);
+			throw error;
+		}
 		this.d.db
 			.insert(neoUpdate)
 			.values({
