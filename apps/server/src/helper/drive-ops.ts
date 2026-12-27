@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Stats } from "node:fs";
 import { lstat, mkdir, rmdir, statfs } from "node:fs/promises";
 import { join } from "node:path";
@@ -171,8 +172,11 @@ export { parseBlkid } from "./drive-kit.js";
 export function buildSfdiskScript(
 	sizes: readonly number[],
 	fss: readonly DriveFs[],
+	/** The id the new table gets; sfdisk makes one up without it. */
+	tableId?: string,
 ): string {
 	const lines = ["label: gpt"];
+	if (tableId !== undefined) lines.push(`label-id: ${tableId}`);
 	sizes.forEach((size, i) => {
 		if (!Number.isSafeInteger(size) || size <= 0 || size % MIB !== 0)
 			throw new NeoError("INVALID", "A partition size is not a whole MiB");
@@ -389,7 +393,9 @@ export function createDriveOpsModule(
 		label: string,
 		whole: boolean,
 		owner: { uid: number; gid: number } | null,
+		sameMedium: () => Promise<void>,
 	): Promise<void> {
+		await sameMedium();
 		const wipe = await unit(scope, {
 			kind: "write",
 			file: deps.bins.wipefs,
@@ -423,6 +429,7 @@ export function createDriveOpsModule(
 							"--",
 							path,
 						];
+		await sameMedium();
 		const out = await unit(scope, {
 			kind: "write",
 			file: bin,
@@ -635,6 +642,7 @@ export function createDriveOpsModule(
 			// The schema refuses these already; mkfs.fat fails on a dot AFTER wipefs, so the helper checks again before it writes.
 			requireLabel(args.fs, args.label);
 			const { drive, facts } = await findPinned(args.driveId, args.expect);
+			const sameMedium = await kit.sameMedium(drive);
 			const whole = args.target === drive.path;
 			if (!whole) partitionOf(drive, args.target);
 			const sigs = await signatures(args.driveId, drive);
@@ -642,7 +650,15 @@ export function createDriveOpsModule(
 			await requireTool(args.fs);
 			const owner = await neoOwner();
 			await recheck(args.driveId, drive, sigs);
-			await mkfs(args.driveId, args.target, args.fs, args.label, whole, owner);
+			await mkfs(
+				args.driveId,
+				args.target,
+				args.fs,
+				args.label,
+				whole,
+				owner,
+				sameMedium,
+			);
 			return { ok: true as const };
 		});
 	}
@@ -663,6 +679,7 @@ export function createDriveOpsModule(
 		return exclusive(args.driveId, async () => {
 			for (const p of args.parts) requireLabel(p.fs, p.label);
 			const { drive, facts } = await findPinned(args.driveId, args.expect);
+			const sameMedium = await kit.sameMedium(drive);
 			const sigs = await signatures(args.driveId, drive);
 			requireChangeable(drive, facts, sigs);
 			const fit = partitionFit(drive.sizeBytes, args.parts);
@@ -670,11 +687,15 @@ export function createDriveOpsModule(
 			await requireSfdisk();
 			for (const p of args.parts) await requireTool(p.fs);
 			const owner = await neoOwner();
+			// An id of its own: what is read afterwards must be the disk this table was written to.
+			const tableId = randomUUID();
 			const script = buildSfdiskScript(
 				fit.sizes,
 				args.parts.map((p) => p.fs),
+				tableId,
 			);
 			await recheck(args.driveId, drive, sigs);
+			await sameMedium();
 			const written = await unit(args.driveId, {
 				kind: "write",
 				file: deps.bins.sfdisk,
@@ -704,20 +725,20 @@ export function createDriveOpsModule(
 			});
 			// The kernel knows the new partitions; read again to find their names.
 			let fresh: Drive | undefined;
+			const isNew = (d: Drive | undefined): d is Drive =>
+				d !== undefined &&
+				d.tableId?.toLowerCase() === tableId &&
+				d.partitions.length === args.parts.length;
 			for (let attempt = 0; attempt < 10; attempt += 1) {
 				const again = await readFresh(args.driveId);
 				fresh = again.list.drives.find((d) => d.id === args.driveId);
-				if (fresh && fresh.partitions.length === args.parts.length) break;
+				if (isNew(fresh)) break;
 				await deps.sleep(1000);
 			}
-			const made = fresh?.partitions
-				.slice()
-				.sort((a, b) => a.number - b.number);
-			if (
-				!made ||
-				made.length !== args.parts.length ||
-				made.some((p, i) => p.number !== i + 1)
-			)
+			const made = isNew(fresh)
+				? fresh.partitions.slice().sort((a, b) => a.number - b.number)
+				: undefined;
+			if (!made || made.some((p, i) => p.number !== i + 1))
 				throw new NeoError(
 					"UNAVAILABLE",
 					"The new partitions did not appear. Unplug the drive and plug it in again.",
@@ -747,6 +768,7 @@ export function createDriveOpsModule(
 					spec.label,
 					false,
 					owner,
+					sameMedium,
 				);
 				result.push({
 					path: target.path,

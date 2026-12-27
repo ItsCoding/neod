@@ -174,6 +174,12 @@ class World {
 	unprotected = new Set<string>();
 	/** The system disk's file system has no flags to read. */
 	noFlags = false;
+	/** The kernel's count of the media of a drive. */
+	diskseq = "7";
+	/** Called when a program starts, by its path. */
+	onRun: ((file: string) => void) | undefined;
+	/** What `sfdisk` was given. */
+	sfdiskInput = "";
 	lsblkRuns = 0;
 	onLsblk: ((runs: number) => void) | undefined;
 	progress: string[] = [];
@@ -216,6 +222,14 @@ class World {
 			.filter((a) => a.startsWith("--property="))
 			.map((a) => a.slice("--property=".length));
 		this.cmds.push({ file, args, props });
+		this.onRun?.(file);
+		if (file === DATA_DISK_BINS.sfdisk)
+			this.sfdiskInput = Buffer.from(
+				props
+					.find((p) => p.startsWith("StandardInputData="))
+					?.slice("StandardInputData=".length) ?? "",
+				"base64",
+			).toString("utf8");
 		const code = this.exit.get(file) ?? 0;
 		const name = file.slice(file.lastIndexOf("/") + 1);
 		const answer = (stdout = "") => ({ code, stdout });
@@ -307,7 +321,7 @@ class World {
 		const d = this.byPath(path) as N;
 		const kname = `${d.kname}1`;
 		d.pttype = "gpt";
-		d.ptuuid = "2222-bbbb";
+		d.ptuuid = /^label-id: (\S+)$/m.exec(this.sfdiskInput)?.[1];
 		d.children = [
 			dev({
 				kname,
@@ -387,6 +401,8 @@ class World {
 			const d = this.all().find((x) => x.kname === number);
 			return d ? `${d["maj:min"]}\n` : null;
 		}
+		if (path.endsWith("/diskseq"))
+			return this.diskseq === "" ? null : `${this.diskseq}\n`;
 		if (path === DRIVES_FIXED.mountinfo)
 			return "31 1 259:1 / / rw - ext4 /dev/nvme0n1p1 rw";
 		if (path === DRIVES_FIXED.swaps) return "Filename\n";
@@ -725,6 +741,45 @@ describe("datadisk.erase", () => {
 		expect(r.world.wrote).toEqual([]);
 	});
 
+	it("gives the table an id of its own and formats only the disk that has it", async () => {
+		const r = rig();
+		await erase(r);
+		expect(r.world.sfdiskInput).toMatch(
+			/^label: gpt\nlabel-id: [0-9a-f-]{36}\ntype=/,
+		);
+		const other = rig();
+		// Another card of the same size in the same reader, with one partition of its own.
+		other.world.onRun = (file) => {
+			if (file === DATA_DISK_BINS.udevadm)
+				(other.world.lsblk[1] as N).ptuuid = "3333-cccc";
+		};
+		await refused(erase(other), "UNAVAILABLE", /could not be erased/);
+		expect(other.world.wrote).not.toContain(DATA_DISK_BINS.mkfs);
+	});
+
+	it.each([
+		["between clearing the partition and the drive", DATA_DISK_BINS.wipefs, 1],
+		["after the old contents were cleared", DATA_DISK_BINS.sfdisk, 3],
+		["right before the file system", DATA_DISK_BINS.test, 3],
+	])(
+		"writes nothing more once another medium is in the drive, %s",
+		async (_, at, writes) => {
+			const r = rig();
+			r.world.onRun = (file) => {
+				if (file === at) r.world.diskseq = "8";
+			};
+			await refused(erase(r), "CONFLICT", /drive changed/);
+			expect(r.world.wrote).toHaveLength(writes);
+		},
+	);
+
+	it("writes nothing when the drive's count of media cannot be read", async () => {
+		const r = rig();
+		r.world.diskseq = "";
+		await refused(erase(r), "UNAVAILABLE");
+		expect(r.world.wrote).toEqual([]);
+	});
+
 	it.each([
 		[
 			"a partition neod cannot read",
@@ -815,7 +870,7 @@ describe("datadisk.erase", () => {
 		const r = rig();
 		r.world.onLsblk = () => {
 			const d = r.world.lsblk[1] as N;
-			if (d.ptuuid === "2222-bbbb") d.ro = true;
+			if (d.ptuuid !== "1111-aaaa") d.ro = true;
 		};
 		await refused(erase(r), "CONFLICT");
 		expect(r.world.wrote).not.toContain(DATA_DISK_BINS.mkfs);
@@ -848,7 +903,7 @@ describe("datadisk.erase", () => {
 	it("does not make the file system when a device appears after the table was written", async () => {
 		const r = rig();
 		r.world.onLsblk = () => {
-			if ((r.world.lsblk[1] as N).ptuuid === "2222-bbbb")
+			if ((r.world.lsblk[1] as N).ptuuid !== "1111-aaaa")
 				r.world.holders.set("sdb1", ["dm-1"]);
 		};
 		await refused(erase(r), "CONFLICT");

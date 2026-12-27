@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { lstat, readdir } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -617,6 +618,7 @@ export function createDataDiskOpsModule(
 			await requireBare(slot);
 			await requireSlotFolder(slot);
 			const { drive, facts } = await kit.findPinned(args.driveId, args.expect);
+			const sameMedium = await kit.sameMedium(drive);
 			const sigs = await kit.signatures(args.driveId, drive);
 			kit.requireChangeable(drive, facts, sigs);
 			await requireTool(deps.bins.mkfs, "mkfs.ext4");
@@ -634,6 +636,7 @@ export function createDataDiskOpsModule(
 				.map((p) => p.path)
 				.filter((p) => p !== drive.path);
 			for (const path of [...old, drive.path]) {
+				await sameMedium();
 				const wiped = await program(args.driveId, deps.bins.wipefs, [
 					"--all",
 					"--",
@@ -645,12 +648,15 @@ export function createDataDiskOpsModule(
 						"The old contents could not be cleared",
 					);
 			}
+			// An id of its own: what is read afterwards must be the disk this table was written to.
+			const tableId = randomUUID();
+			await sameMedium();
 			const written = await program(
 				args.driveId,
 				deps.bins.sfdisk,
 				["--wipe", "always", "--wipe-partitions", "always", "--", drive.path],
 				{
-					stdin: `label: gpt\ntype=${GPT_LINUX}, name=neod-data\n`,
+					stdin: `label: gpt\nlabel-id: ${tableId}\ntype=${GPT_LINUX}, name=neod-data\n`,
 					timeoutMs: 2 * MINUTE,
 				},
 			);
@@ -659,14 +665,16 @@ export function createDataDiskOpsModule(
 			const settle = () =>
 				program(args.driveId, deps.bins.udevadm, ["settle", "--timeout=15"]);
 			await settle();
+			const isNew = ({ drive: d }: { drive: Drive }) =>
+				d.partitions.length === 1 && d.tableId?.toLowerCase() === tableId;
 			let after = await kit.find(args.driveId);
 			for (let tries = 0; tries < 10; tries += 1) {
-				if (after.drive.partitions.length === 1) break;
+				if (isNew(after)) break;
 				await deps.sleep(1000);
 				after = await kit.find(args.driveId);
 			}
 			const made = after.drive.partitions[0];
-			if (after.drive.partitions.length !== 1 || made?.number !== 1)
+			if (!isNew(after) || made?.number !== 1)
 				throw new NeoError("UNAVAILABLE", failed);
 			let there = false;
 			for (let tries = 0; tries < 10 && !there; tries += 1) {
@@ -688,6 +696,7 @@ export function createDataDiskOpsModule(
 				throw new NeoError("CONFLICT", CHANGED);
 			kit.requireChangeable(now.drive, now.facts, new Map());
 			await requireNothingOnTop(now.drive);
+			await sameMedium();
 			const formatted = await program(
 				args.driveId,
 				deps.bins.mkfs,

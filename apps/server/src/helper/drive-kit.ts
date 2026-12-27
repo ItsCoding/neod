@@ -289,6 +289,32 @@ export function createDriveKit(
 		requireChangeable(again.drive, again.facts, sigs);
 	}
 
+	/**
+	 * A check that the drive still holds the medium it holds now: the kernel counts them, and gives a card or disk that is put
+	 * in a new number also when everything else about it looks the same. Call it right before every write.
+	 */
+	async function sameMedium(drive: Drive): Promise<() => Promise<void>> {
+		const kname = drive.path.slice("/dev/".length);
+		const read = async (): Promise<string> => {
+			const text = await deps.drives.readText(
+				`${DRIVES_FIXED.sysBlock}/${kname}/diskseq`,
+				64,
+			);
+			const count = text?.trim() ?? "";
+			if (!/^\d{1,20}$/.test(count))
+				throw new NeoError("UNAVAILABLE", "neod could not look at that drive");
+			return count;
+		};
+		const first = await read();
+		return async () => {
+			if ((await read()) !== first)
+				throw new NeoError(
+					"CONFLICT",
+					"The drive changed while neod was working on it. Look at it again.",
+				);
+		};
+	}
+
 	/** One operation per drive (or per other key, a data disk's slot) at a time. */
 	async function exclusive<T>(key: string, run: () => Promise<T>): Promise<T> {
 		if (busy.has(key))
@@ -314,6 +340,7 @@ export function createDriveKit(
 		signatures,
 		requireChangeable,
 		recheck,
+		sameMedium,
 		exclusive,
 	};
 }
