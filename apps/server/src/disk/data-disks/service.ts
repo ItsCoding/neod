@@ -55,6 +55,10 @@ export interface DataDisksDeps {
 export class DataDisks {
 	private readonly users = new Set<DiskUse>();
 	private held = 0;
+	/** The places a stop or an eject runs for, and when each was last taken out of use (a count, not a time). */
+	private readonly stopping = new Set<DataSlot>();
+	private readonly stoppedAt = new Map<DataSlot, number>();
+	private stops = 0;
 	private timer: ReturnType<typeof setInterval> | null = null;
 
 	constructor(private readonly deps: DataDisksDeps) {}
@@ -80,6 +84,7 @@ export class DataDisks {
 
 	/** Compares what the system connects with what neod remembers, and says the differences. Nothing is changed. */
 	async check(): Promise<void> {
+		const before = this.stops;
 		const { slots } = await this.status();
 		const rows = this.deps.store.list();
 		const known = new Set<DataSlot>([
@@ -96,18 +101,26 @@ export class DataDisks {
 				this.deps.log(
 					`data disks: ${row.slot} is not set up in this system (sudo neo disks repair)`,
 				);
-		this.seen(rows, slots);
+		this.seen(rows, slots, before);
 	}
 
 	async refresh(): Promise<void> {
 		const rows = this.deps.store.list();
 		if (rows.length === 0) return;
-		this.seen(rows, (await this.status()).slots);
+		const before = this.stops;
+		this.seen(rows, (await this.status()).slots, before);
 	}
 
-	private seen(rows: DataDiskRow[], slots: DataDiskSlotStatus[]): void {
+	/** Notes what a look found. A look says nothing about a disk that was stopped or ejected since it was asked for. */
+	private seen(
+		rows: DataDiskRow[],
+		slots: DataDiskSlotStatus[],
+		before: number,
+	): void {
 		const now = this.deps.clock();
 		for (const row of rows) {
+			if (this.stopping.has(row.slot)) continue;
+			if ((this.stoppedAt.get(row.slot) ?? 0) > before) continue;
 			const at = slots.find((s) => s.slot === row.slot);
 			if (!at?.mounted || !at.ours) continue;
 			this.deps.store.update(row.slot, {
@@ -220,7 +233,8 @@ export class DataDisks {
 			await this.deps.helper.call("datadisk.start", { slot });
 			at = await look();
 		}
-		const state = this.stateOf(row, at);
+		// a disk on its way out takes nothing new, even while it is still mounted
+		const state = this.stopping.has(slot) ? "stopped" : this.stateOf(row, at);
 		if (state !== "ready")
 			throw new NeoError(
 				"UNAVAILABLE",
@@ -385,19 +399,42 @@ export class DataDisks {
 			);
 	}
 
-	async stop(slot: DataSlot): Promise<void> {
-		await this.requireUnused(this.row(slot));
-		await this.deps.helper.call("datadisk.stop", { slot });
+	/**
+	 * Marks the disk as taken out of use before the helper is asked, so that nothing connects it again while it is being
+	 * unmounted; when the helper refuses, the mark goes back.
+	 */
+	private async takingOut<T>(
+		slot: DataSlot,
+		work: () => Promise<T>,
+	): Promise<T> {
+		const row = this.row(slot);
+		await this.requireUnused(row);
+		this.stopping.add(slot);
 		this.deps.store.update(slot, { ejected: true });
+		try {
+			return await work();
+		} catch (error) {
+			this.deps.store.update(slot, { ejected: row.ejected });
+			throw error;
+		} finally {
+			this.stopping.delete(slot);
+			this.stops += 1;
+			this.stoppedAt.set(slot, this.stops);
+		}
+	}
+
+	async stop(slot: DataSlot): Promise<void> {
+		await this.takingOut(slot, () =>
+			this.deps.helper.call("datadisk.stop", { slot }),
+		);
 	}
 
 	async eject(args: DataDiskEjectArgs): Promise<DriveEjectResult> {
-		await this.requireUnused(this.row(args.slot));
-		const answer = DriveEjectResult.parse(
-			await this.deps.helper.call("datadisk.eject", args),
+		return this.takingOut(args.slot, async () =>
+			DriveEjectResult.parse(
+				await this.deps.helper.call("datadisk.eject", args),
+			),
 		);
-		this.deps.store.update(args.slot, { ejected: true });
-		return answer;
 	}
 
 	/** Takes away a unit neod does not remember. */

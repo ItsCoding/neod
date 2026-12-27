@@ -13,7 +13,7 @@ import {
 	driveLayoutDigest,
 	NeoError,
 } from "@neo/shared";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { runMigrations } from "../../db/migrate.js";
 import { type Db, openDb } from "../../db/open.js";
 import { JobService } from "../../jobs/service.js";
@@ -403,6 +403,80 @@ describe("taking a disk out of use", () => {
 		expect(s.calls).not.toContain("datadisk.start");
 		await s.disks.retry("disk1");
 		expect(await stateOf(s)).toBe("ready");
+	});
+
+	test("while a disk is being stopped nothing connects it again, and an older look does not undo the stop", async () => {
+		let hold: Promise<void> | null = null;
+		let release = () => {};
+		const gate = () => {
+			hold = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+		};
+		let held = "";
+		/** True: the helper only gets to it when released. False: it did it at once and only its answer is late. */
+		let notYet = false;
+		const s = setup({
+			call: (op, args) => {
+				if (op !== held || !hold) return undefined;
+				const wait = hold;
+				hold = null;
+				const run = () => s.mock.call(op as never, args as never);
+				if (notYet) return wait.then(run);
+				const answer = run();
+				return wait.then(() => answer);
+			},
+		});
+		await done(s, await keep(s, SPARE, "Archive"));
+
+		// a look that was asked before the stop answers after it
+		held = "datadisk.status";
+		gate();
+		const look = s.disks.refresh();
+		await s.disks.stop("disk1");
+		release();
+		await look;
+		expect(await stateOf(s)).toBe("stopped");
+
+		await s.disks.retry("disk1");
+		s.calls.length = 0;
+		held = "datadisk.stop";
+		gate();
+		const stopping = s.disks.stop("disk1");
+		await vi.waitFor(() => expect(s.calls.at(-1)).toBe("datadisk.stop"));
+		await expect(s.disks.ensureMounted("disk1")).rejects.toThrow(
+			"Archive is not connected",
+		);
+		await s.disks.refresh();
+		release();
+		await stopping;
+		expect(s.calls).not.toContain("datadisk.start");
+		expect(await stateOf(s)).toBe("stopped");
+
+		// still mounted while the stop runs: it takes nothing new either
+		await s.disks.retry("disk1");
+		notYet = true;
+		gate();
+		const again = s.disks.stop("disk1");
+		await expect(s.disks.ensureMounted("disk1")).rejects.toThrow(
+			"Archive is not connected",
+		);
+		release();
+		await again;
+	});
+
+	test("a stop that did not work leaves the disk as it was", async () => {
+		const s = setup({
+			call: (op) =>
+				op === "datadisk.stop"
+					? Promise.reject(new NeoError("CONFLICT", "The disk is busy"))
+					: undefined,
+		});
+		await done(s, await keep(s, SPARE, "Archive"));
+		await expect(s.disks.stop("disk1")).rejects.toThrow("The disk is busy");
+		expect(db.$client.prepare("select ejected from data_disk").get()).toEqual({
+			ejected: 0,
+		});
 	});
 
 	test("eject only a removable one", async () => {
