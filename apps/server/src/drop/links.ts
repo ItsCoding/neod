@@ -217,6 +217,8 @@ export class DropLinks {
 			.where(eq(dropLink.id, row.id))
 			.run();
 		if ("revokedAt" in next) this.addresses.forget("link", row.id);
+		// whoever's look brought this up, the owner's open pages show it
+		this.changed();
 		return { ...row, ...next };
 	}
 
@@ -601,6 +603,14 @@ export class DropLinks {
 			link: this.view(this.rowOf(row.id) ?? row),
 			password: row.passwordHash,
 		};
+	}
+
+	/** A look at an open link by a guest who holds its grant: no password, no resolve. */
+	looked(id: string): void {
+		const row = this.rowOf(id);
+		if (row && this.isOpen(row) && aheadOf(row.itemId) === undefined) {
+			this.noteLook(row, this.deps.clock());
+		}
 	}
 
 	/**

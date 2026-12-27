@@ -463,9 +463,17 @@ export class DropUploads {
 				row.itemId ?? newDropId(),
 				options,
 			);
+		} catch (error) {
+			this.touch(id);
+			throw error;
 		} finally {
 			this.busy.delete(id);
 		}
+	}
+
+	/** A commit that failed can be asked again: the upload counts as moved just now, not as given up. */
+	private touch(id: string): void {
+		this.moved.set(id, this.deps.clock());
 	}
 
 	/** Refuses (QUOTA) a copy of `bytes` the owner has no room for, before anything is read. `ingestFiles` asks again. */
@@ -632,6 +640,7 @@ export class DropUploads {
 					announce(item);
 				},
 				(error: unknown) => {
+					this.touch(id);
 					entry.state = "failed";
 					entry.error =
 						error instanceof DropError

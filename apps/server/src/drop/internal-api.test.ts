@@ -152,6 +152,17 @@ describe("config and resolve", () => {
 		expect(off.json()).toEqual({ hostname: null });
 	});
 
+	test("a look through the grant counts like a look, once there is a file", async () => {
+		const { link, grant } = await downloadLink();
+		const before = h.links.get(link.id)?.uses ?? 0;
+		await app.inject({
+			method: "GET",
+			url: "/link",
+			headers: withGrant(grant),
+		});
+		expect(h.links.get(link.id)?.uses).toBe(before + 1);
+	});
+
 	test("a link whose file is still uploading says only that, and hands out nothing yet", async () => {
 		const { id } = await h.uploads.begin(
 			"owner",

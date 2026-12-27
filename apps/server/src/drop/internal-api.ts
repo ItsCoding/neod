@@ -400,9 +400,11 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 		/** What the grant's link shows now: for a guest who waits for its file, without the password again. */
 		scope.get("/link", async (request, reply) => {
 			const principal = principalOf(request);
-			const view =
-				principal.kind === "link" ? await viewOf(principal.link) : undefined;
-			return view ?? neutral(reply);
+			if (principal.kind !== "link") return neutral(reply);
+			const view = await viewOf(principal.link);
+			if (!view) return neutral(reply);
+			deps.links.looked(principal.link.id);
+			return view;
 		});
 		/** The uploader a request is: an upload-only link, or a member of a room. Anything else is the neutral answer. */
 		const uploaderOf = (

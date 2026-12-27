@@ -147,6 +147,35 @@ describe("a link whose upload stops", () => {
 		expect(h.links.get(taken.link.id)?.uploading).toBeUndefined();
 	});
 
+	test("waits another 15 minutes after a move to the store that failed", async () => {
+		const upload = await begin();
+		const made = await h.links.ahead({ uploadId: upload });
+		await h.uploads.chunk(upload, "owner", 0, pieces(DATA), sha256(DATA));
+		// the move to the store takes long and fails
+		const commitInto = h.storage.commitInto.bind(h.storage);
+		h.storage.commitInto = async () => {
+			h.now.value += 20 * MINUTE;
+			throw new Error("the NAS is gone");
+		};
+		await expect(
+			h.uploads.commit(upload, "owner", owner, null),
+		).rejects.toThrow();
+		h.storage.commitInto = commitInto;
+		expect(await open(made.url)).toMatchObject({ ok: true });
+		h.now.value += 16 * MINUTE;
+		expect(await open(made.url)).toEqual({ ok: false });
+	});
+
+	test("tells the owner's pages when a guest's look ends it", async () => {
+		const upload = await begin();
+		const made = await h.links.ahead({ uploadId: upload });
+		h.now.value += 16 * MINUTE;
+		let told = 0;
+		h.events.on("links", () => told++);
+		await open(made.url);
+		expect(told).toBeGreaterThan(0);
+	});
+
 	test("does not count the looks at a file that is not there yet", async () => {
 		const upload = await begin();
 		const made = await h.links.ahead({ uploadId: upload });
