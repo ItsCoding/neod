@@ -212,9 +212,12 @@ const SlotLooks = z.strictObject({
 	),
 });
 
-/** The mount that finishes it is a write: a disk that fails only then is not called damaged. */
-const UNFINISHED =
-	"neod could not write to this disk, so what was left open on it is not finished. Nothing else was changed. Check it on the server, or copy your files off it.";
+/**
+ * After a mount that did not work. It is not called damage, and nothing is said of the disk being as before: the mount that
+ * finishes what was left open writes, and may have written a part.
+ */
+const NOT_MOUNTED =
+	"neod could not check this disk. neod did not delete any of its files.";
 /** A failure of neod's own says nothing about the files, so these offer no erase. */
 const UNCHECKED = "neod could not check this disk. Nothing was changed.";
 const UNCHECKED_FINISHED =
@@ -926,7 +929,7 @@ export function createDataDiskOpsModule(
 		if (verdict === "sound") return;
 		if (verdict === "errors") throw new NeoError("CONFLICT", ERRORS);
 		const sentences = {
-			unfinished: UNFINISHED,
+			unfinished: NOT_MOUNTED,
 			unchecked: UNCHECKED,
 			"unchecked-finished": UNCHECKED_FINISHED,
 		};
@@ -984,7 +987,7 @@ export function createDataDiskOpsModule(
 				if (refusal !== null) throw new NeoError("UNAVAILABLE", UNCHECKED);
 				// Everything a disk can be refused for is looked at before anything is written to it.
 				const look = await lookAt(args.driveId, partition, fsType.data);
-				if (look === null) throw new NeoError("UNAVAILABLE", UNCHECKED);
+				if (look === null) throw new NeoError("UNAVAILABLE", NOT_MOUNTED);
 				if (look.neodTaken) throw new NeoError("CONFLICT", NEOD_TAKEN);
 				if (
 					look.marker !== null &&

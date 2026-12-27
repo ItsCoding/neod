@@ -361,7 +361,7 @@ describe("the check of an xfs disk", () => {
 			[[1, "bad"]],
 			false,
 			2,
-			"unchecked",
+			"unfinished",
 		],
 		["it could not work", [[2, ALERT]], true, 1, "unchecked"],
 		[

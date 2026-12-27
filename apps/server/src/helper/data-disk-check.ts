@@ -22,7 +22,7 @@ export interface CheckDeps {
 }
 
 /**
- * Only `errors` speaks of damage. `unfinished`: what was left open on the disk could not be finished. `unchecked`: the check
+ * Only `errors` speaks of damage. `unfinished`: the mount that finishes what was left open did not work. `unchecked`: the check
  * did not come to an answer (killed, out of memory, the program could not work); `unchecked-finished`: the same after the
  * mount had finished what was open.
  */
@@ -87,9 +87,8 @@ async function checkXfs(
 	if (first.code === 0) return "sound";
 	if (first.code !== 1) return "unchecked";
 	// 1 can be a log that was left aside. The disk is mounted once whatever was printed, as any computer does with it: the
-	// words of a warning may change, and a sound disk is never to be called damaged for that. They only say what a mount
-	// that does not work is told as.
-	if (!(await deps.replay())) return first.log ? "unfinished" : "unchecked";
+	// words of a warning may change, and a sound disk is never to be called damaged for that.
+	if (!(await deps.replay())) return "unfinished";
 	const second = await repair();
 	if (second.code === 0) return "sound";
 	return second.code === 1 && !second.log ? "errors" : "unchecked-finished";

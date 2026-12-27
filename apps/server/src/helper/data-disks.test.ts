@@ -1200,11 +1200,9 @@ describe("datadisk.attach", () => {
 		["the check cannot run", DATA_DISK_BINS.e2fsck, 8],
 		["the check is killed", DATA_DISK_BINS.e2fsck, 137],
 		["the superblock cannot be read", DATA_DISK_BINS.dumpe2fs, 1],
-		["the disk cannot be looked into", "", 0],
 	])("says only that it could not check when %s", async (_, bin, code) => {
 		const r = rig();
-		if (bin === "") r.world.child.set("peek", {});
-		else r.world.exit.set(bin, code);
+		r.world.exit.set(bin, code);
 		await expect(r.attach()).rejects.toThrow(
 			/^neod could not check this disk\. Nothing was changed\.$/,
 		);
@@ -1474,16 +1472,35 @@ describe("the check of a disk whose files are kept", () => {
 		expect(unit?.props).toContain("RuntimeMaxSec=600");
 	});
 
-	it("says that it cannot write to the disk, not that the disk is damaged", async () => {
+	// A mount that did not work may have written a part of what was left open: nothing is said about the disk being as before.
+	const NOT_MOUNTED =
+		/^neod could not check this disk\. neod did not delete any of its files\.$/;
+	const noMount = { ok: false, refusal: "not-mounted" };
+
+	it("says after a mount that failed only that it could not check and that it deleted nothing", async () => {
 		const r = rig();
 		r.world.ext4Open = true;
-		r.world.child.set("replay", { ok: false, refusal: "not-mounted" });
-		await refused(
-			r.attach(),
-			"UNAVAILABLE",
-			/could not write to this disk, so what was left open on it is not finished\. Nothing else was changed\. Check it on the server, or copy your files off it\./,
-		);
+		r.world.child.set("replay", noMount);
+		await refused(r.attach(), "UNAVAILABLE", NOT_MOUNTED);
 		expect(e2fsck(r)).toEqual([]);
+		nothingMade();
+	});
+
+	it.each([
+		["with the warning of a log", ALERT],
+		["with no warning", "bad"],
+	])("says the same for an xfs disk, %s", async (_, stderr) => {
+		const r = xfs();
+		r.world.queued.set(DATA_DISK_BINS.xfsRepair, [{ code: 1, stderr }]);
+		r.world.child.set("replay", noMount);
+		await refused(r.attach(), "UNAVAILABLE", NOT_MOUNTED);
+		nothingMade();
+	});
+
+	it("says the same when the disk cannot be looked into", async () => {
+		const r = rig();
+		r.world.child.set("peek", {});
+		await refused(r.attach(), "UNAVAILABLE", NOT_MOUNTED);
 		nothingMade();
 	});
 
