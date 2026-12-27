@@ -25,6 +25,8 @@ export type ChatDetail = {
 	messages: AssistantMessage[];
 	approvals: AssistantApproval[];
 	machine: string | null;
+	/** The tokens of the chat's last request with its answer; null before the first. */
+	context: number | null;
 };
 
 /** What `assistant.config` serves: the limits the page applies and whether an API key is set. */

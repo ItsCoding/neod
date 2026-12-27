@@ -195,9 +195,11 @@ export function createDrawer(start: () => Worker) {
 	};
 }
 
-export const drawDiagram = createDrawer(
-	() =>
-		new Worker(new URL("./diagram-worker.ts", import.meta.url), {
-			type: "module",
-		}),
-);
+const worker = () =>
+	new Worker(new URL("./diagram-worker.ts", import.meta.url), {
+		type: "module",
+	});
+
+export const drawDiagram = createDrawer(worker);
+/** The same for the diagrams of a chat: a queue of its own, so that one that hangs there holds up none in Notes. */
+export const drawAnswerDiagram = createDrawer(worker);

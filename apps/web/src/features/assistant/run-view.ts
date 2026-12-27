@@ -38,6 +38,8 @@ export type RunView = {
 	lastAction: ConsoleActionView | null;
 	/** The machine the run last worked on. */
 	machine: string | null;
+	/** The job each call that waits for one has named, by the call's id. */
+	jobs: Readonly<Record<string, string>>;
 };
 
 export const EMPTY_RUN_VIEW: RunView = {
@@ -47,6 +49,7 @@ export const EMPTY_RUN_VIEW: RunView = {
 	steps: [],
 	lastAction: null,
 	machine: null,
+	jobs: {},
 };
 
 /** A run that holds the one run slot of the server (a waiting run keeps it). */
@@ -100,6 +103,11 @@ export function reduceDataPart(
 		// The approvals reach the page through the watch (one source for every tab), not through this view.
 		case "data-approval":
 			return view;
+		case "data-job":
+			return {
+				...view,
+				jobs: { ...view.jobs, [p.data.toolCallId]: p.data.jobId },
+			};
 	}
 }
 

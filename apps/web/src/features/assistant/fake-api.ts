@@ -551,6 +551,7 @@ export class FakeAssistantServer implements AssistantApi {
 			messages: [...(this.messages.get(id) ?? [])],
 			approvals: [...this.pending.values()].filter((a) => a.chatId === id),
 			machine: this.machines.get(id) ?? null,
+			context: null,
 		};
 	}
 

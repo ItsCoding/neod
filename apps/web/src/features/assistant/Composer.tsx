@@ -1,5 +1,11 @@
 import type { AssistantModel, AutonomyLevel } from "@neo/shared";
-import { type ClipboardEvent, type DragEvent, useRef, useState } from "react";
+import {
+	type ClipboardEvent,
+	type DragEvent,
+	type ReactNode,
+	useRef,
+	useState,
+} from "react";
 import TextareaAutosize from "react-textarea-autosize";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
@@ -35,7 +41,10 @@ export function Composer({
 	onOpenOwner,
 	onStopOwner,
 	noKey = false,
+	ring,
 }: {
+	/** How full the model's context is, beside Send. */
+	ring?: ReactNode;
 	value: string;
 	/** `typed`: a person typed this change, so it is no pasted or dropped text. */
 	onChange(value: string, typed: boolean): void;
@@ -176,6 +185,7 @@ export function Composer({
 						<span className="asst-hint">
 							Enter sends · Shift+Enter new line
 						</span>
+						{ring}
 						<Button
 							variant="primary"
 							size="sm"

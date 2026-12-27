@@ -32,8 +32,8 @@ export function useJob(
 	jobId: string | null,
 	options?: { invalidate?: readonly QueryKey[] },
 ) {
-	const { job, linkError } = useWatchJob(jobId, options);
-	return { job, linkError };
+	const { job, linkError, missing } = useWatchJob(jobId, options);
+	return { job, linkError, missing };
 }
 
 /**

@@ -467,10 +467,10 @@ describe("web access in tool rows and cards", () => {
 			...patch,
 		}) as NonNullable<ReturnType<typeof toolView>>;
 
-	it("a search reads 'Searched: <query>' with its result count, and expands to the found pages", () => {
+	it("a search reads 'Search on the web <query>' with its result count, and expands to the found pages", () => {
 		const view = search();
 		expect(toolLabel(view)).toEqual({
-			verb: "Searched:",
+			verb: "Search on the web",
 			target: "nginx 1.27 release notes",
 		});
 		expect(toolResult(view)).toBe("2 results");
@@ -495,7 +495,7 @@ describe("web access in tool rows and cards", () => {
 		expect(toolDetail(view)).not.toContain("encryptedContent");
 	});
 
-	it("a fetch reads 'Fetched: <address>' with the page's title", () => {
+	it("a fetch reads 'Read page <address>' with the page's title", () => {
 		const view = toolView({
 			type: "tool-web_fetch",
 			toolCallId: "f1",
@@ -510,7 +510,7 @@ describe("web access in tool rows and cards", () => {
 			},
 		}) as NonNullable<ReturnType<typeof toolView>>;
 		expect(toolLabel(view)).toEqual({
-			verb: "Fetched:",
+			verb: "Read page",
 			target: "https://nginx.org/en/CHANGES",
 		});
 		expect(toolResult(view)).toBe("Fetched nginx changes");

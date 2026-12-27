@@ -2,6 +2,7 @@ import { Icon } from "@/components/icons";
 import "@/features/docker/docker.css";
 import { DiffView } from "@/features/docker/stack/DiffView";
 import { diffLines, hunks } from "@/features/docker/yaml-tools";
+import { visibleRaw } from "./results/text";
 
 // What the approval card of a file tool shows (spec 3.8): the change itself, in the owner's words, instead of the input's JSON.
 // `parseFileCall` understands the input the model gave; input it does not understand gives null and the card keeps its summary
@@ -63,8 +64,19 @@ function scopeLabel(value: unknown): string | null {
 	return null;
 }
 
+/** Every text of a call as it is drawn: what would change how it reads stands there as a mark. */
+const marked = (value: unknown): unknown => {
+	if (typeof value === "string") return visibleRaw(value);
+	if (Array.isArray(value)) return value.map(marked);
+	if (!isRecord(value)) return value;
+	return Object.fromEntries(
+		Object.entries(value).map(([key, item]) => [key, marked(item)]),
+	);
+};
+
 /** The call of a file tool as the card draws it, or null for another tool and for input that is not what the tool takes. */
-export function parseFileCall(tool: string, input: unknown): FileCall | null {
+export function parseFileCall(tool: string, given: unknown): FileCall | null {
+	const input = marked(given);
 	if (!isRecord(input)) return null;
 	const scope = scopeLabel(input.scope);
 	const liveData = flag(input, "liveData");

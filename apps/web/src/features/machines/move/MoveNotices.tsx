@@ -1,6 +1,6 @@
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
-import { useAttention } from "@/features/home/AttentionCard";
+import { useAttention } from "@/features/home/attention";
 import {
 	SettleMoveButton,
 	type useSettleMove,

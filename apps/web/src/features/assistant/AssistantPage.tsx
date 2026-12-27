@@ -40,6 +40,7 @@ import { ChatHeader } from "./ChatHeader";
 import { ChatRail, type PaneName } from "./ChatRail";
 import { Composer } from "./Composer";
 import { renderConsolePane } from "./ConsolePane";
+import { ContextRing } from "./ContextRing";
 import {
 	type ControlMode,
 	type ControlRequest,
@@ -61,6 +62,7 @@ import { describeSendError } from "./send-error";
 import { useAssistantSidebarSlot } from "./sidebar-slot";
 import { approvalAccess, composerBlock } from "./slot";
 import { Thread } from "./Thread";
+import { screenStep } from "./tools";
 import { conversationMarkdown, exportFileName } from "./transcript";
 import { chatKey, SendRefused, useAssistantChat } from "./useAssistantChat";
 import { computeBanners } from "./warnings";
@@ -275,18 +277,18 @@ function AssistantView(
 	});
 
 	// ---- layout state ------------------------------------------------------------------------------------------
-	const [conLocal, setConLocal] = useState(!phone);
-	// A wide native window: the owner's choice, else the console is open when the page is wide enough for it.
-	const [conChoice, setConChoice] = useState<boolean | null>(null);
+	// The screen of a machine, by run: what the owner chose for it, or that it opened because the run used a screen.
+	const [screens, setScreens] = useState<Readonly<Record<string, boolean>>>({});
+	/** The chats whose screen pane the owner opened by hand: it stays until they close it. */
+	const [kept, setKept] = useState<ReadonlySet<string>>(new Set());
 	const [railSheet, setRailSheet] = useState(false);
 	const [railChoice, setRailChoice] = useState<"full" | "slim" | null>(null);
 	const [paneLocal, setPaneLocal] = useState<PaneName | null>(null);
 	const [width, setWidth] = useState(1400);
 	const [box, setBox] = useState<number | null>(null);
 	const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a change of the frame shuts the sheet
 	useEffect(() => {
-		setConLocal(!phone);
-		setConChoice(null);
 		setRailSheet(false);
 	}, [phone]);
 	useEffect(() => {
@@ -301,20 +303,35 @@ function AssistantView(
 		setWidth(el.clientWidth);
 		return () => observer.disconnect();
 	}, []);
-	const conOpen =
-		props.consoleOpen ??
-		(inSidebar
-			? (conChoice ?? (box === null || box >= CONSOLE_FITS))
-			: conLocal);
+	// A run is what follows one message of the owner. Its screen pane opens by itself only when a step of it uses a
+	// machine's screen, and only where there is room beside the chat; an older chat opens nothing.
+	const usesScreen = isActiveState(chat.state) && screenStep(chat.messages);
+	const runKey = `${chatId}:${chat.messages.findLast((m) => m.role === "user")?.id ?? ""}`;
+	const auto =
+		usesScreen && !phone && (!inSidebar || box === null || box >= CONSOLE_FITS);
+	useEffect(() => {
+		if (auto)
+			setScreens((now) => (runKey in now ? now : { ...now, [runKey]: true }));
+	}, [auto, runKey]);
+	const byHand = chatId !== null && kept.has(chatId);
+	const conOpen = props.consoleOpen ?? screens[runKey] ?? (byHand || auto);
 	const onConsoleChange = props.onConsoleChange;
 	const changeConsole = useCallback(
 		(next: boolean) => {
 			if (props.consoleOpen !== undefined) {
 				if (chatId) onConsoleChange?.(next, chatId);
-			} else if (inSidebar) setConChoice(next);
-			else setConLocal(next);
+				return;
+			}
+			setScreens((now) => ({ ...now, [runKey]: next }));
+			if (chatId)
+				setKept((now) => {
+					const after = new Set(now);
+					if (next) after.add(chatId);
+					else after.delete(chatId);
+					return after;
+				});
 		},
-		[props.consoleOpen, onConsoleChange, inSidebar, chatId],
+		[props.consoleOpen, onConsoleChange, chatId, runKey],
 	);
 	// The pane: the address decides when the host gives it, else the page keeps its own.
 	const pane = props.pane !== undefined ? props.pane : paneLocal;
@@ -642,6 +659,10 @@ function AssistantView(
 			chatId,
 			stored: chat.stored?.machine,
 		}) ?? chat.run.machine;
+	const used =
+		chatId === null
+			? null
+			: (watch.context[chatId] ?? chat.stored?.context ?? null);
 	// The console pane of a wide frame has something to show while a run works or the chat names a machine; an empty one stays shut.
 	const consoleUseful = phone || machine !== null || isActiveState(state);
 	const consoleShown = conOpen && consoleUseful;
@@ -834,8 +855,29 @@ function AssistantView(
 					onAnswer={answer}
 					level={level}
 					noKey={noKey}
+					jobs={chat.run.jobs}
 				/>
+				{!auto && usesScreen && !conOpen && machine !== null ? (
+					<div className="asst-strip">
+						<Icon name="monitor" />
+						<span>Uses the screen of {machine}</span>
+						<Button size="sm" onClick={() => changeConsole(true)}>
+							Show
+						</Button>
+					</div>
+				) : null}
 				<Composer
+					ring={
+						used === null ? null : (
+							<ContextRing
+								key={chatId}
+								used={used}
+								model={model}
+								costMicros={costMicros}
+								phone={phone}
+							/>
+						)
+					}
 					value={text}
 					onChange={write}
 					block={block}

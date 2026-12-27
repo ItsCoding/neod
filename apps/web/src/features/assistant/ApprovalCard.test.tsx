@@ -154,3 +154,53 @@ describe("the approval card's buttons", () => {
 		expect(onAnswer).toHaveBeenLastCalledWith("deny", false);
 	});
 });
+
+describe("a card that asks to run something", () => {
+	const hidden = ["\u202e", "\u200b", "\u001b"];
+	const drawn = (patch: Partial<ApprovalView>) => {
+		render(
+			<ApprovalCard
+				view={view(patch)}
+				access={{ kind: "actionable" }}
+				onAnswer={vi.fn()}
+			/>,
+		);
+		const text = document.body.textContent ?? "";
+		for (const mark of hidden) expect(text).not.toContain(mark);
+		return text;
+	};
+
+	it("shows marks for characters that would change how it reads", () => {
+		const text = drawn({
+			title: "Run \u202ethis?",
+			command: "rm \u202etxt.exe \u001b[8mhidden",
+			details: "cwd /tmp\u200b",
+			output: "done \u202e",
+		});
+		expect(text).toContain("Run ⟨U+202E⟩this?");
+		// every character of what will run is there, the escape ones too
+		expect(text).toContain("rm ⟨U+202E⟩txt.exe ⟨U+001B⟩[8mhidden");
+		expect(text).toContain("cwd /tmp⟨U+200B⟩");
+		expect(text).toContain("done ⟨U+202E⟩");
+	});
+
+	it("shows them in the file it would write and in the lines that change", () => {
+		const text = drawn({
+			tool: "files_write",
+			command: null,
+			input: {
+				scope: { stack: "web" },
+				path: "a\u202etxt.sh",
+				content: "echo \u200bhi",
+			},
+		});
+		expect(text).toContain("a⟨U+202E⟩txt.sh");
+		expect(text).toContain("echo ⟨U+200B⟩hi");
+		const change = drawn({
+			tool: "agent_files_write",
+			command: null,
+			change: ["+ step \u202eone"],
+		});
+		expect(change).toContain("+ step ⟨U+202E⟩one");
+	});
+});

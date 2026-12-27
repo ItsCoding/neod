@@ -528,6 +528,7 @@ describe("Take over and Hand back", () => {
 		const { server, user } = open("c3");
 		await field();
 		server.demo.busy();
+		await user.click(await screen.findByRole("button", { name: "Console" }));
 		await waitFor(() => expect(mode()).toBe("driving"));
 
 		// the run has not reached its step boundary yet: asked, input still off
@@ -559,6 +560,7 @@ describe("Take over and Hand back", () => {
 		const { server, user } = open("c3");
 		await field();
 		server.demo.busy();
+		await user.click(await screen.findByRole("button", { name: "Console" }));
 		await waitFor(() => expect(mode()).toBe("driving"));
 		server.pause = async () => {
 			throw new Error("The run cannot be paused right now.");
@@ -572,9 +574,10 @@ describe("Take over and Hand back", () => {
 	});
 
 	it("is idle when the run ends", async () => {
-		const { server } = open("c3");
+		const { server, user } = open("c3");
 		await field();
 		server.demo.busy();
+		await user.click(await screen.findByRole("button", { name: "Console" }));
 		await waitFor(() => expect(mode()).toBe("driving"));
 		server.demo.freeSlot();
 		// the run had no machine: with it over, the empty console pane closes
@@ -750,7 +753,7 @@ describe("the files of a chat", () => {
 
 describe("what a run left in the thread", () => {
 	it("draws the screenshot cards, the machine and the last point from the stored steps (after the run ended, and after a reload)", async () => {
-		open("c3", (s) => {
+		const { user } = open("c3", (s) => {
 			s.append("c3", "assistant", [
 				{ type: "text", text: "I clicked Continue." },
 				{
@@ -769,6 +772,9 @@ describe("what a run left in the thread", () => {
 		expect(
 			await screen.findByAltText("Screen of web01 at step 1"),
 		).toBeTruthy();
+		// a chat from before opens no screen by itself
+		expect(screen.queryByTestId("console-machine")).toBeNull();
+		await user.click(screen.getByRole("button", { name: "Console" }));
 		expect(screen.getByTestId("console-machine").textContent).toBe("web01");
 		expect(screen.getByTestId("console-action").textContent).toBe(
 			"Language: English",
@@ -776,9 +782,10 @@ describe("what a run left in the thread", () => {
 	});
 
 	it("takes the machine of a run that is driving one from the watch and from chats.get", async () => {
-		const { server } = open("c3", (s) => {
+		const { server, user } = open("c3", (s) => {
 			s.machines.set("c3", "web09");
 		});
+		await user.click(await screen.findByRole("button", { name: "Console" }));
 		await waitFor(() =>
 			expect(screen.getByTestId("console-machine").textContent).toBe("web09"),
 		);
@@ -1113,5 +1120,58 @@ describe("drafts that are gone do not keep the phone app", () => {
 		await waitFor(() => expect(held()).toBe(false));
 		// the chat is gone with what was typed for it: the next one opens without a question
 		expect(chatChanges).toHaveBeenLastCalledWith(expect.anything(), DONE);
+	});
+});
+
+describe("the screen of a machine", () => {
+	const running = (tool: string) => (s: FakeAssistantServer) => {
+		s.append("c3", "user", [{ type: "text", text: "Install Debian." }]);
+		s.append("c3", "assistant", [
+			{
+				type: `tool-${tool}`,
+				toolCallId: "screen-1",
+				state: "output-available",
+				input: {},
+				output: { text: "done" },
+			},
+		]);
+		s.demo.busy();
+	};
+	const pane = () => screen.queryByTestId("console-probe");
+
+	it("opens when a step of the run uses it, and stays closed once closed", async () => {
+		const { user } = open("c3", running("computer"));
+		await waitFor(() => expect(pane()).not.toBeNull());
+		const button = screen.getByRole("button", { name: "Console" });
+		await user.click(button);
+		expect(pane()).toBeNull();
+		await user.click(button);
+		expect(pane()).not.toBeNull();
+	});
+
+	it("stays open over the next message once the owner opened it", async () => {
+		const { server, user } = open("c3");
+		await field();
+		server.demo.busy();
+		await user.click(await screen.findByRole("button", { name: "Console" }));
+		expect(pane()).not.toBeNull();
+		server.demo.freeSlot();
+		await waitFor(() => expect(pane()).toBeNull());
+		// the next message of the owner, and the run that follows it
+		server.append("c3", "user", [{ type: "text", text: "And now?" }]);
+		server.demo.busy();
+		await screen.findByText("And now?");
+		await waitFor(() => expect(pane()).not.toBeNull());
+		expect(
+			screen
+				.getByRole("button", { name: "Console" })
+				.getAttribute("aria-pressed"),
+		).toBe("true");
+	});
+
+	it("stays shut for a run that only works in a machine", async () => {
+		open("c3", running("machine_exec"));
+		await screen.findByRole("button", { name: "Console" });
+		expect(pane()).toBeNull();
 	});
 });

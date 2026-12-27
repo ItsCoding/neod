@@ -61,8 +61,12 @@ async function setLevel(page: Page, level: "Ask" | "Normal" | "Auto") {
 /** The console pane: on the phone it is an overlay behind the header's Console button. */
 async function openConsole(page: Page) {
 	const toggle = page.getByRole("button", { name: "Console", exact: true });
-	if ((await toggle.getAttribute("aria-pressed")) !== "true")
-		await toggle.click();
+	const pane = page.getByRole("complementary", { name: "Console" });
+	// it also opens by itself, at the first screen step: a click that meets that closes it, and is made again
+	await expect(async () => {
+		if (!(await pane.isVisible())) await toggle.click();
+		await expect(pane).toBeVisible({ timeout: 2000 });
+	}).toPass({ timeout: 30_000 });
 }
 
 /** Take over, Hand back: the header has them on the desktop; on the phone the console overlay covers the header and has its own. */
@@ -353,7 +357,7 @@ test.describe("running, stopping and taking over", () => {
 		// the second answer waits at the fake: the run is busy, with the machine chosen, when the owner takes over
 		const held = holdAnswer(fake, 2);
 		await send(page, "Look at the Debian machine");
-		await expect(page.getByText(/Machine use/).first()).toBeVisible(FIVE);
+		await expect(page.getByText(/Use machine/).first()).toBeVisible(FIVE);
 		await openConsole(page);
 		await controlButton(page, "Take over").click();
 		await expect(page.getByText("Pausing at the next step")).toBeVisible();
@@ -392,7 +396,7 @@ test.describe("running, stopping and taking over", () => {
 			text("This answer must never be asked for."),
 		]);
 		await send(page, "Wait until the Debian machine shuts down");
-		await expect(page.getByText(/Machine wait/).first()).toBeVisible(FIVE);
+		await expect(page.getByText(/Wait for machine/).first()).toBeVisible(FIVE);
 		await expect.poll(() => fake.requests().length).toBe(2);
 		await page
 			.getByRole("button", { name: "Stop", exact: true })
@@ -575,7 +579,9 @@ test.describe("working in a machine", () => {
 		await expect(card).toBeVisible({ timeout: 60_000 });
 		await expect(card).toContainText("machine_exec");
 		await expect(card).toContainText(MACHINE);
-		await expect(page.getByText("Created debian-test.")).toBeVisible();
+		await expect(
+			page.locator("button.asst-tool", { hasText: "Create machine" }),
+		).toContainText(/done/);
 		await expect(
 			page.getByRole("button", {
 				name: `Allowed for this chat: ${NEW_MACHINE}. Revoke`,
@@ -665,7 +671,7 @@ test.describe("working in a machine", () => {
 		]);
 		holdAnswer(fake, 2);
 		await send(page, "Use the machine no-such-machine");
-		const row = page.getByRole("button", { name: /^Machine use/ });
+		const row = page.getByRole("button", { name: /^Use machine/ });
 		await expect(row).toBeVisible(FIVE);
 		await expect(row).toContainText(
 			'There is no machine named "no-such-machine".',
@@ -690,7 +696,7 @@ test.describe("working in a machine", () => {
 		const held = holdAnswer(fake, 3);
 		await send(page, "Look at the screen");
 		await expect(
-			page.getByRole("button", { name: /^Computer/ }).first(),
+			page.getByRole("button", { name: /^Screen/ }).first(),
 		).toBeVisible(FIVE);
 		await page.waitForTimeout(500);
 		await expect(

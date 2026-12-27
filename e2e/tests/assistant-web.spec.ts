@@ -111,17 +111,17 @@ test.describe("web access", () => {
 		]);
 		await card(page).getByRole("button", { name: "Allow once" }).click();
 		// the rows: collapsed, with the query and the number of results; the fetch with the address
-		await expect(page.getByText("Searched:")).toBeVisible(FIVE);
+		await expect(page.getByText("Search on the web")).toBeVisible(FIVE);
 		await expect(
 			page.getByText("nginx 1.27 release notes").last(),
 		).toBeVisible();
 		await expect(page.getByText("2 results")).toBeVisible();
-		await expect(page.getByText("Fetched:")).toBeVisible();
-		await expect(page.locator(".asst-tx")).toHaveCount(0);
-		await page.getByRole("button", { name: /Searched:/ }).click();
-		await expect(page.locator(".asst-tx")).toContainText(
-			`nginx: changes - ${CHANGES}`,
-		);
+		await expect(page.getByText("Read page")).toBeVisible();
+		await expect(page.locator(".asst-tx, .asst-res")).toHaveCount(0);
+		await page.getByRole("button", { name: /Search on the web/ }).click();
+		await expect(
+			page.locator(".asst-res").getByRole("link", { name: "nginx: changes" }),
+		).toHaveAttribute("href", CHANGES);
 		// the sources of the answer: numbered links with the domain
 		const sources = page.getByRole("list", { name: "Sources" });
 		await expect(sources).toBeVisible(FIVE);

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { visibleRaw } from "./results/text";
 
 // What a card shows of a text that is about to change: the lines the server composed ("- " removed, "+ " added, "  " the line
 // above them), in place of the input's JSON. All of them can be opened; a long change starts folded.
@@ -33,7 +34,7 @@ export function ApprovalChange({
 							key={i}
 							className={`asst-ch-l ${KIND[line.charAt(0)] ?? "is-ctx"}`}
 						>
-							{line}
+							{visibleRaw(line)}
 						</span>
 					))}
 				</pre>

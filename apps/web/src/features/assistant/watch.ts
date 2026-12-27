@@ -24,6 +24,8 @@ export type WatchState = {
 	 * for that chat; no entry means the watch said nothing yet, and a reload's `chats.get` may fill in (`openApprovals`).
 	 */
 	approvals: Record<string, PendingApproval[]>;
+	/** The tokens of each chat's last request, as told while it ran. */
+	context: Record<string, number>;
 	/** The machine the chat's run drives (`null`: none, or the run ended). */
 	machines: Record<string, string | null>;
 	/** The chat list was read at least once. */
@@ -38,6 +40,7 @@ export const INITIAL_WATCH_STATE: WatchState = {
 	monthMicros: null,
 	approvals: {},
 	machines: {},
+	context: {},
 	ready: false,
 	listError: false,
 };
@@ -149,6 +152,12 @@ export function watchReducer(
 			const chat = state.chats[event.chatId];
 			return {
 				...state,
+				...(event.contextTokens !== undefined && {
+					context: {
+						...state.context,
+						[event.chatId]: event.contextTokens,
+					},
+				}),
 				monthMicros: event.monthMicros,
 				chats: chat
 					? {
