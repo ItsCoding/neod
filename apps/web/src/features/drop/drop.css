@@ -358,6 +358,7 @@
 	}
 	.dr-row {
 		grid-template-columns: auto minmax(0, 1fr);
+		column-gap: 12px;
 	}
 	.dr-row > .drp-item-ic {
 		grid-row: span 2;

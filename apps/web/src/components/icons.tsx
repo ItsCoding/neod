@@ -58,6 +58,7 @@ import {
 	Hash,
 	History,
 	House,
+	Image,
 	Inbox,
 	Info,
 	Keyboard,
@@ -127,6 +128,7 @@ import {
 	User,
 	UserPlus,
 	Users,
+	Video,
 	Waypoints,
 	Wifi,
 	Wrench,
@@ -310,6 +312,8 @@ const ICONS = {
 	kanban: SquareKanban,
 	book: Book,
 	type: Type,
+	image: Image,
+	video: Video,
 } satisfies Record<string, ComponentType<SVGProps<SVGSVGElement>>>;
 
 export type IconName = keyof typeof ICONS;

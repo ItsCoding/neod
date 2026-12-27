@@ -58,8 +58,18 @@ const ITEM_ICON: Record<DropItemView["kind"], IconName> = {
 	file: "file-text",
 	folder: "folder",
 	text: "clipboard",
-	image: "camera",
+	image: "image",
 };
+
+/** A file is stored as a file whatever it holds: a picture or a video is told by its name's ending. */
+export function iconFor(kind: DropItemView["kind"], name: string): IconName {
+	if (kind === "file") {
+		if (/\.(jpe?g|png|gif|webp|heic|heif|avif|bmp|tiff?)$/i.test(name))
+			return "image";
+		if (/\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(name)) return "video";
+	}
+	return ITEM_ICON[kind];
+}
 
 const linkName = (link: DropLinkView) =>
 	link.kind === "download" ? (link.itemName ?? link.title) : link.title;
@@ -68,7 +78,7 @@ const linkIcon = (link: DropLinkView): IconName =>
 	link.kind === "upload"
 		? "inbox"
 		: link.itemKind
-			? ITEM_ICON[link.itemKind]
+			? iconFor(link.itemKind, linkName(link))
 			: "link";
 
 export function nameOf(entry: Entry): string {
@@ -82,7 +92,7 @@ export function iconOf(entry: Entry): IconName {
 	if (entry.kind === "room") return "users";
 	if (entry.kind === "link" || entry.kind === "receive")
 		return linkIcon(entry.link);
-	return ITEM_ICON[entry.item.kind];
+	return iconFor(entry.item.kind, entry.item.name);
 }
 
 export function hasPassword(entry: Entry): boolean {

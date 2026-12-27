@@ -253,7 +253,9 @@ describe("links in the list", () => {
 			}),
 		);
 		await waitFor(() =>
-			expect(api.drop.links.list.query.mock.calls.length).toBeGreaterThan(asked),
+			expect(api.drop.links.list.query.mock.calls.length).toBeGreaterThan(
+				asked,
+			),
 		);
 	});
 

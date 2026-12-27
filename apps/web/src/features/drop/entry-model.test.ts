@@ -8,6 +8,7 @@ import { describe, expect, test } from "vitest";
 import { formatWeekdayDate } from "@/lib/format";
 import {
 	entriesOf,
+	iconOf,
 	inFilter,
 	matches,
 	metaOf,
@@ -365,6 +366,24 @@ describe("who it is for, how big and when", () => {
 				],
 			}),
 		).toBe("From a guest, link Wedding · 52 kB · 1 hour ago");
+	});
+});
+
+describe("the icon", () => {
+	const icon = (over: Partial<DropItemView>) =>
+		iconOf(only({ ...none, items: [item(over)] }));
+
+	test("a picture and a video show as one, by the name's ending before the kind", () => {
+		expect(icon({ name: "beach.JPG" })).toBe("image");
+		expect(icon({ name: "cake.mp4" })).toBe("video");
+		expect(icon({ name: "Invoice.pdf" })).toBe("file-text");
+		expect(icon({ name: "Pasted picture", kind: "image" })).toBe("image");
+		expect(icon({ name: "holiday.jpg", kind: "folder" })).toBe("folder");
+		expect(icon({ name: "see cake.mp4", kind: "text" })).toBe("clipboard");
+	});
+
+	test("a link shows what it hands out the same way", () => {
+		expect(iconOf(only({ ...none, links: [link()] }))).toBe("video");
 	});
 });
 
