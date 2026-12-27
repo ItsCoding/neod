@@ -69,6 +69,7 @@ async function page() {
 	);
 	await vi.waitFor(() => expect(socket?.onmessage).toBeDefined());
 	return {
+		root: at("room"),
 		box: at("room-text"),
 		sent,
 		send: () => at("room-send").dispatchEvent(new Event("click")),
@@ -85,6 +86,14 @@ const refused = {
 };
 
 describe("the room page's messages", () => {
+	it("tells the direct-mode script when direct mode is turned off", async () => {
+		const p = await page();
+		const told = vi.fn();
+		p.root.addEventListener("room:direct-off", told);
+		p.receive({ type: "directOff" });
+		expect(told).toHaveBeenCalledTimes(1);
+	});
+
 	it("puts a refused message back into its box", async () => {
 		const p = await page();
 		p.box.value = "a long story";

@@ -304,6 +304,21 @@ describe("a room", () => {
 		expect((await post(grant)).statusCode).toBe(404);
 	});
 
+	test("tells the open pages when direct mode is turned off, and only then", async () => {
+		const made = await h.rooms.create({
+			title: "Party",
+			directAllowed: true,
+		});
+		const seen: RoomEvent["type"][] = [];
+		h.rooms.subscribe(made.room.id, "owner", (event) => seen.push(event.type));
+		await h.rooms.update({ id: made.room.id, title: "Still direct" });
+		await h.rooms.update({ id: made.room.id, directAllowed: true });
+		expect(seen).not.toContain("directOff");
+		await h.rooms.update({ id: made.room.id, directAllowed: false });
+		await h.rooms.update({ id: made.room.id, directAllowed: false });
+		expect(seen.filter((type) => type === "directOff")).toHaveLength(1);
+	});
+
 	test("changed without touching the password keeps its members", async () => {
 		const made = await room(FIRST);
 		const { grant, member } = await join(made.url, FIRST);

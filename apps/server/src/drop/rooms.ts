@@ -328,6 +328,9 @@ export class DropRooms {
 			...(directAllowed !== undefined ? { directAllowed } : {}),
 		};
 		this.deps.db.update(dropRoom).set(next).where(eq(dropRoom.id, id)).run();
+		if (row.directAllowed && !next.directAllowed) {
+			this.deps.events.emit("room.directOff", id);
+		}
 		if (next.passwordHash !== row.passwordHash) {
 			this.deps.events.emit("room.rekeyed", id);
 			await this.deps.uploads.abortAll(roomUploadOwner(id));
@@ -793,6 +796,9 @@ export class DropRooms {
 			}),
 			events.on("room.closed", (id) => {
 				if (id === roomId) send({ type: "closed" });
+			}),
+			events.on("room.directOff", (id) => {
+				if (id === roomId) send({ type: "directOff" });
 			}),
 			events.on("room.rekeyed", (id) => {
 				if (id === roomId && !isOwner) dropped?.();

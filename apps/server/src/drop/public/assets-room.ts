@@ -173,6 +173,8 @@ export const ROOM_SCRIPT = `"use strict";
     } else if (event.type === "direct") {
       upsert(directs, event.direct);
       renderFeed();
+    } else if (event.type === "directOff") {
+      emit("room:direct-off", {});
     } else if (event.type === "signal") {
       emit("room:signal", { from: event.from, data: event.data });
     } else if (event.type === "error") {

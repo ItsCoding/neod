@@ -423,10 +423,12 @@ export const DIRECT_SCRIPT = `"use strict";
     fillTargets();
   });
   root.addEventListener("room:signal", function (event) { onSignal(event.detail.from, event.detail.data); });
-  root.addEventListener("room:closed", function () {
+  function over() {
     order.slice().forEach(function (id) { var s = sessions[id]; if (s && s.state !== "done") { tellLate(s, { t: "decline", id: id }); stop(s); } });
     box.hidden = true;
-  });
+  }
+  root.addEventListener("room:closed", over);
+  root.addEventListener("room:direct-off", over);
 
   sendButton.addEventListener("click", function () { fileInput.click(); });
   fileInput.addEventListener("change", function () {

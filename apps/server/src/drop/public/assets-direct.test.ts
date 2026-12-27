@@ -216,6 +216,17 @@ describe("the room page's direct mode", () => {
 		expect(p.sent).toEqual([]);
 	});
 
+	it("ends what is running and goes away when the room's direct mode is turned off", async () => {
+		const p = page();
+		p.state(MEMBERS);
+		(p.els["room-direct-to"] as El).value = "m2";
+		p.choose(fakeFile("a.bin", 10));
+		await flush();
+		(p.els.room as El).dispatchEvent(new CustomEvent("room:direct-off"));
+		expect((FakePeer.all[0] as FakePeer).closed).toBe(true);
+		expect((p.els["room-direct"] as El).hidden).toBe(true);
+	});
+
 	it("offers the other members, not oneself, and cannot send when alone", () => {
 		const p = page();
 		p.state(MEMBERS);
