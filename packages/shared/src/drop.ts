@@ -290,8 +290,22 @@ export const DropLinkView = z.object({
 	canCopy: z.boolean().optional(),
 	/** The file of this download link is still being uploaded. */
 	uploading: z.boolean().optional(),
+	/** The link ended because the upload of its file stopped. */
+	stopped: z.boolean().optional(),
 });
 export type DropLinkView = z.infer<typeof DropLinkView>;
+
+const Handout = z.object({ id: z.string(), title: z.string() });
+
+/** Where else an item is handed out from, asked before it is taken back. */
+export const DropHandoutsView = z.object({
+	/** Open links that hand out a copy of it: they go on when it is removed. */
+	copies: z.array(Handout),
+	/** Open links to the item itself, and open rooms it is in: they lose it with the item. */
+	links: z.array(Handout),
+	rooms: z.array(Handout),
+});
+export type DropHandoutsView = z.infer<typeof DropHandoutsView>;
 
 /** The address of an open link or room, asked for again. */
 export const DropAddress = z.object({ url: z.string() });

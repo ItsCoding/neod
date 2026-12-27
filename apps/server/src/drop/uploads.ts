@@ -160,6 +160,13 @@ export class DropUploads {
 		}
 	}
 
+	/** Whether an open upload has kept no byte for `ms`, with none being received or finished right now. */
+	stalled(id: string, createdAt: number, ms: number): boolean {
+		if (this.busy.has(id)) return false;
+		const since = this.moved.get(id) ?? Math.max(createdAt, this.startedAt);
+		return this.deps.clock() - since >= ms;
+	}
+
 	/** Whether this guest has an unfinished upload. */
 	private holds(holder: string): boolean {
 		for (const [id, of] of this.holders) {

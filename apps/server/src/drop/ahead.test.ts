@@ -102,3 +102,63 @@ describe("a link for a file that is still uploading", () => {
 		expect(h.db.select().from(dropItem).all()).toEqual([]);
 	});
 });
+
+const MINUTE = 60 * 1000;
+
+describe("a link whose upload stops", () => {
+	test("ends after 15 minutes without a byte, and says why", async () => {
+		const upload = await begin();
+		const made = await h.links.ahead({ uploadId: upload });
+		h.now.value += 14 * MINUTE;
+		expect(await open(made.url)).toMatchObject({ ok: true });
+		h.now.value += 2 * MINUTE;
+		expect(await open(made.url)).toEqual({ ok: false });
+		expect(h.links.list()).toMatchObject([
+			{ id: made.link.id, state: "revoked", stopped: true, itemId: null },
+		]);
+		expect(h.links.list()[0]?.uploading).toBeUndefined();
+		// finishing the upload later does not bring the link back
+		await finish(upload);
+		expect(await open(made.url)).toEqual({ ok: false });
+	});
+
+	test("goes on while bytes keep arriving", async () => {
+		const upload = await begin();
+		const made = await h.links.ahead({ uploadId: upload });
+		h.now.value += 14 * MINUTE;
+		const part = DATA.subarray(0, 3);
+		await h.uploads.chunk(upload, "owner", 0, pieces(part), sha256(part));
+		h.now.value += 14 * MINUTE;
+		expect(await open(made.url)).toMatchObject({
+			ok: true,
+			link: { uploading: true },
+		});
+	});
+
+	test("says why when the upload is given up, and not when the owner takes the link back", async () => {
+		const given = await begin();
+		const first = await h.links.ahead({ uploadId: given });
+		await h.uploads.abort(given, "owner");
+		expect(h.links.get(first.link.id)).toMatchObject({ stopped: true });
+
+		const taken = await h.links.ahead({ uploadId: await begin() });
+		await h.links.revoke(taken.link.id);
+		expect(h.links.get(taken.link.id)?.stopped).toBeUndefined();
+		expect(h.links.get(taken.link.id)?.uploading).toBeUndefined();
+	});
+
+	test("does not count the looks at a file that is not there yet", async () => {
+		const upload = await begin();
+		const made = await h.links.ahead({ uploadId: upload });
+		await open(made.url);
+		await open(made.url);
+		expect(h.links.get(made.link.id)?.uses).toBe(0);
+		await finish(upload);
+		expect(h.links.get(made.link.id)).toMatchObject({
+			uses: 0,
+			lastUsedAt: null,
+		});
+		await open(made.url);
+		expect(h.links.get(made.link.id)?.uses).toBe(1);
+	});
+});

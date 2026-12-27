@@ -1012,6 +1012,13 @@ export class DropRooms {
 			.run().changes;
 	}
 
+	/** The open room this item is in, if it is in one. */
+	holding(itemId: string): { id: string; title: string }[] {
+		const roomId = liveItem(this.deps.db, itemId)?.originRoomId;
+		const row = roomId ? this.rowOf(roomId) : undefined;
+		return row && this.isActive(row) ? [{ id: row.id, title: row.title }] : [];
+	}
+
 	// ---------------------------------------------------------------------------------------------------------------------
 
 	private isActive(row: RoomRow): boolean {

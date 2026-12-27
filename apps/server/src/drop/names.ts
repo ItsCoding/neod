@@ -4,8 +4,8 @@ import { DropError } from "./errors.js";
 // `DropError("bad-input")`. The result is NFC, so two spellings of one name are one name.
 
 /** A segment is at most this many bytes in UTF-8 (the limit of every file system neo writes to). */
-const SEGMENT_MAX_BYTES = 255;
-const SEGMENTS_MAX = 32;
+export const SEGMENT_MAX_BYTES = 255;
+export const SEGMENTS_MAX = 32;
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: refusing control characters is the point
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;

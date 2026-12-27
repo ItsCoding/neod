@@ -155,6 +155,7 @@ describe("drop router", () => {
 		await refused(() => c.drop.items.addText({ text: "x" }));
 		await refused(() => c.drop.items.keep({ id: "x" }));
 		await refused(() => c.drop.items.remove({ id: "x" }));
+		await refused(() => c.drop.items.handouts({ id: "x" }));
 		await refused(() => c.drop.devices.list());
 		await refused(() => c.drop.devices.rename({ id: "x", name: "y" }));
 		await refused(() => c.drop.sendTo({ deviceId: "x", itemId: "y" }));
@@ -745,6 +746,37 @@ describe("links", () => {
 			}),
 		]);
 		expect(JSON.stringify(auditRows())).not.toContain(token);
+	});
+
+	test("removing a file ends its own link, and tells before which links copy it", async () => {
+		publish();
+		const ctx = await signIn(MAC);
+		const add = (name: string) =>
+			h.uploads.ingest(
+				"owner",
+				"owner",
+				{ by: "owner", deviceId: "dev1" },
+				{ name, body: pieces(Buffer.from("data")), maxBytes: 1024 },
+			);
+		const a = await add("a.txt");
+		const b = await add("b.txt");
+		const own = await call(ctx).drop.links.create({
+			kind: "download",
+			itemId: a.id,
+		});
+		const copy = await call(ctx).drop.links.bundle({ itemIds: [a.id, b.id] });
+		if (copy.state !== "done") throw new Error("not done at once");
+		expect(await call(ctx).drop.items.handouts({ id: a.id })).toEqual({
+			copies: [{ id: copy.created.link.id, title: "a.txt and 1 more" }],
+			links: [{ id: own.link.id, title: "a.txt" }],
+			rooms: [],
+		});
+		await call(ctx).drop.items.remove({ id: a.id });
+		const states = new Map(
+			(await call(ctx).drop.links.list()).map((l) => [l.id, l.state]),
+		);
+		expect(states.get(own.link.id)).toBe("revoked");
+		expect(states.get(copy.created.link.id)).toBe("active");
 	});
 
 	test("create, list and revoke, each audited without the token or the password", async () => {

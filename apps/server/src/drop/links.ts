@@ -21,14 +21,25 @@ import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { hashPassword, verifyPassword } from "../auth/password.js";
 import { RateLimiter } from "../auth/ratelimit.js";
 import type { Db } from "../db/open.js";
-import { dropItem, dropLink, dropLinkStat, dropUpload } from "../db/schema.js";
+import {
+	dropCopySource,
+	dropItem,
+	dropLink,
+	dropLinkStat,
+	dropUpload,
+} from "../db/schema.js";
 import type { ArchiveDownload, Download } from "../files/service.js";
 import { DropAddresses } from "./addresses.js";
 import { DropError } from "./errors.js";
 import type { DropEvents } from "./events.js";
 import { limitKeyOf } from "./internal-protocol.js";
 import { type DropItems, heldAfter, type ItemFile } from "./items.js";
-import { normaliseName, sanitiseName } from "./names.js";
+import {
+	normaliseName,
+	SEGMENT_MAX_BYTES,
+	SEGMENTS_MAX,
+	sanitiseName,
+} from "./names.js";
 import { type DropUploads, OWNER_UPLOADS } from "./uploads.js";
 import { liveItem } from "./view.js";
 
@@ -49,6 +60,10 @@ const FREEZE_MAX_RUNNING = 2;
 const AHEAD = "upload:";
 const aheadOf = (itemId: string | null): string | undefined =>
 	itemId?.startsWith(AHEAD) ? itemId.slice(AHEAD.length) : undefined;
+/** What the item of a link reads as once the upload it waited for stopped: the link is over, and says why. */
+const STOPPED = "stopped:";
+/** A link made ahead ends when its upload has kept no byte for this long. */
+const AHEAD_IDLE_MS = 15 * 60 * 1000;
 const TOO_MANY_COPIES =
 	"Two copies for links are still running; wait for one to finish";
 /** The uploads of a frozen copy are these owner's, apart from the panel's own open uploads. */
@@ -154,7 +169,7 @@ export class DropLinks {
 
 	/**
 	 * A link that waits for an upload, brought up to date: the item when the upload is done, ended when the upload was given
-	 * up. Any other link is as it is.
+	 * up or has not moved for 15 minutes. Any other link is as it is.
 	 */
 	private settle(row: LinkRow): LinkRow {
 		const uploadId = aheadOf(row.itemId);
@@ -164,12 +179,22 @@ export class DropLinks {
 			.from(dropUpload)
 			.where(eq(dropUpload.id, uploadId))
 			.get();
-		if (upload && upload.committedAt === null) return row;
-		const itemId = upload?.itemId ?? null;
+		const open = upload !== undefined && upload.committedAt === null;
+		if (
+			open &&
+			!this.deps.uploads.stalled(upload.id, upload.createdAt, AHEAD_IDLE_MS)
+		) {
+			return row;
+		}
+		const itemId = open ? null : (upload?.itemId ?? null);
+		const over = { revokedAt: this.deps.clock() };
 		const next =
 			itemId !== null && liveItem(this.deps.db, itemId)
 				? { itemId }
-				: { revokedAt: this.deps.clock() };
+				: // an upload that is committed had its file: that one was removed, which is not a stopped upload
+					upload && !open
+					? over
+					: { ...over, itemId: `${STOPPED}${uploadId}` };
 		this.deps.db
 			.update(dropLink)
 			.set(next)
@@ -553,7 +578,8 @@ export class DropLinks {
 			}
 			this.refundTry(who, row.id);
 		}
-		this.noteLook(row, now);
+		// a look at a file that is not there yet is not one: nothing could be taken
+		if (aheadOf(row.itemId) === undefined) this.noteLook(row, now);
 		return {
 			ok: true,
 			link: this.view(this.rowOf(row.id) ?? row),
@@ -755,6 +781,16 @@ export class DropLinks {
 				files.push({ ...file, path });
 			}
 		}
+		if (files.length > FOLDER_MAX_FILES) {
+			throw new DropError("bad-input", "That is too many files for one link");
+		}
+		// the copy puts everything one folder deeper
+		if (files.some((file) => file.path.split("/").length > SEGMENTS_MAX)) {
+			throw new DropError(
+				"bad-input",
+				"A folder in this is too deep for one link",
+			);
+		}
 		const size = files.reduce((sum, file) => sum + file.size, 0);
 		await this.deps.uploads.assertFits(size);
 		const first = Array.from(String(names[0])).slice(0, 60).join("");
@@ -767,6 +803,7 @@ export class DropLinks {
 				size,
 				files,
 				origin,
+				sources: itemIds,
 			},
 			clean,
 			passwordHash,
@@ -786,6 +823,8 @@ export class DropLinks {
 			size: number;
 			files: ItemFile[];
 			origin: DropOrigin;
+			/** The items this is a copy of, where they are items of Drop. */
+			sources?: string[];
 		},
 		options: { expiresDays?: number; password?: string },
 		passwordHash: string | null,
@@ -828,6 +867,12 @@ export class DropLinks {
 					options,
 					passwordHash,
 				);
+				for (const itemId of copy.sources ?? []) {
+					this.deps.db
+						.insert(dropCopySource)
+						.values({ copyId: item.id, itemId })
+						.run();
+				}
 				job.state = "done";
 				job.created = created;
 				job.copiedBytes = size;
@@ -935,7 +980,7 @@ export class DropLinks {
 			if (now - item.createdAt < FROZEN_GRACE_MS) continue;
 			if (this.neededByLink(item.id, now)) continue;
 			try {
-				await this.deps.items.remove(item.id);
+				await this.removeCopy(item.id);
 				removed++;
 			} catch (error) {
 				this.deps.log?.("drop: a frozen copy could not be removed", {
@@ -950,11 +995,58 @@ export class DropLinks {
 		const item = liveItem(this.deps.db, itemId);
 		if (!item?.hidden) return;
 		if (this.neededByLink(itemId, this.deps.clock())) return;
-		await this.deps.items.remove(itemId).catch((error: unknown) => {
+		await this.removeCopy(itemId).catch((error: unknown) => {
 			this.deps.log?.("drop: a frozen copy could not be removed", {
 				name: error instanceof Error ? error.name : "unknown",
 			});
 		});
+	}
+
+	private async removeCopy(copyId: string): Promise<void> {
+		await this.deps.items.remove(copyId);
+		this.deps.db
+			.delete(dropCopySource)
+			.where(eq(dropCopySource.copyId, copyId))
+			.run();
+	}
+
+	/** The open links that hand out a copy of this item: they go on when the item is removed. */
+	copiesOf(itemId: string): { id: string; title: string }[] {
+		return this.deps.db
+			.select({
+				id: dropLink.id,
+				title: dropLink.title,
+				name: dropItem.name,
+			})
+			.from(dropCopySource)
+			.innerJoin(dropLink, eq(dropLink.itemId, dropCopySource.copyId))
+			.innerJoin(dropItem, eq(dropItem.id, dropCopySource.copyId))
+			.where(
+				and(
+					eq(dropCopySource.itemId, itemId),
+					isNull(dropLink.revokedAt),
+					gt(dropLink.expiresAt, this.deps.clock()),
+				),
+			)
+			.all()
+			.map(({ id, title, name }) => ({ id, title: title || name }));
+	}
+
+	/** The open links that hand out this item itself. */
+	linksOf(itemId: string): { id: string; title: string }[] {
+		return this.deps.db
+			.select({ id: dropLink.id, title: dropLink.title, name: dropItem.name })
+			.from(dropLink)
+			.innerJoin(dropItem, eq(dropItem.id, dropLink.itemId))
+			.where(
+				and(
+					eq(dropLink.itemId, itemId),
+					isNull(dropLink.revokedAt),
+					gt(dropLink.expiresAt, this.deps.clock()),
+				),
+			)
+			.all()
+			.map(({ id, title, name }) => ({ id, title: title || name }));
 	}
 
 	/** Whether an open link hands this item out. */
@@ -991,7 +1083,10 @@ export class DropLinks {
 
 	private view(row: LinkRow): DropLinkView {
 		const now = this.deps.clock();
-		const uploading = aheadOf(row.itemId) !== undefined;
+		// the marks of a link made ahead are not ids of items
+		const stopped = row.itemId?.startsWith(STOPPED) === true;
+		const waited = aheadOf(row.itemId) !== undefined;
+		const uploading = waited && row.revokedAt === null;
 		const item = row.itemId
 			? this.deps.db
 					.select({
@@ -1026,9 +1121,10 @@ export class DropLinks {
 			id: row.id,
 			kind: row.kind as DropLinkView["kind"],
 			title: row.title,
-			itemId: uploading ? null : row.itemId,
+			itemId: waited || stopped ? null : row.itemId,
 			itemName: item?.name ?? null,
 			...(uploading ? { uploading } : {}),
+			...(stopped ? { stopped } : {}),
 			...(item
 				? { itemKind: item.kind as DropItemKind, itemSize: item.size }
 				: {}),
@@ -1104,6 +1200,15 @@ export function changeError(input: {
 	return "That change is not valid";
 }
 
+/** At most `bytes` of a name, without splitting a character. */
+function cutTo(name: string, bytes: number): string {
+	let cut = name;
+	while (Buffer.byteLength(cut) > bytes) {
+		cut = Array.from(cut).slice(0, -1).join("");
+	}
+	return cut;
+}
+
 /** A name for each item inside one folder: two that differ only in case would be one file on some disks. */
 function distinctNames(rows: { name: string; kind: string }[]): string[] {
 	const taken = new Set<string>();
@@ -1114,7 +1219,8 @@ function distinctNames(rows: { name: string; kind: string }[]): string[] {
 		let next = name;
 		for (let n = 2; taken.has(next.toLowerCase()); n++) {
 			// cut, so that the number still fits a file name
-			next = `${Array.from(stem).slice(0, 60).join("")} (${n})${ext}`;
+			const end = ` (${n})${Buffer.byteLength(ext) <= 20 ? ext : ""}`;
+			next = `${cutTo(stem, SEGMENT_MAX_BYTES - Buffer.byteLength(end))}${end}`;
 		}
 		taken.add(next.toLowerCase());
 		return next;

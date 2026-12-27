@@ -4,6 +4,7 @@ import {
 	DropDeviceView,
 	type DropEvent,
 	DropFreezeStatus,
+	DropHandoutsView,
 	DropItemView,
 	DropLinkAheadInput,
 	DropLinkBundleInput,
@@ -178,13 +179,28 @@ export const dropRouter = router({
 				return view;
 			}),
 
+		handouts: panelOnly
+			.input(IdInput)
+			.output(DropHandoutsView)
+			.query(({ ctx, input }) => {
+				const parts = dropOf(ctx);
+				return {
+					copies: parts.links.copiesOf(input.id),
+					links: parts.links.linksOf(input.id),
+					rooms: parts.rooms.holding(input.id),
+				};
+			}),
+
 		remove: panelOnly
 			.input(IdInput)
 			.output(Ok)
 			.mutation(async ({ ctx, input }) => {
 				const parts = dropOf(ctx);
 				const view = parts.items.get(input.id);
+				const own = parts.links.linksOf(input.id);
 				await parts.items.remove(input.id);
+				// a link to the file itself has nothing to hand out any more
+				for (const link of own) await parts.links.revoke(link.id);
 				writeAudit(ctx.deps.db, ctx.deps.clock(), {
 					...auditActor(ctx),
 					action: "drop.remove",

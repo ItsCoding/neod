@@ -199,3 +199,70 @@ describe("several items as one link", () => {
 		expect(rows()).toHaveLength(2);
 	});
 });
+
+describe("where an item is handed out from", () => {
+	test("names the links that copy it, until they are taken back", async () => {
+		const a = await ownerFile("a.txt", "A");
+		const b = await ownerFile("b.txt", "B");
+		const c = await ownerFile("c.txt", "C");
+		const { link } = await made([a.id, b.id]);
+		expect(h.links.copiesOf(a.id)).toEqual([
+			{ id: link.id, title: "a.txt and 1 more" },
+		]);
+		expect(h.links.copiesOf(c.id)).toEqual([]);
+		expect(h.links.linksOf(a.id)).toEqual([]);
+		const direct = await h.links.create({ kind: "download", itemId: a.id });
+		expect(h.links.linksOf(a.id)).toEqual([
+			{ id: direct.link.id, title: "a.txt" },
+		]);
+		// removing the original leaves the copy, and it is still named
+		await h.items.remove(a.id);
+		expect(h.links.copiesOf(a.id)).toHaveLength(1);
+		await h.links.revoke(link.id);
+		expect(h.links.copiesOf(a.id)).toEqual([]);
+		expect(h.links.copiesOf(b.id)).toEqual([]);
+		expect(
+			h.db.$client.prepare("select count(*) as n from drop_copy_source").get(),
+		).toEqual({ n: 0 });
+	});
+
+	test("says in words of the link why it cannot be made", async () => {
+		const deep = await ownerFolder("deep", {
+			[`${"d/".repeat(31)}f.txt`]: "x",
+		});
+		const flat = await ownerFile("a.txt", "A");
+		await expect(bundle([deep.id, flat.id])).rejects.toThrow(
+			"A folder in this is too deep for one link",
+		);
+		expect(rows().filter((r) => r.hidden)).toEqual([]);
+	});
+});
+
+describe("names and limits of the copy", () => {
+	test("numbers a doubled name that is all ending without passing what a name may be", async () => {
+		const long = `a.${"y".repeat(250)}`;
+		const one = await ownerFile(long, "1");
+		const two = await ownerFile(long, "2");
+		const { link } = await made([one.id, two.id]);
+		const names = Object.keys(await contents(String(link.itemId)));
+		expect(names).toHaveLength(2);
+		for (const name of names) {
+			expect(Buffer.byteLength(name)).toBeLessThanOrEqual(255);
+		}
+	});
+
+	test("refuses more files than one link may hold, in those words", async () => {
+		const a = await ownerFile("a.txt", "A");
+		const b = await ownerFile("b.txt", "B");
+		h.items.filesOf = async () =>
+			Array.from({ length: 10_001 }, (_, i) => ({
+				path: `f${i}`,
+				size: 0,
+				open: () => pieces(Buffer.alloc(0)),
+			}));
+		await expect(bundle([a.id, b.id])).rejects.toThrow(
+			"That is too many files for one link",
+		);
+		expect(rows().filter((r) => r.hidden)).toEqual([]);
+	});
+});

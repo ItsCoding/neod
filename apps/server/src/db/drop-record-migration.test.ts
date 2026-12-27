@@ -54,7 +54,7 @@ describe("migration drop_record", () => {
 			expect(entries[i]?.when).toBeGreaterThan(entries[i - 1]?.when ?? 0);
 	});
 
-	test("adds the two tables to an install that has links, and can run again", () => {
+	test("adds its tables to an install that has links, and can run again", () => {
 		const db = dbBefore();
 		db.$client
 			.prepare(
@@ -92,5 +92,6 @@ describe("migration drop_record", () => {
 			"downloads",
 			"last_download_at",
 		]);
+		expect(columns("drop_copy_source")).toEqual(["copy_id", "item_id"]);
 	});
 });
