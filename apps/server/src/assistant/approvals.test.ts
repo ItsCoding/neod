@@ -149,7 +149,7 @@ describe("the line of a card", () => {
 				'curl -u user:s3cretpw https://x && login --password "s3 cret" && x',
 		};
 		const line = summaryOf(
-			request({ tool: "host_shell", machine: null, input }),
+			request({ tool: "host_shell", machine: undefined, input }),
 		);
 		expect(line).not.toContain("s3cretpw");
 		expect(line).not.toContain("s3 cret");
