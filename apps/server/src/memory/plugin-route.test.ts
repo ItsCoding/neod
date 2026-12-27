@@ -67,6 +67,79 @@ const get = (
 		headers: { "x-neo-listener": "internal", ...headers },
 	});
 
+describe("the neod command", () => {
+	const files = {
+		sums: {
+			"neod-linux-amd64": "a".repeat(64),
+			"neod-linux-arm64": "b".repeat(64),
+			"neod-darwin-amd64": "c".repeat(64),
+			"neod-darwin-arm64": "d".repeat(64),
+		},
+		read: (name: string) =>
+			name === "neod-linux-amd64" ? Buffer.from("program") : undefined,
+	};
+
+	async function served(cli: typeof files | null) {
+		const other = fastify();
+		registerMemoryPluginRoute(other, {
+			devices,
+			origin: () => origin,
+			originAllowed: (o) => o === ORIGIN,
+			cli,
+		});
+		const ask = (url: string, headers: Record<string, string> = {}) =>
+			other.inject({
+				method: "GET",
+				url,
+				remoteAddress: "127.0.0.1",
+				headers: { "x-neo-listener": "internal", ...headers },
+			});
+		return ask;
+	}
+
+	test("serves the files and nothing else, to the private listener only", async () => {
+		const ask = await served(files);
+		const file = await ask("/memory/cli/neod-linux-amd64");
+		expect(file.statusCode).toBe(200);
+		expect(file.body).toBe("program");
+		expect((await ask("/memory/cli/neod-linux-arm64")).statusCode).toBe(404);
+		expect((await ask("/memory/cli/sums")).body).toContain(
+			`${"a".repeat(64)}  neod-linux-amd64\n`,
+		);
+		expect((await ask("/memory/cli/..%2f..%2fx")).statusCode).toBe(404);
+		expect(
+			(await ask("/memory/cli/neod-linux-amd64", { "x-neo-listener": "lan" }))
+				.statusCode,
+		).toBe(404);
+	});
+
+	test("the code's script installs it and lets it connect, the code on standard input", async () => {
+		const ask = await served(files);
+		const { code } = devices.invite();
+		const script = (await ask(`/memory/connect/${code}`)).body;
+		expect(script).toContain(`darwin-arm64) want='${"d".repeat(64)}'`);
+		expect(script).toContain(
+			`printf '%s' "$code" | "$dir/neod" connect --code-stdin "$url"`,
+		);
+	});
+
+	test("a computer connected before gets the command without a code", async () => {
+		const script = (await (await served(files))("/memory/connect/cli")).body;
+		expect(script).toContain('"$dir/neod" status');
+		expect(script).not.toContain("code=");
+		const without = (await (await served(null))("/memory/connect/cli")).body;
+		expect(without).toContain("expired");
+	});
+
+	test("without the files the code's script connects by itself", async () => {
+		const ask = await served(null);
+		const { code } = devices.invite();
+		const script = (await ask(`/memory/connect/${code}`)).body;
+		expect(script).toContain("plugin install neo@neo-os");
+		expect(script).not.toContain("neod connect");
+	});
+});
+
 describe("what a computer fetches", () => {
 	test("the marketplace names the zip that is served, with its checksum, without sign-in", async () => {
 		const market = await get("/memory/plugin/marketplace.json");

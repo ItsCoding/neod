@@ -6,6 +6,8 @@ import {
 	ConnectRequest,
 	type HelloReply,
 	HelloRequest,
+	LeaveRequest,
+	ListRequest,
 	MEMORY_BODY_MAX,
 	MEMORY_TOLD_MAX,
 	type MemoryFact,
@@ -42,6 +44,7 @@ import type { Pending } from "./draw/pending.js";
 import { MemoryLater, MemoryStopped } from "./errors.js";
 import { type Facts, factDevice } from "./facts/store.js";
 import type { ClaudeMemImport } from "./import/claude-mem.js";
+import type { Lists } from "./lists.js";
 import { type Projects, stopFor, TooManyFolders } from "./projects.js";
 import type { RawSession, RawStore } from "./raw-store.js";
 import type { NoteStatus } from "./running/status.js";
@@ -68,6 +71,8 @@ export const MEMORY_DEVICE_NAMES = [
 	"activity",
 	"counts",
 	"import",
+	"list",
+	"leave",
 ] as const;
 type Name = (typeof MEMORY_DEVICE_NAMES)[number];
 
@@ -142,6 +147,7 @@ export interface MemoryRouteDeps {
 	tokens: TokenService;
 	devices: Devices;
 	projects: Projects;
+	lists: Lists;
 	activity: Pick<Activity, "add" | "lost">;
 	/** The token sums of folders answered No. */
 	counts: Pick<Counts, "counting" | "add">;
@@ -173,7 +179,10 @@ export interface MemoryRouteDeps {
 		"add" | "recent" | "deleted" | "forForm" | "numberOf"
 	>;
 	/** The import of claude-mem; without it there is none. */
-	claudeMem?: Pick<ClaudeMemImport, "wanted" | "namesAsked" | "receive">;
+	claudeMem?: Pick<
+		ClaudeMemImport,
+		"wanted" | "namesAsked" | "receive" | "startList"
+	>;
 	/** Rows of this session were stored (the search index listens). */
 	stored(session: RawSession): void;
 	/** The same, for drawing facts: when the session is due, and whether a person types in it. */
@@ -220,6 +229,16 @@ type Authed = FastifyRequest & {
 		computer?: { device: DeviceRow; token: ApiTokenRow };
 	};
 };
+
+/** Starts the import of the notes a confirmed list asked for, once the computer has said claude-mem is there. */
+export function startListNotes(
+	deps: Pick<MemoryRouteDeps, "lists" | "claudeMem">,
+	device: string,
+): void {
+	const ids = deps.lists.notes(device);
+	if (ids && deps.claudeMem?.startList(device, ids))
+		deps.lists.notesStarted(device);
+}
 
 export function registerMemoryRoute(
 	app: FastifyInstance,
@@ -302,6 +321,28 @@ export function registerMemoryRoute(
 		} satisfies HelloReply);
 	}
 
+	/** The list ticked with the `neod` command: handed in, then asked after until the owner decided. */
+	function list(body: unknown, device: DeviceRow, reply: FastifyReply) {
+		const request = ListRequest.safeParse(body);
+		if (!request.success) return refuse(reply, 400, "invalid");
+		if ("items" in request.data)
+			return reply.send({ id: deps.lists.put(device.id, request.data.items) });
+		const { id, took } = request.data;
+		if (took) {
+			deps.lists.took(device.id, id, took);
+			startListNotes(deps, device.id);
+		}
+		return reply.send({ state: deps.lists.state(device.id, id) });
+	}
+
+	/** Before the `neod` command takes the plugin away: the computer's own access ends, as when the owner removes it. */
+	function leave(body: unknown, device: DeviceRow, reply: FastifyReply) {
+		if (!LeaveRequest.safeParse(body).success)
+			return refuse(reply, 400, "invalid");
+		devices.remove(device.id);
+		return reply.send({});
+	}
+
 	/** What a computer's claude-mem holds, and batches of it (`import/claude-mem.ts`). */
 	async function importBatch(
 		body: unknown,
@@ -325,6 +366,8 @@ export function registerMemoryRoute(
 			request.data,
 			() => devices.active(device.id) && tokens.isActive(token.id),
 		);
+		// a confirmed list whose notes waited for this word: their import starts now
+		if ("found" in request.data) startListNotes(deps, device.id);
 		if ("refuse" in answer)
 			return answer.refuse === "later"
 				? refuse(reply, 503, "later", 5)
@@ -907,6 +950,8 @@ export function registerMemoryRoute(
 							return reply;
 						}
 						if (name === "summary") return summary(body, device, reply);
+						if (name === "list") return list(body, device, reply);
+						if (name === "leave") return leave(body, device, reply);
 						if (name === "remember") return remember(body, device, reply);
 						return name === "hello"
 							? hello(body, device, reply)

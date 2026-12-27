@@ -61,6 +61,13 @@ export interface Api {
 			init: Record<string, unknown>,
 		) => Promise<{ status: number; text: string }>;
 	};
+	vcs: {
+		detect: (input: { path: string }) => Promise<{
+			root: string;
+			mainRoot: string | null;
+			remote: string | null;
+		} | null>;
+	};
 	clock: {
 		now: () => Promise<number>;
 		after: (ms: number, fn: () => void) => Timer;
@@ -266,11 +273,17 @@ export interface Identity {
 }
 
 /** Which project the session works in: the repository by its remote, else its root, else the folder it was started in. */
-export async function identify($: Api): Promise<Identity> {
-	const start = await $.session.root();
+/** Of the folder the session starts in, or of `named`, which the `neod` command names. */
+export async function identify($: Api, named?: string): Promise<Identity> {
+	const start = named ?? (await $.session.root());
 	let repo: { root: string; remote: string | null } | null = null;
 	try {
-		repo = await $.session.repo();
+		if (named === undefined) repo = await $.session.repo();
+		else {
+			const copy = await $.vcs.detect({ path: named });
+			if (copy)
+				repo = { root: copy.mainRoot ?? copy.root, remote: copy.remote };
+		}
 	} catch {
 		// no version control to ask
 	}
@@ -306,6 +319,8 @@ export async function identify($: Api): Promise<Identity> {
 }
 
 export interface Project extends Identity {
+	/** When an answer was last given here or heard from neod. */
+	answeredAt?: number;
 	/** Folders of it that may have become another project: nothing of them is sent until somebody answered there. */
 	parted?: string[];
 	/** The random id neod knows the folder by. */

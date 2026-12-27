@@ -1,5 +1,6 @@
 import {
 	JobId,
+	listHasNotes,
 	MemoryAgentContent,
 	MemoryAgentFileName,
 	MemoryAgentFolder,
@@ -33,6 +34,7 @@ import {
 	MemoryInvite,
 	MemoryKeepMonths,
 	MemoryLimits,
+	MemoryList,
 	MemoryLocation,
 	MemoryNoteAdd,
 	MemoryNotesStatus,
@@ -831,7 +833,31 @@ const runningNotes = router({
 		}),
 });
 
+/** The lists a computer ticked with the `neod` command: one click of the owner, then the computer takes them over. */
+const lists = router({
+	waiting: panelOnly
+		.output(z.array(MemoryList))
+		.query(({ ctx }) => memoryOf(ctx).lists.waiting()),
+	decide: panelOnly
+		.input(z.strictObject({ id: MemoryId, confirm: z.boolean() }))
+		.mutation(({ ctx, input }) => {
+			const memory = memoryOf(ctx);
+			const list = memory.lists.find(input.id);
+			const gone = new NeoError("NOT_FOUND", "This list no longer waits");
+			if (!list) throw gone;
+			// the click also starts the import of claude-mem's notes: once for the whole list, with the password
+			if (input.confirm && listHasNotes(list.items)) consumeConfirmation(ctx);
+			const decided = memory.lists.decide(input.id, input.confirm);
+			if (!decided) throw gone;
+			if (input.confirm) memory.startListNotes(decided.device);
+			audit(ctx, "memory.list.decide", input.id, {
+				decision: input.confirm ? "confirmed" : "refused",
+			});
+		}),
+});
+
 export const memoryRouter = router({
+	lists,
 	runningNotes,
 	overview: panelOnly
 		.output(MemoryOverview)

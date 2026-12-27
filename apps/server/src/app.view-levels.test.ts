@@ -1311,6 +1311,7 @@ const NOT_CHECKED_BECAUSE: Record<string, readonly string[]> = {
 		"GET /app-login/confirm",
 		"GET /desktop/wallpaper/:hash",
 		"GET /mcp",
+		"GET /memory/cli/:name",
 		"GET /memory/connect/*",
 		"GET /memory/plugin/*",
 		"GET /memory/plugin/marketplace.json",

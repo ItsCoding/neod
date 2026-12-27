@@ -34,6 +34,7 @@ import {
 import { type AgentRights, createAgentRights } from "./agent-files/rights.js";
 import { type AgentFiles, createAgentFiles } from "./agent-files/store.js";
 import { createMemoryChanges, type MemoryChanges } from "./changes.js";
+import { type CliFiles, readCli } from "./cli.js";
 import { type ComputerLinks, createComputerLinks } from "./computer-links.js";
 import {
 	applyDecisions,
@@ -80,6 +81,7 @@ import {
 	createNoteKeys,
 	createProjectKeys,
 } from "./keys.js";
+import { createLists, type Lists } from "./lists.js";
 import {
 	createLocations,
 	type LocationDeps,
@@ -115,6 +117,7 @@ import {
 	type MemoryLimits,
 	type MemoryRouteDeps,
 	registerMemoryRoute,
+	startListNotes,
 } from "./route.js";
 import { createRunningApp, type RunningApp } from "./running/app.js";
 import { notesBy, notesSince, readNotesSettings } from "./running/settings.js";
@@ -272,6 +275,10 @@ export interface Memory {
 	claudeMem: ClaudeMemImport;
 	/** The computers the owner named the same, and what a change would do. */
 	computerLinks: ComputerLinks;
+	/** The lists ticked with the `neod` command that wait for the owner. */
+	lists: Lists;
+	/** Starts the import of the notes a confirmed list asked for, where the computer can. */
+	startListNotes(device: string): void;
 	/** The Assistant's notes, kept as facts of no project. */
 	notes: FactNotes;
 	/** What the memory tools answer. */
@@ -311,6 +318,8 @@ export interface Memory {
 	startMove(to: MemoryLocation): Promise<string>;
 	/** Ends a move: everything stays where it was. */
 	stopMove(): Promise<void>;
+	/** The neod command as neod hands it out, looked at when neod started. */
+	cli: CliFiles | undefined;
 	receiving: {
 		/** Whether the device routes take anything at all: false while the list of decisions is not to be trusted. */
 		open(): boolean;
@@ -396,6 +405,9 @@ export function createMemory(deps: MemoryDeps): Memory {
 			}
 		},
 	});
+	const lists = createLists({ db, clock });
+	// the neod command is looked at once: what is offered and what is handed out are the same
+	const cli = readCli();
 	/** Whether rows of "Only facts" folders are taken: decided once the drawing below is put together. */
 	let takesFacts = () => false;
 	const projects = createProjects({
@@ -708,6 +720,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		keepMonths: keep.months,
 		gone: decisions.gone,
 		deleteNotes: (ids) => deleteNotes(ids),
+		lists,
 	});
 	removal.onDelete(claudeMem.deleted);
 	const views = createViews({
@@ -767,6 +780,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		const list = decisions.read().decisions;
 		const named = decisions.state() === "ok" ? namedTogether(list) : null;
 		db.transaction(() => {
+			lists.clear();
 			startAnewAfterRestore(db, at, named);
 			skipNoteNumbers(db);
 		});
@@ -1014,6 +1028,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 		deleteNotes,
 		claudeMem,
 		// what is only looked at writes nothing to the list of decisions: it would come back after a restore
+		lists,
+		startListNotes: (device) => startListNotes({ lists, claudeMem }, device),
 		computerLinks: createComputerLinks({
 			db,
 			devices: createDevices({ db, tokens, clock }),
@@ -1063,11 +1079,15 @@ export function createMemory(deps: MemoryDeps): Memory {
 			await raw.stopMove();
 		},
 		receiving,
+		cli,
 		invite(origin) {
 			const { code, expiresAt } = devices.invite();
 			return {
 				command: `curl -fsS ${origin}/memory/connect/${code} | sh`,
 				expiresAt,
+				...(cli
+					? { cliCommand: `curl -fsS ${origin}/memory/connect/cli | sh` }
+					: {}),
 			};
 		},
 		onStored(listener) {
@@ -1118,6 +1138,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			tokens,
 			devices,
 			projects,
+			lists,
 			activity,
 			counts,
 			collect: () => activityViews.settings().collect,
@@ -1167,6 +1188,7 @@ export function registerMemory(
 	const { origin = () => undefined, ...device } = http;
 	registerMemoryRoute(app, { ...memory.route, ...device });
 	registerMemoryPluginRoute(app, {
+		cli: memory.cli ?? null,
 		devices: memory.devices,
 		origin,
 		originAllowed: http.originAllowed,

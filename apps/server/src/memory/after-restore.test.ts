@@ -17,13 +17,16 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createTokenService } from "../api-tokens/service.js";
 import { type Db, openDb } from "../db/open.js";
 import {
+	memoryDevice,
 	memoryImported,
+	memoryList,
 	memoryProject,
 	memorySession,
 	setting,
 } from "../db/schema.js";
 import { SecretStore } from "../secrets/store.js";
 import { ANSWERS_LOOK_MS } from "./after-restore.js";
+import { createLists } from "./lists.js";
 import { givenBy } from "./search.js";
 import {
 	filesBelow,
@@ -185,6 +188,35 @@ describe("with the conversations on the NAS", () => {
 		expect(await readdir(restoredDir())).toEqual([]);
 		expect(again.memory.receiving.open()).toBe(true);
 		expect(await filesBelow(h.disk)).toEqual([]);
+	});
+
+	test("a list that waited in the backup does not come back", async () => {
+		const memory = start();
+		// with a conversation: by the backup's copy of it neod knows that the database was put back
+		await computer(memory).session("a1");
+		h.db
+			.insert(memoryDevice)
+			.values({
+				id: "listed",
+				name: "laptop",
+				platform: "darwin",
+				tokenId: "token-listed",
+				createdAt: 1,
+			})
+			.run();
+		createLists({ db: h.db, clock: () => 1 }).put("listed", [
+			{
+				name: "pump",
+				label: "~/work/pump",
+				answer: "yes",
+				older: true,
+				sessions: 1,
+				notes: 3,
+			},
+		]);
+		const copy = await backup(memory);
+		const again = await restore(copy);
+		expect(again.db.select().from(memoryList).all()).toEqual([]);
 	});
 
 	test("a note's number given since the backup is not given again", async () => {

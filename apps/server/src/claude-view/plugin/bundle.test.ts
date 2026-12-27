@@ -88,6 +88,8 @@ describe("the embedded bundle", () => {
 				"3aee059f5800bf6eab4bc60163396c6b0eea7abb19e51055d35aa8be80daeb0a",
 			"1.16.0":
 				"b5fd25bba411ba87805729215bee60b66a99720699f748f6e94d7b4efa9718da",
+			"1.17.0":
+				"9cbb3a9e4ceeb0a3b33503b0dc156305d9f13e792a134adada0f7b983409d93c",
 		};
 		expect(BUNDLE.sha256).toBe(KNOWN[BUNDLE.version]);
 		const manifest = BUNDLE.files.find(
@@ -137,6 +139,7 @@ describe("the embedded bundle", () => {
 			["neo/hooks/memory/send.ts", 0o644],
 			["neo/hooks/memory/state.ts", 0o644],
 			["neo/hooks/memory/summary.ts", 0o644],
+			["neo/hooks/memory/tool.ts", 0o644],
 			["neo/hooks/memory/tools.ts", 0o644],
 		]);
 		const market = JSON.parse(
@@ -161,6 +164,8 @@ describe("the embedded bundle", () => {
 		]) {
 			expect(text).toContain("only for a project you answered Yes");
 			expect(text).toContain("Before an answer only the folder's name");
+			// a list ticked in the terminal says more before the click
+			expect(text).toContain("their names, places and counts");
 			// what leaves a computer also without a Yes
 			expect(text).toContain(
 				"A No or Only facts you answered is remembered and said to neod again, by the folder's random id",
@@ -199,8 +204,8 @@ describe("the embedded bundle", () => {
 		for (const call of calls) expect(call).toMatch(/^\$\.env\.\w+\("\w+"$/);
 	});
 
-	it("is version 1.16.0 and carries the mod from its one source, the hooks beside the module", () => {
-		expect(BUNDLE.version).toBe("1.16.0");
+	it("is version 1.17.0 and carries the mod from its one source, the hooks beside the module", () => {
+		expect(BUNDLE.version).toBe("1.17.0");
 		const mod = BUNDLE.files.find((f) => f.path === "neo/hooks/register.ts");
 		expect(mod?.content).toBe(
 			readFileSync(

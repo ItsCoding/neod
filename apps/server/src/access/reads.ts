@@ -309,6 +309,7 @@ export const LOOKING: ReadonlySet<string> = new Set([
 	"memory.check.list",
 	"memory.computers.links",
 	"memory.computers.list",
+	"memory.lists.waiting",
 	"memory.computers.preview",
 	"memory.conversations.get",
 	"memory.draw.estimate",
@@ -480,6 +481,7 @@ export const LOOKING: ReadonlySet<string> = new Set([
 	"GET /memory/connect/*",
 	"GET /memory/plugin/marketplace.json",
 	"GET /memory/plugin/*",
+	"GET /memory/cli/:name",
 ]);
 
 /**

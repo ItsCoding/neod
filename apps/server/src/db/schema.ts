@@ -3128,6 +3128,23 @@ export const memoryDevice = sqliteTable(
 	(table) => [uniqueIndex("memory_device_token_unique").on(table.tokenId)],
 );
 
+/** The list a computer ticked with the `neod` command, until the owner confirms it. */
+export const memoryList = sqliteTable("memory_list", {
+	deviceId: text("device_id")
+		.primaryKey()
+		.references(() => memoryDevice.id, { onDelete: "cascade" }),
+	id: text("id").notNull(),
+	createdAt: integer("created_at").notNull(),
+	/** JSON of `MemoryListItem[]`. */
+	items: text("items").notNull(),
+	/** `MemoryListState`. */
+	state: text("state").notNull(),
+	/** It took the place of a list that still waited. */
+	replaced: integer("replaced", { mode: "boolean" }).notNull(),
+	/** JSON of the folder ids whose claude-mem notes are still to be imported. */
+	notes: text("notes"),
+});
+
 /** What the owner said for one folder (`localId`) of one computer. */
 export const memoryAnswer = sqliteTable(
 	"memory_answer",

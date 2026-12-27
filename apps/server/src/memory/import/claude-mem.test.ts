@@ -19,6 +19,7 @@ import {
 } from "../../../test/memory-app.js";
 import {
 	memoryImported,
+	memoryList,
 	memoryProject,
 	memorySession,
 	setting,
@@ -255,6 +256,157 @@ describe("who is asked to import", () => {
 		expect((await laptop.send(all)).json()).toEqual({ off: true });
 		expect((await laptop.heard()).claudeMem).toBeUndefined();
 		expect(rows()).toHaveLength(0);
+	});
+});
+
+describe("a list ticked with the neod command", () => {
+	test("with notes it asks for the password once, and imports for the ticked folders only", async () => {
+		const made = await app.computer("laptop");
+		const ticked = made.folder("pump");
+		const other = made.folder("garden");
+		await other.answer("yes");
+		const handed = await app.post(
+			"list",
+			{
+				v: 1,
+				items: [
+					{
+						name: "pump",
+						label: "~/work/pump · not a repository",
+						answer: "yes",
+						older: true,
+						sessions: 2,
+						notes: 3,
+					},
+				],
+			},
+			made.token,
+		);
+		const { id } = handed.json() as { id: string };
+		const refused = await app.session.mutate("memory.lists.decide", {
+			id,
+			confirm: true,
+		});
+		expect(refused.status).not.toBe(200);
+		await app.confirm();
+		await app.run("memory.lists.decide", { id, confirm: true });
+		await app.post("list", { v: 1, id, took: [ticked.localId] }, made.token);
+		const heard = async () =>
+			((await ticked.hello()).json() as { claudeMem?: { skip?: string[] } })
+				.claudeMem;
+		// the computer has not said yet that claude-mem is there
+		expect(await heard()).toBeUndefined();
+		await app.post(
+			"import",
+			{ v: 1, found: { total: 3, folders: [], unfiled: 0 } },
+			made.token,
+		);
+		expect((await heard())?.skip).toEqual([other.localId]);
+	});
+
+	/** A computer that ticked one folder with notes, with its list confirmed. */
+	async function confirmed() {
+		const made = await app.computer("laptop");
+		const ticked = made.folder("pump");
+		await ticked.answer("yes");
+		const item = {
+			name: "pump",
+			label: "~/work/pump",
+			answer: "yes",
+			older: true,
+			sessions: 1,
+			notes: 3,
+		};
+		const handed = await app.post("list", { v: 1, items: [item] }, made.token);
+		const { id } = handed.json() as { id: string };
+		await app.confirm();
+		await app.run("memory.lists.decide", { id, confirm: true });
+		const take = () =>
+			app.post("list", { v: 1, id, took: [ticked.localId] }, made.token);
+		const found = () =>
+			app.post(
+				"import",
+				{ v: 1, found: { total: 3, folders: [], unfiled: 0 } },
+				made.token,
+			);
+		const heard = async () =>
+			((await ticked.hello()).json() as { claudeMem?: { skip?: string[] } })
+				.claudeMem;
+		return { made, ticked, item, take, found, heard };
+	}
+
+	test("a Yes given later is not covered by the password of the list", async () => {
+		const { made, take, found, heard } = await confirmed();
+		await take();
+		await found();
+		const later = made.folder("garden");
+		await later.answer("yes");
+		expect((await heard())?.skip).toEqual([later.localId]);
+		const sent = await app.post(
+			"import",
+			{ v: 1, localId: later.localId, notes: [note()], progress },
+			made.token,
+		);
+		expect(sent.json()).toMatchObject({ stop: true });
+		expect(rows()).toHaveLength(0);
+	});
+
+	test("Stop ends a confirmed import that has not started", async () => {
+		const { made, take, found, heard } = await confirmed();
+		await take();
+		const device = (await status()).computers[0]?.device ?? made.device;
+		await app.run("memory.imports.claudeMem.stop", { device });
+		await found();
+		expect(await heard()).toBeUndefined();
+	});
+
+	test("Remove everything imported ends it too", async () => {
+		const { take, found, heard } = await confirmed();
+		await take();
+		await app.confirm();
+		await app.run("memory.imports.claudeMem.remove", {});
+		await found();
+		expect(await heard()).toBeUndefined();
+	});
+
+	test("removing the computer deletes the list that waits", async () => {
+		const { made, item } = await confirmed();
+		await app.post("list", { v: 1, items: [item] }, made.token);
+		expect(app.h.db.select().from(memoryList).all()).toHaveLength(1);
+		await app.run("memory.computers.remove", { device: made.device });
+		expect(app.h.db.select().from(memoryList).all()).toEqual([]);
+	});
+
+	test("a computer gives its own access back", async () => {
+		const made = await app.computer("laptop");
+		expect((await app.post("leave", { v: 1 }, made.token)).statusCode).toBe(
+			200,
+		);
+		expect((await made.folder("pump").hello()).statusCode).toBe(401);
+	});
+
+	test("without notes it asks for no password and starts no import", async () => {
+		const made = await app.computer("laptop");
+		const ticked = made.folder("pump");
+		const item = {
+			name: "pump",
+			label: "~/work/pump",
+			answer: "yes",
+			older: false,
+			sessions: 1,
+			notes: 0,
+		};
+		const handed = await app.post("list", { v: 1, items: [item] }, made.token);
+		const { id } = handed.json() as { id: string };
+		await app.run("memory.lists.decide", { id, confirm: true });
+		await app.post(
+			"import",
+			{ v: 1, found: { total: 3, folders: [], unfiled: 0 } },
+			made.token,
+		);
+		expect(
+			((await ticked.hello()).json() as { claudeMem?: unknown }).claudeMem,
+		).toBeUndefined();
 	});
 });
 

@@ -1047,11 +1047,17 @@ describe("when neod says later, no, or that it cannot read a delivery", () => {
 });
 
 describe("when the memory part does nothing at all", () => {
-	it("registers no hook without an address and a token", () => {
+	it("registers no hook without an address", () => {
+		for (const options of [{}, { memory_token: TOKEN }]) {
+			const claude = claudeCode(computer(), new Neod(), options);
+			expect(claude.hooks, JSON.stringify(options)).toEqual([]);
+		}
+	});
+
+	// the two hooks of `/neo-tool`, so that the neod command's call is answered here and never by the model
+	it("registers nothing but the neod command's answer where the address is there and the access unusable", () => {
 		for (const options of [
-			{},
 			{ memory_url: OPTIONS.memory_url },
-			{ memory_token: TOKEN },
 			{ ...OPTIONS, memory_url: "http://neo-host.example.com" },
 			{ ...OPTIONS, memory_url: "https://user:pw@neo-host.example.com" },
 			{ ...OPTIONS, memory_url: "https://neo-host.example.com/?x=1" },
@@ -1059,7 +1065,10 @@ describe("when the memory part does nothing at all", () => {
 			{ ...OPTIONS, memory_token: "with space" },
 		]) {
 			const claude = claudeCode(computer(), new Neod(), options);
-			expect(claude.hooks, JSON.stringify(options)).toEqual([]);
+			expect(
+				claude.hooks.map((h) => h.event),
+				JSON.stringify(options),
+			).toEqual(["session.start", "command.run"]);
 		}
 	});
 
@@ -1161,7 +1170,7 @@ describe("when the memory part does nothing at all", () => {
 describe("how it asks", () => {
 	it("shows the approved words", async () => {
 		const { pc } = await run(YES_ALL);
-		expect(pc.commands).toEqual(["neo-memory", "neo-remember"]);
+		expect(pc.commands).toEqual(["neo-tool", "neo-memory", "neo-remember"]);
 		const [first, older] = pc.asked;
 		expect(first?.options).toEqual([
 			"Yes",

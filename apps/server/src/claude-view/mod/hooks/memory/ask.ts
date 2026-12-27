@@ -32,10 +32,12 @@ import {
 	countWaiting,
 	later,
 	newRuntime,
+	post,
 	REFUSED,
 	type Runtime,
 	seeApp,
 	send,
+	sendPiece,
 	sync,
 	workedIn,
 } from "./send.js";
@@ -59,6 +61,18 @@ import {
 	updateProjects,
 } from "./state.js";
 import { askAhead, startContext, tellRow } from "./summary.js";
+import {
+	type Applied,
+	answered,
+	byTool,
+	type Held,
+	loadWaiting,
+	lookAt,
+	runTool,
+	statusReply,
+	TOOL_COMMAND,
+	type Waiting,
+} from "./tool.js";
 import { callTool, offerTools, rememberCommand } from "./tools.js";
 
 const SEND_AFTER_TURN_MS = 2_000;
@@ -351,6 +365,7 @@ async function askProject(
 			delete mine.yesAt;
 		}
 		mine.answer = answer;
+		mine.answeredAt = now;
 		mine.pending = true;
 		mine.described = false;
 		if (answer !== "later") delete mine.left;
@@ -453,10 +468,15 @@ async function record(
 	$: Api,
 	rt: Runtime,
 	create: boolean,
+	/** A folder the `neod` command names, with the folders of its conversations; else the session's. */
+	at?: { start: string; dirs: readonly string[]; id?: string },
 ): Promise<string | undefined> {
-	const identity = await identify($);
-	const dir = parentOf((await $.session.info()).transcriptPath);
-	const started = await $.session.root();
+	const identity = await identify($, at?.start);
+	const found = at
+		? at.dirs
+		: [parentOf((await $.session.info()).transcriptPath)];
+	const own = found.filter((dir) => dir.length > 1);
+	const started = at?.start ?? (await $.session.root());
 	const now = await $.clock.now();
 	const places = await loadPlaces($);
 	const seen = new Map<string, Seen | null>();
@@ -509,7 +529,7 @@ async function record(
 		if (!mine && (create || inner)) {
 			mine = {
 				...identity,
-				localId: randomId(),
+				localId: at?.id && !all[at.id] ? at.id : randomId(),
 				dirs: [],
 				answer: null,
 				older: null,
@@ -550,10 +570,15 @@ async function record(
 			repository: identity.repository,
 			folder: identity.folder,
 			roots: [...new Set([...mine.roots, ...identity.roots])],
-			...(dir.length > 1
-				? { startedIn: { ...mine.startedIn, [dir]: started } }
+			...(own.length > 0
+				? {
+						startedIn: {
+							...mine.startedIn,
+							...Object.fromEntries(own.map((dir) => [dir, started])),
+						},
+					}
 				: {}),
-			dirs: [...new Set([...mine.dirs, ...(dir.length > 1 ? [dir] : [])])],
+			dirs: [...new Set([...mine.dirs, ...own])],
 			used: now,
 		});
 		localId = mine.localId;
@@ -568,9 +593,188 @@ async function record(
 			};
 		}
 	});
-	for (const root of identity.roots) rt.here.add(root);
-	rt.open = localId;
+	// a folder the neod command names is not the one this session works in
+	if (!at) {
+		for (const root of identity.roots) rt.here.add(root);
+		rt.open = localId;
+	}
 	return localId;
+}
+
+/** How strict an answer is: No over Only facts over Yes. "Ask later", given after a list was made, holds too. */
+const STRICT = { no: 3, later: 3, facts: 2, yes: 1 } as const;
+
+const changedSince = (project: Project, item: Held, madeAt: number) =>
+	project.answer !== item.was || (project.answeredAt ?? 0) > madeAt;
+
+/** A list never loosens an answer given after it was made. */
+const loosens = (project: Project, item: Held, madeAt: number) =>
+	project.answer === "no" ||
+	(changedSince(project, item, madeAt) &&
+		project.answer !== null &&
+		STRICT[item.answer] < STRICT[project.answer]);
+
+const sorted = (paths: readonly string[]) => [...paths].sort().join("\n");
+
+/**
+ * Takes one ticked folder over, as a Yes at the question would, without the minute to undo: the click in neod was the second
+ * look. Undefined: the folder is not what was ticked, is now left out, or was answered more strictly meanwhile.
+ */
+async function takeHeld(
+	$: Api,
+	rt: Runtime,
+	madeAt: number,
+	item: Held,
+): Promise<string | undefined> {
+	const before = await loadProjects($);
+	const seen = await lookAt($, before, item.path);
+	if (seen.left || seen.key !== item.key) return;
+	if (sorted(seen.roots) !== sorted(item.roots)) return;
+	for (const [root, was] of Object.entries(item.marks)) {
+		const found = await seenAt($, root, was);
+		if (standingOf(was, found, { here: false, started: madeAt }) !== "same")
+			return;
+	}
+	const known = Object.values(before).find((p) => p.key === item.key);
+	if (known && loosens(known, item, madeAt)) return;
+	const at = { start: item.path, dirs: item.dirs, id: item.id };
+	const localId = await record($, rt, true, at);
+	if (!localId) return;
+	const now = await $.clock.now();
+	let older = false;
+	let taken = false;
+	await updateProjects($, (all) => {
+		const mine = all[localId];
+		older = false;
+		taken = false;
+		if (!mine || loosens(mine, item, madeAt)) return;
+		taken = true;
+		const changed = changedSince(mine, item, madeAt);
+		delete mine.held;
+		if (mine.answer !== item.answer) {
+			delete mine.taking;
+			if (item.answer === "yes") {
+				// what was written before stays here, unless the older ones were ticked
+				mine.since = now;
+				mine.saidAt = now;
+			}
+			mine.older = null;
+			delete mine.yesAt;
+			delete mine.left;
+			mine.answer = item.answer;
+			mine.described = false;
+			mine.pending = true;
+		}
+		// "only from now on", said after the list was made, stays
+		if (
+			item.answer === "yes" &&
+			mine.older !== true &&
+			(mine.older === null || !changed)
+		) {
+			older = item.older;
+			mine.older = item.older;
+			if (item.older) mine.since = 0;
+			mine.pending = true;
+		}
+	});
+	if (older) await forgetCursors($, localId);
+	return taken ? localId : undefined;
+}
+
+interface Taken {
+	/** Projects neod has the answer of, and ones it could not be told of yet. */
+	applied: number;
+	unsent: number;
+	/** Ticked folders not taken over. */
+	skipped: number;
+	/** Of those neod has: the ids whose claude-mem notes the list announced. */
+	took: string[];
+}
+
+async function applyList($: Api, rt: Runtime, list: Waiting): Promise<Taken> {
+	// what neod has heard since counts before the list does
+	await sync($, rt);
+	const taken = new Set<string>();
+	const noted = new Set<string>();
+	let skipped = 0;
+	for (const item of list.items) {
+		// one folder that fails does not stop the others
+		const localId = await takeHeld($, rt, list.at, item).catch(() => undefined);
+		if (!localId) {
+			skipped++;
+			continue;
+		}
+		taken.add(localId);
+		if (item.answer === "yes" && item.older && item.notes !== 0)
+			noted.add(localId);
+	}
+	const waiting = async () => {
+		const projects = await loadProjects($);
+		return [...taken].filter((id) => projects[id]?.pending);
+	};
+	// neod takes so many folders in one hello: until it has every answer, or nothing more gets through
+	let left = await waiting();
+	while (left.length > 0) {
+		if ((await sync($, rt)) !== "ok") break;
+		const still = await waiting();
+		const moved = still.length < left.length;
+		left = still;
+		if (!moved) break;
+	}
+	left = await waiting();
+	return {
+		applied: taken.size - left.length,
+		unsent: left.length,
+		skipped,
+		took: [...noted].filter((id) => !left.includes(id)),
+	};
+}
+
+/**
+ * Asks neod after the list that waits, and takes it over once confirmed. Only the neod command's own run does this: never a
+ * session somebody works in.
+ */
+async function applyWaiting($: Api, rt: Runtime): Promise<Applied> {
+	const list = await loadWaiting($);
+	if (!list) return { state: "none" };
+	const reply = await post($, rt, "list", { v: 1, id: list.id });
+	if (reply.why !== "ok") return { state: "waiting", why: reply.why };
+	const state = String(reply.data.state);
+	if (state === "waiting") return { state };
+	if (state !== "confirmed") {
+		await $.store.delete("list");
+		return { state };
+	}
+	const { took, ...counts } = await applyList($, rt, list);
+	if (took.length > 0) {
+		const told = await post($, rt, "list", { v: 1, id: list.id, took });
+		// the next run says it again: taking a list over a second time changes nothing
+		if (told.why === "away" || told.why === "wait")
+			return { state, why: told.why, ...counts };
+	}
+	// kept while neod lacks an answer: the notes of that folder are named to it only after that
+	if (counts.unsent > 0) return { state, ...counts };
+	await $.store.delete("list");
+	return { state, ...counts };
+}
+
+/** One request of the `neod` command. */
+async function toolCommand(
+	$: Api,
+	rt: Runtime,
+	args: unknown,
+): Promise<string> {
+	const said = await runTool($, rt, args);
+	if (typeof said === "string") return said;
+	try {
+		const list = await applyWaiting($, rt);
+		if (said.want === "status") return await statusReply($, list);
+		if (said.want === "check") return answered({ ok: true, ...list });
+		const piece = await sendPiece($, rt, PIECE_MS, new Set(said.skip));
+		return answered({ ok: true, list: list.state, ...piece });
+	} catch {
+		return answered({ ok: false, why: "error" });
+	}
 }
 
 /** For how long at most a turn is followed, and how often it is looked at. */
@@ -759,9 +963,42 @@ export type On = (
 ) => unknown;
 
 // Every event here has a hook of the bridge (register.ts) already: a second one needs a matcher, and these match everything.
+/** How long one piece of an import sends before the command is told how far it is. */
+const PIECE_MS = 20_000;
+
+const TOOL = {
+	name: TOOL_COMMAND,
+	description: "Used by the neod command",
+	immediate: true,
+} as const;
+
+/** Not connected: the `neod` command still gets an answer, so that its call never goes to the model. */
+function registerUnconnected(on: On): void {
+	on(
+		"session.start",
+		{ isInteractive: [true, false] },
+		async ($, e: unknown, next) => {
+			try {
+				await $.command.register(TOOL);
+			} catch {
+				// an engine without it
+			}
+			return next(e);
+		},
+	);
+	on("command.run", { command: "neo-tool" }, async () => ({
+		text: answered({ ok: false, why: "not-connected" }),
+	}));
+}
+
 export function registerMemory(on: On, options: unknown): void {
 	const config = memoryConfig(options);
-	if (!config) return;
+	if (!config) {
+		// an address and no usable access: the neod command, which finds the address, gets an answer
+		if ((options as { memory_url?: unknown } | undefined)?.memory_url)
+			registerUnconnected(on);
+		return;
+	}
 	const rt = newRuntime(config);
 
 	on(
@@ -769,7 +1006,15 @@ export function registerMemory(on: On, options: unknown): void {
 		{ isInteractive: [true, false] },
 		async ($, e: { isInteractive?: boolean; surface?: unknown }, next) => {
 			try {
-				if (await newEnough($)) {
+				await $.command.register(TOOL);
+			} catch {
+				// memory starts all the same
+			}
+			try {
+				if (await byTool($)) {
+					// the neod command's own session: nothing is noted, asked or sent but what it asks for
+					rt.started = await $.clock.now();
+				} else if (await newEnough($)) {
 					rt.started = await $.clock.now();
 					// what a session that is taken up again cost before
 					await spent($, rt).catch(() => {});
@@ -992,6 +1237,18 @@ export function registerMemory(on: On, options: unknown): void {
 	on("tool.call", { tool: "mcp__neo__agent_files_delete" }, async ($, e) => ({
 		result: await callTool($, rt, "agent_files_delete", e),
 	}));
+
+	on(
+		"command.run",
+		{ command: "neo-tool" },
+		async ($, e: { args?: string }) => ({
+			text: !(await byTool($))
+				? "/neo-tool is what the neod command calls; run neod in a terminal."
+				: (await newEnough($))
+					? await toolCommand($, rt, e.args)
+					: answered({ ok: false, why: "old-claude" }),
+		}),
+	);
 
 	on("command.run", { command: "neo-memory" }, async ($) => ({
 		text: await askAgain($, rt),
