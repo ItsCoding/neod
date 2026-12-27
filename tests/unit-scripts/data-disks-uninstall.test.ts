@@ -66,8 +66,22 @@ const stub = (name: string, body: string) => {
 };
 
 function remove(
-	over: { table?: string; drives?: string; also?: string[] } = {},
+	over: {
+		table?: string;
+		drives?: string;
+		also?: string[];
+		under?: string[];
+		/** Device numbers the kernel has. */
+		devices?: string[];
+	} = {},
 ) {
+	const sys = join(base, "sys-dev-block");
+	rmSync(sys, { recursive: true, force: true });
+	mkdirSync(sys);
+	for (const device of over.devices ?? ["8:17", "8:33"])
+		mkdirSync(join(sys, device));
+	const under = join(base, "under-mounted");
+	writeFileSync(under, (over.under ?? []).map((line) => `${line}\n`).join(""));
 	// The "bind" of the folders script is a link to the slot root; its flags are only recorded.
 	stub("mount", 'rmdir "$4"; ln -s "$3" "$4"');
 	stub("umount", 'rm "$1"; mkdir "$1"');
@@ -81,12 +95,19 @@ function remove(
 	const also = join(base, "also-mounted");
 	writeFileSync(also, (over.also ?? []).map((line) => `${line}\n`).join(""));
 	// The mount table as the marks say it is now.
-	const write = `: > ${table}; for mark in ${base}/mounted-*; do [ -f "$mark" ] && echo "40 1 8:17 / ${disks}/\${mark##*/mounted-} rw - ext4 /dev/sdb1 rw" >> ${table}; done; cat ${also} >> ${table}`;
+	const write = `cat ${under} > ${table}; for mark in ${base}/mounted-*; do [ -f "$mark" ] && echo "40 1 8:17 / ${disks}/\${mark##*/mounted-} rw - ext4 /dev/sdb1 rw" >> ${table}; done; cat ${also} >> ${table}`;
 	const script = [
 		"set -euo pipefail",
-		`export PATH=${base}/bin:$PATH NEO_MOUNTINFO=${over.table ?? table}`,
+		`export PATH=${base}/bin:$PATH NEO_MOUNTINFO=${over.table ?? table} NEO_SYS_DEV_BLOCK=${sys}`,
 		`. ${INSTALL}/lib.sh`,
 		`log() { printf '%s\\n' "$*" >> ${base}/log; }`,
+		// What uninstall unmounts itself: the top goes, a disk mounted by its mark last.
+		`umount() {
+			printf '%s\\n' "$*" >> ${base}/umount
+			slot="\${@: -1}"; slot="\${slot##*/}"
+			if [ -f ${base}/mounted-$slot ]; then rm ${base}/mounted-$slot; fi
+			${write}
+		}`,
 		// A stop unmounts unless the disk is busy: the files leave the folder, as with a real unmount, but are kept aside.
 		`systemctl() {
 			printf '%s\\n' "$*" >> ${base}/systemctl
@@ -98,6 +119,8 @@ function remove(
 					mv ${disks}/$slot ${base}/unmounted-$slot
 					mkdir ${disks}/$slot
 					${write}
+				elif [ -f ${base}/mounted-$slot ]; then
+					return 1
 				fi
 			fi
 		}`,
@@ -120,6 +143,7 @@ function remove(
 		log: lines("log").join("\n"),
 		systemctl: lines("systemctl").filter((l) => !l.startsWith("list-units")),
 		chattr: lines("chattr"),
+		umount: lines("umount"),
 	};
 }
 
@@ -153,6 +177,7 @@ describe("uninstall and data disks", () => {
 		const r = remove();
 		expect(r.status).toBe(0);
 		expect(r.systemctl).toEqual(["stop srv-disks-disk1.mount"]);
+		expect(r.umount).toEqual([]);
 		expect(r.chattr).toEqual([]);
 		expect(readdirSync(units).sort()).toEqual(
 			[DROP_IN, "srv-disks-disk1.mount"].sort(),
@@ -163,7 +188,7 @@ describe("uninstall and data disks", () => {
 		expect(r.log).toMatch(/still mounted/);
 		// Each step only after the one before it worked, the drop-in among them.
 		expect(r.log).toContain(
-			`systemctl disable --now srv-disks-disk1.mount && rm '${units}/srv-disks-disk1.mount' '${units}/${DROP_IN}/50-neo-timeout.conf' && systemctl daemon-reload && chattr -i '${disks}/disk1' && rmdir '${disks}/disk1'`,
+			`systemctl disable --now srv-disks-disk1.mount && rm '${units}/srv-disks-disk1.mount' '${units}/${DROP_IN}/50-neo-timeout.conf' && rmdir --ignore-fail-on-non-empty '${units}/${DROP_IN}' && systemctl daemon-reload && chattr -i '${disks}/disk1' && rmdir '${disks}/disk1'`,
 		);
 	});
 
@@ -177,7 +202,7 @@ describe("uninstall and data disks", () => {
 			[DROP_IN, "srv-disks-disk1.mount"].sort(),
 		);
 		expect(r.chattr).toEqual([]);
-		expect(r.log).toMatch(/so neod left it/);
+		expect(r.log).toMatch(/something else is mounted/);
 	});
 
 	test("says that a drive that is still being worked on finishes by itself", () => {
@@ -219,6 +244,7 @@ describe("uninstall and data disks", () => {
 		`41 40 ${device} / ${at} rw - tmpfs mine rw`;
 
 	test.each([
+		["another disk lies over it", () => [over(`${disks}/disk1`, "8:33")], true],
 		[
 			"something is mounted over the disk",
 			() => [over(`${disks}/disk1`)],
@@ -246,9 +272,35 @@ describe("uninstall and data disks", () => {
 		expect(readdirSync(units).sort()).toEqual(
 			[DROP_IN, "srv-disks-disk1.mount"].sort(),
 		);
-		expect(r.log).toContain(`${disks}/disk1 holds a mount neod cannot match`);
+		expect(r.log).toContain(`something else is mounted at ${disks}/disk1`);
 		expect(r.log).toContain(`findmnt -R '${disks}/disk1'`);
-		expect(r.log).toContain("Unmount what is yours, then: systemctl disable");
+		expect(r.log).toContain("Unmount it, then: systemctl disable");
+		expect(r.umount).toEqual([]);
+	});
+
+	test("takes the disk off what lies under it, and leaves that", () => {
+		unit("disk1");
+		dropIn();
+		mounted("disk1");
+		const r = remove({ under: [over(`${disks}/disk1`)] });
+		expect(r.status).toBe(0);
+		expect(r.umount).toEqual([`-- ${disks}/disk1`]);
+		// A stop of the unit would go on to what is under the disk.
+		expect(r.systemctl).toEqual([]);
+		expect(readdirSync(units)).toContain("srv-disks-disk1.mount");
+		expect(r.log).toMatch(/something else is mounted/);
+	});
+
+	test("lets go of the mount of a disk the host no longer has", () => {
+		unit("disk1");
+		dropIn();
+		mounted("disk1");
+		writeFileSync(join(base, "disk-gone"), "");
+		const r = remove({ devices: [] });
+		expect(r.status).toBe(0);
+		expect(r.umount).toEqual([`-l -- ${disks}/disk1`]);
+		expect(readdirSync(units)).toEqual([]);
+		expect(r.log).toMatch(/files on the disks stay/);
 	});
 
 	test("leaves a mount whose disk it cannot see", () => {
@@ -260,7 +312,7 @@ describe("uninstall and data disks", () => {
 		expect(r.status).toBe(0);
 		expect(r.systemctl).toEqual([]);
 		expect(readdirSync(units)).toContain("srv-disks-disk1.mount");
-		expect(r.log).toMatch(/cannot match/);
+		expect(r.log).toMatch(/something else is mounted/);
 	});
 
 	test("removes an empty slot folder that has no unit, and follows no link", () => {

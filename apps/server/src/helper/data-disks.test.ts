@@ -173,6 +173,56 @@ class World {
 	staleAt = new Set<string>();
 	/** Something else mounted at a slot (no drive of it): a memory file system, a bind. */
 	foreignAt = new Set<string>();
+	/** Mounts lying over a slot, and under what lsblk shows there: path and device, as the host's table has them. */
+	over: [string, string][] = [];
+	under: [string, string][] = [];
+	/** The host's mount table cannot be read. */
+	noTable = false;
+
+	/** The host's table of what is mounted at the slots, bottom first. */
+	private slotMounts(): string {
+		const lines: [string, string][] = [...this.under];
+		for (const d of this.all())
+			for (const path of d.mountpoints as (string | null)[])
+				if (path?.startsWith(this.root))
+					lines.push([path, d["maj:min"] as string]);
+		for (const path of this.staleAt) lines.push([path, "8:99"]);
+		for (const path of this.foreignAt) lines.push([path, "0:44"]);
+		lines.push(...this.over);
+		return lines
+			.map(
+				([path, dev], i) =>
+					`${40 + i} 1 ${dev} / ${path} rw - ext4 /dev/x rw\n`,
+			)
+			.join("");
+	}
+
+	/** `/sys/dev/block/<maj:min>`: there for every device the host has. */
+	sysDevice = async (path: string) => {
+		const dev = path.slice("/sys/dev/block/".length);
+		if (!this.all().some((d) => d["maj:min"] === dev))
+			throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+		return { isDirectory: () => true, uid: 0 };
+	};
+
+	/** The links of `/dev/disk/by-uuid`, seen through the host's root. */
+	readlink = async (path: string): Promise<string> => {
+		const uuid = /^\/proc\/1\/root\/dev\/disk\/by-uuid\/(.+)$/.exec(path)?.[1];
+		const d = this.all().find((x) => x.uuid === uuid);
+		if (!d) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+		return `../../${d.kname}`;
+	};
+
+	/** `umount`: the mount on top goes. */
+	private unmountTop(path: string): void {
+		const last = this.over.findLastIndex(([p]) => p === path);
+		if (last >= 0) this.over.splice(last, 1);
+		else if (!this.foreignAt.delete(path) && !this.staleAt.delete(path))
+			for (const d of this.all())
+				if ((d.mountpoints as (string | null)[]).includes(path))
+					d.mountpoints = [null];
+	}
+
 	/** Slot folders without the immutable flag. */
 	unprotected = new Set<string>();
 	/** The system disk's file system has no flags to read. */
@@ -332,9 +382,8 @@ class World {
 						delete d.uuid;
 					}
 				}
-				if (code === 0 && file === DATA_DISK_BINS.umount) {
-					this.staleAt.delete(args.at(-1) ?? "");
-				}
+				if (code === 0 && file === DATA_DISK_BINS.umount)
+					this.unmountTop(args.at(-1) ?? "");
 				return answer();
 		}
 	};
@@ -389,6 +438,7 @@ class World {
 					mounted:
 						this.staleAt.has(s.path) ||
 						this.foreignAt.has(s.path) ||
+						[...this.over, ...this.under].some(([p]) => p === s.path) ||
 						this.all().some((d) =>
 							(d.mountpoints as (string | null)[]).includes(s.path),
 						),
@@ -439,6 +489,8 @@ class World {
 			const d = this.all().find((x) => x.kname === number);
 			return d ? `${d["maj:min"]}\n` : null;
 		}
+		if (path === "/proc/1/mountinfo")
+			return this.noTable ? null : this.slotMounts();
 		if (path.endsWith("/diskseq"))
 			return this.diskseq === "" ? null : `${this.diskseq}\n`;
 		if (path === DRIVES_FIXED.mountinfo)
@@ -532,7 +584,9 @@ function rigAs(rootUid: number, ...devices: N[]) {
 		units: createDataDiskUnitStore({ dir: units, run: world.ctl }),
 		root: rootDir,
 		rootUid,
-		lstat: (p) => lstat(p),
+		lstat: (p) =>
+			p.startsWith("/sys/dev/block/") ? world.sysDevice(p) : lstat(p),
+		readlink: world.readlink,
 		readdir: (p) => readdir(p),
 		hostBusy: async () => {
 			if (world.busy)
@@ -1645,9 +1699,9 @@ describe("refusals of attach", () => {
 			if (verb === "enable")
 				(((r.world.lsblk[1] as N).children as N[])[0] as N).uuid = U_NEW;
 		};
-		await refused(r.attach(), "UNAVAILABLE", /did not mount/);
+		// What is there now is not the disk of the unit: it is left, and the owner is told.
+		await refused(r.attach(), "CONFLICT", /its place is still taken/);
 		expect(r.world.childCalls.map((c) => c.action)).not.toContain("prepare");
-		nothingMade();
 	});
 
 	it("gives a mount and a stop more time than the unit takes", async () => {
@@ -1903,6 +1957,124 @@ describe("datadisk.start, stop and eject", () => {
 			/using/,
 		);
 		expect(usb.world.wrote).toEqual([]);
+	});
+});
+
+describe("what lies on a slot, for start, stop, eject and detach", () => {
+	const OPS = ["start", "stop", "eject", "detach"] as const;
+	const at = () => join(root, "disk1");
+
+	const attachedUsb = async () => {
+		const r = rig(system(), photos({ tran: "usb", rm: true }), blank());
+		await r.attach();
+		r.world.order = [];
+		r.world.cmds = [];
+		r.world.systemctl = [];
+		return r;
+	};
+	const run = (
+		r: Awaited<ReturnType<typeof attachedUsb>>,
+		op: (typeof OPS)[number],
+	) =>
+		op === "eject"
+			? r.drive("datadisk.eject", SDB, { slot: "disk1" })
+			: r.call(`datadisk.${op}`, { slot: "disk1" });
+	const umounts = (r: Awaited<ReturnType<typeof attachedUsb>>) =>
+		r.world.cmds
+			.filter((c) => c.file === DATA_DISK_BINS.umount)
+			.map((c) => c.args);
+	const partition = (r: Awaited<ReturnType<typeof attachedUsb>>) =>
+		((r.world.lsblk[1] as N).children as N[])[0] as N;
+
+	it.each(OPS)(
+		"%s lets go of a mount whose disk the host no longer has",
+		async (op) => {
+			const r = await attachedUsb();
+			partition(r).mountpoints = [null];
+			r.world.staleAt.add(at());
+			await run(r, op);
+			expect(umounts(r)).toEqual([["-l", "--", at()]]);
+		},
+	);
+
+	const untouched = async (
+		r: Awaited<ReturnType<typeof attachedUsb>>,
+		op: (typeof OPS)[number],
+	) => {
+		await refused(
+			run(r, op),
+			"CONFLICT",
+			/Something else is mounted at .*disk1\. Unmount it first/,
+		);
+		expect(umounts(r)).toEqual([]);
+		expect(r.world.systemctl).toEqual([]);
+		expect(r.world.wrote).toEqual([]);
+		expect(existsSync(unitFile())).toBe(true);
+	};
+
+	describe.each([
+		[
+			"a memory file system on the empty folder",
+			(r: Awaited<ReturnType<typeof attachedUsb>>) => {
+				partition(r).mountpoints = [null];
+				r.world.foreignAt.add(at());
+			},
+		],
+		[
+			"another disk on the folder",
+			(r: Awaited<ReturnType<typeof attachedUsb>>) => {
+				partition(r).mountpoints = [null];
+				r.world.over.push([at(), "8:32"]);
+			},
+		],
+		[
+			"something over the data disk",
+			(r: Awaited<ReturnType<typeof attachedUsb>>) =>
+				r.world.over.push([at(), "0:44"]),
+		],
+		[
+			"something mounted inside the data disk",
+			(r: Awaited<ReturnType<typeof attachedUsb>>) =>
+				r.world.over.push([`${at()}/in`, "0:44"]),
+		],
+		[
+			"a table that cannot be read",
+			(r: Awaited<ReturnType<typeof attachedUsb>>) => {
+				r.world.noTable = true;
+			},
+		],
+	])("with %s", (_, spoil) => {
+		it.each(OPS)("%s leaves it and says so", async (op) => {
+			const r = await attachedUsb();
+			spoil(r);
+			await untouched(r, op);
+		});
+	});
+
+	it.each(["stop", "detach"] as const)(
+		"%s takes the disk off what lies under it, and leaves that",
+		async (op) => {
+			const r = await attachedUsb();
+			r.world.under.push([at(), "0:44"]);
+			await refused(run(r, op), "CONFLICT", /Something else is mounted/);
+			// Only the top: a stop of the unit would go on to what is under it.
+			expect(umounts(r)).toEqual([["--", at()]]);
+			expect(r.world.systemctl).toEqual([]);
+			expect(partition(r).mountpoints).toEqual([null]);
+			expect(r.world.under).toHaveLength(1);
+		},
+	);
+
+	it("looks again after each mount it lets go of", async () => {
+		const r = await attachedUsb();
+		partition(r).mountpoints = [null];
+		r.world.over.push([at(), "8:98"], [at(), "8:97"]);
+		// Two disks that are gone, one on the other.
+		await run(r, "stop");
+		expect(umounts(r)).toEqual([
+			["-l", "--", at()],
+			["-l", "--", at()],
+		]);
 	});
 });
 

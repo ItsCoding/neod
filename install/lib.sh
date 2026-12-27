@@ -50,15 +50,42 @@ data_disk_mounted() {
 	[ "$found" -ne 1 ]
 }
 
-# Whether what is mounted at a slot is neod's disk and nothing else: one mount, of the device the unit names, with nothing
-# mounted inside it. What cannot be looked at is not neod's: data_disk_ours <slot folder> <file system id>.
-data_disk_ours() {
-	local device
-	device="$(stat -Lc '%Hr:%Lr' -- "/dev/disk/by-uuid/$2" 2>/dev/null)" || return 1
-	awk -v p="$1" -v d="$device" '
-		$5 == p { there++; if ($3 != d) other = 1 }
-		index($5, p "/") == 1 { other = 1 }
-		END { exit other || there > 1 }' "${NEO_MOUNTINFO:-/proc/self/mountinfo}" 2>/dev/null
+# What lies on top at a slot folder, by the mount table: data_disk_top <slot folder> <file system id>. Prints "none", "ours"
+# (the disk the unit names, with nothing else under it), "ours-over" (that disk on something else), "gone" (a disk the kernel
+# no longer has) or "other", which is also what counts when it cannot be told. The helper has the same rule
+# (apps/server/src/helper/data-disks.ts). NEO_SYS_DEV_BLOCK is for tests.
+data_disk_top() {
+	local found device top one
+	local -a stack
+	found="$(awk -v p="$1" '
+		index($5, p "/") == 1 { inside = 1 }
+		$5 == p { stack = stack " " $3 }
+		END { print inside ? "inside" : stack }' "${NEO_MOUNTINFO:-/proc/self/mountinfo}" 2>/dev/null)" || {
+		echo other
+		return 0
+	}
+	read -r -a stack <<<"$found"
+	if [ "${#stack[@]}" -eq 0 ]; then
+		echo none
+		return 0
+	fi
+	top="${stack[-1]}"
+	device="$(stat -Lc '%Hr:%Lr' -- "/dev/disk/by-uuid/$2" 2>/dev/null)" || device=""
+	if [ "$top" = inside ]; then
+		echo other
+	elif [ "$top" = "$device" ]; then
+		for one in "${stack[@]}"; do
+			[ "$one" = "$device" ] || {
+				echo ours-over
+				return 0
+			}
+		done
+		echo ours
+	elif [[ "$top" != 0:* ]] && [ ! -e "${NEO_SYS_DEV_BLOCK:-/sys/dev/block}/$top" ]; then
+		echo gone
+	else
+		echo other
+	fi
 }
 
 # Data disks (Disk > Drives), for uninstall.sh: data_disks_remove <slot root> <unit folder>. Each mount unit neod wrote is stopped,
@@ -66,7 +93,7 @@ data_disk_ours() {
 # (tools/data-disk-folders.sh). Nothing on a disk is read, changed or removed. A disk that cannot be unmounted is left as it is,
 # with a sentence that says how to finish.
 data_disks_remove() {
-	local root="$1" units="$2" unit name dir uuid drop finish removed=0
+	local root="$1" units="$2" unit name dir uuid drop finish stopped removed=0
 	if [ -n "$(systemctl list-units --no-legend --state=active,activating 'neo-drive-*' 2>/dev/null)" ]; then
 		log "drives: a drive is still being worked on (neo-drive-*); that finishes on its own"
 	fi
@@ -83,17 +110,32 @@ data_disks_remove() {
 			drop="$units/dev-disk-by\\x2duuid-${uuid//-/\\x2d}.device.d"
 		fi
 		# Each step only after the one before it worked.
-		finish="systemctl disable --now $name && rm '$unit'${drop:+ '$drop/50-neo-timeout.conf'} && systemctl daemon-reload && chattr -i '$dir' && rmdir '$dir'"
-		# A stop would also take away what a person mounted over the disk or inside it.
-		if data_disk_mounted "$dir" && ! data_disk_ours "$dir" "$uuid"; then
-			log "data disks: $dir holds a mount neod cannot match with its own disk, so neod left it. Look with: findmnt -R '$dir'. Unmount what is yours, then: $finish"
+		finish="systemctl disable --now $name && rm '$unit'${drop:+ '$drop/50-neo-timeout.conf' && rmdir --ignore-fail-on-non-empty '$drop'} && systemctl daemon-reload && chattr -i '$dir' && rmdir '$dir'"
+		# Only neod's disk and a disk that is gone are taken off. Mounts lie on each other: looked at again after each.
+		stopped=0
+		for _ in 1 2 3 4 5 6 7 8; do
+			case "$(data_disk_top "$dir" "$uuid")" in
+			ours)
+				systemctl stop "$name" >/dev/null 2>&1 || break
+				stopped=1
+				;;
+			# not a stop of the unit: that goes on to what lies under the top
+			ours-over) umount -- "$dir" 2>/dev/null || break ;;
+			gone) umount -l -- "$dir" 2>/dev/null || break ;;
+			*) break ;;
+			esac
+		done
+		case "$(data_disk_top "$dir" "$uuid")" in
+		none) [ "$stopped" -eq 1 ] || systemctl stop "$name" >/dev/null 2>&1 || true ;;
+		other)
+			log "data disks: something else is mounted at $dir, so neod left it. Look with: findmnt -R '$dir'. Unmount it, then: $finish"
 			continue
-		fi
-		systemctl stop "$name" >/dev/null 2>&1 || true
-		if data_disk_mounted "$dir"; then
+			;;
+		*)
 			log "data disks: $dir is still mounted (something is using it), so the disk was left as it is. Close what uses it, then: $finish"
 			continue
-		fi
+			;;
+		esac
 		systemctl disable --quiet "$name" >/dev/null 2>&1 || true
 		if [ -n "$drop" ]; then
 			rm -f -- "$drop/50-neo-timeout.conf"

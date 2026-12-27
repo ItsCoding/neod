@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { lstat, readdir } from "node:fs/promises";
-import { extname, join } from "node:path";
+import { lstat, readdir, readlink } from "node:fs/promises";
+import { basename, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	DATA_DISKS_ROOT,
@@ -18,6 +18,7 @@ import {
 } from "@neo/shared";
 import { z } from "zod";
 import { lookupUser } from "../backups/neo-self/system.js";
+import { parseMountinfo } from "../mountinfo.js";
 import { checkFiles, ext4Superblock } from "./data-disk-check.js";
 import {
 	createDataDiskUnitStore,
@@ -115,6 +116,15 @@ const STACKS_GROUP = "neo-stacks";
 const NEO_USER = "neo";
 const GPT_LINUX = "0FC63DAF-8483-4772-8E79-3D69D8477DE4";
 const MINUTE = 60_000;
+/** The host's mount table and root, as the helper reaches them from its sandbox. */
+const HOST_MOUNTS = "/proc/1/mountinfo";
+const HOST_ROOT = "/proc/1/root";
+
+/**
+ * What lies on top at a slot: nothing; the disk its unit names, alone or over something else; a disk the host no longer has;
+ * or anything else, which is also what counts when it cannot be told.
+ */
+type SlotTop = "none" | "ours" | "ours-over" | "gone" | "other";
 
 export interface DataDiskDeps {
 	/** The reading of the host; its `run` is not used. */
@@ -132,6 +142,7 @@ export interface DataDiskDeps {
 		uid: number;
 	}>;
 	readdir: (path: string) => Promise<string[]>;
+	readlink: (path: string) => Promise<string>;
 	/** Refuses while an update, a package run or a restore runs on the host. */
 	hostBusy: () => Promise<void>;
 	canPowerOff: (kname: string) => Promise<boolean>;
@@ -148,6 +159,7 @@ export const defaultDataDiskDeps = (): DataDiskDeps => ({
 	rootUid: 0,
 	lstat: (p) => lstat(p),
 	readdir: (p) => readdir(p),
+	readlink: (p) => readlink(p),
 	hostBusy: () => refuseWhileHostBusy(runChild),
 	canPowerOff: async (kname) => {
 		try {
@@ -485,12 +497,82 @@ export function createDataDiskOpsModule(
 			throw new NeoError("CONFLICT", TWINS);
 	}
 
-	/** A mount whose device is gone stays in the mount table and answers only errors: it is let go of. */
-	async function dropStale(slot: DataSlot): Promise<void> {
-		if (!(await stateAt(slot)).stale) return;
-		await program(slot, deps.bins.umount, ["-l", "--", pathOf(slot)], {
-			kind: "mount",
-		});
+	/** The device number of the disk a unit mounts; null when the host has no such disk. */
+	async function unitDevice(uuid: string): Promise<string | null> {
+		try {
+			const link = `${HOST_ROOT}/dev/disk/by-uuid/${uuid}`;
+			return await deviceNumberOf(
+				`/dev/${basename(await deps.readlink(link))}`,
+			);
+		} catch {
+			return null;
+		}
+	}
+
+	/** Whether the kernel no longer has a block device of that number. A mount without one (major 0) is never "gone". */
+	async function deviceGone(device: string): Promise<boolean> {
+		if (device.startsWith("0:")) return false;
+		try {
+			await deps.lstat(`/sys/dev/block/${device}`);
+			return false;
+		} catch (error) {
+			return (error as NodeJS.ErrnoException).code === "ENOENT";
+		}
+	}
+
+	async function topAt(slot: DataSlot, uuid: string): Promise<SlotTop> {
+		const table = await deps.drives.readText(HOST_MOUNTS, 4 * 1024 * 1024);
+		if (table === null) return "other";
+		const path = pathOf(slot);
+		const mounts = parseMountinfo(table);
+		// Taking the disk off would take along what is mounted inside it.
+		if (mounts.some((m) => m.mountPoint.startsWith(`${path}/`))) return "other";
+		const stack = mounts.filter((m) => m.mountPoint === path).map((m) => m.dev);
+		const top = stack.at(-1);
+		if (top === undefined) return "none";
+		const ours = await unitDevice(uuid);
+		if (top === ours)
+			return stack.every((d) => d === ours) ? "ours" : "ours-over";
+		return (await deviceGone(top)) ? "gone" : "other";
+	}
+
+	/**
+	 * The one rule for taking something off a slot: the disk of its unit, and a mount of a disk the host no longer has, which
+	 * holds nothing to lose. Anything else is left and refused. Mounts lie on each other: looked at again after each.
+	 * `keep`: the disk of the unit may stay, for a start.
+	 */
+	async function freeSlot(
+		slot: DataSlot,
+		uuid: string,
+		keep = false,
+	): Promise<void> {
+		const path = pathOf(slot);
+		let stopped = false;
+		for (let tries = 0; tries < 8; tries += 1) {
+			const top = await topAt(slot, uuid);
+			if (top === "other")
+				throw new NeoError(
+					"CONFLICT",
+					`Something else is mounted at ${path}. Unmount it first.`,
+				);
+			if (top === "none") {
+				if (!stopped && !keep) await stopUnit(slot);
+				return;
+			}
+			if (keep && top !== "gone") return;
+			if (top === "ours") {
+				await stopUnit(slot);
+				stopped = true;
+				continue;
+			}
+			// Not a stop of the unit: that goes on to what lies under the top.
+			const args = top === "gone" ? ["-l", "--", path] : ["--", path];
+			const out = await program(slot, deps.bins.umount, args, {
+				kind: "mount",
+			});
+			if (out.code !== 0) throw new NeoError("CONFLICT", BUSY_DISK);
+		}
+		throw new NeoError("CONFLICT", BUSY_DISK);
 	}
 
 	async function stopUnit(slot: DataSlot): Promise<void> {
@@ -503,8 +585,7 @@ export function createDataDiskOpsModule(
 
 	/** Takes a slot away: its unit stopped and removed. Neither the disk nor the slot folder is touched. */
 	async function release(slot: DataSlot, unit: DataUnit): Promise<void> {
-		await dropStale(slot);
-		await stopUnit(slot);
+		await freeSlot(slot, unit.uuid);
 		await deps.units.disableNow(dataDiskUnit(slot));
 		if ((await stateAt(slot)).mounted)
 			throw new NeoError("CONFLICT", BUSY_DISK);
@@ -965,17 +1046,10 @@ export function createDataDiskOpsModule(
 		return kit.exclusive(slotKey(args.slot), async () => {
 			const { slot } = args;
 			const unit = await requireUnit(slot);
-			const path = pathOf(slot);
-			await dropStale(slot);
-			let bare = !(await stateAt(slot)).mounted;
-			// Something other than this disk is mounted there: the unit lets it go first.
-			if (!bare && (await mountedFrom(slot, path))?.uuid !== unit.uuid) {
-				await stopUnit(slot);
-				await requireBare(slot);
-				bare = true;
-			}
+			await freeSlot(slot, unit.uuid, true);
 			await requireOneDevice(slot, unit.uuid);
-			if (bare) await requireSlotFolder(slot);
+			if ((await topAt(slot, unit.uuid)) === "none")
+				await requireSlotFolder(slot);
 			try {
 				await deps.units.start(dataDiskUnit(slot));
 			} catch {
@@ -990,9 +1064,8 @@ export function createDataDiskOpsModule(
 
 	async function stop(args: { slot: DataSlot }) {
 		return kit.exclusive(slotKey(args.slot), async () => {
-			await requireUnit(args.slot);
-			await dropStale(args.slot);
-			await stopUnit(args.slot);
+			const unit = await requireUnit(args.slot);
+			await freeSlot(args.slot, unit.uuid);
 			return { ok: true as const };
 		});
 	}
@@ -1019,7 +1092,7 @@ export function createDataDiskOpsModule(
 						"CONFLICT",
 						"Another part of this drive is in use. Unmount it first.",
 					);
-				await stopUnit(args.slot);
+				await freeSlot(args.slot, unit.uuid);
 				await program(args.driveId, deps.bins.blockdev, [
 					"--flushbufs",
 					drive.path,
