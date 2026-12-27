@@ -327,6 +327,13 @@ describe("the check of an xfs disk", () => {
 		]);
 	});
 
+	it("does not call a disk damaged before it was mounted once, whatever the warning says", async () => {
+		expect(await run([{ code: 1, warnings: "bad" }, { code: 0 }])).toEqual({
+			verdict: "sound",
+			calls: ["repair -n -- /dev/sdb1", "replay", "repair -n -- /dev/sdb1"],
+		});
+	});
+
 	it.each([
 		[
 			"errors are left after the replay",
@@ -338,8 +345,24 @@ describe("the check of an xfs disk", () => {
 			3,
 			"errors",
 		],
+		[
+			"errors are left after the mount of a disk that warned of no log",
+			[
+				[1, "bad"],
+				[1, "bad"],
+			],
+			true,
+			3,
+			"errors",
+		],
 		["the replay fails", [[1, ALERT]], false, 2, "unfinished"],
-		["errors that are no log to replay", [[1, "bad"]], true, 1, "errors"],
+		[
+			"a mount fails with no warning of a log",
+			[[1, "bad"]],
+			false,
+			2,
+			"unchecked",
+		],
 		["it could not work", [[2, ALERT]], true, 1, "unchecked"],
 		[
 			"it could not work after the replay",

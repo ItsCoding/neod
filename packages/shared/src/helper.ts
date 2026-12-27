@@ -740,7 +740,7 @@ export const HELPER_OPS = {
 		timeoutMs: 20 * 60_000,
 		progress: DataDiskEraseProgress,
 	},
-	// Longer than its steps together: a big xfs disk with a log left is checked twice, with a mount in between.
+	// Longer than its steps together: a big xfs disk the check finds something on is checked twice, with a mount in between.
 	"datadisk.attach": {
 		args: DataDiskAttachArgs,
 		result: DataDiskAttachResult,

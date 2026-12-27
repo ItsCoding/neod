@@ -1582,11 +1582,14 @@ describe("the check of a disk whose files are kept", () => {
 		nothingMade();
 	});
 
-	it("does not mount an xfs disk with errors that are not a log to replay", async () => {
+	it("mounts an xfs disk once before it says it has errors, also with no log to replay", async () => {
 		const r = xfs();
-		r.world.queued.set(DATA_DISK_BINS.xfsRepair, [{ code: 1, stderr: "bad" }]);
+		r.world.queued.set(DATA_DISK_BINS.xfsRepair, [
+			{ code: 1, stderr: "bad" },
+			{ code: 1, stderr: "bad" },
+		]);
 		await refused(r.attach(), "CONFLICT", /errors/);
-		expect(r.world.childCalls.map((c) => c.action)).not.toContain("replay");
+		expect(r.world.childCalls.map((c) => c.action)).toContain("replay");
 		nothingMade();
 	});
 });

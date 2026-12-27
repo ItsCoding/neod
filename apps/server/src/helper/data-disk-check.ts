@@ -3,7 +3,9 @@ import type { DataDiskFs } from "@neo/shared";
 // The check of a file system that is about to be mounted with its files. Its programs only read. A disk that was pulled out has
 // something left open (a journal, on ext4 also files that were deleted while open): the kernel finishes that when it mounts the
 // disk, as any computer does, and does not mount one whose journal is damaged. So such a disk is mounted once and let go again
-// before it is checked. e2fsck and xfs_repair never run without -n: a disk whose files are kept is not repaired.
+// before it is checked. xfs_repair says with the same answer that it found something and that it left a log aside, so an xfs
+// disk it says that about is always mounted once and checked again. e2fsck and xfs_repair never run without -n: a disk whose
+// files are kept is not repaired.
 
 export interface CheckDeps {
 	/** `dumpe2fs -h`. */
@@ -83,10 +85,11 @@ async function checkXfs(
 	};
 	const first = await repair();
 	if (first.code === 0) return "sound";
-	// 1 with no log left aside: it found something wrong with the files.
 	if (first.code !== 1) return "unchecked";
-	if (!first.log) return "errors";
-	if (!(await deps.replay())) return "unfinished";
+	// 1 can be a log that was left aside. The disk is mounted once whatever was printed, as any computer does with it: the
+	// words of a warning may change, and a sound disk is never to be called damaged for that. They only say what a mount
+	// that does not work is told as.
+	if (!(await deps.replay())) return first.log ? "unfinished" : "unchecked";
 	const second = await repair();
 	if (second.code === 0) return "sound";
 	return second.code === 1 && !second.log ? "errors" : "unchecked-finished";
