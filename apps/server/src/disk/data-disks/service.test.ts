@@ -1076,6 +1076,16 @@ describe("a disk that goes and comes back", () => {
 		expect(s.disks.seenNow()).toEqual([]);
 	});
 
+	test("a disk that is away says whether something uses it", async () => {
+		const { s, f } = await there();
+		s.disks.registerUser({ usedBy: async () => ["stack films"] });
+		await s.disks.refresh();
+		expect(s.disks.seenNow()).toMatchObject([{ used: false }]);
+		f.as = { mounted: false, ours: false, present: false, driveId: null };
+		await s.disks.refresh();
+		expect(s.disks.seenNow()).toMatchObject([{ state: "missing", used: true }]);
+	});
+
 	test("starting neod does not wait for a disk", async () => {
 		const s = setup({
 			call: (op) =>

@@ -10,6 +10,7 @@ const disk = (over: Partial<DiskNow> = {}): DiskNow => ({
 	name: "Films",
 	state: "ready",
 	removable: false,
+	used: false,
 	readyAt: 0,
 	...over,
 });

@@ -35,7 +35,7 @@ export interface NotifyItemsPort {
 }
 
 export interface NotifyReconciler {
-	reconcile(events: NotifyEvent[]): Promise<void>;
+	reconcile(events: NotifyEvent[], opts?: { prefix?: string }): Promise<void>;
 }
 
 export interface AttachNotifyOptions {
@@ -158,7 +158,7 @@ export function attachItemsNotify(options: AttachNotifyOptions): {
 					href: itemHref(v.id),
 				});
 		}
-		await notify.reconcile(events);
+		await notify.reconcile(events, { prefix: "backup." });
 	}
 
 	const look = (refreshRepository = false): Promise<void> => {

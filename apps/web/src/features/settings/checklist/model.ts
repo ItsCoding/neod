@@ -107,6 +107,7 @@ const SENT_WITH: Record<keyof typeof NOTIFICATION_GROUPS, readonly string[]> = {
 	backups: ["settings.backups", "machines.backups", "docker.backups"],
 	claude: ["terminal"],
 	notes: ["notes"],
+	disks: ["settings"],
 };
 
 /** `features`: what this server has; a switch of something it has not sends nothing. */
@@ -119,7 +120,7 @@ export function pushFact(
 	features?: readonly string[],
 ): Fact {
 	return fact(view, ({ smtp, events, push }) => {
-		const sendable = (["backups", "claude", "notes"] as const)
+		const sendable = (["backups", "claude", "notes", "disks"] as const)
 			.filter(
 				(group) =>
 					features === undefined ||

@@ -70,6 +70,8 @@ export interface DiskNow {
 	name: string;
 	state: DataDiskState;
 	removable: boolean;
+	/** Something of neod keeps things on it, as far as asked: asked while the disk is not ready. */
+	used: boolean;
 	/** Since when it has been ready without a break, as far as neod looked; null while it is not. */
 	readyAt: number | null;
 }
@@ -188,7 +190,9 @@ export class DataDisks {
 			if (await this.reconnect(rows, status, before))
 				status = await this.status();
 			this.seen(rows, status.slots, before);
-			for (const row of rows) this.note(row, status);
+			for (const row of rows)
+				if (this.note(row, status).state !== "ready")
+					await this.noteUsed(row.slot);
 		} finally {
 			this.looking = false;
 		}
@@ -222,6 +226,18 @@ export class DataDisks {
 		return asked;
 	}
 
+	private async noteUsed(slot: DataSlot): Promise<void> {
+		const used = (await this.usersOf(slot)).length > 0;
+		const now = this.found.get(slot);
+		if (now) this.found.set(slot, { ...now, used });
+	}
+
+	private async usersOf(slot: DataSlot): Promise<string[]> {
+		return (
+			await Promise.all([...this.users].map((u) => u.usedBy(slot)))
+		).flat();
+	}
+
 	/** Keeps how a disk is now, for what does not ask: items, messages, what waits for it. */
 	private note(row: DataDiskRow, status: DataDiskStatus): DiskNow {
 		const state = this.stopping.has(row.slot)
@@ -236,6 +252,7 @@ export class DataDisks {
 			name: row.name,
 			state,
 			removable: row.removable,
+			used: this.found.get(row.slot)?.used ?? false,
 			readyAt:
 				state === "ready"
 					? (this.found.get(row.slot)?.readyAt ?? this.deps.clock())
@@ -618,9 +635,7 @@ export class DataDisks {
 	}
 
 	private async requireUnused(row: DataDiskRow): Promise<void> {
-		const names = (
-			await Promise.all([...this.users].map((u) => u.usedBy(row.slot)))
-		).flat();
+		const names = await this.usersOf(row.slot);
 		if (names.length > 0)
 			throw new NeoError(
 				"CONFLICT",

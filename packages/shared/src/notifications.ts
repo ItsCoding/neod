@@ -19,6 +19,9 @@ export const NotificationEvent = z.enum([
 	"claude.finished",
 	"claude.failed",
 	"notes.reminder",
+	"disk.failing",
+	"disk.missing",
+	"disk.wear",
 ]);
 export type NotificationEvent = z.infer<typeof NotificationEvent>;
 export const NOTIFICATION_EVENTS = NotificationEvent.options;
@@ -72,6 +75,18 @@ export const NOTIFICATION_EVENT_LABEL: Record<
 		title: "A to-do is due",
 		hint: "The reminder of an entry in a to-do list of Notes. Push only.",
 	},
+	"disk.failing": {
+		title: "A drive is failing",
+		hint: "The drive's own readings say that it may stop working soon.",
+	},
+	"disk.missing": {
+		title: "A data disk is missing",
+		hint: "A data disk has not been connected for two minutes. What uses it waits.",
+	},
+	"disk.wear": {
+		title: "A drive shows early signs of wear",
+		hint: "A warning in the drive's readings, or less than a year left at the rate it is written to. E-mail only.",
+	},
 };
 
 /** The kinds, grouped by where the owner switches them: the backups card shows `backups`, the Claude card `claude`. */
@@ -79,12 +94,17 @@ export const NOTIFICATION_GROUPS: {
 	backups: NotificationEvent[];
 	claude: NotificationEvent[];
 	notes: NotificationEvent[];
+	disks: NotificationEvent[];
 } = {
 	backups: NOTIFICATION_EVENTS.filter(
-		(e) => !e.startsWith("claude.") && !e.startsWith("notes."),
+		(e) =>
+			!e.startsWith("claude.") &&
+			!e.startsWith("notes.") &&
+			!e.startsWith("disk."),
 	),
 	claude: NOTIFICATION_EVENTS.filter((e) => e.startsWith("claude.")),
 	notes: NOTIFICATION_EVENTS.filter((e) => e.startsWith("notes.")),
+	disks: NOTIFICATION_EVENTS.filter((e) => e.startsWith("disk.")),
 };
 
 export const NotificationChannel = z.enum(["email", "push"]);
