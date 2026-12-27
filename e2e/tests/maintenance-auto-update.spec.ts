@@ -187,17 +187,16 @@ test.describe("a bad release", () => {
 			0,
 		);
 
-		// Home carries an attention item for it. The status line lists three items, the rest are behind "N more".
+		// Home carries an attention item for it, which can be brought into sight in its tile's list.
 		await gotoApp(page, "/home");
-		const attention = appFrame(page, "home").getByRole("region", {
-			name: "Needs attention",
-		});
-		await expect(attention).toBeVisible({ timeout: 15_000 });
-		const more = attention.getByRole("button", { name: /^\d+ more$/ });
-		if (await more.isVisible()) await more.click();
-		await expect(
-			attention.getByText(/Auto-update: jellyfin was rolled back/).first(),
-		).toBeVisible({ timeout: 15_000 });
+		const item = appFrame(page, "home")
+			.getByRole("region", { name: "Needs attention" })
+			.getByRole("listitem")
+			.filter({ hasText: "Auto-update: jellyfin was rolled back" })
+			.first();
+		await expect(item).toBeAttached({ timeout: 15_000 });
+		await item.scrollIntoViewIfNeeded();
+		await expect(item).toBeInViewport();
 
 		// the owner releases the hold in the drawer
 		await gotoApp(page, "/maintenance/auto-update");

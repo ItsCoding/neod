@@ -157,13 +157,13 @@ afterEach(() => {
 });
 
 describe("the Today tile", () => {
-	it("is a tile of Notes, large or tall", () => {
+	it("is a tile of Notes, large or tall, and arrives tall", () => {
 		expect(todayTile).toMatchObject({
 			kind: "today",
 			title: "Today",
 			feature: "notes",
 			sizes: ["2x2", "1x2"],
-			defaultSize: "2x2",
+			defaultSize: "1x2",
 		});
 		expect(todayTile.open(undefined)).toBe("/notes");
 	});
@@ -553,11 +553,17 @@ describe("adding one", () => {
 		api.quickAdd.mockResolvedValue(added({ newList: true }));
 		show();
 		await screen.findByText("Pay the water bill");
+		// read by something else before the list was there (the Notes tile, or its picture in Add tile)
+		client.setQueryData(["notes", "tree"], []);
 		type("Buy milk");
 		submit();
 		expect(
 			await screen.findByText("Made the list “To-dos” and added it for today"),
 		).toBeTruthy();
+		// Notes must not open on the old pages, where the new list is not
+		await waitFor(() =>
+			expect(client.getQueryState(["notes", "tree"])?.isInvalidated).toBe(true),
+		);
 	});
 
 	it("that fails keeps what was typed with the reason, and the same request is sent again", async () => {

@@ -7,7 +7,7 @@ import { act, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useWatchStacks } from "@/features/docker/useStacks";
-import { useAttention } from "@/features/home/AttentionCard";
+import { useAttention } from "@/features/home/attention";
 import { useHostMetrics } from "@/features/home/useHostMetrics";
 import { useWatchMachines } from "@/features/machines/useMachines";
 import { useSessionList } from "@/features/terminal/queries";

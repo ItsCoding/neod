@@ -39,12 +39,13 @@ const stack = (name: string, state: Stack["state"]) =>
 	({ id: name, name, state }) as Stack;
 
 describe("the base tiles", () => {
-	it("registers the ten base tiles in the order of the default layout, then the twenty-one of the gallery", () => {
+	it("registers the eleven base tiles in the order of the default layout, then the twenty-one of the gallery", () => {
 		const kinds = allTiles()
 			.map((d) => d.kind)
-			.slice(0, 10);
-		expect(allTiles()).toHaveLength(31);
+			.slice(0, 11);
+		expect(allTiles()).toHaveLength(32);
 		expect(kinds).toEqual([
+			"attention",
 			"cpu",
 			"memory",
 			"disk-io",
@@ -137,9 +138,11 @@ describe("the base tiles", () => {
 describe("the default layouts", () => {
 	beforeEach(() => vi.resetAllMocks());
 
-	it("desktop is the fixed dashboard: four load tiles, four status tiles, Disks and Recent events 2 x 1", () => {
+	it("desktop is Needs attention across the top and the fixed dashboard: four load tiles, four status tiles, Disks and Recent events twice as wide", () => {
 		const desktop = defaultLayout("desktop");
+		expect(desktop[0]).toMatchObject({ x: 0, y: 0, size: "row" });
 		expect(desktop.map((p) => p.kind)).toEqual([
+			"attention",
 			"cpu",
 			"memory",
 			"disk-io",
@@ -151,17 +154,17 @@ describe("the default layouts", () => {
 			"disks",
 			"recent-events",
 		]);
-		expect(desktop.filter((p) => p.size === "2x1").map((p) => p.kind)).toEqual([
+		expect(desktop.filter((p) => p.size === "6x1").map((p) => p.kind)).toEqual([
 			"disks",
 			"recent-events",
 		]);
-		expect(overlapping(desktop, 4)).toBe(false);
+		expect(overlapping(desktop, 12)).toBe(false);
 	});
 
 	it("medium and phone are the same order reflowed, without overlaps", () => {
 		const order = defaultLayout("desktop").map((p) => p.id);
 		for (const [cls, cols] of [
-			["medium", 3],
+			["medium", 9],
 			["phone", 2],
 		] as const) {
 			const layout = defaultLayout(cls);

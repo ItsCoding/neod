@@ -30,6 +30,7 @@ import { useAccess } from "@/features/access/useAccess";
 import { newDbId } from "@/features/notes/db/ids";
 import { ReminderSigns } from "@/features/notes/db/ReminderSigns";
 import { repeatedWords } from "@/features/notes/db/repeated";
+import { treeKey } from "@/features/notes/queries";
 import { useRetryWhenAllowed } from "@/lib/allowed-more";
 import { errorText, trpcCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
@@ -132,6 +133,8 @@ function AddLine({ todos, online }: { todos: NotesDbTodos; online: boolean }) {
 					: `Added to “${added.list}” for today`,
 				{ kind: "success" },
 			);
+			// the new list is not in the tree that was read before it
+			if (added.newList) void client.invalidateQueries({ queryKey: treeKey });
 		} catch (error) {
 			setDraft({ title: draft.title, commandId, error: reason(error) });
 		}
@@ -513,7 +516,7 @@ export const todayTile: TileDef = {
 	blurb: "What is overdue and due next, from your to-do lists.",
 	icon: "list-todo",
 	sizes: ["2x2", "1x2"],
-	defaultSize: "2x2",
+	defaultSize: "1x2",
 	feature: "notes",
 	featureOff: "Needs the Notes app, which is off on this host.",
 	component: () => <TodayBody />,

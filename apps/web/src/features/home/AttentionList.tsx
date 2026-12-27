@@ -1,16 +1,22 @@
 import type { AttentionItem } from "@neo/shared";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import {
+	type ReactNode,
+	useEffect,
+	useId,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { RebootDialog } from "@/features/settings/updates/RebootDialog";
 import { copyText } from "@/lib/hooks";
-import { attentionHref } from "./AttentionCard";
+import { useCover } from "@/lib/signed-out";
+import { attentionHref } from "./attention";
 import { FirmwareChoice } from "./FirmwareChoice";
 import { SettleMoveButton, useSettleMove } from "./SettleMoveDialog";
-
-/** The rows the list shows before "N more" (spec section 8, Overview item 4: desktop and phone alike). */
-export const ATTENTION_ROWS = 3;
+import type { Connection } from "./useHostMetrics";
 
 /** The Reboot button of an item that waits for one (the encrypted state: auto-update does not reboot by itself). It asks first. */
 function RebootAction() {
@@ -83,15 +89,18 @@ function FullText({ text }: { text: string }) {
 function AttentionRow({
 	item,
 	onSettle,
+	onFollow,
 }: {
 	item: AttentionItem;
 	onSettle: () => void;
+	onFollow: (() => void) | undefined;
 }) {
 	const textId = useId();
 	const textRef = useRef<HTMLParagraphElement>(null);
 	const [open, setOpen] = useState(false);
 	const [cut, setCut] = useState(false);
 	const href = attentionHref(item);
+	const follow = onFollow ? { onFollow } : {};
 	// measured while closed only; again when the window or the text changes
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new text is measured anew
 	useLayoutEffect(() => {
@@ -109,7 +118,11 @@ function AttentionRow({
 		return () => watch.disconnect();
 	}, [open, item.detail]);
 	return (
-		<li className="hm-attn-row" data-level={item.level} data-open={open}>
+		<li
+			className={item.action ? "hm-attn-row has-action" : "hm-attn-row"}
+			data-level={item.level}
+			data-open={open}
+		>
 			<span className={item.level === "error" ? "hm-aic" : "hm-aic is-warn"}>
 				<Icon name="alert-triangle" size="sm" />
 			</span>
@@ -127,6 +140,7 @@ function AttentionRow({
 						className="hm-at-hit"
 						tabIndex={-1}
 						aria-hidden="true"
+						{...follow}
 					/>
 				) : null}
 			</div>
@@ -140,7 +154,7 @@ function AttentionRow({
 						aria-label={`Details of ${item.title}`}
 						onClick={() => setOpen((v) => !v)}
 					>
-						Details
+						<span className="hm-abtn-t">Details</span>
 						<span className="hm-chev" data-open={open}>
 							<Icon name="chevron-down" size="sm" />
 						</span>
@@ -162,8 +176,9 @@ function AttentionRow({
 						href={href}
 						className="btn btn-sm"
 						aria-label={`Open ${item.title}`}
+						{...follow}
 					>
-						Open
+						<span className="hm-abtn-t">Open</span>
 						<Icon name="arrow-up-right" size="sm" />
 					</NavLink>
 				) : null}
@@ -172,47 +187,169 @@ function AttentionRow({
 	);
 }
 
+/** How long the first connect may take before "Checking…" becomes "Not connected". */
+const FIRST_CONNECT_MS = 5_000;
+
+/** Whether the first connect is still under way and has not taken long. */
+function useFirstConnect(conn: Connection): boolean {
+	const [long, setLong] = useState(false);
+	useEffect(() => {
+		if (conn !== "connecting") {
+			setLong(false);
+			return;
+		}
+		const timer = setTimeout(() => setLong(true), FIRST_CONNECT_MS);
+		return () => clearTimeout(timer);
+	}, [conn]);
+	return conn === "connecting" && !long;
+}
+
 /**
- * What needs the owner, in the status line: one compact row per item (what happened, one line of why, where to look), at most
- * three, then "N more" opens the rest and "Show fewer" folds them again. An item that waits for a reboot has the inline Reboot…;
- * one of a restore whose UEFI and TPM state waits for the owner has the owner's choices.
+ * What stands where no item does. It says that all is well only while the page is connected and has read the list; in any
+ * doubt it says what it does not know. "Not connected" is for a connection that was lost or could not be made.
  */
-export function AttentionList({ items }: { items: AttentionItem[] }) {
-	const [all, setAll] = useState(false);
+export function AttentionQuiet({
+	pending,
+	failed,
+	conn,
+}: {
+	pending: boolean;
+	failed: boolean;
+	conn: Connection;
+}) {
+	const cover = useCover() === "signed-out";
+	const first = useFirstConnect(conn);
+	const doubt = cover
+		? "Signed out"
+		: failed
+			? "Could not check what needs attention"
+			: pending || first
+				? "Checking…"
+				: conn === "live"
+					? null
+					: "Not connected";
+	return (
+		<p className={doubt ? "hm-att-quiet" : "hm-att-quiet is-ok"}>
+			<Icon name={doubt ? "alert-triangle" : "check-circle"} size="sm" />
+			{doubt ?? "Nothing needs attention"}
+		</p>
+	);
+}
+
+/** How many rows of a scrolling list are out of sight above and below; kept right as it scrolls or a row changes size. */
+function useRowsOutOfSight(items: readonly AttentionItem[]) {
+	const ref = useRef<HTMLUListElement>(null);
+	const [out, setOut] = useState({ above: 0, below: 0 });
+	// biome-ignore lint/correctness/useExhaustiveDependencies: other items are other rows, to be watched and counted anew
+	useLayoutEffect(() => {
+		const list = ref.current;
+		const rows = list ? ([...list.children] as HTMLElement[]) : [];
+		const count = () => {
+			const scrolls = !!list && list.scrollHeight > list.clientHeight;
+			const top = list?.scrollTop ?? 0;
+			const bottom = top + (list?.clientHeight ?? 0);
+			// a pixel of play: positions are whole numbers, the scroll position need not be
+			const above = scrolls
+				? rows.filter((row) => row.offsetTop < top - 1).length
+				: 0;
+			const below = scrolls
+				? rows.filter((row) => row.offsetTop + row.offsetHeight > bottom + 1)
+						.length
+				: 0;
+			setOut((was) =>
+				was.above === above && was.below === below ? was : { above, below },
+			);
+		};
+		count();
+		if (!list) return;
+		list.addEventListener("scroll", count, { passive: true });
+		const watch =
+			typeof ResizeObserver === "undefined" ? null : new ResizeObserver(count);
+		for (const element of [list, ...rows]) watch?.observe(element);
+		return () => {
+			list.removeEventListener("scroll", count);
+			watch?.disconnect();
+		};
+	}, [items]);
+	return { ref, ...out };
+}
+
+/**
+ * What needs the owner: one compact row per item (what happened, one line of why, where to look). The list scrolls where it
+ * stands, says how many rows are out of sight, and pages to them. An item that waits for a reboot has the inline Reboot…; one of
+ * a restore whose UEFI and TPM state waits for the owner has the owner's choices.
+ */
+export function AttentionList({
+	items,
+	empty = null,
+	onFollow,
+}: {
+	items: AttentionItem[];
+	/** Shown in place of the list while nothing is open. A dialog opened from an item stays either way. */
+	empty?: ReactNode;
+	/** A link of a row was taken: where a dialog that holds the list closes. */
+	onFollow?: () => void;
+}) {
 	const listId = useId();
 	const settle = useSettleMove();
-	const shown = all ? items : items.slice(0, ATTENTION_ROWS);
-	const hidden = items.length - ATTENTION_ROWS;
-	const list = (
-		<section className="hm-attn" aria-label="Needs attention">
-			<ul className="hm-attn-list" id={listId}>
-				{shown.map((item) => (
-					<AttentionRow
-						key={item.id}
-						item={item}
-						onSettle={() => settle.open(item.id)}
-					/>
-				))}
-			</ul>
-			{hidden > 0 ? (
-				<button
-					type="button"
-					className="hm-attn-more"
-					aria-expanded={all}
-					aria-controls={listId}
-					onClick={() => setAll((v) => !v)}
-				>
-					{all ? "Show fewer" : `${hidden} more`}
-					<span className="hm-chev" data-open={all}>
-						<Icon name="chevron-down" size="sm" />
-					</span>
-				</button>
-			) : null}
-		</section>
-	);
+	const { ref, above, below } = useRowsOutOfSight(items);
+	const scrollTo = (top: (list: HTMLElement) => number) => {
+		const list = ref.current;
+		list?.scrollTo({ top: top(list) });
+	};
 	return (
 		<>
-			{items.length > 0 ? list : null}
+			{items.length > 0 ? (
+				<div className="hm-attn">
+					<ul
+						className="hm-attn-list"
+						id={listId}
+						ref={ref}
+						aria-label="Open items"
+						// biome-ignore lint/a11y/noNoninteractiveTabindex: it scrolls, so the keys that scroll have to reach it
+						tabIndex={0}
+					>
+						{items.map((item) => (
+							<AttentionRow
+								key={item.id}
+								item={item}
+								onSettle={() => settle.open(item.id)}
+								onFollow={onFollow}
+							/>
+						))}
+					</ul>
+					{above > 0 || below > 0 ? (
+						<div className="hm-attn-foot">
+							{above > 0 ? (
+								<button
+									type="button"
+									className="hm-attn-more"
+									aria-controls={listId}
+									onClick={() => scrollTo(() => 0)}
+								>
+									{above} above
+									<Icon name="chevron-up" size="sm" />
+								</button>
+							) : null}
+							{below > 0 ? (
+								<button
+									type="button"
+									className="hm-attn-more"
+									aria-controls={listId}
+									onClick={() =>
+										scrollTo((list) => list.scrollTop + list.clientHeight)
+									}
+								>
+									{below} more
+									<Icon name="chevron-down" size="sm" />
+								</button>
+							) : null}
+						</div>
+					) : null}
+				</div>
+			) : (
+				empty
+			)}
 			{settle.dialog}
 		</>
 	);

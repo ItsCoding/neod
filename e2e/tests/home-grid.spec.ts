@@ -14,7 +14,7 @@ const tile = (page: Page, name: string): Locator =>
 	frameOf(page).getByRole("region", { name, exact: true });
 const grid = (page: Page) => frameOf(page).locator(".hm-grid");
 
-/** Opens the Overview, maximised on the desktop so the window is wide enough for 4 columns. */
+/** Opens the Overview, maximised on the desktop so the window is wide enough for 12 columns. */
 async function openHome(page: Page, isMobile: boolean) {
 	await gotoApp(page, "/home");
 	await expect(tile(page, "CPU")).toBeVisible();
@@ -25,7 +25,7 @@ async function openHome(page: Page, isMobile: boolean) {
 		.and(page.locator("section.wm-win"))
 		.getByRole("button", { name: "Maximize" });
 	if (await maximize.count()) await maximize.click();
-	await expect(grid(page)).toHaveAttribute("data-columns", "4");
+	await expect(grid(page)).toHaveAttribute("data-columns", "12");
 }
 
 const box = async (locator: Locator) => {
@@ -86,8 +86,8 @@ test("desktop: drag a tile to another place, resize it from its corner, hide one
 		.poll(async () => Math.round((await box(tile(page, "CPU"))).x))
 		.toBe(Math.round(networkBefore.x));
 
-	// resize Memory: its corner one column to the right makes it 2 x 1, and Disk I/O beside it makes room
-	await expect(tile(page, "Memory")).toHaveAttribute("data-size", "1x1");
+	// resize Memory: its corner one tile to the right makes it twice as wide, and Disk I/O beside it makes room
+	await expect(tile(page, "Memory")).toHaveAttribute("data-size", "3x1");
 	const memory = await box(tile(page, "Memory"));
 	const column = (await box(tile(page, "Disk I/O"))).x - memory.x;
 	const corner = await box(tile(page, "Memory").locator(".hm-rz"));
@@ -100,7 +100,7 @@ test("desktop: drag a tile to another place, resize it from its corner, hide one
 	await page.mouse.move(start.x + column / 2, start.y, { steps: 6 });
 	await page.mouse.move(start.x + column, start.y, { steps: 6 });
 	await page.mouse.up();
-	await expect(tile(page, "Memory")).toHaveAttribute("data-size", "2x1");
+	await expect(tile(page, "Memory")).toHaveAttribute("data-size", "6x1");
 
 	// hide Memory
 	await tile(page, "Memory")
@@ -185,7 +185,7 @@ test("desktop: Reset layout brings the dashboard back, and only for this width c
 	await page.reload();
 	await gotoApp(page, "/home");
 	await expect(grid(page)).toHaveAttribute("data-class", "medium");
-	await expect(grid(page)).toHaveAttribute("data-columns", "3");
+	await expect(grid(page)).toHaveAttribute("data-columns", "9");
 	await expect(tile(page, "Memory")).toBeVisible();
 	await expect(tile(page, "Network")).toBeVisible();
 
@@ -220,16 +220,16 @@ test("a window of 760 px uses the medium layout, and a hidden tile can be added 
 		.getByRole("button", { name: "Maximize" })
 		.click();
 	await expect(grid(page)).toHaveAttribute("data-class", "medium");
-	await expect(grid(page)).toHaveAttribute("data-columns", "3");
+	await expect(grid(page)).toHaveAttribute("data-columns", "9");
 	await startEditing(page);
 	await tile(page, "Memory")
 		.getByRole("button", { name: "Hide Memory" })
 		.click();
 	await frameOf(page).getByRole("button", { name: "Add tile" }).click();
-	const sheet = page.getByRole("dialog", { name: "Add tile" });
-	// the gallery lists every tile, the hidden base tile among them, with a chip per size
-	await sheet
-		.getByRole("button", { name: "Add Memory, Small (1 × 1)" })
+	// the panel lists every tile, the hidden base tile among them
+	await page
+		.getByRole("complementary", { name: "Add tile" })
+		.getByRole("button", { name: "Add Memory", exact: true })
 		.click();
 	await expect(tile(page, "Memory")).toBeVisible();
 	await finishEditing(page);

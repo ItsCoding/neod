@@ -3,6 +3,7 @@ import type { ReactElement, ReactNode } from "react";
 import type { IconName } from "@/components/icons";
 import type { FeatureId } from "@/lib/trpc";
 import { assistantTile } from "./AssistantTile";
+import { attentionTile } from "./AttentionTile";
 import { backupsTile } from "./BackupsTile";
 import { clockTile } from "./ClockTile";
 import { connectionsTile } from "./ConnectionsTile";
@@ -58,7 +59,7 @@ export type TileNeed = {
 export interface TileDef {
 	kind: TileKind;
 	title: string;
-	/** What the tile shows, in one line (the gallery's card). */
+	/** What the tile shows, in one line. */
 	blurb: string;
 	icon: IconName;
 	/** The sizes the tile supports, default first in `defaultSize`. */
@@ -75,6 +76,11 @@ export interface TileDef {
 	useNeeds?: () => TileNeed | null;
 	/** What the gallery's preview shows for a tile that needs a choice (the sample actions of Quick actions). */
 	previewConfig?: TileConfig;
+	/**
+	 * The tile stays drawn and in reach whatever happens around it: it is never swapped for a placeholder while its window is not
+	 * in front, and never dimmed or made inert while the host does not answer.
+	 */
+	alwaysLive?: boolean;
 	component: (props: TileProps) => ReactElement | null;
 	/** The page the whole tile opens (a row inside the tile opens its own page). */
 	open: (config: TileConfig | undefined) => string | null;
@@ -99,7 +105,8 @@ export function allTiles(): TileDef[] {
 	return [...tiles.values()];
 }
 
-// ---- the base set, in the order of the default layout. A new tile is one file with a `TileDef` and one line here. ----
+// ---- the base set, in the order of the default layout. A new tile is one file with a `TileDef`, one line here and one in its group. ----
+registerTile(attentionTile);
 registerTile(cpuTile);
 registerTile(memoryTile);
 registerTile(diskIoTile);
@@ -111,7 +118,7 @@ registerTile(reachabilityTile);
 registerTile(disksTile);
 registerTile(recentEventsTile);
 
-// ---- the gallery set, in the order of the gallery (spec 2026-12-15 section 7) ----
+// ---- the gallery set, in the order of spec 2026-12-15 section 7 ----
 registerTile(topProcessesTile);
 registerTile(topContainersTile);
 registerTile(hardwareTile);
@@ -133,3 +140,62 @@ registerTile(networkGlobeTile);
 registerTile(connectionsTile);
 registerTile(trafficTile);
 registerTile(topTalkersTile);
+
+/** The groups of the Add tile panel, in its order. */
+export const TILE_GROUPS: readonly {
+	title: string;
+	tiles: readonly TileDef[];
+}[] = [
+	{
+		title: "This computer",
+		tiles: [
+			cpuTile,
+			memoryTile,
+			diskIoTile,
+			networkTile,
+			disksTile,
+			hardwareTile,
+			systemInfoTile,
+			clockTile,
+			topProcessesTile,
+		],
+	},
+	{
+		title: "Machines and Docker",
+		tiles: [machinesTile, stacksTile, topContainersTile, publishedAppsTile],
+	},
+	{
+		title: "Network",
+		tiles: [
+			reachabilityTile,
+			networkDevicesTile,
+			tailscaleTile,
+			speedTestTile,
+			networkGlobeTile,
+			connectionsTile,
+			trafficTile,
+			topTalkersTile,
+		],
+	},
+	{
+		title: "Safety",
+		tiles: [
+			attentionTile,
+			backupsTile,
+			updatesTile,
+			sessionsTile,
+			recentEventsTile,
+		],
+	},
+	{
+		title: "Yours",
+		tiles: [
+			notesTile,
+			todayTile,
+			dropTile,
+			assistantTile,
+			quickActionsTile,
+			webAppsTile,
+		],
+	},
+];

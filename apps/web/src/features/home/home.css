@@ -35,10 +35,6 @@
 	background: var(--warn);
 	box-shadow: 0 0 0 4px var(--warn-soft);
 }
-.hm-sdot.is-bad {
-	background: var(--bad);
-	box-shadow: 0 0 0 4px var(--bad-pill);
-}
 .hm-b1 {
 	flex: 1;
 	min-width: 0;
@@ -70,33 +66,53 @@
 	align-items: center;
 	gap: 8px;
 }
-.hm-pills {
+/* "Needs attention": the open items as compact rows that scroll in their tile, or one quiet line. Its rows reach the tile's
+   edges, so the space around a tile's body is taken back (two classes: the body's own rule comes later in the file) */
+.hm-body.hm-att {
+	padding: 0;
+	pointer-events: auto;
+}
+.hm-att > .hm-th {
+	padding: 7px 14px 4px;
+}
+.hm-body.hm-att.is-quiet {
+	justify-content: center;
+	padding: 0 14px;
+}
+.hm-att-quiet {
 	display: flex;
+	align-items: center;
 	gap: 8px;
-	flex-wrap: wrap;
+	margin: 0;
+	color: var(--fg-2);
+	font-size: 12.5px;
 }
-.hm-pills .badge {
-	height: 20px;
+.hm-att-quiet.is-ok svg {
+	color: var(--ok);
 }
-.hm-pill-link {
-	text-decoration: none;
-}
-
-/* the attention list: three rows, "N more" */
 .hm-attn {
-	border-top: 1px solid var(--line);
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
 }
 .hm-attn-list {
 	list-style: none;
 	margin: 0;
 	padding: 0;
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
 }
 .hm-attn-row {
 	display: grid;
 	grid-template-columns: auto minmax(0, 1fr) auto;
-	column-gap: 12px;
+	column-gap: 10px;
 	align-items: center;
-	padding: 7px 14px 7px 16px;
+	min-height: 33px;
+	padding: 1px 10px 1px 12px;
+	border-top: 1px solid var(--line);
 	border-left: 3px solid transparent;
 	position: relative;
 }
@@ -111,9 +127,6 @@
 }
 .hm-attn-row[data-level="warn"] {
 	border-left-color: var(--warn);
-}
-.hm-attn-row + .hm-attn-row {
-	border-top: 1px solid var(--line);
 }
 .hm-aic {
 	width: 22px;
@@ -202,17 +215,28 @@
 .hm-cmd .btn {
 	flex: none;
 }
+.hm-attn-row .hm-acts .btn {
+	height: 24px;
+}
+/* under a list that does not fit: how many rows are out of sight above and below, each a way there */
+.hm-attn-foot {
+	flex: none;
+	display: flex;
+	border-top: 1px solid var(--line);
+}
 .hm-attn-more {
+	flex: 1;
 	display: flex;
 	align-items: center;
 	justify-content: center;
 	gap: 4px;
-	width: 100%;
-	padding: 5px 0 6px;
-	border-top: 1px solid var(--line);
+	height: 22px;
 	color: var(--fg-3);
-	font-size: 12px;
+	font-size: 11.5px;
 	cursor: pointer;
+}
+.hm-attn-more + .hm-attn-more {
+	border-left: 1px solid var(--line);
 }
 .hm-attn-more:hover {
 	color: var(--fg);
@@ -261,6 +285,7 @@
 	transition: height 0.15s;
 }
 .hm-tile {
+	container: hm-tile / inline-size;
 	position: absolute;
 	display: flex;
 	flex-direction: column;
@@ -291,7 +316,7 @@
 		width 0.12s,
 		height 0.12s;
 }
-.hm-grid.is-dim .hm-tile {
+.hm-grid.is-dim .hm-tile.is-dim {
 	opacity: 0.5;
 }
 .hm-open {
@@ -713,43 +738,142 @@
 	opacity: 1;
 }
 
-/* the gallery sheet */
-.hm-gallery {
-	list-style: none;
-	margin: 0;
-	padding: 0;
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
-}
-.hm-gallery li {
-	display: flex;
-	align-items: center;
-	gap: 12px;
-	padding: 8px 10px;
-	border: 1px solid var(--line);
-	border-radius: var(--r-md);
-}
-.hm-gi {
-	width: 30px;
-	height: 30px;
-	border-radius: 8px;
+/* free sizes: the corner is a button, the line above the grid says the size, faint columns show where it can go */
+.hm-rz-btn {
+	right: 2px;
+	bottom: 2px;
+	width: 24px;
+	height: 24px;
 	display: grid;
 	place-items: center;
-	background: var(--surface-2);
-	color: var(--fg-2);
-	flex: none;
+	border-radius: 6px;
+	color: var(--fg-3);
 }
-.hm-gt {
-	flex: 1;
-	min-width: 0;
+.hm-rz-btn::after {
+	content: none;
+}
+.hm-rz-btn:hover,
+.hm-rz-btn:focus-visible {
+	background: var(--accent-soft);
+	color: var(--accent);
+}
+/* a phone's corner: the same mark, a touch area of 40 px */
+.hm-rz-pick {
+	width: 40px;
+	height: 40px;
+}
+/* a tile one line high: its buttons in the middle of the line, the corner beside them and not under them */
+.hm-tile.is-line .hm-edit {
+	top: 50%;
+	translate: 0 -50%;
+	padding-block: 0;
+}
+.hm-tile.is-line .hm-rz {
+	right: 80px;
+	bottom: 10px;
+}
+.hm-tile.is-line .hm-rz-pick {
+	bottom: 2px;
+}
+.hm-sizeline {
 	display: flex;
-	flex-direction: column;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 12px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	color: var(--fg-2);
 	font-size: 12.5px;
 }
-.hm-gt span {
-	color: var(--fg-3);
-	font-size: 12px;
+.hm-sizeline.is-limit {
+	border-color: var(--warn);
+	color: var(--fg);
+}
+.hm-guides {
+	position: absolute;
+	inset: 0;
+	display: grid;
+	gap: 12px;
+	pointer-events: none;
+}
+.hm-guides i {
+	background: var(--accent-soft);
+	border-inline: 1px solid var(--accent-line);
+	border-radius: 3px;
+}
+.hm-tile.is-atmin {
+	outline: 2px dashed var(--warn);
+	outline-offset: -2px;
+}
+
+/* a tile two of 12 or 9 columns wide: less room for the head, no buttons in the body (a phone's tiles keep theirs).
+   Narrower still (beside the Add tile panel), the name moves under the edit buttons: see below */
+@container hm-tile (max-width: 225px) {
+	.hm-grid:is([data-columns="12"], [data-columns="9"]) .hm-th em {
+		display: none;
+	}
+	.hm-grid:is([data-columns="12"], [data-columns="9"]) .hm-body {
+		padding-inline: 10px;
+	}
+	.hm-grid:is([data-columns="12"], [data-columns="9"]) .hm-body button {
+		display: none;
+	}
+	/* editing, on a phone too: the handle and hide sit top right, so the name takes two lines beside them */
+	.hm-grid .is-editing .hm-th {
+		align-items: flex-start;
+		padding-right: 64px;
+		white-space: normal;
+		line-height: 1.25;
+	}
+	.hm-grid .is-editing .hm-th .i,
+	.hm-grid .is-editing .hm-th em {
+		display: none;
+	}
+	/* a row the corner would cut through fades out instead */
+	.hm-grid:is([data-columns="12"], [data-columns="9"])
+		.is-editing[data-size$="x2"]
+		.hm-tc {
+		mask-image: linear-gradient(
+			to bottom,
+			#000 calc(100% - 36px),
+			transparent calc(100% - 12px)
+		);
+	}
+}
+
+/* half a phone, or two columns of a wide window: what has no room gives way, so nothing lies over anything. Out of sight
+   only: a screen reader still gets it */
+@container hm-tile (max-width: 225px) {
+	.hm-rc .hm-rvt,
+	.hm-okt,
+	.hm-tile[data-kind="stacks"] .hm-th .badge,
+	.hm-tile[data-kind="sessions"] .hm-list .hm-rs,
+	.hm-tile[data-kind="connections"] .hm-proto,
+	.hm-tile[data-kind="connections"] .hm-top {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		margin: 0;
+		padding: 0;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+	.hm-actions .btn {
+		max-width: 100%;
+		height: auto;
+		min-height: 32px;
+		white-space: normal;
+		text-align: left;
+	}
+}
+
+/* no room for a word beside the buttons: the name gets the line under them */
+@container hm-tile (max-width: 150px) {
+	.hm-grid:is([data-columns="12"], [data-columns="9"]) .is-editing .hm-th {
+		padding-right: 0;
+		padding-top: 32px;
+	}
 }
 
 /* ---- a narrow window ---- */
@@ -776,11 +900,6 @@
 		line-height: 20px;
 		margin-bottom: 8px;
 	}
-	.hm-pills .badge {
-		height: 26px;
-		font-size: 12px;
-		padding: 0 10px;
-	}
 	.hm-b2 {
 		justify-content: space-between;
 	}
@@ -800,10 +919,24 @@
 		-webkit-line-clamp: 1;
 		-webkit-box-orient: vertical;
 	}
+	/* two lines and the icons of Details and Open beside them; their words are in their names */
 	.hm-attn-row {
-		grid-template-columns: auto minmax(0, 1fr);
+		min-height: 50px;
 	}
-	.hm-attn-row .hm-acts {
+	.hm-attn-row .hm-abtn-t {
+		display: none;
+	}
+	.hm-attn-row .hm-acts .btn {
+		min-width: 30px;
+		height: 30px;
+		padding-inline: 7px;
+	}
+	/* an item with choices of its own has them on a line below */
+	.hm-attn-row.has-action {
+		grid-template-columns: auto minmax(0, 1fr);
+		padding-block: 6px;
+	}
+	.hm-attn-row.has-action .hm-acts {
 		grid-column: 2;
 		margin-top: 6px;
 		/* an item with two choices and Open does not fit one line of a phone */
@@ -826,26 +959,149 @@
 	}
 }
 
-/* ---- the gallery (Add tile) ---- */
-.hm-gallery {
-	gap: 12px;
+/* ---- Add tile: a panel beside a wide grid, a sheet on a narrow one ---- */
+.hm-split {
+	display: flex;
+	align-items: flex-start;
+	gap: 18px;
 }
-.hm-gc {
+.hm-split > .hm {
+	flex: 1 1 0;
+	min-width: 0;
+}
+.hm-panel {
+	flex: 0 0 300px;
+	position: sticky;
+	top: 0;
+	height: calc(100dvh - 140px);
 	display: flex;
 	flex-direction: column;
-	align-items: flex-start;
-	gap: 10px;
-	padding: 12px;
-	border: 1px solid var(--line);
-	border-radius: var(--r-md);
+	min-height: 0;
+	border-left: 1px solid var(--line);
+	background: var(--bg);
 }
-.hm-gc[data-available="false"] .hm-pv {
+@container app (max-width: 1099.98px) {
+	.hm-panel {
+		flex-basis: 260px;
+	}
+}
+/* in a window the panel reaches the window's edges, past the page's padding */
+.wm-body .hm-panel {
+	margin: -16px -18px -20px 0;
+	top: -16px;
+}
+.hm-panel-h {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 8px 8px 4px 12px;
+}
+.hm-panel-h b {
+	font-size: 14px;
+}
+.hm-panel > p {
+	margin: 0 12px 8px;
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.hm-cat {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-height: 0;
+}
+/* focused only so a phone's sheet opens without a keyboard */
+.hm-cat:focus {
+	outline: none;
+}
+.hm-find {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 0 12px 8px;
+	padding: 0 10px;
+	height: 32px;
+	flex: none;
+	border: 1px solid var(--line-2);
+	border-radius: 6px;
+	background: var(--surface);
+}
+.hm-find:focus-within {
+	border-color: var(--accent);
+}
+.hm-find input {
+	flex: 1;
+	min-width: 0;
+	border: 0;
+	background: transparent;
+	outline: 0;
+}
+.hm-groups {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+	padding: 0 8px 12px;
+}
+.hm-groups h3 {
+	margin: 10px 4px 4px;
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--fg-3);
+}
+.hm-groups ul {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+.hm-none {
+	padding: 24px 0;
+	text-align: center;
+	color: var(--fg-3);
+}
+.hm-none:empty {
+	padding: 0;
+}
+.hm-card {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 5px 6px;
+	border-radius: 8px;
+}
+.hm-card:has(.hm-card-hit:hover) {
+	background: var(--surface-2);
+}
+/* the whole card is the button; a preview holds buttons and links of its own, so it cannot sit inside one */
+.hm-card-hit {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	border: 0;
+	border-radius: 8px;
+	background: transparent;
+	cursor: pointer;
+}
+.hm-panel .hm-card-hit {
+	cursor: grab;
+}
+.hm-card > .i {
+	color: var(--fg-3);
+}
+.hm-card[data-available="false"] .hm-pv {
 	opacity: 0.45;
 }
 .hm-pv {
 	position: relative;
 	flex: none;
+	width: 96px;
+	height: 46px;
 	overflow: hidden;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	background: var(--surface);
 	pointer-events: none;
 }
 .hm-pv-in {
@@ -856,43 +1112,114 @@
 	display: flex;
 	flex-direction: column;
 	overflow: hidden;
-}
-.hm-pv-globe {
-	align-items: center;
-	justify-content: center;
-	color: var(--fg-3);
-	background: radial-gradient(
-		ellipse 70% 80% at 50% 42%,
-		var(--surface-2),
-		transparent
-	);
-}
-.hm-pv-globe .i {
-	width: 64px;
-	height: 64px;
-}
-.hm-gc .hm-gt {
-	width: 100%;
-	gap: 3px;
-}
-.hm-gc .hm-gt b {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	font-weight: 600;
-}
-.hm-chips-s {
 	border: 0;
-	padding: 0;
+}
+.hm-pv-i {
+	position: absolute;
+	inset: 0;
+	display: grid;
+	place-items: center;
+	color: var(--fg-3);
+}
+.hm-card-t {
+	flex: 1;
 	min-width: 0;
 	display: flex;
-	flex-wrap: wrap;
-	gap: 6px;
-	margin-top: 6px;
+	flex-direction: column;
+}
+.hm-card-t b {
+	font-weight: 500;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.hm-card-t small {
+	color: var(--fg-3);
+	font-size: 11.5px;
 }
 .hm-why {
-	margin-top: 4px;
 	color: var(--warn);
+	font-size: 11.5px;
+}
+/* the sheet: tall, its list scrolls and the search field stays */
+.dlg:has(.hm-cat) {
+	height: min(78dvh, 640px);
+}
+.dlg-b:has(> .hm-cat) {
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+.dlg .hm-card {
+	min-height: 56px;
+}
+@media (max-width: 719.98px) {
+	.hm-find input {
+		font-size: 16px;
+	}
+}
+/* the name of a tile that is dragged in, at the pointer */
+.hm-lift {
+	position: fixed;
+	z-index: 1000;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 10px;
+	border: 1px solid var(--accent);
+	border-radius: 8px;
+	background: var(--raised);
+	box-shadow: var(--shadow-pop);
+	font-weight: 500;
+	pointer-events: none;
+}
+.hm-tile.is-new {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+}
+
+/* sheets with a title alone: the close button, taller on a phone, stands on its line */
+.dlg:has(.hm-cat, .hm-attsheet) .dlg-h {
+	align-items: center;
+}
+.dlg:has(.hm-cat, .hm-attsheet) .dlg-h .dlg-x {
+	margin-top: 0;
+}
+
+/* what a counter opens: the same rows with room, every text whole and the buttons under it; the dialog scrolls, not the list */
+.hm-attsheet {
+	padding-bottom: 8px;
+}
+.hm-attsheet .hm-attn-list {
+	overflow: visible;
+}
+.hm-attsheet .hm-attn-row {
+	grid-template-columns: auto minmax(0, 1fr);
+	padding-block: 8px;
+}
+.hm-attsheet .hm-at {
+	flex-direction: column;
+	align-items: stretch;
+	gap: 2px;
+}
+.hm-attsheet .hm-at h2 {
+	max-width: 100%;
+	white-space: normal;
+}
+.hm-attsheet .hm-am {
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+.hm-attsheet .hm-acts {
+	grid-column: 2;
+	flex-wrap: wrap;
+	margin-top: 6px;
+}
+.hm-attsheet .hm-att-quiet {
+	padding: 4px 16px 12px;
+}
+.hm-counter {
+	color: var(--bad);
 }
 
 /* ---- settings sheets of the tiles ---- */
