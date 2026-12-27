@@ -92,6 +92,98 @@ function scsiAddresses(xml: string): string[] {
 	return found;
 }
 
+/** The devices a machine takes whole, which name no disk: the disks behind them are the machine's. */
+interface Passed {
+	/** PCI addresses as /sys writes them (`0000:00:17.0`). */
+	pci: Set<string>;
+	/** USB devices, by vendor and product or by bus and device number. */
+	usb: { vendor?: number; product?: number; bus?: number; device?: number }[];
+}
+
+/** Adds what the text passes through; false when one of them is not named in full. */
+function passedThrough(xml: string, into: Passed): boolean {
+	const devices = xml.matchAll(
+		/<hostdev\b[^>]*\btype=(["'])(pci|usb)\1[^>]*>([\s\S]*?)<\/hostdev>/g,
+	);
+	for (const [, , type, device] of devices) {
+		const source = /<source\b[^>]*>([\s\S]*?)<\/source>/.exec(
+			device ?? "",
+		)?.[1];
+		if (source === undefined) return false;
+		const value = (element: string, name: string): number | undefined => {
+			const text = new RegExp(
+				`<${element}\\b[^>]*?\\s${name}=["'](0x[0-9a-fA-F]+|\\d+)["']`,
+			).exec(source)?.[1];
+			return text === undefined ? undefined : Number(text);
+		};
+		if (type === "pci") {
+			const domain = value("address", "domain") ?? 0;
+			const bus = value("address", "bus");
+			const slot = value("address", "slot");
+			const fn = value("address", "function");
+			if (bus === undefined || slot === undefined || fn === undefined)
+				return false;
+			const hex = (n: number, width: number) =>
+				n.toString(16).padStart(width, "0");
+			into.pci.add(
+				`${hex(domain, 4)}:${hex(bus, 2)}:${hex(slot, 2)}.${fn.toString(16)}`,
+			);
+		} else {
+			const usb = {
+				vendor: value("vendor", "id"),
+				product: value("product", "id"),
+				bus: value("address", "bus"),
+				device: value("address", "device"),
+			};
+			const byKind = usb.vendor !== undefined && usb.product !== undefined;
+			const byAddress = usb.bus !== undefined && usb.device !== undefined;
+			if (!byKind && !byAddress) return false;
+			into.usb.push(usb);
+		}
+	}
+	return true;
+}
+
+/** Whether a disk of /sys/block is behind one of the passed devices. Throws when a USB disk cannot say what it is. */
+async function isPassed(
+	name: string,
+	passed: Passed,
+	deps: MachineDisksDeps,
+): Promise<boolean> {
+	const way = (await deps.readlink(`/sys/block/${name}`)).split("/");
+	// An NVMe disk of a multipath subsystem hangs beside the PCI bus in /sys: which device is above it is not told there.
+	if (
+		passed.pci.size > 0 &&
+		way.some((s) => passed.pci.has(s) || s === "nvme-subsystem")
+	)
+		return true;
+	// the USB device is the folder above its interface (`2-1.3` above `2-1.3:1.0`)
+	const face = way.findIndex((s) => /^\d+-[\d.]+:\d+\.\d+$/.test(s));
+	if (passed.usb.length === 0 || face < 1) return false;
+	const device = `/sys/${way
+		.slice(0, face)
+		.filter((s) => s !== "..")
+		.join("/")}`;
+	const read = async (file: string, radix: number): Promise<number> => {
+		const text = await deps.readText(`${device}/${file}`);
+		const value = Number.parseInt(text?.trim() ?? "", radix);
+		if (Number.isNaN(value))
+			throw new Error("the USB device is not to be read");
+		return value;
+	};
+	const is = {
+		vendor: await read("idVendor", 16),
+		product: await read("idProduct", 16),
+		bus: await read("busnum", 10),
+		device: await read("devnum", 10),
+	};
+	return passed.usb.some(
+		(u) =>
+			(u.vendor === is.vendor && u.product === is.product) ||
+			(u.bus === is.bus && u.device === is.device),
+	);
+}
+
 /**
  * The device a path ends at, in the host's own view; null for text that is no path to one. Throws when it cannot be seen.
  * One name at a time: a link to an absolute path, anywhere on the way, starts again at the host's root.
@@ -169,6 +261,7 @@ export async function readMachineDisks(
 ): Promise<string[] | null> {
 	const paths = new Set<string>();
 	const addresses = new Set<string>();
+	const passed: Passed = { pci: new Set(), usb: [] };
 	/** The names in a folder; none when it is not there. */
 	const list = async (folder: string): Promise<string[]> => {
 		try {
@@ -193,6 +286,7 @@ export async function readMachineDisks(
 				if (xml === null) return null;
 				for (const path of named(xml)) paths.add(path);
 				for (const address of scsiAddresses(xml)) addresses.add(address);
+				if (!passedThrough(xml, passed)) return null;
 			}
 		}
 		const devices = new Set<string>();
@@ -202,6 +296,9 @@ export async function readMachineDisks(
 		}
 		for (const address of addresses)
 			for (const name of await list(address)) devices.add(`/dev/${name}`);
+		if (passed.pci.size > 0 || passed.usb.length > 0)
+			for (const name of await list("/sys/block"))
+				if (await isPassed(name, passed, deps)) devices.add(`/dev/${name}`);
 		return [...devices];
 	} catch {
 		return null;

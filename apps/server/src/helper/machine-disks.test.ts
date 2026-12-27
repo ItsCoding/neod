@@ -194,6 +194,128 @@ describe("the disks of the virtual machines", () => {
 		expect(await readMachineDisks(gone)).toEqual([]);
 	});
 
+	const passed = (type: string, source: string) =>
+		`<domain><devices><hostdev mode='subsystem' type='${type}' managed='yes'>
+  ${source}
+  <address type='pci' domain='0x0000' bus='0x05' slot='0x00' function='0x0'/>
+</hostdev></devices></domain>`;
+
+	/** A SATA disk, a USB disk behind a hub, and an NVMe disk, as /sys/block links them. */
+	const sys = {
+		"/sys/block/sda":
+			"../devices/pci0000:00/0000:00:17.0/ata1/host0/target0:0:0/0:0:0:0/block/sda",
+		"/sys/block/sdb":
+			"../devices/pci0000:00/0000:00:14.0/usb2/2-1/2-1.3/2-1.3:1.0/host6/target6:0:0/6:0:0:0/block/sdb",
+		"/sys/block/nvme0n1":
+			"../devices/pci0000:00/0000:00:1d.0/0000:3d:00.0/nvme/nvme0/nvme0n1",
+	};
+	const usbDevice = "/sys/devices/pci0000:00/0000:00:14.0/usb2/2-1/2-1.3";
+	const withSys = (
+		xml: string,
+		files: Record<string, string> = {
+			[`${usbDevice}/idVendor`]: "0bda\n",
+			[`${usbDevice}/idProduct`]: "9201\n",
+			[`${usbDevice}/busnum`]: "2\n",
+			[`${usbDevice}/devnum`]: "7\n",
+		},
+		links: Record<string, string> = sys,
+	) => {
+		const deps = host({ "/etc/libvirt/qemu/a.xml": xml, ...files }, links);
+		const list = deps.readdir;
+		deps.readdir = async (dir) =>
+			dir === "/sys/block"
+				? Object.keys(links).map((l) => l.slice("/sys/block/".length))
+				: list(dir);
+		return deps;
+	};
+
+	it.each([
+		["0x00", "0x17", "0x0", ["/dev/sda"]],
+		["0x3d", "0x00", "0x0", ["/dev/nvme0n1"]],
+		// the port above the NVMe disk, and the controller above the USB disk
+		["0x00", "0x1d", "0x0", ["/dev/nvme0n1"]],
+		["0x00", "0x14", "0x0", ["/dev/sdb"]],
+		["0x00", "0x02", "0x0", []],
+	])(
+		"takes the disks behind a PCI device a machine takes (bus %s slot %s)",
+		async (bus, slot, fn, found) => {
+			const xml = passed(
+				"pci",
+				`<source><address domain='0x0000' bus='${bus}' slot='${slot}' function='${fn}'/></source>`,
+			);
+			expect(await readMachineDisks(withSys(xml))).toEqual(found);
+		},
+	);
+
+	it("takes a disk whose way to the PCI bus cannot be told, too", async () => {
+		const xml = passed(
+			"pci",
+			"<source><address domain='0x0000' bus='0x00' slot='0x02' function='0x0'/></source>",
+		);
+		const deps = withSys(
+			xml,
+			{},
+			{
+				"/sys/block/nvme0n1":
+					"../devices/virtual/nvme-subsystem/nvme-subsys0/nvme0n1",
+			},
+		);
+		expect(await readMachineDisks(deps)).toEqual(["/dev/nvme0n1"]);
+	});
+
+	it.each([
+		[
+			"by vendor and product",
+			"<source><vendor id='0x0bda'/><product id='0x9201'/></source>",
+			["/dev/sdb"],
+		],
+		[
+			"by its address",
+			"<source><address bus='2' device='7'/></source>",
+			["/dev/sdb"],
+		],
+		[
+			"by either, when both are written",
+			"<source startupPolicy='optional'><vendor id='0x1111'/><product id='0x2222'/><address bus='2' device='7'/></source>",
+			["/dev/sdb"],
+		],
+		[
+			"of another kind",
+			"<source><vendor id='0x0bda'/><product id='0x0001'/></source>",
+			[],
+		],
+	])(
+		"takes the disk on a USB device a machine takes %s",
+		async (_, source, found) => {
+			expect(await readMachineDisks(withSys(passed("usb", source)))).toEqual(
+				found,
+			);
+		},
+	);
+
+	it.each([
+		["a PCI device", "pci", "<source/>"],
+		[
+			"a PCI device without its slot",
+			"pci",
+			"<source><address bus='0x00' function='0x0'/></source>",
+		],
+		["a USB device", "usb", "<source><vendor id='0x0bda'/></source>"],
+	])(
+		"says it cannot tell when %s is not named in full",
+		async (_, type, source) => {
+			expect(await readMachineDisks(withSys(passed(type, source)))).toBeNull();
+		},
+	);
+
+	it("says it cannot tell when a USB disk cannot say what it is", async () => {
+		const xml = passed(
+			"usb",
+			"<source><vendor id='0x0bda'/><product id='0x9201'/></source>",
+		);
+		expect(await readMachineDisks(withSys(xml, {}))).toBeNull();
+	});
+
 	it("skips a file that is gone when it is opened", async () => {
 		const deps = host({
 			"/etc/libvirt/qemu/a.xml": block("/dev/sdb"),
