@@ -201,7 +201,8 @@ import {
 	registerWallpaperRoutes,
 	WallpaperStore,
 } from "./desktop/wallpaper.js";
-import type { DataDisks } from "./disk/data-disks/service.js";
+import { createBlockGate } from "./disk/data-disks/gate.js";
+import type { DataDisks, DiskUse } from "./disk/data-disks/service.js";
 import { createDriveHealth } from "./disk/health/wire.js";
 import { SystemMoveWatch } from "./disk/system-move.js";
 import { createDisk } from "./disk/wiring.js";
@@ -1275,6 +1276,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	let stackMounts = deps.services?.stackMounts;
 	// A message when storage a stack needs is not ready (the same gate deploys and starts use); the backups ask it too.
 	let stackStorageGate: ((row: StackRow) => Promise<string | null>) | undefined;
+	let stackDiskUse: DiskUse | undefined;
 	if (stacks && dockerServices && !stackMounts && !deps.services?.stacks) {
 		const docker = dockerServices;
 		const mounts = new StackMounts({
@@ -1295,10 +1297,23 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					return null;
 				}
 			},
+			modelText: (row) => {
+				const file = stacks.layoutOf(row).frozen;
+				try {
+					return existsSync(file) ? readFileSync(file, "utf8") : null;
+				} catch {
+					return null;
+				}
+			},
 		});
 		stackMounts = mounts;
 		const gates = new StorageGates();
 		gates.register("nas", createNasGate(nasStorage));
+		// the data disks are built further down: the gate asks for them when it is asked
+		gates.register(
+			"block",
+			createBlockGate(() => dataDisks, deps.clock),
+		);
 		stackStorageGate = async (row) => {
 			const wanted = await mounts.depsOf(row, gates);
 			return (await gates.firstNotReady(wanted))?.message ?? null;
@@ -1306,6 +1321,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		// 2c's Disk > NAS shares refuses unmount and remove while a running stack uses the share
 		nasStorage.registerUser((share) => mounts.usersOf(share));
 		const wanted = new NasWanted(deps.db, deps.clock);
+		// a data disk is not taken out of use under a stack that runs on it, or waits for it
+		stackDiskUse = {
+			usedBy: (slot) => mounts.usersOfDisk(slot, (id) => wanted.has(id)),
+		};
 		const watch = new NasWatch({
 			gates,
 			wanted,
@@ -1337,6 +1356,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				up: (name) =>
 					stacks.action(
 						{ name: name as StackName, action: "up", opId: randomUUID() },
+						"automation",
+					),
+				stop: (name) =>
+					stacks.action(
+						{ name: name as StackName, action: "stop", opId: randomUUID() },
 						"automation",
 					),
 			},
@@ -3744,6 +3768,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		},
 	});
 	dataDisks = disk.parts.data;
+	if (stackDiskUse) dataDisks.registerUser(stackDiskUse);
 	attentionSources.push(() => disk.parts.attention.attention());
 	// A move of the system to another disk: "finish the move", "the old disk can be erased", a record that cannot be read.
 	const systemMove = new SystemMoveWatch({

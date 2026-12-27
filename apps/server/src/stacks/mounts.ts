@@ -4,7 +4,9 @@ import type { DockerDriver } from "@neo/host";
 import {
 	type AddMountInput,
 	DATA_DISKS_ROOT,
+	type DataSlot,
 	type DockerVolume,
+	dataDiskPath,
 	MOUNT_ROOT,
 	type MountView,
 	NeoError,
@@ -575,14 +577,39 @@ export class StackMounts {
 		return { named: [...found], folder };
 	}
 
-	/** `stack <name>` for every running stack that uses the share (2c's `inUse`, which blocks unmount and remove). */
-	async usersOf(share: string): Promise<string[]> {
-		const shares = await this.d.storage.list();
-		const running = new Set(
+	/**
+	 * `stack <name>` for every stack with a folder on the data disk at `slot` that runs, or is meant to (`wanted`): the
+	 * disk is not taken out of use under it.
+	 */
+	async usersOfDisk(
+		slot: DataSlot,
+		wanted: (stackId: string) => boolean,
+	): Promise<string[]> {
+		const root = dataDiskPath(slot);
+		const running = await this.running();
+		const out: string[] = [];
+		for (const row of this.d.store.list()) {
+			if (!running.has(row.name) && !wanted(row.id)) continue;
+			const paths = await this.pathsOf(row);
+			if (paths.some((p) => p === root || p.startsWith(`${root}/`)))
+				out.push(`stack ${row.name}`);
+		}
+		return out;
+	}
+
+	/** The projects with a running container. */
+	private async running(): Promise<Set<string>> {
+		return new Set(
 			(await this.d.docker.containers({ all: false }).catch(() => []))
 				.map((c) => c.project)
 				.filter((p): p is string => p !== null),
 		);
+	}
+
+	/** `stack <name>` for every running stack that uses the share (2c's `inUse`, which blocks unmount and remove). */
+	async usersOf(share: string): Promise<string[]> {
+		const shares = await this.d.storage.list();
+		const running = await this.running();
 		const out: string[] = [];
 		for (const row of this.d.store.list()) {
 			if (!running.has(row.name)) continue;

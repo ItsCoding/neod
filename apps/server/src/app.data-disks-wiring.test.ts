@@ -3,11 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHost } from "@neo/host";
 import {
+	type DataDiskStatus,
 	driveLayoutDigest,
 	type FeatureId,
 	type ListedDriveList,
 } from "@neo/shared";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { knownDevice, sessionCookieOf } from "../test/signin.js";
 import { createApp } from "./app.js";
 import { createAuth } from "./auth/sessions.js";
@@ -27,16 +28,27 @@ const BUSY = "A disk is being set up or formatted. Wait until that is done.";
 
 const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
+	vi.unstubAllEnvs();
 	for (const fn of cleanup.splice(0).reverse()) await fn();
 });
 
-async function setup() {
+async function setup(with_: { features?: FeatureId[] } = {}) {
 	const root = mkdtempSync(join(tmpdir(), "neo-app-disks-"));
 	cleanup.push(() => rmSync(root, { recursive: true, force: true }));
-	const db = openDb(":memory:");
+	// a stack job runs as its own unit would: it opens the database and the folders the environment names
+	vi.stubEnv("NEO_HOST", "mock");
+	vi.stubEnv("NEO_DB", join(root, "neo.db"));
+	vi.stubEnv("NEO_SECRET_KEY", join(root, "secret.key"));
+	vi.stubEnv("NEO_STACKS_ROOT", join(root, "stacks"));
+	vi.stubEnv("NEO_STACKS_STATE", join(root, "state"));
+	const db = openDb(join(root, "neo.db"));
 	runMigrations(db);
 	const auth = createAuth(db, { now: () => Date.now() });
-	const features: FeatureId[] = ["settings", "updates"];
+	const features: FeatureId[] = with_.features ?? ["settings", "updates"];
+	/** Added to the clock: what waits for a time is not waited for. */
+	const time = { ahead: 0 };
+	/** Set: the helper says the disk of disk1 is not there. */
+	const disk = { away: false };
 	const host = createHost(
 		{ NEO_HOST: "mock" },
 		{
@@ -52,7 +64,20 @@ async function setup() {
 	const call = host.helper.call.bind(host.helper);
 	host.helper.call = (async (op: never, args: never, opts: never) => {
 		if (op === "disk.drives") hooks.drives?.();
-		return call(op, args, opts);
+		const answer = await call(op, args, opts);
+		if (op !== "datadisk.status" || !disk.away) return answer;
+		const status = answer as DataDiskStatus;
+		return {
+			...status,
+			slots: status.slots.map((x) => ({
+				...x,
+				present: false,
+				driveId: null,
+				mounted: false,
+				ours: false,
+				markerDiskId: null,
+			})),
+		};
 	}) as typeof host.helper.call;
 	const restart = new RestartGate();
 	const app = await createApp({
@@ -60,7 +85,7 @@ async function setup() {
 		auth,
 		host,
 		services: { restart },
-		clock: () => Date.now(),
+		clock: () => Date.now() + time.ahead,
 		// neod's own updates switched on, over folders of the test: nothing is ever installed
 		neoUpdate: {
 			enabled: true,
@@ -131,7 +156,7 @@ async function setup() {
 			confirm: `erase ${drive.path.slice(5)}`,
 		});
 	};
-	return { app, db, query, mutate, erase, hooks, restart };
+	return { app, db, query, mutate, erase, hooks, restart, time, disk };
 }
 
 const messageOf = (answer: { json(): { error?: { message?: string } } }) =>
@@ -216,6 +241,70 @@ describe("data disks in the app", () => {
 		);
 		release();
 	}, 30_000);
+
+	const COMPOSE =
+		"services:\n  web:\n    image: busybox:1.36\n    command: sleep 3600\n    volumes:\n      - /srv/disks/disk1/films:/data\n";
+
+	test("a stack with a folder on a data disk stops when the disk goes and starts when it is back", async () => {
+		vi.stubEnv("NEO_NAS_WATCH_MS", "50");
+		const t = await setup({ features: ["settings", "docker"] });
+		expect((await t.erase()).statusCode).toBe(200);
+		const disks = async () =>
+			(await t.query("disk.data.list")).json().result.data.disks;
+		await vi.waitFor(
+			async () => expect(await disks()).toMatchObject([{ state: "ready" }]),
+			{ timeout: 20_000 },
+		);
+		const created = await t.mutate("stacks.create", {
+			opId: "0f0f0f0f-0000-4000-8000-000000000001",
+			name: "films",
+			source: { kind: "inline" },
+			compose: COMPOSE,
+			tags: [],
+			description: "",
+			env: [],
+			internal: null,
+			publicHostname: null,
+			deploy: false,
+		});
+		expect(created.statusCode).toBe(200);
+		const deploy = async (opId: string) =>
+			t.mutate("stacks.deploy", { name: "films", opId, acknowledge: [] });
+		expect(
+			(await deploy("0f0f0f0f-0000-4000-8000-000000000002")).statusCode,
+		).toBe(200);
+		const state = async () =>
+			(await t.query("stacks.list"))
+				.json()
+				.result.data.find((s: { name: string }) => s.name === "films")?.state;
+		const reaches = (wanted: string) =>
+			vi.waitFor(async () => expect(await state()).toBe(wanted), {
+				timeout: 20_000,
+				interval: 100,
+			});
+		await reaches("running");
+		// the disk is used now: it is not taken out of use
+		const stop = await t.mutate("disk.data.stop", { slot: "disk1" });
+		expect(messageOf(stop)).toBe(
+			"Archive is in use by stack films. Stop that first.",
+		);
+
+		t.disk.away = true;
+		await reaches("waiting-disk");
+		expect(
+			messageOf(await deploy("0f0f0f0f-0000-4000-8000-000000000003")),
+		).toBe("The disk Archive is not connected");
+
+		t.disk.away = false;
+		// back, and not yet for long enough
+		await vi.waitFor(async () =>
+			expect(await disks()).toMatchObject([{ state: "ready" }]),
+		);
+		await new Promise((r) => setTimeout(r, 200));
+		expect(await state()).toBe("waiting-disk");
+		t.time.ahead += 31_000;
+		await reaches("running");
+	}, 60_000);
 
 	test("while neod is updated no disk is set up", async () => {
 		const t = await setup();
