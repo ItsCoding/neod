@@ -352,21 +352,31 @@ export class DropLinks {
 		return row.revokedAt === null && row.expiresAt > this.deps.clock();
 	}
 
-	/** The whole file (or zip) of a link has left neo. */
+	/**
+	 * The whole file (or zip) of a link has left neo. Called when the answer is already sent, outside any request: it throws
+	 * nothing, and a count that cannot be written is dropped.
+	 */
 	downloaded(id: string): void {
-		const now = this.deps.clock();
-		this.deps.db
-			.insert(dropLinkStat)
-			.values({ linkId: id, downloads: 1, lastDownloadAt: now })
-			.onConflictDoUpdate({
-				target: dropLinkStat.linkId,
-				set: {
-					downloads: sql`${dropLinkStat.downloads} + 1`,
-					lastDownloadAt: now,
-				},
-			})
-			.run();
-		this.changed();
+		try {
+			if (!this.rowOf(id)) return;
+			const now = this.deps.clock();
+			this.deps.db
+				.insert(dropLinkStat)
+				.values({ linkId: id, downloads: 1, lastDownloadAt: now })
+				.onConflictDoUpdate({
+					target: dropLinkStat.linkId,
+					set: {
+						downloads: sql`${dropLinkStat.downloads} + 1`,
+						lastDownloadAt: now,
+					},
+				})
+				.run();
+			this.changed();
+		} catch (error) {
+			this.deps.log?.("drop: a download could not be counted", {
+				code: (error as { code?: string }).code ?? "unknown",
+			});
+		}
 	}
 
 	private changed(): void {

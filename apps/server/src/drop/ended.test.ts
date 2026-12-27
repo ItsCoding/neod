@@ -1,5 +1,5 @@
 import { DROP_ENDED_KEEP_DAYS } from "@neo/shared";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
 	dropItem,
 	dropLink,
@@ -8,6 +8,7 @@ import {
 	dropRoomMember,
 	sealedSecret,
 } from "../db/schema.js";
+import { DropLinks } from "./links.js";
 import { type DropHarness, makeDrop } from "./test-support.js";
 
 // Links and rooms that have ended: the owner can remove one at once, and each goes by itself 30 days after it ended.
@@ -62,6 +63,33 @@ describe("remove now", () => {
 		await expect(h.rooms.forget("nope")).rejects.toThrow(/No such room/);
 		expect(h.db.select().from(dropLink).all()).toHaveLength(1);
 		expect(h.db.select().from(dropRoom).all()).toHaveLength(1);
+	});
+});
+
+describe("a download that is counted", () => {
+	test("is not counted for a link that is gone", () => {
+		h.links.downloaded("nope");
+		expect(h.db.select().from(dropLinkStat).all()).toEqual([]);
+	});
+
+	test("that cannot be written is dropped with a code, and ends nothing", async () => {
+		const id = await uploadLink();
+		const log = vi.fn();
+		const links = new DropLinks({
+			db: h.db,
+			items: h.items,
+			uploads: h.uploads,
+			settings: () => h.settings,
+			clock: () => h.now.value,
+			log,
+		});
+		h.db.$client.pragma("query_only = ON");
+		expect(() => links.downloaded(id)).not.toThrow();
+		h.db.$client.pragma("query_only = OFF");
+		expect(log).toHaveBeenCalledWith("drop: a download could not be counted", {
+			code: "SQLITE_READONLY",
+		});
+		expect(links.get(id)?.downloads).toBe(0);
 	});
 });
 
