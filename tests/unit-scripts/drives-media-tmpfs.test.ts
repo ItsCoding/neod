@@ -233,7 +233,7 @@ describe("stage 63", () => {
 			}
 		}
 
-		test("a UEFI host with nothing installed asks for all six packages", () => {
+		test("a UEFI host with nothing installed asks for all seven packages", () => {
 			const r = run({ efi: true });
 			expect(r.status).toBe(0);
 			expect(r.asked).toEqual([
@@ -242,6 +242,7 @@ describe("stage 63", () => {
 				"exfatprogs",
 				"dosfstools",
 				"nvme-cli",
+				"xfsprogs",
 				"efibootmgr",
 			]);
 		});
@@ -257,7 +258,7 @@ describe("stage 63", () => {
 		test("what is there is not installed again", () => {
 			const r = run({
 				efi: true,
-				present: ["mkfs.ext4", "sfdisk", "nvme", "efibootmgr"],
+				present: ["mkfs.ext4", "sfdisk", "nvme", "xfs_repair", "efibootmgr"],
 			});
 			expect(r.asked).toEqual(["exfatprogs", "dosfstools"]);
 			const all = run({
@@ -268,6 +269,7 @@ describe("stage 63", () => {
 					"mkfs.exfat",
 					"mkfs.vfat",
 					"nvme",
+					"xfs_repair",
 					"efibootmgr",
 				],
 			});

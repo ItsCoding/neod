@@ -147,6 +147,9 @@ After=media-neo.mount
 #     new ReadWritePaths entry above; /media/neo is a tmpfs that is root's (media-neo.mount, install stage 63, mode 0755) and the helper checks that, and that the
 #     new folder is root's, before every mount. Only removable drives are mounted, with nosuid,nodev (and neo's uid and gid on FAT
 #     and exFAT). One operation per drive at a time; every call is journaled with its arguments (no quiet success).
+#     Data disks (datadisk.*) use the same transient units, with chattr, e2fsck, xfs_repair and dumpe2fs besides. The helper
+#     writes their mount units here and makes the slot folders /srv/disks/disk1 to disk8 (the ReadWritePaths entry, stage 63);
+#     what is on a disk is read and written only by disk-child.js, in a unit whose one writable path is that disk.
 #   - a second box (box.release, system.poweroff; the worker role of the installer, stage 59): on a host whose neo.env says
 #     NEO_ROLE=worker, box.release deletes the two key files /etc/neo/ssh/agent.keys and /etc/neo/ssh/terminal.keys (the only way in
 #     for box 1) and nothing else; the folder is root's and the helper checks that before it deletes. That folder is the one new
@@ -197,7 +200,7 @@ CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER 
 AmbientCapabilities=
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/etc/systemd/system -/mnt/neo -/media/neo -/var/lib/libvirt/qemu/nvram -/var/lib/libvirt/swtpm -/var/lib/libvirt/neo-firmware -/var/lib/neo-update -/var/lib/neo-apt -/var/lib/neo-hwcheck -/etc/neo/ssh
+ReadWritePaths=/etc/systemd/system -/mnt/neo -/media/neo -/srv/disks -/var/lib/libvirt/qemu/nvram -/var/lib/libvirt/swtpm -/var/lib/libvirt/neo-firmware -/var/lib/neo-update -/var/lib/neo-apt -/var/lib/neo-hwcheck -/etc/neo/ssh
 ProtectHome=read-only
 PrivateTmp=yes
 PrivateDevices=yes

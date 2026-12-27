@@ -171,6 +171,11 @@ export const READABLE_ROOT_WRITES: readonly { path: string; reason: string }[] =
 				"no names: neod's own fixed unit names and drop-ins; share mount units live in the volume",
 		},
 		{
+			path: "/srv/disks",
+			reason:
+				"no names: the slot folders disk1 to disk8, empty and immutable; data disks are mounted over them and are not encrypted by the state lock",
+		},
+		{
 			path: "/etc/neo",
 			reason:
 				"no names: state-lock.conf, unlock-tls, unlock-dns, neo.env is bound from the volume",
