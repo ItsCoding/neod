@@ -616,6 +616,16 @@ describe("drop router", () => {
 			expect(receipts()).toBe(1);
 		});
 
+		test("many changes of links at once reach a page as one", async () => {
+			const page = await open(await signIn(MAC));
+			for (let i = 0; i < 100; i++) h.events.emit("links");
+			await tick();
+			expect(
+				page.seen.filter((e) => e.type === "links").length,
+			).toBeLessThanOrEqual(2);
+			await page.stop();
+		});
+
 		test("a device is open while one of its pages watches", async () => {
 			const mac = await signIn(MAC);
 			const phone = await signIn(IPHONE);

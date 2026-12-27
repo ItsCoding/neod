@@ -33,6 +33,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const FREEZE_INLINE_BYTES = 100 * 1024 * 1024;
 /** A frozen copy younger than this is never removed: its link is about to be made. */
 const FROZEN_GRACE_MS = 10 * 60 * 1000;
+/** A link's count of looks is written at most this often. */
+const LOOKS_WRITE_MS = 60 * 1000;
+/** Open pages are told of new counts at most this often. */
+const TELL_EVERY_MS = 3000;
 /** How long the result of a copy in the background can be asked for. */
 const FREEZE_KEEP_MS = 15 * 60 * 1000;
 /** Copies from Files that may run at once. */
@@ -114,6 +118,10 @@ export class DropLinks {
 	private readonly linkLimiter: RateLimiter;
 	private readonly jobs = new Map<string, FreezeJob>();
 	private readonly addresses: DropAddresses;
+	/** Looks at a link not yet written to its row. */
+	private readonly looks = new Map<string, { n: number; at: number }>();
+	private toldAt = 0;
+	private teller: ReturnType<typeof setTimeout> | undefined;
 
 	constructor(private readonly deps: DropLinksDeps) {
 		this.limiter = deps.limiter ?? new RateLimiter(5, 15 * 60 * 1000);
@@ -339,6 +347,7 @@ export class DropLinks {
 	}
 
 	private remove(id: string): void {
+		this.looks.delete(id);
 		this.addresses.forget("link", id);
 		this.forgetJobsOf(id);
 		this.deps.db.delete(dropLinkStat).where(eq(dropLinkStat.linkId, id)).run();
@@ -376,7 +385,7 @@ export class DropLinks {
 					},
 				})
 				.run();
-			this.changed();
+			this.tellCounts();
 		} catch (error) {
 			this.deps.log?.("drop: a download could not be counted", {
 				code: (error as { code?: string }).code ?? "unknown",
@@ -431,17 +440,49 @@ export class DropLinks {
 			}
 			this.refundTry(who, row.id);
 		}
-		this.deps.db
-			.update(dropLink)
-			.set({ uses: row.uses + 1, lastUsedAt: now })
-			.where(eq(dropLink.id, row.id))
-			.run();
-		this.changed();
+		this.noteLook(row, now);
 		return {
 			ok: true,
-			link: this.view({ ...row, uses: row.uses + 1, lastUsedAt: now }),
+			link: this.view(this.rowOf(row.id) ?? row),
 			password: row.passwordHash,
 		};
+	}
+
+	/**
+	 * Counts a look. The row is written at most once a minute, however often the link is opened; what is not written yet is
+	 * kept in memory (a restart loses less than a minute of it) and shown with the rest.
+	 */
+	private noteLook(row: LinkRow, now: number): void {
+		const unwritten = (this.looks.get(row.id)?.n ?? 0) + 1;
+		if (row.lastUsedAt !== null && now - row.lastUsedAt < LOOKS_WRITE_MS) {
+			this.looks.set(row.id, { n: unwritten, at: now });
+			return;
+		}
+		this.looks.delete(row.id);
+		this.deps.db
+			.update(dropLink)
+			.set({ uses: row.uses + unwritten, lastUsedAt: now })
+			.where(eq(dropLink.id, row.id))
+			.run();
+		this.tellCounts();
+	}
+
+	/** Tells open pages of a new count, at most every three seconds: visitors set the pace of these. */
+	private tellCounts(): void {
+		if (this.teller) return;
+		const wait = this.toldAt + TELL_EVERY_MS - this.deps.clock();
+		const tell = () => {
+			this.teller = undefined;
+			this.toldAt = this.deps.clock();
+			// `DropEvents` guards its listeners: nothing here can throw out of the timer
+			this.changed();
+		};
+		if (wait <= 0) {
+			tell();
+			return;
+		}
+		this.teller = setTimeout(tell, Math.min(wait, TELL_EVERY_MS));
+		this.teller.unref();
 	}
 
 	/**
@@ -750,8 +791,8 @@ export class DropLinks {
 			hasPassword: row.passwordHash !== null,
 			capBytes: row.capBytes,
 			usedBytes: this.takenBytes(row),
-			uses: row.uses,
-			lastUsedAt: row.lastUsedAt,
+			uses: row.uses + (this.looks.get(row.id)?.n ?? 0),
+			lastUsedAt: this.looks.get(row.id)?.at ?? row.lastUsedAt,
 			downloads: stat?.downloads ?? 0,
 			lastDownloadAt: stat?.lastDownloadAt ?? null,
 			revokedAt: row.revokedAt,

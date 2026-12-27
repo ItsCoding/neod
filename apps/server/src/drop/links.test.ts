@@ -205,6 +205,7 @@ describe("resolve", () => {
 			ok: true,
 			link: { kind: "download", itemId: item.id, uses: 1 },
 		});
+		h.now.value += 60_000;
 		await h.links.resolve(tokenOf(url), undefined, IP);
 		expect(rows()[0]).toMatchObject({ uses: 2, lastUsedAt: h.now.value });
 	});
@@ -629,6 +630,59 @@ function source(options: { failRead?: boolean } = {}) {
 	};
 	return { fake, calls, zip };
 }
+
+describe("what a visitor's look and download write and tell", () => {
+	const told = () => {
+		const events = vi.fn();
+		h.events.on("links", events);
+		return events;
+	};
+	const stored = () => rows()[0] as { uses: number; lastUsedAt: number | null };
+
+	test("looks are written at most once a minute; the list shows every one", async () => {
+		const { link, url } = await h.links.create({ kind: "upload", title: "x" });
+		const look = () => h.links.resolve(tokenOf(url), undefined, "203.0.113.9");
+		const events = told();
+		const first = h.now.value;
+		await look();
+		for (let i = 0; i < 4; i++) {
+			h.now.value += 1000;
+			await look();
+		}
+		expect(stored()).toMatchObject({ uses: 1, lastUsedAt: first });
+		expect(h.links.get(link.id)).toMatchObject({
+			uses: 5,
+			lastUsedAt: h.now.value,
+		});
+		expect(events).toHaveBeenCalledTimes(1);
+		h.now.value += 60_000;
+		await look();
+		expect(stored()).toMatchObject({ uses: 6, lastUsedAt: h.now.value });
+		expect(h.links.get(link.id)?.uses).toBe(6);
+		expect(events).toHaveBeenCalledTimes(2);
+	});
+
+	test("downloads are all counted; open pages are told at most every three seconds", async () => {
+		const { link } = await h.links.create({ kind: "upload", title: "x" });
+		vi.useFakeTimers();
+		try {
+			const events = told();
+			h.links.downloaded(link.id);
+			h.links.downloaded(link.id);
+			h.links.downloaded(link.id);
+			expect(h.links.get(link.id)?.downloads).toBe(3);
+			expect(events).toHaveBeenCalledTimes(1);
+			h.now.value += 3000;
+			vi.advanceTimersByTime(3000);
+			expect(events).toHaveBeenCalledTimes(2);
+			h.now.value += 10_000;
+			vi.advanceTimersByTime(10_000);
+			expect(events).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
 
 describe("shareFromFiles", () => {
 	test("a file becomes a hidden frozen copy and a download link for it", async () => {

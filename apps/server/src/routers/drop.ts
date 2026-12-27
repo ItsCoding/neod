@@ -798,7 +798,10 @@ export const dropRouter = router({
 				push({ type: "item.removed", id }),
 			),
 			parts.events.on("devices", () => push({ type: "devices" })),
-			parts.events.on("links", () => push({ type: "links" })),
+			parts.events.on("links", () => {
+				// one that waits says the same: a stalled page loses no other event to a crowd of these
+				if (!queue.some((e) => e.type === "links")) push({ type: "links" });
+			}),
 			parts.events.on("device.sendTo", (event) => {
 				const mine = parts.devices.bySession(ctx.session.id);
 				if (!mine || mine.id !== event.deviceId) return;
