@@ -4,12 +4,14 @@ import {
 	DROP_ENDED_KEEP_DAYS,
 	type DropFreezeStatus,
 	type DropItemKind,
+	type DropLinkBundleInput,
 	type DropLinkCreated,
 	type DropLinkCreateInput,
 	DropLinkUpdateInput,
 	type DropLinkView,
 	type DropOrigin,
 	type DropSettings,
+	FOLDER_MAX_FILES,
 	LinkExpiryDays,
 	LinkPassword,
 	NeoError,
@@ -24,7 +26,7 @@ import { DropAddresses } from "./addresses.js";
 import { DropError } from "./errors.js";
 import type { DropEvents } from "./events.js";
 import { limitKeyOf } from "./internal-protocol.js";
-import { type DropItems, heldAfter } from "./items.js";
+import { type DropItems, heldAfter, type ItemFile } from "./items.js";
 import { normaliseName, sanitiseName } from "./names.js";
 import type { DropUploads } from "./uploads.js";
 import { liveItem } from "./view.js";
@@ -42,6 +44,8 @@ const TELL_EVERY_MS = 3000;
 const FREEZE_KEEP_MS = 15 * 60 * 1000;
 /** Copies from Files that may run at once. */
 const FREEZE_MAX_RUNNING = 2;
+const TOO_MANY_COPIES =
+	"Two copies for links are still running; wait for one to finish";
 /** The uploads of a frozen copy are these owner's, apart from the panel's own open uploads. */
 export const FREEZE_OWNER = "owner:freeze";
 /** The owner of the uploads a guest makes through an upload-only link (the rows that hold the link's room). */
@@ -566,10 +570,7 @@ export class DropLinks {
 			[...this.jobs.values()].filter((j) => j.state === "running").length >=
 			FREEZE_MAX_RUNNING
 		) {
-			throw new NeoError(
-				"CONFLICT",
-				"Two copies for links are still running; wait for one to finish",
-			);
+			throw new NeoError("CONFLICT", TOO_MANY_COPIES);
 		}
 		const clean = checkedOptions({ kind: "download", ...options });
 		const passwordHash =
@@ -601,6 +602,119 @@ export class DropLinks {
 				plan.skipped.unreadable;
 		}
 		const itemName = normaliseName(sanitiseName(name));
+		return this.copyForLink(
+			{
+				name: itemName,
+				kind: "file",
+				size,
+				files: [
+					{
+						path: itemName,
+						size,
+						open: () => openSource(source, path, parent, base, isDir),
+					},
+				],
+				origin,
+			},
+			clean,
+			passwordHash,
+			skipped,
+			onCreated && ((created) => onCreated(created, { skipped })),
+		);
+	}
+
+	/**
+	 * One link for several items: they are copied into one folder that no list shows, and a download link is made for that.
+	 * The copy goes with its link. Taken are the owner's items and the guests' items the owner kept; a text, a copy made for
+	 * another link and anything unknown are refused, and then nothing is made. Room is checked before a byte is copied.
+	 */
+	async bundle(
+		input: DropLinkBundleInput,
+		origin: DropOrigin,
+		onCreated?: (created: DropLinkCreated) => void,
+	): Promise<FreezeStarted> {
+		if (!this.deps.settings().publicHostname) throw hostnameMissing();
+		this.forgetOldJobs();
+		const { itemIds, ...options } = input;
+		const clean = checkedOptions({ kind: "download", ...options });
+		const passwordHash =
+			clean.password === undefined ? null : await hashPassword(clean.password);
+		if (new Set(itemIds).size !== itemIds.length) {
+			throw new DropError("bad-input", "An item is in the list twice");
+		}
+		const rows = itemIds.map((id) => {
+			const row = liveItem(this.deps.db, id);
+			if (!row || row.hidden) throw new DropError("not-found", "No such item");
+			if (row.kind === "text" || row.relPath === null) {
+				throw new DropError(
+					"bad-input",
+					"A text item cannot be shared by a link",
+				);
+			}
+			if (row.originBy === "guest" && !row.kept) {
+				throw new DropError(
+					"bad-input",
+					"Keep a guest's file before you share it",
+				);
+			}
+			return row;
+		});
+		const names = distinctNames(rows);
+		const files: ItemFile[] = [];
+		for (const [i, row] of rows.entries()) {
+			const own = await this.deps.items.filesOf(
+				row,
+				FOLDER_MAX_FILES - files.length,
+			);
+			for (const file of own) {
+				const path = file.path ? `${names[i]}/${file.path}` : String(names[i]);
+				files.push({ ...file, path });
+			}
+		}
+		const size = files.reduce((sum, file) => sum + file.size, 0);
+		await this.deps.uploads.assertFits(size);
+		const first = Array.from(String(names[0])).slice(0, 60).join("");
+		return this.copyForLink(
+			{
+				name: normaliseName(
+					sanitiseName(`${first} and ${rows.length - 1} more`),
+				),
+				kind: "folder",
+				size,
+				files,
+				origin,
+			},
+			clean,
+			passwordHash,
+			0,
+			onCreated,
+		);
+	}
+
+	/**
+	 * Copies `files` into Drop as an item that no list shows and makes the download link for it. A copy of up to 100 MB is
+	 * made inside the call; a bigger one goes on in the background (`freezeStatus`).
+	 */
+	private async copyForLink(
+		copy: {
+			name: string;
+			kind: "file" | "folder";
+			size: number;
+			files: ItemFile[];
+			origin: DropOrigin;
+		},
+		options: { expiresDays?: number; password?: string },
+		passwordHash: string | null,
+		skipped: number,
+		onCreated?: (created: DropLinkCreated) => void,
+	): Promise<FreezeStarted> {
+		const { size } = copy;
+		const running = [...this.jobs.values()].filter(
+			(j) => j.state === "running",
+		);
+		if (running.length >= FREEZE_MAX_RUNNING) {
+			throw new NeoError("CONFLICT", TOO_MANY_COPIES);
+		}
 		const job: FreezeJob = {
 			id: newId(),
 			state: "running",
@@ -613,18 +727,12 @@ export class DropLinks {
 			const item = await this.deps.uploads.ingestFiles(
 				FREEZE_OWNER,
 				"owner",
-				origin,
+				copy.origin,
 				{
-					name: itemName,
-					kind: "file",
+					name: copy.name,
+					kind: copy.kind,
 					hidden: true,
-					files: [
-						{
-							path: itemName,
-							size,
-							open: () => openSource(source, path, parent, base, isDir),
-						},
-					],
+					files: copy.files,
 					onProgress: (copied) => {
 						job.copiedBytes = copied;
 					},
@@ -633,7 +741,7 @@ export class DropLinks {
 			try {
 				const created = this.insert(
 					{ kind: "download", itemId: item.id },
-					clean,
+					options,
 					passwordHash,
 				);
 				job.state = "done";
@@ -641,7 +749,7 @@ export class DropLinks {
 				job.copiedBytes = size;
 				job.at = this.deps.clock();
 				try {
-					onCreated?.(created, { skipped });
+					onCreated?.(created);
 				} catch (error) {
 					this.deps.log?.("drop: after a share, recording it failed", {
 						name: error instanceof Error ? error.name : "unknown",
@@ -907,6 +1015,23 @@ export function changeError(input: {
 		return "A password has 12 to 512 characters";
 	}
 	return "That change is not valid";
+}
+
+/** A name for each item inside one folder: two that differ only in case would be one file on some disks. */
+function distinctNames(rows: { name: string; kind: string }[]): string[] {
+	const taken = new Set<string>();
+	return rows.map(({ name, kind }) => {
+		const dot = kind === "folder" ? -1 : name.lastIndexOf(".");
+		const stem = dot > 0 ? name.slice(0, dot) : name;
+		const ext = dot > 0 ? name.slice(dot) : "";
+		let next = name;
+		for (let n = 2; taken.has(next.toLowerCase()); n++) {
+			// cut, so that the number still fits a file name
+			next = `${Array.from(stem).slice(0, 60).join("")} (${n})${ext}`;
+		}
+		taken.add(next.toLowerCase());
+		return next;
+	});
 }
 
 /** The options of a link, checked: 1 to 30 days, a password of 12 to 512 characters, a cap only on an upload-only link. */

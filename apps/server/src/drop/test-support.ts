@@ -42,7 +42,10 @@ export interface DropHarness {
 	cleanup(): Promise<void>;
 }
 
-export function makeDrop(overrides: Partial<DropSettings> = {}): DropHarness {
+export function makeDrop(
+	overrides: Partial<DropSettings> = {},
+	options: { inlineBytes?: number } = {},
+): DropHarness {
 	const dir = mkdtempSync(join(tmpdir(), "neo-drop-"));
 	const db = openDb(":memory:");
 	runMigrations(db);
@@ -101,6 +104,7 @@ export function makeDrop(overrides: Partial<DropSettings> = {}): DropHarness {
 		settings: () => settings,
 		clock,
 		events,
+		inlineBytes: options.inlineBytes,
 	});
 	const keeps = (itemId: string): boolean =>
 		links.handsOut(itemId) || devices.waitsFor(itemId);

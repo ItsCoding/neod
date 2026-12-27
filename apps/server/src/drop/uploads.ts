@@ -459,6 +459,12 @@ export class DropUploads {
 		}
 	}
 
+	/** Refuses (QUOTA) a copy of `bytes` the owner has no room for, before anything is read. `ingestFiles` asks again. */
+	async assertFits(bytes: number): Promise<void> {
+		await this.deps.storage.assertStagingSpace(bytes);
+		this.deps.storage.assertRoom(bytes, "owner");
+	}
+
 	/**
 	 * Puts files that neo itself reads (a file or folder of the Files app) into Drop as one item: the bytes are cut into chunks of
 	 * 8 MiB and go through `begin`, `chunk` and `commit`, so the quota, the staging room and every rule of an upload apply. `files`

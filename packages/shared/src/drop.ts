@@ -225,6 +225,20 @@ export const DropLinkCreateInput = z.discriminatedUnion("kind", [
 ]);
 export type DropLinkCreateInput = z.infer<typeof DropLinkCreateInput>;
 
+/** The most items one link takes together. */
+export const DROP_BUNDLE_MAX_ITEMS = 100;
+
+/** One link for several items: neod copies them into one folder, which lives as long as the link. */
+export const DropLinkBundleInput = z.strictObject({
+	itemIds: z
+		.array(z.string().min(1).max(100))
+		.min(2)
+		.max(DROP_BUNDLE_MAX_ITEMS),
+	expiresDays: LinkExpiryDays.optional(),
+	password: LinkPassword.optional(),
+});
+export type DropLinkBundleInput = z.infer<typeof DropLinkBundleInput>;
+
 /**
  * What can be changed of an open link; its address stays. What is left out stays as it is. `password: null` takes the
  * password off. `expiresDays` counts from now.
@@ -349,6 +363,12 @@ export const DropRoomCreateInput = z.strictObject({
 	capBytes: z.number().int().positive().optional(),
 	/** Whether members may send a file straight to each other (WebRTC), without the NUC. */
 	directAllowed: z.boolean().default(false),
+	/** The owner's items that are in the room from the start. */
+	itemIds: z
+		.array(z.string().min(1).max(100))
+		.min(1)
+		.max(DROP_BUNDLE_MAX_ITEMS)
+		.optional(),
 });
 export type DropRoomCreateInput = z.input<typeof DropRoomCreateInput>;
 
@@ -369,6 +389,8 @@ export const DropRoomView = z.object({
 	usedBytes: z.number(),
 	/** How many things guests sent into the room that are still there. */
 	files: z.number().int().nonnegative().optional(),
+	/** How many files and folders of the owner's are in it. */
+	ownFiles: z.number().int().nonnegative().optional(),
 	directAllowed: z.boolean(),
 	closedAt: z.number().nullable(),
 	state: z.enum(["open", "expired", "closed"]),

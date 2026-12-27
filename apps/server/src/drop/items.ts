@@ -45,6 +45,13 @@ export interface DropItemsDeps {
 	sendsOf?: (itemIds: string[]) => Map<string, DropSendView[]>;
 }
 
+/** One file of an item, for a copy. */
+export interface ItemFile {
+	path: string;
+	size: number;
+	open: () => AsyncIterable<Uint8Array>;
+}
+
 /** The name of a text item: its first line, cut short. */
 function textName(text: string): string {
 	const first = text.split(/\r?\n/).find((line) => line.trim() !== "") ?? "";
@@ -209,6 +216,39 @@ export class DropItems {
 			.run();
 		this.deps.db.delete(dropSend).where(eq(dropSend.itemId, id)).run();
 		this.deps.events.emit("item.removed", id);
+	}
+
+	/**
+	 * The files of an item, to make a copy of: a single file has the path "", a folder the paths below it. A file is read when
+	 * it is opened, not before. More than `limit` files are refused.
+	 */
+	async filesOf(row: DropItemRow, limit: number): Promise<ItemFile[]> {
+		const { relPath } = row;
+		if (relPath === null) {
+			throw new DropError("bad-input", "That item has no file");
+		}
+		const { storage } = this.deps;
+		const read = (path: string) =>
+			async function* (): AsyncGenerator<Uint8Array> {
+				const { stream } = await storage.openRead(path);
+				try {
+					for await (const piece of stream) yield piece as Buffer;
+				} finally {
+					stream.destroy();
+				}
+			};
+		if (row.kind !== "folder") {
+			return [{ path: "", size: row.size, open: read(relPath) }];
+		}
+		const { files, total } = await storage.listFiles(relPath, limit);
+		if (total > limit) {
+			throw new DropError("bad-input", "That is too many files for one link");
+		}
+		return files.map(({ path, size }) => ({
+			path,
+			size,
+			open: read(`${relPath}/${path}`),
+		}));
 	}
 
 	/** The folder `items/<id>` an item's files live in (text items have none). */

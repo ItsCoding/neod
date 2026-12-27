@@ -19,7 +19,17 @@ import {
 	type RoomMember,
 	SIGNAL_MAX_BYTES,
 } from "@neo/shared";
-import { and, asc, desc, eq, isNull, lt, notInArray, sql } from "drizzle-orm";
+import {
+	and,
+	asc,
+	desc,
+	eq,
+	isNull,
+	lt,
+	ne,
+	notInArray,
+	sql,
+} from "drizzle-orm";
 import { hashPassword, verifyPassword } from "../auth/password.js";
 import { RateLimiter } from "../auth/ratelimit.js";
 import type { Db } from "../db/open.js";
@@ -36,7 +46,7 @@ import { limitKeyOf } from "./internal-protocol.js";
 import { type DropItems, heldAfter } from "./items.js";
 import { changeError, hashToken, newToken } from "./links.js";
 import type { DropUploads } from "./uploads.js";
-import { toItemView } from "./view.js";
+import { liveItem, toItemView } from "./view.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A member who has not been heard from for this long is gone (the page sends a heartbeat every 20 s). */
@@ -231,6 +241,9 @@ export class DropRooms {
 			options.password === undefined
 				? null
 				: await hashPassword(options.password);
+		// Checked, and below put into the room, with no `await` in between: nothing can change under it.
+		const itemIds = options.itemIds ?? [];
+		this.assertJoinable(itemIds);
 		const now = this.deps.clock();
 		const { token, hash } = newToken();
 		const row: RoomRow = {
@@ -249,9 +262,45 @@ export class DropRooms {
 		this.deps.db.transaction(() => {
 			this.deps.db.insert(dropRoom).values(row).run();
 			this.addresses.keep("room", row.id, token);
+			for (const itemId of itemIds) {
+				this.deps.db
+					.update(dropItem)
+					.set({ originRoomId: row.id })
+					.where(eq(dropItem.id, itemId))
+					.run();
+			}
 		});
 		this.changed();
+		for (const itemId of itemIds) this.deps.items.announce(itemId);
 		return { room: this.view(row), url: this.urlOf(token) };
+	}
+
+	/**
+	 * The items a new room may start with: the owner's own, still there, and in no room that is open. A guest's file is
+	 * refused, kept or not, because the room would show who sent it to the new guests.
+	 */
+	private assertJoinable(itemIds: readonly string[]): void {
+		if (new Set(itemIds).size !== itemIds.length) {
+			throw new DropError("bad-input", "An item is in the list twice");
+		}
+		for (const id of itemIds) {
+			const item = liveItem(this.deps.db, id);
+			if (!item || item.hidden) {
+				throw new DropError("not-found", "No such item");
+			}
+			if (item.originBy !== "owner") {
+				throw new DropError(
+					"bad-input",
+					"A file a guest sent cannot go into a room",
+				);
+			}
+			const other = item.originRoomId
+				? this.rowOf(item.originRoomId)
+				: undefined;
+			if (other && this.isActive(other)) {
+				throw new DropError("bad-input", "That is in another room");
+			}
+		}
 	}
 
 	list(): DropRoomView[] {
@@ -1015,6 +1064,19 @@ export class DropRooms {
 						and(
 							eq(dropItem.originRoomId, row.id),
 							eq(dropItem.originBy, "guest"),
+							isNull(dropItem.deletedAt),
+						),
+					)
+					.get()?.n ?? 0,
+			ownFiles:
+				this.deps.db
+					.select({ n: sql<number>`count(*)` })
+					.from(dropItem)
+					.where(
+						and(
+							eq(dropItem.originRoomId, row.id),
+							eq(dropItem.originBy, "owner"),
+							ne(dropItem.kind, "text"),
 							isNull(dropItem.deletedAt),
 						),
 					)

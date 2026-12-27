@@ -25,7 +25,7 @@ import { audit } from "../db/schema.js";
 import { DropAddresses } from "../drop/addresses.js";
 import { DropLinks } from "../drop/links.js";
 import { DropRooms } from "../drop/rooms.js";
-import { type DropHarness, makeDrop } from "../drop/test-support.js";
+import { type DropHarness, makeDrop, pieces } from "../drop/test-support.js";
 import { createLocalExecutor } from "../files/executor.js";
 import { FilesService } from "../files/service.js";
 import { SecretStore } from "../secrets/store.js";
@@ -166,6 +166,7 @@ describe("drop router", () => {
 		await refused(() => c.drop.links.create({ kind: "upload", title: "x" }));
 		await refused(() => c.drop.links.revoke({ id: "x" }));
 		await refused(() => c.drop.links.address({ id: "x" }));
+		await refused(() => c.drop.links.bundle({ itemIds: ["x", "y"] }));
 		await refused(() => c.drop.links.forget({ id: "x" }));
 		await refused(() => c.drop.rooms.forget({ id: "x" }));
 		await refused(() => c.drop.links.update({ id: "x", title: "y" }));
@@ -440,6 +441,45 @@ describe("drop router", () => {
 		).toEqual([]);
 	});
 
+	test("items are handed to others by the owner's own page only: not an Assistant run", async () => {
+		const owner = await signIn(MAC);
+		writeDropSettings(
+			h.db,
+			{ ...readDropSettings(h.db), publicHostname: "drop.example.test" },
+			T0,
+		);
+		const assistant = {
+			...owner,
+			assistant: { chatId: "c1" },
+		} as Context;
+		for (const run of [
+			() => call(assistant).drop.links.bundle({ itemIds: ["x", "y"] }),
+			() =>
+				call(assistant).drop.rooms.create({
+					title: "Party",
+					directAllowed: false,
+					itemIds: ["x"],
+				}),
+		]) {
+			expect((await errorOf(run)).code).toBe("FORBIDDEN");
+		}
+		// a link for two items, and a room with them, each audited with how many went out
+		const one = await call(owner).drop.items.addText({ text: "one" });
+		const two = await call(owner).drop.items.addText({ text: "two" });
+		await call(owner).drop.rooms.create({
+			title: "Party",
+			directAllowed: false,
+			itemIds: [one.id, two.id],
+		});
+		expect(
+			h.db
+				.select()
+				.from(audit)
+				.all()
+				.find((r) => r.action === "drop.room.create")?.detail,
+		).toMatchObject({ items: 2 });
+	});
+
 	test("a change of a link or room is audited by what changed, never the password", async () => {
 		const ctx = await signIn(MAC);
 		writeDropSettings(
@@ -674,6 +714,36 @@ describe("links", () => {
 			.from(audit)
 			.all()
 			.filter((r) => r.action.startsWith("drop.link"));
+
+	test("one link for several files is audited with how many, without the token", async () => {
+		publish();
+		const ctx = await signIn(MAC);
+		const add = (name: string) =>
+			h.uploads.ingest(
+				"owner",
+				"owner",
+				{ by: "owner", deviceId: "dev1" },
+				{ name, body: pieces(Buffer.from("data")), maxBytes: 1024 },
+			);
+		const a = await add("a.txt");
+		const b = await add("b.txt");
+		const started = await call(ctx).drop.links.bundle({
+			itemIds: [a.id, b.id],
+			expiresDays: 3,
+		});
+		if (started.state !== "done") throw new Error("not done at once");
+		const token = started.created.url.slice(
+			started.created.url.lastIndexOf("/") + 1,
+		);
+		expect(auditRows()).toEqual([
+			expect.objectContaining({
+				action: "drop.link.create",
+				target: "download a.txt and 1 more",
+				detail: expect.objectContaining({ items: 2, password: false }),
+			}),
+		]);
+		expect(JSON.stringify(auditRows())).not.toContain(token);
+	});
 
 	test("create, list and revoke, each audited without the token or the password", async () => {
 		publish();

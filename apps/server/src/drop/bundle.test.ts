@@ -1,0 +1,201 @@
+import { DropLinkBundleInput } from "@neo/shared";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { dropItem, dropLink } from "../db/schema.js";
+import { STAGING_MARGIN_BYTES } from "./storage.js";
+import { type DropHarness, makeDrop, pieces } from "./test-support.js";
+
+// Several items as one link: neod copies them into one folder that no list shows, and that goes with the link.
+
+let h: DropHarness;
+beforeEach(() => {
+	h = makeDrop({ publicHostname: "drop.example.test" });
+});
+afterEach(() => h.cleanup());
+
+const DAY = 24 * 60 * 60 * 1000;
+const owner = { by: "owner" as const, deviceId: "dev1" };
+
+const ownerFile = (name: string, data: string) =>
+	h.uploads.ingest("owner", "owner", owner, {
+		name,
+		body: pieces(Buffer.from(data)),
+		maxBytes: 1024,
+	});
+
+const ownerFolder = (name: string, files: Record<string, string>) =>
+	h.uploads.ingestFiles("owner", "owner", owner, {
+		name,
+		kind: "folder",
+		files: Object.entries(files).map(([path, data]) => ({
+			path,
+			size: Buffer.byteLength(data),
+			open: () => pieces(Buffer.from(data)),
+		})),
+	});
+
+const rows = () => h.db.select().from(dropItem).all();
+const links = () => h.db.select().from(dropLink).all();
+
+const bundle = (itemIds: string[]) =>
+	h.links.bundle({ itemIds }, { by: "owner", deviceId: "dev1" });
+
+async function made(itemIds: string[]) {
+	const started = await bundle(itemIds);
+	if (started.state !== "done") throw new Error("not done at once");
+	return started.created;
+}
+
+/** What is in the copy a link hands out: path below the folder to the file's text. */
+async function contents(itemId: string): Promise<Record<string, string>> {
+	const row = rows().find((r) => r.id === itemId);
+	const root = String(row?.relPath);
+	const { files } = await h.storage.listFiles(root, 100);
+	const out: Record<string, string> = {};
+	for (const file of files) {
+		const { stream } = await h.storage.openRead(`${root}/${file.path}`);
+		const parts: Buffer[] = [];
+		for await (const piece of stream) parts.push(piece as Buffer);
+		out[file.path] = Buffer.concat(parts).toString();
+	}
+	return out;
+}
+
+describe("the call", () => {
+	test("takes 2 to 100 items", () => {
+		expect(DropLinkBundleInput.safeParse({ itemIds: ["a"] }).success).toBe(
+			false,
+		);
+		const many = Array.from({ length: 101 }, (_, i) => `i${i}`);
+		expect(DropLinkBundleInput.safeParse({ itemIds: many }).success).toBe(
+			false,
+		);
+		expect(DropLinkBundleInput.safeParse({ itemIds: ["a", "b"] }).success).toBe(
+			true,
+		);
+	});
+});
+
+describe("several items as one link", () => {
+	test("makes one link that hands out a copy of all of them", async () => {
+		const a = await ownerFile("a.txt", "one");
+		const b = await ownerFile("b.txt", "three");
+		const created = await made([a.id, b.id]);
+		expect(created.url).toMatch(/^https:\/\/drop\.example\.test\/l\//);
+		expect(created.link).toMatchObject({
+			kind: "download",
+			itemName: "a.txt and 1 more",
+			itemKind: "folder",
+			itemFiles: 2,
+			itemSize: 8,
+		});
+		const copy = String(created.link.itemId);
+		expect(await contents(copy)).toEqual({ "a.txt": "one", "b.txt": "three" });
+		// the copy is in no list, and the items are where they were
+		expect(h.items.get(a.id)).toBeDefined();
+		expect(h.items.list({ limit: 50 }).items.map((i) => i.id)).not.toContain(
+			copy,
+		);
+		expect(h.items.list({ limit: 50 }).items).toHaveLength(2);
+	});
+
+	test("gives two files of one name two names, and keeps a folder's files under it", async () => {
+		const a = await ownerFile("note.txt", "1");
+		const b = await ownerFile("Note.txt", "2");
+		const folder = await ownerFolder("Trip", { "x/one.txt": "3" });
+		const plain = await ownerFile("trip", "4");
+		const created = await made([a.id, b.id, folder.id, plain.id]);
+		expect(await contents(String(created.link.itemId))).toEqual({
+			"note.txt": "1",
+			"Note (2).txt": "2",
+			"Trip/x/one.txt": "3",
+			"trip (2)": "4",
+		});
+		expect(created.link.itemName).toBe("note.txt and 3 more");
+	});
+
+	test("the copy goes with its link", async () => {
+		const a = await ownerFile("a.txt", "one");
+		const b = await ownerFile("b.txt", "two");
+		const created = await made([a.id, b.id]);
+		await h.links.revoke(created.link.id);
+		expect(rows().filter((r) => r.hidden && r.deletedAt === null)).toEqual([]);
+		expect(h.items.get(a.id)).toBeDefined();
+		expect(h.items.get(b.id)).toBeDefined();
+	});
+
+	test("answers at once when the copy is large, and says how far it is", async () => {
+		const small = makeDrop(
+			{ publicHostname: "drop.example.test" },
+			{ inlineBytes: 1 },
+		);
+		try {
+			const add = (name: string) =>
+				small.uploads.ingest("owner", "owner", owner, {
+					name,
+					body: pieces(Buffer.from("data")),
+					maxBytes: 1024,
+				});
+			const a = await add("a.txt");
+			const b = await add("b.txt");
+			const started = await small.links.bundle(
+				{ itemIds: [a.id, b.id] },
+				{ by: "owner", deviceId: "dev1" },
+			);
+			expect(started).toMatchObject({ state: "running", totalBytes: 8 });
+			await expect
+				.poll(() => small.links.freezeStatus(started.jobId).state)
+				.toBe("done");
+		} finally {
+			await small.cleanup();
+		}
+	});
+
+	test("refuses anything it is not sure about, and leaves nothing behind", async () => {
+		const a = await ownerFile("a.txt", "one");
+		const text = await h.items.addText("hello", owner);
+		const guest = await h.uploads.ingest(
+			"guest",
+			"guest",
+			{ by: "guest", linkId: "l1" },
+			{
+				name: "g.txt",
+				body: pieces(Buffer.from("g")),
+				maxBytes: 1024,
+				expiresAt: h.now.value + 7 * DAY,
+			},
+		);
+		const before = rows().length;
+		for (const other of [text.id, guest.id, "nothing", a.id]) {
+			await expect(bundle([a.id, other])).rejects.toThrow();
+		}
+		expect(rows()).toHaveLength(before);
+		expect(links()).toEqual([]);
+		// kept, a guest's file is the owner's to hand on
+		h.items.keep(guest.id);
+		await made([a.id, guest.id]);
+		// a copy made for a link is not an item of the history
+		const copy = rows().find((r) => r.hidden);
+		await expect(bundle([a.id, String(copy?.id)])).rejects.toThrow();
+	});
+
+	test("says there is no room before anything is copied", async () => {
+		const a = await ownerFile("a.txt", "one");
+		const b = await ownerFile("b.txt", "two");
+		// the disk the copy is staged on keeps 2 GiB free
+		h.free.value = STAGING_MARGIN_BYTES + 5;
+		await expect(bundle([a.id, b.id])).rejects.toThrow(/disk space/);
+		h.free.value = 1e15;
+		h.settings.quotaBytes = 10;
+		await expect(bundle([a.id, b.id])).rejects.toThrow(/room/);
+		expect(rows()).toHaveLength(2);
+		expect(links()).toEqual([]);
+	});
+
+	test("needs a public address", async () => {
+		const a = await ownerFile("a.txt", "one");
+		const b = await ownerFile("b.txt", "two");
+		h.settings.publicHostname = null;
+		await expect(bundle([a.id, b.id])).rejects.toThrow(/hostname/i);
+		expect(rows()).toHaveLength(2);
+	});
+});

@@ -5,6 +5,7 @@ import {
 	type DropEvent,
 	DropFreezeStatus,
 	DropItemView,
+	DropLinkBundleInput,
 	DropLinkCreated,
 	DropLinkCreateInput,
 	DropLinkUpdateInput,
@@ -415,6 +416,24 @@ export const dropRouter = router({
 				return created;
 			}),
 
+		/** One link for several items: they are copied into one folder that goes with the link. */
+		bundle: panelOnly
+			.input(DropLinkBundleInput)
+			.output(DropFreezeStatus)
+			.mutation(async ({ ctx, input }) => {
+				requirePanelSession(ctx);
+				const parts = dropOf(ctx);
+				const device = parts.devices.touch(ctx.session.id, ctx.userAgent ?? "");
+				return parts.links.bundle(
+					input,
+					{ by: "owner", deviceId: device.id },
+					(created) =>
+						auditLinkCreated(ctx, created, "download", input, {
+							items: input.itemIds.length,
+						}),
+				);
+			}),
+
 		revoke: panelOnly
 			.input(IdInput)
 			.output(DropLinkView)
@@ -537,6 +556,8 @@ export const dropRouter = router({
 			.input(DropRoomCreateInput)
 			.output(DropRoomCreated)
 			.mutation(async ({ ctx, input }) => {
+				// putting the owner's items into a room hands them to others
+				if (input.itemIds) requirePanelSession(ctx);
 				const created = await dropOf(ctx).rooms.create(input);
 				writeAudit(ctx.deps.db, ctx.deps.clock(), {
 					...auditActor(ctx),
@@ -549,6 +570,7 @@ export const dropRouter = router({
 						password: created.room.hasPassword,
 						capBytes: created.room.capBytes,
 						directAllowed: created.room.directAllowed,
+						...(input.itemIds ? { items: input.itemIds.length } : {}),
 					},
 				});
 				return created;
