@@ -86,6 +86,7 @@ describe("a second box's Docker does not leak into this server's facts", () => {
 				register: () => {},
 				start: async () => ({ id: "abcdefghijkl" }) as never,
 				list: () => [],
+				activeParams: () => [],
 				cancel: async () => {},
 			},
 			storage: { list: async () => [] },

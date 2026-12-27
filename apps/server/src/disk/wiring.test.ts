@@ -56,6 +56,7 @@ function make(over: Record<string, unknown> = {}) {
 			start: async () => ({ id: "abcdefghijkl" }) as never,
 			list: () => [],
 			cancel: async () => {},
+			activeParams: () => [],
 		},
 		storage: {
 			list: async () =>
