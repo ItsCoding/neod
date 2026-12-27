@@ -90,6 +90,7 @@ const DATE_EXEMPT: Record<string, string> = {
 	"../../../server/src/assistant/tools/docker.ts": "read by the model",
 	"../../../server/src/assistant/tools/files.ts": "read by the model",
 	"../../../server/src/memory/tools.ts": "read by the model",
+	"../../../server/src/memory/sort/run.ts": "read by the model",
 	"../../../server/src/helper/system-move.ts":
 		"the root helper's own sentences: it does not know the owner's form",
 	// server: what goes to other systems
