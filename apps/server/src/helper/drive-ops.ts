@@ -299,6 +299,8 @@ export function createDriveOpsModule(
 		drive: Drive,
 		facts: DriveFacts,
 		sigs: Signatures,
+		/** Unmount or eject: it stays possible while the disks of the machines cannot be told. */
+		takingOut = false,
 	): Drive {
 		if (!drive.removable)
 			throw new NeoError(
@@ -309,7 +311,10 @@ export function createDriveOpsModule(
 			withSignatures(drive, typesOf(sigs)),
 			deps.mediaRoot,
 		);
-		const verdict = eligibility(adjusted, facts);
+		const verdict = eligibility(
+			adjusted,
+			takingOut ? { ...facts, machineDisksUnknown: false } : facts,
+		);
 		if (!verdict.changeable)
 			throw new NeoError("CONFLICT", lockMessage(verdict.lockedReason));
 		return adjusted;
@@ -583,7 +588,7 @@ export function createDriveOpsModule(
 		return exclusive(args.driveId, async () => {
 			const { drive, facts } = await findPinned(args.driveId, args.expect);
 			const sigs = await signatures(args.driveId, drive);
-			requireHandleable(drive, facts, sigs);
+			requireHandleable(drive, facts, sigs, true);
 			const part = partitionOf(drive, args.partition);
 			const ours = part.mountpoints.filter((m) =>
 				underMedia(deps.mediaRoot, m),
@@ -602,7 +607,7 @@ export function createDriveOpsModule(
 		return exclusive(args.driveId, async () => {
 			const { drive, facts } = await findPinned(args.driveId, args.expect);
 			const sigs = await signatures(args.driveId, drive);
-			requireHandleable(drive, facts, sigs);
+			requireHandleable(drive, facts, sigs, true);
 			for (const part of drive.partitions)
 				await unmountAll(args.driveId, part.mountpoints);
 			// Whatever is still waiting in the cache of the device goes to it before it is switched off.

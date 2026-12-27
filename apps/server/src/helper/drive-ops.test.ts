@@ -192,6 +192,8 @@ class World {
 	diskseq = "7";
 	/** Something holds a part of the drive: it cannot be opened for neod alone. */
 	held = false;
+	/** The devices libvirt names; null when its files cannot be read. */
+	machineDisks: string[] | null = [];
 	/** Called when a program starts, by its path. */
 	onRun: ((file: string) => void) | undefined;
 	passwd = `root:x:0:0::/root:/bin/sh\nneo:x:995:994::/var/lib/neo:/bin/false\n`;
@@ -322,6 +324,7 @@ function rig(world: World): {
 		allowLoop: async () => world.allowLoop,
 		exists: async (path) => world.tools.has(path),
 		dataUuids: async () => world.dataUuids,
+		machineDisks: async () => world.machineDisks,
 	};
 	const deps: DriveOpsDeps = {
 		drives,
@@ -1426,6 +1429,40 @@ describe("drive.unmount and drive.eject", () => {
 			"CONFLICT",
 		);
 		expect(w.acts.map((c) => c.file)).toEqual([DRIVE_BINS.umount]);
+	});
+
+	it("still unmounts and ejects when the machines' disks cannot be told, and mounts nothing", async () => {
+		const w = new World(nvme(), stick());
+		w.machineDisks = null;
+		mounted(w);
+		const { ops } = rig(w);
+		await op(
+			ops,
+			"drive.unmount",
+		)({ partition: "/dev/sdc1", driveId: STICK_ID } as never);
+		expect(
+			await op(ops, "drive.eject")({ driveId: STICK_ID } as never),
+		).toEqual({ poweredOff: true });
+		await refused(
+			op(
+				ops,
+				"drive.mount",
+			)({ partition: "/dev/sdc1", driveId: STICK_ID } as never),
+			"CONFLICT",
+			/cannot tell which disks/,
+		);
+	});
+
+	it("leaves a drive a machine does name alone", async () => {
+		const w = new World(nvme(), stick());
+		w.machineDisks = ["/dev/sdc"];
+		const { ops } = rig(w);
+		await refused(
+			op(ops, "drive.eject")({ driveId: STICK_ID } as never),
+			"CONFLICT",
+			/virtual machine/,
+		);
+		expect(w.acts).toEqual([]);
 	});
 
 	it("eject refuses a drive with a partition mounted by someone else", async () => {

@@ -15,7 +15,7 @@ const MAX_FILE = 1024 * 1024;
 
 export interface MachineDisksDeps {
 	readdir: (dir: string) => Promise<string[]>;
-	/** Null when the file cannot be read whole. */
+	/** Null when the file cannot be read whole; throws `ENOENT` when it is not there. */
 	readText: (path: string) => Promise<string | null>;
 	readlink: (path: string) => Promise<string>;
 }
@@ -23,7 +23,10 @@ export interface MachineDisksDeps {
 export const defaultMachineDisksDeps = (): MachineDisksDeps => ({
 	readdir: (dir) => readdir(dir),
 	readText: async (path) => {
-		const file = await open(path, "r").catch(() => null);
+		const file = await open(path, "r").catch((error: unknown) => {
+			if (code(error) === "ENOENT") throw error;
+			return null;
+		});
 		if (file === null) return null;
 		try {
 			const buffer = Buffer.alloc(MAX_FILE + 1);
@@ -63,8 +66,31 @@ function named(xml: string): string[] {
 	);
 }
 
-/** The device a path ends at. Throws when that cannot be seen. */
-async function follow(path: string, deps: MachineDisksDeps): Promise<string> {
+/** The folders of `/sys` for the disks a machine takes by SCSI address, which names no `/dev` path. */
+function scsiAddresses(xml: string): string[] {
+	const found: string[] = [];
+	const devices = xml.matchAll(
+		/<hostdev\b[^>]*\btype=(["'])scsi\1[^>]*>([\s\S]*?)<\/hostdev>/g,
+	);
+	for (const [, , device] of devices) {
+		const source = /<source\b[^>]*>([\s\S]*?)<\/source>/.exec(
+			device ?? "",
+		)?.[1];
+		if (source === undefined) continue;
+		const value = (name: string) =>
+			new RegExp(`\\b${name}=["'](?:scsi_host)?(\\d+)["']`).exec(source)?.[1];
+		const parts = [value("name"), value("bus"), value("target"), value("unit")];
+		if (parts.every((p) => p !== undefined))
+			found.push(`/sys/class/scsi_device/${parts.join(":")}/device/block`);
+	}
+	return found;
+}
+
+/** The device a path ends at; null for text that is no path to one. Throws when it cannot be seen. */
+async function follow(
+	path: string,
+	deps: MachineDisksDeps,
+): Promise<string | null> {
 	let at = path;
 	for (let links = 0; links < 8; links += 1) {
 		let target: string;
@@ -73,6 +99,9 @@ async function follow(path: string, deps: MachineDisksDeps): Promise<string> {
 		} catch (error) {
 			// Not a link, or not there (a disk that is away).
 			if (code(error) === "EINVAL" || code(error) === "ENOENT") return at;
+			// Text of the file that only starts like a path (a title, say).
+			if (code(error) === "ENOTDIR" || code(error) === "ENAMETOOLONG")
+				return null;
 			throw error;
 		}
 		at = resolve(dirname(at), target);
@@ -85,24 +114,40 @@ export async function readMachineDisks(
 	deps: MachineDisksDeps = defaultMachineDisksDeps(),
 ): Promise<string[] | null> {
 	const paths = new Set<string>();
+	const addresses = new Set<string>();
+	/** The names in a folder; none when it is not there. */
+	const list = async (folder: string): Promise<string[]> => {
+		try {
+			return await deps.readdir(folder);
+		} catch (error) {
+			if (code(error) === "ENOENT") return [];
+			throw error;
+		}
+	};
 	try {
 		for (const folder of FOLDERS) {
-			let names: string[];
-			try {
-				names = await deps.readdir(folder);
-			} catch (error) {
-				if (code(error) === "ENOENT") continue;
-				throw error;
-			}
-			for (const name of names) {
+			for (const name of await list(folder)) {
 				if (!name.endsWith(".xml")) continue;
-				const xml = await deps.readText(`${folder}/${name}`);
+				let xml: string | null;
+				try {
+					xml = await deps.readText(`${folder}/${name}`);
+				} catch (error) {
+					// A machine that stopped since the listing.
+					if (code(error) === "ENOENT") continue;
+					throw error;
+				}
 				if (xml === null) return null;
 				for (const path of named(xml)) paths.add(path);
+				for (const address of scsiAddresses(xml)) addresses.add(address);
 			}
 		}
 		const devices = new Set<string>();
-		for (const path of paths) devices.add(await follow(path, deps));
+		for (const path of paths) {
+			const device = await follow(path, deps);
+			if (device !== null) devices.add(device);
+		}
+		for (const address of addresses)
+			for (const name of await list(address)) devices.add(`/dev/${name}`);
 		return [...devices];
 	} catch {
 		return null;
