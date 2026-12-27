@@ -436,6 +436,8 @@ export const RoomEvent = z.discriminatedUnion("type", [
 	z.object({ type: z.literal("direct"), direct: RoomDirect }),
 	/** The owner turned direct mode off: what runs straight between members ends. */
 	z.object({ type: z.literal("directOff") }),
+	/** It was turned on again. */
+	z.object({ type: z.literal("directOn") }),
 	/** A signalling message of direct mode for this member. */
 	z.object({
 		type: z.literal("signal"),

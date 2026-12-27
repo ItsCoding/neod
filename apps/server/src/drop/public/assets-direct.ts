@@ -429,6 +429,7 @@ export const DIRECT_SCRIPT = `"use strict";
   }
   root.addEventListener("room:closed", over);
   root.addEventListener("room:direct-off", over);
+  root.addEventListener("room:direct-on", function () { box.hidden = false; fillTargets(); });
 
   sendButton.addEventListener("click", function () { fileInput.click(); });
   fileInput.addEventListener("change", function () {

@@ -20,8 +20,9 @@ export interface DropEventMap {
 		message: { from: string; to: string; data: string },
 	];
 	"room.closed": [roomId: string];
-	/** Direct mode of the room was turned off. */
+	/** Direct mode of the room was turned off, or on again. */
 	"room.directOff": [roomId: string];
+	"room.directOn": [roomId: string];
 	/** The room's password changed: what the old one opened ends. */
 	"room.rekeyed": [roomId: string];
 	"item.added": [view: DropItemView];

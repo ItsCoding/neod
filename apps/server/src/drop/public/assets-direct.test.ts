@@ -225,6 +225,8 @@ describe("the room page's direct mode", () => {
 		(p.els.room as El).dispatchEvent(new CustomEvent("room:direct-off"));
 		expect((FakePeer.all[0] as FakePeer).closed).toBe(true);
 		expect((p.els["room-direct"] as El).hidden).toBe(true);
+		(p.els.room as El).dispatchEvent(new CustomEvent("room:direct-on"));
+		expect((p.els["room-direct"] as El).hidden).toBe(false);
 	});
 
 	it("offers the other members, not oneself, and cannot send when alone", () => {

@@ -317,6 +317,10 @@ describe("a room", () => {
 		await h.rooms.update({ id: made.room.id, directAllowed: false });
 		await h.rooms.update({ id: made.room.id, directAllowed: false });
 		expect(seen.filter((type) => type === "directOff")).toHaveLength(1);
+		expect(seen).not.toContain("directOn");
+		await h.rooms.update({ id: made.room.id, directAllowed: true });
+		await h.rooms.update({ id: made.room.id, directAllowed: true });
+		expect(seen.filter((type) => type === "directOn")).toHaveLength(1);
 	});
 
 	test("changed without touching the password keeps its members", async () => {

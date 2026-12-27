@@ -94,6 +94,14 @@ describe("the room page's messages", () => {
 		expect(told).toHaveBeenCalledTimes(1);
 	});
 
+	it("tells the direct-mode script when direct mode is turned on again", async () => {
+		const p = await page();
+		const told = vi.fn();
+		p.root.addEventListener("room:direct-on", told);
+		p.receive({ type: "directOn" });
+		expect(told).toHaveBeenCalledTimes(1);
+	});
+
 	it("puts a refused message back into its box", async () => {
 		const p = await page();
 		p.box.value = "a long story";

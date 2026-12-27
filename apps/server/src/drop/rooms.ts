@@ -327,8 +327,11 @@ export class DropRooms {
 			...(directAllowed !== undefined ? { directAllowed } : {}),
 		};
 		this.deps.db.update(dropRoom).set(next).where(eq(dropRoom.id, id)).run();
-		if (row.directAllowed && !next.directAllowed) {
-			this.deps.events.emit("room.directOff", id);
+		if (row.directAllowed !== next.directAllowed) {
+			this.deps.events.emit(
+				next.directAllowed ? "room.directOn" : "room.directOff",
+				id,
+			);
 		}
 		if (next.passwordHash !== row.passwordHash) {
 			this.deps.events.emit("room.rekeyed", id);
@@ -798,6 +801,9 @@ export class DropRooms {
 			}),
 			events.on("room.directOff", (id) => {
 				if (id === roomId) send({ type: "directOff" });
+			}),
+			events.on("room.directOn", (id) => {
+				if (id === roomId) send({ type: "directOn" });
 			}),
 			events.on("room.rekeyed", (id) => {
 				if (id === roomId && !isOwner) dropped?.();
