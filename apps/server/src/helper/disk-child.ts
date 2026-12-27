@@ -108,6 +108,8 @@ export interface DiskSlotLook {
 	stale: boolean;
 	readOnly: boolean;
 	markerDiskId: string | null;
+	/** The place and the file system that marker was written for. */
+	markerFor: { slot: DataSlot; fsUuid: string } | null;
 	totalBytes: number | null;
 	freeBytes: number | null;
 }
@@ -395,11 +397,15 @@ async function status(
 	for (const { slot, path } of request.slots) {
 		const state = await deps.mountState(path);
 		let markerDiskId: string | null = null;
+		let markerFor: DiskSlotLook["markerFor"] = null;
 		let space: { total: number; free: number } | null = null;
 		// A disk with errors answers some of this and not the rest: what cannot be read stays null.
 		if (state.mounted) {
 			const marker = await readMarker(path, deps.rootUid).catch(() => null);
-			if (marker?.kind === "file") markerDiskId = marker.marker?.diskId ?? null;
+			if (marker?.kind === "file" && marker.marker) {
+				markerDiskId = marker.marker.diskId;
+				markerFor = { slot: marker.marker.slot, fsUuid: marker.marker.fsUuid };
+			}
 			space = await deps.space(path).catch(() => null);
 		}
 		slots.push({
@@ -408,6 +414,7 @@ async function status(
 			stale: state.stale,
 			readOnly: state.readOnly,
 			markerDiskId,
+			markerFor,
 			totalBytes: space?.total ?? null,
 			freeBytes: space?.free ?? null,
 		});

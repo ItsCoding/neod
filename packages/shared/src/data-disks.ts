@@ -238,6 +238,8 @@ export const DataDiskSlotStatus = z.strictObject({
 	readOnly: z.boolean(),
 	/** The disk id of the marker at the slot, when mounted and readable. */
 	markerDiskId: DataDiskId.nullable(),
+	/** That marker was written for this place and for the file system the unit names. */
+	markerFits: z.boolean(),
 	totalBytes: Bytes.nullable(),
 	freeBytes: Bytes.nullable(),
 });
@@ -293,8 +295,13 @@ export type DataDiskView = z.infer<typeof DataDiskView>;
 
 export const DataDiskList = z.strictObject({
 	disks: z.array(DataDiskView).max(DATA_SLOTS.length),
-	/** Places the system still connects a disk at that neod does not remember: a set up that was cut off. */
-	leftovers: z.array(DataSlot).max(DATA_SLOTS.length),
+	/**
+	 * Places the system still connects a disk at that neod does not remember: a set up that was cut off, or a database that
+	 * lost them. `takeBack`: neod may take the disk there back into its list, on the owner's word.
+	 */
+	leftovers: z
+		.array(z.strictObject({ slot: DataSlot, takeBack: z.boolean() }))
+		.max(DATA_SLOTS.length),
 	/** Places neod does not remember whose unit it cannot read. */
 	unreadable: z.array(DataSlot).max(DATA_SLOTS.length),
 });

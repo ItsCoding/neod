@@ -7,6 +7,7 @@ import {
 	type DataDiskEjectArgs,
 	DataDiskFs,
 	type DataDiskList,
+	DataDiskName,
 	type DataDiskRenameInput,
 	DataDiskRestoreResult,
 	type DataDiskSlotStatus,
@@ -55,7 +56,13 @@ export interface RepairAnswer {
 	name: string;
 	done: boolean;
 	connected: boolean;
+	/** neod had no record of this disk and has one again. */
+	takenBack?: boolean;
 }
+
+/** Not mounted: it has to be connected before it can be told. Mounted: it is that file system with its own marker. */
+const mayTakeBack = (at: DataDiskSlotStatus): boolean =>
+	!at.mounted || (at.ours && at.markerFits && at.markerDiskId !== null);
 
 export const DISK_WORK_MESSAGE =
 	"A disk is being set up or formatted. Wait until that is done.";
@@ -119,9 +126,7 @@ export class DataDisks {
 		]);
 		for (const { slot } of slots)
 			if (!known.has(slot))
-				this.deps.log(
-					`data disks: a set up that was cut off is still there (${slot})`,
-				);
+				this.deps.log(`data disks: neod has no record of the disk at ${slot}`);
 		for (const row of rows)
 			if (unreadable.includes(row.slot)) continue;
 			else if (!row.finished)
@@ -247,7 +252,9 @@ export class DataDisks {
 		const known = new Set(disks.map((d) => d.slot));
 		return {
 			disks,
-			leftovers: slots.map((s) => s.slot).filter((slot) => !known.has(slot)),
+			leftovers: slots
+				.filter((s) => !known.has(s.slot))
+				.map((s) => ({ slot: s.slot, takeBack: s.present && mayTakeBack(s) })),
 			unreadable: unreadable.filter((slot) => !known.has(slot)),
 		};
 	}
@@ -567,6 +574,73 @@ export class DataDisks {
 		);
 	}
 
+	/**
+	 * Takes a disk neod has no record of back into the list: only where its unit, its file system and its own marker fit
+	 * together. Nothing on the disk changes.
+	 */
+	async adopt(slot: DataSlot): Promise<string> {
+		const unrecorded = () => {
+			if (this.preparing().some((p) => p.slot === slot))
+				throw new NeoError("CONFLICT", "A disk is being set up there");
+			if (this.deps.store.get(slot))
+				throw new NeoError("CONFLICT", "neod remembers a disk there");
+		};
+		const look = async () =>
+			(await this.status()).slots.find((s) => s.slot === slot);
+		unrecorded();
+		let at = await look();
+		if (!at) throw new NeoError("NOT_FOUND", "There is no disk there");
+		if (!at.mounted && at.present) {
+			await this.deps.helper.call("datadisk.start", { slot });
+			at = await look();
+		}
+		if (!at?.mounted || !mayTakeBack(at) || !at.markerDiskId)
+			throw new NeoError(
+				"CONFLICT",
+				"neod cannot tell that this disk is one of its own. Take it off and set it up again.",
+			);
+		const uuid = at.uuid;
+		const label = DataDiskName.safeParse(
+			(await listDrives(this.deps.helper)).drives
+				.flatMap((d) => d.partitions)
+				.find((p) => p.uuid === uuid)?.label,
+		);
+		// Nothing is awaited from here, so two requests cannot both pass.
+		unrecorded();
+		if (this.deps.store.list().some((r) => r.fsUuid === uuid))
+			throw new NeoError(
+				"CONFLICT",
+				"neod remembers a disk with that file system id",
+			);
+		const name = this.plainName(slot, label.success ? label.data : null);
+		const now = this.deps.clock();
+		this.deps.store.add({
+			slot,
+			name,
+			diskId: at.markerDiskId,
+			fsType: at.fsType,
+			fsUuid: uuid,
+			driveId: at.driveId ?? "",
+			removable: at.removable,
+			origin: "kept",
+			createdAt: now,
+		});
+		this.deps.store.update(slot, { finished: true, lastMountedAt: now });
+		return name;
+	}
+
+	/** The name asked for when no other disk has it, else "Disk 1" and on. */
+	private plainName(slot: DataSlot, wanted: string | null): string {
+		const taken = new Set(
+			this.deps.store.list().map((r) => r.name.toLocaleLowerCase()),
+		);
+		const plain = `Disk ${slot.slice(4)}`;
+		let name = wanted ?? plain;
+		for (let n = 1; taken.has(name.toLocaleLowerCase()); n++)
+			name = n === 1 ? plain : `${plain} (${n})`;
+		return name;
+	}
+
 	/** Takes away a set up that was not finished, or a unit neod does not remember. */
 	async clear(slot: DataSlot): Promise<void> {
 		if (this.preparing().some((p) => p.slot === slot))
@@ -611,7 +685,10 @@ export class DataDisks {
 		this.deps.store.remove(slot);
 	}
 
-	/** Writes the unit of every disk neod remembers and the system has none for. */
+	/**
+	 * Writes the unit of every disk neod remembers and the system has none for, and takes back the disks it has no record of
+	 * where that can be told safely.
+	 */
 	async repair(): Promise<RepairAnswer[]> {
 		const { slots } = await this.status();
 		const answers: RepairAnswer[] = [];
@@ -637,6 +714,23 @@ export class DataDisks {
 				);
 			}
 			answers.push({ slot: row.slot, name: row.name, done, connected });
+		}
+		for (const at of slots) {
+			const slot = at.slot;
+			if (this.deps.store.get(slot) || !at.present || !mayTakeBack(at))
+				continue;
+			try {
+				const name = await this.adopt(slot);
+				answers.push({
+					slot,
+					name,
+					done: true,
+					connected: true,
+					takenBack: true,
+				});
+			} catch (error) {
+				this.deps.onError(`the disk at ${slot} was not taken back`, error);
+			}
 		}
 		return answers;
 	}

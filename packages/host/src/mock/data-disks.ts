@@ -377,6 +377,7 @@ export function createMockDataDisks(
 							ours: mounted,
 							readOnly: false,
 							markerDiskId: mounted ? state.diskId : null,
+							markerFits: mounted && markers.get(state.uuid)?.slot === slot,
 							totalBytes: mounted ? total : null,
 							freeBytes:
 								mounted && total !== null

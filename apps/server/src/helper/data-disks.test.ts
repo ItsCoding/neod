@@ -151,6 +151,13 @@ class World {
 	order: string[] = [];
 	exit = new Map<string, number>();
 	systemctlExit = new Map<string, number>();
+	markerFor: { slot: string; fsUuid: string } | null | undefined;
+	private markerAt(s: { slot: string; path: string }) {
+		const fsUuid = this.all().find((d) =>
+			(d.mountpoints as (string | null)[]).includes(s.path),
+		)?.uuid;
+		return typeof fsUuid === "string" ? { slot: s.slot, fsUuid } : null;
+	}
 	busy = false;
 	powerOff = true;
 	ext4State = "clean";
@@ -463,6 +470,9 @@ class World {
 					stale: this.staleAt.has(s.path),
 					readOnly: false,
 					markerDiskId: DISK_ID,
+					// what the marker on it was written for: by default the very disk mounted there
+					markerFor:
+						this.markerFor !== undefined ? this.markerFor : this.markerAt(s),
 					totalBytes: 3000,
 					freeBytes: 1000,
 				})),
@@ -2493,6 +2503,21 @@ describe("datadisk.status", () => {
 		});
 	});
 
+	it("says when the marker on a disk was written for another place or another disk", async () => {
+		const r = rig();
+		await r.attach();
+		for (const markerFor of [
+			{ slot: "disk2", fsUuid: U_PHOTOS },
+			{ slot: "disk1", fsUuid: "0f0f0f0f-0000-4000-8000-000000000000" },
+			null,
+		]) {
+			r.world.markerFor = markerFor;
+			expect(await r.call("datadisk.status", {})).toMatchObject({
+				slots: [{ markerFits: false }],
+			});
+		}
+	});
+
 	it("says per slot what the host shows, with no file names", async () => {
 		const r = rig();
 		await r.attach();
@@ -2511,6 +2536,7 @@ describe("datadisk.status", () => {
 					ours: true,
 					readOnly: false,
 					markerDiskId: DISK_ID,
+					markerFits: true,
 					totalBytes: 3000,
 					freeBytes: 1000,
 				},

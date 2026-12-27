@@ -133,6 +133,17 @@ export const dataDiskRouter = router({
 			),
 		),
 
+	/** Takes a disk neod has no record of back into the list. */
+	adopt: panelProcedure
+		.input(DataDiskSlotArgs)
+		.output(Ok)
+		.mutation(({ ctx, input }) =>
+			audited(ctx, "disk.data.adopt", input.slot, undefined, async () => {
+				await dataOf(ctx).adopt(input.slot);
+				return { ok: true as const };
+			}),
+		),
+
 	/** Takes away the unit of a set up that was cut off. */
 	clear: panelProcedure
 		.input(DataDiskSlotArgs)

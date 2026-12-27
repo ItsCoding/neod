@@ -73,9 +73,11 @@ export async function disksCommand(
 						: ""
 				}`,
 			);
-		for (const slot of list.leftovers)
+		for (const { slot, takeBack } of list.leftovers)
 			out(
-				`${slot}\tleft over from a set up that was cut off (sudo neo disks forget ${slot})`,
+				`${slot}\tneod has no record of the disk here (${
+					takeBack ? "sudo neo disks repair takes it back, " : ""
+				}sudo neo disks forget ${slot} takes it off)`,
 			);
 		for (const slot of list.unreadable)
 			out(
@@ -93,14 +95,17 @@ export async function disksCommand(
 		for (const a of answers) {
 			out(
 				`${a.slot}\t${escapeUnsafeNameChars(a.name)}\t${
-					!a.done
-						? "could not be set up"
-						: a.connected
-							? "set up again"
-							: "set up again, not connected"
+					a.takenBack
+						? "taken back into the list"
+						: !a.done
+							? "could not be set up"
+							: a.connected
+								? "set up again"
+								: "set up again, not connected"
 				}`,
 			);
-			if (a.done) audit("disk.data.repair", a.slot);
+			if (a.done)
+				audit(a.takenBack ? "disk.data.adopt" : "disk.data.repair", a.slot);
 		}
 		if (answers.length === 0) out("Every disk is set up in this system.");
 		return answers.every((a) => a.done) ? EXIT.done : EXIT.failed;
@@ -116,7 +121,9 @@ export async function disksCommand(
 		);
 	} else {
 		const { leftovers, unreadable } = await disks.list();
-		if (![...leftovers, ...unreadable].includes(command.slot))
+		if (
+			![...leftovers.map((l) => l.slot), ...unreadable].includes(command.slot)
+		)
 			throw new NeoError("NOT_FOUND", "There is no disk there");
 		await disks.clear(command.slot);
 		out(`neod took away what was left at ${command.slot}.`);

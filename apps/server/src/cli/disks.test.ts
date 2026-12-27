@@ -154,13 +154,26 @@ describe("neo disks", () => {
 		);
 	});
 
+	test("a disk with no record is listed, and repair takes it back", async () => {
+		const f = await fixture();
+		await f.setUp("disk1", "Archive");
+		f.db.delete(dataDisk).run();
+		await f.run("disks", "list");
+		expect(f.out).toEqual([
+			"disk1\tneod has no record of the disk here (sudo neo disks repair takes it back, sudo neo disks forget disk1 takes it off)",
+		]);
+		expect(await f.run("disks", "repair")).toBe(0);
+		expect(f.out).toEqual(["disk1\told-backups\ttaken back into the list"]);
+		expect(f.actions()).toEqual([["disk.data.adopt", "disk1"]]);
+	});
+
 	test("a set up that was cut off is listed and can be forgotten", async () => {
 		const f = await fixture();
 		await f.setUp("disk1", "Archive");
 		f.db.delete(dataDisk).run();
 		await f.run("disks", "list");
 		expect(f.out).toEqual([
-			"disk1\tleft over from a set up that was cut off (sudo neo disks forget disk1)",
+			"disk1\tneod has no record of the disk here (sudo neo disks repair takes it back, sudo neo disks forget disk1 takes it off)",
 		]);
 		expect(await f.run("disks", "forget", "disk1")).toBe(0);
 		expect(f.out).toEqual(["neod took away what was left at disk1."]);

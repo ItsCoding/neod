@@ -343,6 +343,7 @@ describe("setting up a disk", () => {
 					ours: false,
 					readOnly: false,
 					markerDiskId: null,
+					markerFits: false,
 					totalBytes: null,
 					freeBytes: null,
 				})),
@@ -784,7 +785,7 @@ describe("what a disk is now", () => {
 		// the unit is still there, and neod has no record of it now
 		expect(await s.disks.list()).toEqual({
 			disks: [],
-			leftovers: ["disk1"],
+			leftovers: [{ slot: "disk1", takeBack: true }],
 			unreadable: [],
 		});
 	});
@@ -850,12 +851,12 @@ describe("what a disk is now", () => {
 		db.$client.exec("DELETE FROM data_disk");
 		expect(await s.disks.list()).toEqual({
 			disks: [],
-			leftovers: ["disk1"],
+			leftovers: [{ slot: "disk1", takeBack: true }],
 			unreadable: [],
 		});
 		await s.disks.check();
 		expect(lines).toEqual([
-			"data disks: a set up that was cut off is still there (disk1)",
+			"data disks: neod has no record of the disk at disk1",
 		]);
 		expect(s.calls).not.toContain("datadisk.detach");
 		const next = await done(s, await erase(s, STICK, "Stick"));
@@ -864,6 +865,103 @@ describe("what a disk is now", () => {
 		expect((await s.disks.list()).leftovers).toEqual([]);
 		await expect(s.disks.clear("disk2")).rejects.toThrow(
 			"neod remembers a disk there",
+		);
+	});
+});
+
+describe("a disk neod has no record of", () => {
+	/** A disk that was set up, and a database that forgot it: the unit and the marker are still there. */
+	const lost = async (change: Change = {}, id = SPARE) => {
+		const s = setup(change);
+		await done(s, await keep(s, id, "Archive"));
+		db.$client.exec("DELETE FROM data_disk");
+		return s;
+	};
+
+	test("is taken back into the list on the owner's word, named after its file system", async () => {
+		const s = await lost();
+		s.calls.length = 0;
+		await s.disks.adopt("disk1");
+		expect((await s.disks.list()).disks).toEqual([
+			expect.objectContaining({
+				slot: "disk1",
+				name: "old-backups",
+				state: "ready",
+				driveId: SPARE,
+			}),
+		]);
+		expect(s.calls).not.toContain("datadisk.erase");
+		expect(s.calls).not.toContain("datadisk.attach");
+		await expect(s.disks.adopt("disk1")).rejects.toThrow(
+			"neod remembers a disk there",
+		);
+	});
+
+	test("is connected first when it is not, and gets a plain name when the label will not do", async () => {
+		const s = await lost();
+		await s.helper.call("datadisk.stop", { slot: "disk1" });
+		const call = s.helper.call.bind(s.helper);
+		s.helper.call = (async (op: never, args: never, opts: never) => {
+			const answer = await call(op, args, opts);
+			if (op !== "disk.drives") return answer;
+			const list = answer as DriveList;
+			return {
+				...list,
+				drives: list.drives.map((d) => ({
+					...d,
+					partitions: d.partitions.map((p) => ({ ...p, label: "a/b" })),
+				})),
+			};
+		}) as HelperClient["call"];
+		s.calls.length = 0;
+		await s.disks.adopt("disk1");
+		expect(s.calls).toContain("datadisk.start");
+		expect((await s.disks.list()).disks).toMatchObject([
+			{ name: "Disk 1", state: "ready" },
+		]);
+	});
+
+	test.each([
+		["its marker does not fit", { markerFits: false }],
+		["something else is mounted there", { ours: false }],
+		["it has no marker", { markerDiskId: null, markerFits: false }],
+	])("is not taken back when %s", async (_, over) => {
+		let on = false;
+		const s = await lost({
+			status: (a) =>
+				on ? { ...a, slots: a.slots.map((x) => ({ ...x, ...over })) } : a,
+		});
+		on = true;
+		expect((await s.disks.list()).leftovers).toEqual([
+			{ slot: "disk1", takeBack: false },
+		]);
+		await expect(s.disks.adopt("disk1")).rejects.toThrow(
+			"neod cannot tell that this disk is one of its own",
+		);
+		expect(db.$client.prepare("select * from data_disk").all()).toEqual([]);
+	});
+
+	test("is never taken back by itself, only by repair", async () => {
+		const s = await lost();
+		await s.disks.check();
+		await s.disks.refresh();
+		expect((await s.disks.list()).disks).toEqual([]);
+		expect(await s.disks.repair()).toEqual([
+			{
+				slot: "disk1",
+				name: "old-backups",
+				done: true,
+				connected: true,
+				takenBack: true,
+			},
+		]);
+		expect(await stateOf(s)).toBe("ready");
+	});
+
+	test("a place with nothing set up is not one", async () => {
+		const s = setup();
+		await expect(s.disks.adopt("disk1")).rejects.toThrow(
+			"There is no disk there",
 		);
 	});
 });

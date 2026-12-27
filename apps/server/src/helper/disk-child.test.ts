@@ -432,6 +432,7 @@ describe("status", () => {
 					stale: false,
 					readOnly: false,
 					markerDiskId: MARKER.diskId,
+					markerFor: { slot: MARKER.slot, fsUuid: MARKER.fsUuid },
 					totalBytes: 1000,
 					freeBytes: 400,
 				},
@@ -445,7 +446,14 @@ describe("status", () => {
 		expect(
 			await run({ action: "status", slots: [{ slot: "disk1", path: disk }] }),
 		).toMatchObject({
-			slots: [{ mounted: false, markerDiskId: null, totalBytes: null }],
+			slots: [
+				{
+					mounted: false,
+					markerDiskId: null,
+					markerFor: null,
+					totalBytes: null,
+				},
+			],
 		});
 	});
 });

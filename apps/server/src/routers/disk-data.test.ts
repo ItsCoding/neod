@@ -162,6 +162,7 @@ describe("who may", () => {
 					expect: "0".repeat(32),
 				}),
 			() => c.data.clear({ slot: "disk1" }),
+			() => c.data.adopt({ slot: "disk1" }),
 		];
 		for (const call of calls(s.caller({ session: null })))
 			await expect(call()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
@@ -276,6 +277,26 @@ describe("keep, look and the rest", () => {
 				"disk.data.clear.refused",
 				"disk1",
 				{ reason: "neod remembers a disk there" },
+			],
+		]);
+	});
+
+	test("taking a disk back into the list is audited", async () => {
+		const s = setup();
+		const c = s.caller();
+		const { jobId } = await c.data.attach(await keepInput(s));
+		await finished(s, jobId);
+		db.$client.exec("DELETE FROM data_disk");
+		await c.data.adopt({ slot: "disk1" });
+		await expect(c.data.adopt({ slot: "disk2" })).rejects.toThrow(
+			"There is no disk there",
+		);
+		expect(audits().slice(1)).toEqual([
+			["disk.data.adopt", "disk1", null],
+			[
+				"disk.data.adopt.refused",
+				"disk2",
+				{ reason: "There is no disk there" },
 			],
 		]);
 	});

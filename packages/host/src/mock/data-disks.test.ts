@@ -60,7 +60,13 @@ describe("data disks of the mock host", () => {
 		expect(after.lockedReason).toBe("A data disk of neod");
 		expect(after.partitions[0]?.mountpoints).toEqual(["/srv/disks/disk1"]);
 		expect((await helper.call("datadisk.status", {})).slots).toMatchObject([
-			{ slot: "disk1", mounted: true, ours: true, markerDiskId: DISK_ID },
+			{
+				slot: "disk1",
+				mounted: true,
+				ours: true,
+				markerDiskId: DISK_ID,
+				markerFits: true,
+			},
 		]);
 		await expect(attach("/dev/sdb")).rejects.toMatchObject({
 			code: "CONFLICT",
