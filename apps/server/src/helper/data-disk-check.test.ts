@@ -382,7 +382,7 @@ describe("the check of an xfs disk", () => {
 			],
 			true,
 			3,
-			"unchecked-finished",
+			"unfinished",
 		],
 	] as [string, [number, string][], boolean, number, string][])(
 		"refuses when %s",

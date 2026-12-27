@@ -91,7 +91,9 @@ async function checkXfs(
 	if (!(await deps.replay())) return "unfinished";
 	const second = await repair();
 	if (second.code === 0) return "sound";
-	return second.code === 1 && !second.log ? "errors" : "unchecked-finished";
+	if (second.code !== 1) return "unchecked-finished";
+	// a log that is still there was not finished by the mount
+	return second.log ? "unfinished" : "errors";
 }
 
 /** Whether neod may mount this file system with what is on it. */
