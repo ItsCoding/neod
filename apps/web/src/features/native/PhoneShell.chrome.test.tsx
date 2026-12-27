@@ -18,6 +18,7 @@ import type { FeatureId } from "@/lib/trpc";
 import { mockViewport } from "@/test/media";
 import { useImmersive } from "./app-host";
 import PhoneShell from "./PhoneShell";
+import { useScreen } from "./ScreenChrome";
 
 const mocks = vi.hoisted(() => ({
 	features: vi.fn(),
@@ -45,11 +46,18 @@ vi.mock("@/features/home/HomePage", () => ({
 		</Dialog>
 	),
 }));
+/** A screen opened inside a page, without an address of its own (a Drop room). */
+function Inside({ onBack }: { onBack: () => void }) {
+	useScreen({ title: "Inside one", back: { label: "Machines", onBack } });
+	return <p>inside</p>;
+}
 vi.mock("@/features/machines/MachinesPage", () => ({
 	MachinesPage: () => {
 		const [full, setFull] = useState(true);
+		const [inside, setInside] = useState(false);
 		const go = useGo();
 		useImmersive(full);
+		if (inside) return <Inside onBack={() => setInside(false)} />;
 		return (
 			<div>
 				<p>machines console</p>
@@ -58,6 +66,9 @@ vi.mock("@/features/machines/MachinesPage", () => ({
 				</button>
 				<button type="button" onClick={() => go("/home")}>
 					to the overview
+				</button>
+				<button type="button" onClick={() => setInside(true)}>
+					open the one inside
 				</button>
 			</div>
 		);
@@ -153,6 +164,27 @@ describe("PhoneShell: sheets, immersive screens, banner", () => {
 		await user.click(screen.getByRole("button", { name: "to the overview" }));
 		await screen.findByRole("button", { name: "open a dialog" });
 		await waitFor(async () => expect(await away()).toBeUndefined());
+	});
+
+	it("a screen with its own way back is named in the bar, with no large title above it", async () => {
+		const user = userEvent.setup();
+		renderShell("/machines");
+		await user.click(
+			await screen.findByRole("button", { name: "leave full screen" }),
+		);
+		await user.click(
+			screen.getByRole("button", { name: "open the one inside" }),
+		);
+		const back = await screen.findByRole("button", {
+			name: "Back to Machines",
+		});
+		const bar = back.closest("header") as HTMLElement;
+		expect(within(bar).getByText("Inside one").dataset.shown).toBe("true");
+		expect(screen.getAllByText("Inside one")).toHaveLength(1);
+		await user.click(back);
+		expect(
+			await screen.findByRole("button", { name: "open the one inside" }),
+		).toBeTruthy();
 	});
 
 	it("shows the unencrypted-connection banner under the navigation bar", async () => {

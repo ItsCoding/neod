@@ -35,8 +35,10 @@ export function PhoneChrome({ children }: { children: ReactNode }) {
 	const largeRef = useRef<HTMLDivElement | null>(null);
 
 	const up = parentHref(href);
-	const root = up === null;
 	const options = state?.options;
+	// A screen opened inside a page brings its own way back, and is then no root.
+	const own = options?.back;
+	const root = up === null && !own;
 	const title = options?.title ?? titleOf(href) ?? "";
 	// A root shows its large title once its screen declared one; the bar then shows the title when the large one scrolls away.
 	const large = root && options !== undefined;
@@ -66,8 +68,10 @@ export function PhoneChrome({ children }: { children: ReactNode }) {
 			{immersive ? null : (
 				<>
 					<NavBar
-						backLabel={up === null ? null : (titleOf(up) ?? "Back")}
-						onBack={() => host?.back()}
+						backLabel={
+							own?.label ?? (up === null ? null : (titleOf(up) ?? "Back"))
+						}
+						onBack={() => (own ? state?.back() : host?.back())}
 						title={barTitle({
 							screen: title,
 							app: appTitle,
