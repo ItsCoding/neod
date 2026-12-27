@@ -779,6 +779,81 @@ describe("links", () => {
 		expect(states.get(copy.created.link.id)).toBe("active");
 	});
 
+	test("removes nothing when more hands the file out than the page showed", async () => {
+		publish();
+		const ctx = await signIn(MAC);
+		const add = (name: string) =>
+			h.uploads.ingest(
+				"owner",
+				"owner",
+				{ by: "owner", deviceId: "dev1" },
+				{ name, body: pieces(Buffer.from("data")), maxBytes: 1024 },
+			);
+		const a = await add("a.txt");
+		const b = await add("b.txt");
+		// the page asked when nothing handed it out; a link of both was made since
+		const copy = await call(ctx).drop.links.bundle({ itemIds: [a.id, b.id] });
+		if (copy.state !== "done") throw new Error("not done at once");
+		const answer = await call(ctx).drop.items.remove({
+			id: a.id,
+			seen: [],
+			takeBack: [],
+		});
+		expect(answer).toEqual({
+			ok: false,
+			handouts: {
+				copies: [{ id: copy.created.link.id, title: "a.txt and 1 more" }],
+				links: [],
+				rooms: [],
+			},
+		});
+		expect(h.items.get(a.id)).toBeDefined();
+
+		// shown now, and ticked: the link goes with the file
+		expect(
+			await call(ctx).drop.items.remove({
+				id: a.id,
+				seen: [copy.created.link.id],
+				takeBack: [copy.created.link.id],
+			}),
+		).toEqual({ ok: true });
+		expect(h.items.get(a.id)).toBeUndefined();
+		expect(await call(ctx).drop.links.list()).toMatchObject([
+			{ id: copy.created.link.id, state: "revoked" },
+		]);
+		// each link that ended has its own line
+		expect(auditRows().map((r) => r.action)).toEqual([
+			"drop.link.create",
+			"drop.link.revoke",
+		]);
+	});
+
+	test("takes back only copies of the item that is removed", async () => {
+		publish();
+		const ctx = await signIn(MAC);
+		const add = (name: string) =>
+			h.uploads.ingest(
+				"owner",
+				"owner",
+				{ by: "owner", deviceId: "dev1" },
+				{ name, body: pieces(Buffer.from("data")), maxBytes: 1024 },
+			);
+		const a = await add("a.txt");
+		const b = await add("b.txt");
+		const other = await call(ctx).drop.links.create({
+			kind: "download",
+			itemId: b.id,
+		});
+		await call(ctx).drop.items.remove({
+			id: a.id,
+			seen: [],
+			takeBack: [other.link.id],
+		});
+		expect(await call(ctx).drop.links.list()).toMatchObject([
+			{ id: other.link.id, state: "active" },
+		]);
+	});
+
 	test("create, list and revoke, each audited without the token or the password", async () => {
 		publish();
 		const ctx = await signIn(MAC);

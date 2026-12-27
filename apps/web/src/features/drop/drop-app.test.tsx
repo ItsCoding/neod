@@ -325,8 +325,9 @@ describe("the list", () => {
 		const dialog = await screen.findByRole("dialog");
 		expect(dialog.textContent).toMatch(/It is removed from neod/);
 		await user.click(within(dialog).getByRole("button", { name: "Take back" }));
+		// the row is gone while the dialog still waits for the answer
 		await waitFor(() =>
-			expect(within(win).queryByText("report.pdf")).toBeNull(),
+			expect(within(win).queryByLabelText("Take back: report.pdf")).toBeNull(),
 		);
 		refuse(new Error("The disk is busy"));
 		expect(await screen.findByText("Could not delete it")).toBeTruthy();

@@ -5,6 +5,8 @@ import {
 	type DropEvent,
 	DropFreezeStatus,
 	DropHandoutsView,
+	DropItemRemoved,
+	DropItemRemoveInput,
 	DropItemView,
 	DropLinkAheadInput,
 	DropLinkBundleInput,
@@ -101,6 +103,29 @@ function auditLinkCreated(
 	});
 }
 
+/** One audit row for a link that was ended. */
+function auditRevoked(
+	ctx: Context & { session: NonNullable<Context["session"]> },
+	link: DropLinkView,
+): void {
+	writeAudit(ctx.deps.db, ctx.deps.clock(), {
+		...auditActor(ctx),
+		action: "drop.link.revoke",
+		target: `${link.kind} ${link.title}`,
+		ip: ctx.ip,
+		detail: { linkId: link.id },
+	});
+}
+
+/** Where an item is handed out from besides the list. */
+function handoutsOf(parts: DropParts, itemId: string): DropHandoutsView {
+	return {
+		copies: parts.links.copiesOf(itemId),
+		links: parts.links.linksOf(itemId),
+		rooms: parts.rooms.holding(itemId),
+	};
+}
+
 /** What an update's audit row says: which things changed, and of the password only whether it was set or removed. */
 function changeDetail(input: {
 	id: string;
@@ -182,32 +207,40 @@ export const dropRouter = router({
 		handouts: panelOnly
 			.input(IdInput)
 			.output(DropHandoutsView)
-			.query(({ ctx, input }) => {
-				const parts = dropOf(ctx);
-				return {
-					copies: parts.links.copiesOf(input.id),
-					links: parts.links.linksOf(input.id),
-					rooms: parts.rooms.holding(input.id),
-				};
-			}),
+			.query(({ ctx, input }) => handoutsOf(dropOf(ctx), input.id)),
 
 		remove: panelOnly
-			.input(IdInput)
-			.output(Ok)
+			.input(DropItemRemoveInput)
+			.output(DropItemRemoved)
 			.mutation(async ({ ctx, input }) => {
 				const parts = dropOf(ctx);
 				const view = parts.items.get(input.id);
-				const own = parts.links.linksOf(input.id);
+				const now = handoutsOf(parts, input.id);
+				if (input.seen) {
+					const shown = new Set(input.seen);
+					const more = [...now.copies, ...now.links, ...now.rooms].some(
+						(one) => !shown.has(one.id),
+					);
+					if (more) return { ok: false, handouts: now };
+				}
+				// the removal begins before anything is waited for: a copy under way fails from here on
 				await parts.items.remove(input.id);
-				// a link to the file itself has nothing to hand out any more
-				for (const link of own) await parts.links.revoke(link.id);
+				const takeBack = new Set(input.takeBack ?? []);
+				const ended = [
+					...now.copies.filter((copy) => takeBack.has(copy.id)),
+					// a link to the file itself has nothing to hand out any more
+					...parts.links.linksOf(input.id),
+				];
+				for (const { id } of ended) {
+					auditRevoked(ctx, await parts.links.revoke(id));
+				}
 				writeAudit(ctx.deps.db, ctx.deps.clock(), {
 					...auditActor(ctx),
 					action: "drop.remove",
 					target: view ? auditTarget(view) : input.id,
 					ip: ctx.ip,
 				});
-				return { ok: true as const };
+				return { ok: true };
 			}),
 	}),
 
@@ -467,13 +500,7 @@ export const dropRouter = router({
 			.output(DropLinkView)
 			.mutation(async ({ ctx, input }) => {
 				const link = await dropOf(ctx).links.revoke(input.id);
-				writeAudit(ctx.deps.db, ctx.deps.clock(), {
-					...auditActor(ctx),
-					action: "drop.link.revoke",
-					target: `${link.kind} ${link.title}`,
-					ip: ctx.ip,
-					detail: { linkId: link.id },
-				});
+				auditRevoked(ctx, link);
 				return link;
 			}),
 

@@ -1,4 +1,8 @@
-import { DROP_GUEST_KEEP_DAYS, type DropHandoutsView } from "@neo/shared";
+import {
+	DROP_GUEST_KEEP_DAYS,
+	type DropHandoutsView,
+	type DropItemRemoved,
+} from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ConfirmDialog } from "@/components/ui/dialog";
@@ -96,7 +100,13 @@ function Handouts({
 						checked={withCopies}
 						onChange={(event) => onWithCopies(event.target.checked)}
 					/>
-					{withCopies ? null : (
+					{withCopies ? (
+						<span>
+							{one
+								? "Its other files can no longer be opened through it."
+								: "Their other files can no longer be opened through them."}
+						</span>
+					) : (
 						<span role="status">
 							{one
 								? "The link goes on and still hands out a copy of this file."
@@ -138,15 +148,33 @@ export function TakeBack({
 
 	const takeBack = async () => {
 		if (file) {
-			// the copies first: where that fails, the file is still there to try again
-			const copies = withCopies ? (handouts.data?.copies ?? []) : [];
-			for (const copy of copies) {
-				await retryAfterConfirm(() =>
-					trpcClient.drop.links.revoke.mutate({ id: copy.id }),
-				);
+			// what the dialog shows goes along: when more hands the file out by now, nothing is removed
+			const found = handouts.data;
+			const input = {
+				id: entry.id,
+				...(found
+					? {
+							seen: [...found.copies, ...found.links, ...found.rooms].map(
+								(one) => one.id,
+							),
+							takeBack: withCopies ? found.copies.map((copy) => copy.id) : [],
+						}
+					: {}),
+			};
+			let answer: DropItemRemoved;
+			try {
+				answer = await remove.mutateAsync(input);
+			} catch {
+				// said by a toast, and the row is back
+				return;
 			}
-			if (copies.length > 0) refreshLinks(queryClient);
-			remove.mutate(entry.id);
+			if (!answer.ok) {
+				queryClient.setQueryData(
+					["drop", "handouts", entry.id],
+					answer.handouts,
+				);
+				throw new Error("Something new hands out this file. Look again.");
+			}
 			forgetItem(entry.id);
 			onDone?.();
 			return;

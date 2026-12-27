@@ -1,5 +1,7 @@
 import type {
 	DropDeviceView,
+	DropItemRemoved,
+	DropItemRemoveInput,
 	DropItemView,
 	DropListOutput,
 	DropSettings,
@@ -146,12 +148,13 @@ export function useItemActions() {
 		invalidate: [ITEMS_KEY, USAGE_KEY],
 		errorTitle: "Could not keep it",
 	});
-	const remove = useOptimisticMutation<unknown, string>({
-		mutationFn: (id) => trpcClient.drop.items.remove.mutate({ id }),
+	// An answer that is not `ok` removed nothing: the refresh that follows brings the row back.
+	const remove = useOptimisticMutation<DropItemRemoved, DropItemRemoveInput>({
+		mutationFn: (input) => trpcClient.drop.items.remove.mutate(input),
 		updates: [
 			{
 				queryKey: ITEMS_KEY,
-				updater: (current, id) =>
+				updater: (current, { id }) =>
 					mapHistory(current, (items) =>
 						items.filter((item) => item.id !== id),
 					),
