@@ -91,7 +91,7 @@ export function linkPage(
 			view.title,
 			`<h1>${esc(view.title)}</h1>
 <p class="muted">This file is still being uploaded. Look again in a moment. Available until ${until(view.expiresAt)}.</p>
-<a class="button" href="${esc(base)}">Try again</a>`,
+<a class="button" href="${esc(base)}/again">Try again</a>`,
 		);
 	}
 	if (view.kind === "download") {

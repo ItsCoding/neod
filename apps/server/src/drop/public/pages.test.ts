@@ -11,7 +11,7 @@ describe("public Drop pages", () => {
 		});
 		expect(page).toContain("&lt;film&gt;.mp4");
 		expect(page).toContain("This file is still being uploaded.");
-		expect(page).toContain('href="/l/x"');
+		expect(page).toContain('href="/l/x/again"');
 		expect(page).toContain("2027-01-02");
 		expect(page).not.toContain("/item/");
 		expect(page).not.toContain("<script");

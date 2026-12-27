@@ -280,6 +280,7 @@ const OPEN_ROUTES = new Map<string, number>([
 		404,
 		"GET HEAD",
 		"/upload/:id/status",
+		"/link",
 		"/item/:id/content",
 		"/item/:id/zip",
 		"/room/view",

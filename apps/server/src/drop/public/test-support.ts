@@ -34,6 +34,8 @@ export interface FakeLink {
 		files?: { path: string; size: number }[];
 	};
 	remaining?: number;
+	/** The file is still being uploaded. */
+	pending?: boolean;
 }
 
 export interface Call {
@@ -59,6 +61,32 @@ const linkOfGrant = (fake: FakeNeo, header: unknown) => {
 	return fake.links.find(
 		(l) => grantOf(l) === header && !l.revoked && !l.expired,
 	);
+};
+
+const viewOf = (link: FakeLink) => {
+	const expiresAt = 1_900_000_000_000;
+	if (link.pending) return { kind: "pending", title: link.title, expiresAt };
+	if (link.kind === "upload") {
+		return {
+			kind: "upload",
+			title: link.title,
+			expiresAt,
+			remainingBytes: link.remaining ?? 1_000_000,
+		};
+	}
+	return {
+		kind: "download",
+		title: link.title,
+		expiresAt,
+		item: {
+			id: link.item?.id,
+			name: link.item?.name,
+			kind: link.item?.kind,
+			size: link.item?.data.length,
+			files: link.item?.files ?? [],
+			moreFiles: 0,
+		},
+	};
 };
 
 export async function startFakeNeo(): Promise<{
@@ -111,29 +139,12 @@ export async function startFakeNeo(): Promise<{
 				return { state: "password", wrong: true };
 			}
 		}
-		const expiresAt = 1_900_000_000_000;
-		const view =
-			link.kind === "upload"
-				? {
-						kind: "upload",
-						title: link.title,
-						expiresAt,
-						remainingBytes: link.remaining ?? 1_000_000,
-					}
-				: {
-						kind: "download",
-						title: link.title,
-						expiresAt,
-						item: {
-							id: link.item?.id,
-							name: link.item?.name,
-							kind: link.item?.kind,
-							size: link.item?.data.length,
-							files: link.item?.files ?? [],
-							moreFiles: 0,
-						},
-					};
-		return { state: "ok", grant: grantOf(link), view };
+		return { state: "ok", grant: grantOf(link), view: viewOf(link) };
+	});
+
+	app.get("/link", async (request, reply) => {
+		const link = linkOfGrant(fake, request.headers[GRANT_HEADER]);
+		return link ? viewOf(link) : gone(reply);
 	});
 
 	const secure = (

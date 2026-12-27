@@ -273,6 +273,29 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 		return html(reply, linkPage(base, outcome.view, deps.chunkBytes));
 	});
 
+	// "Try again" of a file that is still being uploaded. A guest who gave the password holds the link's grant, and is not
+	// asked again; anyone else gets the password page.
+	app.get("/l/:token/again", async (request, reply) => {
+		const found = await lookup(request, reply);
+		if (found.page) return found.page;
+		const { token, outcome } = found;
+		const base = `/l/${token}`;
+		if (outcome.kind === "password") {
+			const grant = grantFrom(request);
+			const view = grant
+				? await deps.api.linkView(grant, clientIp(deps, request))
+				: undefined;
+			return view && view.kind !== "room"
+				? html(reply, linkPage(base, view, deps.chunkBytes))
+				: html(reply, passwordPage(base, false));
+		}
+		if (outcome.kind !== "ok" || outcome.view.kind === "room") {
+			return neutral(reply);
+		}
+		reply.header("set-cookie", cookieFor("l", token, outcome.grant));
+		return html(reply, linkPage(base, outcome.view, deps.chunkBytes));
+	});
+
 	app.post("/l/:token/password", async (request, reply) => {
 		const body = request.body as { password?: unknown } | undefined;
 		const password = typeof body?.password === "string" ? body.password : "";

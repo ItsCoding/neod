@@ -508,3 +508,53 @@ describe("the page script", () => {
 		expect(text).toContain('"/upload/" + id + "/abort"');
 	});
 });
+
+describe("a password link whose file is still uploading", () => {
+	const post = () =>
+		rig.get(`/l/${TOKEN}/password`, {
+			method: "POST",
+			headers: { "content-type": "application/x-www-form-urlencoded" },
+			payload: `password=${encodeURIComponent(PASSWORD)}`,
+		});
+
+	test("can be looked at again without the password, by the guest who gave it", async () => {
+		const link = fileLink({ password: PASSWORD, pending: true });
+		rig.fake.links.push(link);
+		const waiting = await post();
+		expect(waiting.body).toContain("This file is still being uploaded.");
+		expect(waiting.body).toContain(`href="/l/${TOKEN}/again"`);
+		const cookie = cookieOf(waiting);
+
+		link.pending = false;
+		const there = await rig.get(`/l/${TOKEN}/again`, { headers: { cookie } });
+		expect(there.body).toContain("photo.jpg");
+		expect(there.body).not.toContain('type="password"');
+		headersOk(there.headers);
+		const file = await rig.get(`/l/${TOKEN}/item/I1/content`, {
+			headers: { cookie },
+		});
+		expect(file.body).toBe("file bytes");
+
+		// without the grant, or with one that is not this link's, it asks
+		for (const headers of [
+			{},
+			{ cookie: `${GRANT_COOKIE}=gL9.signature0123` },
+		]) {
+			const asked = await rig.get(`/l/${TOKEN}/again`, { headers });
+			expect(asked.body).toContain('type="password"');
+			expect(asked.body).not.toContain("photo.jpg");
+		}
+		// the link's own page still asks each time
+		const plain = await rig.get(`/l/${TOKEN}`, { headers: { cookie } });
+		expect(plain.body).toContain('type="password"');
+	});
+
+	test("is the neutral page once the link is gone", async () => {
+		const link = fileLink({ password: PASSWORD, pending: true });
+		rig.fake.links.push(link);
+		const cookie = cookieOf(await post());
+		link.revoked = true;
+		const res = await rig.get(`/l/${TOKEN}/again`, { headers: { cookie } });
+		expect(res.body).toBe(NEUTRAL_PAGE);
+	});
+});

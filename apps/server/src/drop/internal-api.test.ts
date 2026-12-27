@@ -166,6 +166,17 @@ describe("config and resolve", () => {
 		});
 		if (reply.state !== "ok") return;
 		expect(JSON.stringify(reply.view)).not.toContain(id);
+		// the same view again, for the guest who already holds the grant; without one there is nothing
+		const again = await app.inject({
+			method: "GET",
+			url: "/link",
+			headers: withGrant(reply.grant),
+		});
+		expect(again.json()).toEqual(reply.view);
+		for (const headers of [{}, withGrant("x.y")]) {
+			const none = await app.inject({ method: "GET", url: "/link", headers });
+			expect(none.statusCode).toBe(404);
+		}
 		for (const itemId of [id, `upload:${id}`, "null"]) {
 			const res = await app.inject({
 				method: "GET",

@@ -5,6 +5,7 @@ import {
 	GRANT_HEADER,
 	IP_HEADER,
 	type LinkView,
+	LinkViewSchema,
 	type ResolveBody,
 	ResolveReply,
 } from "../internal-protocol.js";
@@ -36,6 +37,8 @@ export interface ForwardOptions {
 export interface DropApi {
 	config(): Promise<{ hostname: string | null } | undefined>;
 	resolve(body: ResolveBody, ip: string): Promise<ResolveOutcome>;
+	/** The view of the link a grant is for; nothing when the grant does not count any more. */
+	linkView(grant: string, ip: string): Promise<LinkView | undefined>;
 	forward(options: ForwardOptions): Promise<IncomingMessage>;
 }
 
@@ -117,6 +120,27 @@ export class SocketApi implements DropApi {
 		} catch {
 			// neo not answering (down, locked) is as unavailable as an unknown link.
 			return { kind: "none" };
+		}
+	}
+
+	async linkView(grant: string, ip: string): Promise<LinkView | undefined> {
+		try {
+			const res = await this.forward({
+				method: "GET",
+				path: "/link",
+				timeoutMs: SHORT_CALL_MS,
+				ip,
+				grant,
+				headers: {},
+			});
+			const text = await readBody(res);
+			if (res.statusCode !== 200 || !text) return undefined;
+			const parsed = LinkViewSchema.safeParse(
+				JSON.parse(text.toString("utf8")),
+			);
+			return parsed.success ? parsed.data : undefined;
+		} catch {
+			return undefined;
 		}
 	}
 
