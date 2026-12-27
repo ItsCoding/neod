@@ -309,7 +309,11 @@ describe("setting up a disk", () => {
 		});
 		const { job } = await done(s, await erase(s, SPARE, "Archive"));
 		expect(job?.state).toBe("failed");
-		expect(await s.disks.list()).toEqual({ disks: [], leftovers: [] });
+		expect(await s.disks.list()).toEqual({
+			disks: [],
+			leftovers: [],
+			unreadable: [],
+		});
 	});
 
 	test("every place taken is refused", async () => {
@@ -342,6 +346,7 @@ describe("setting up a disk", () => {
 					totalBytes: null,
 					freeBytes: null,
 				})),
+				unreadable: [],
 			}),
 		});
 		await expect(s.disks.attach(await keep(s, SPARE, "A"))).rejects.toThrow(
@@ -414,6 +419,7 @@ describe("a set up that was cut off", () => {
 		expect(await s.disks.list()).toEqual({
 			disks: notFinished,
 			leftovers: [],
+			unreadable: [],
 		});
 		// the marker on the disk is the one of this very set up: nothing has to be taken over
 		const { job } = await done(s, await keep(s, SPARE, "Archive"));
@@ -596,7 +602,11 @@ describe("a set up that was cut off", () => {
 			helperDone,
 		);
 		await s.disks.clear("disk1");
-		expect(await s.disks.list()).toEqual({ disks: [], leftovers: [] });
+		expect(await s.disks.list()).toEqual({
+			disks: [],
+			leftovers: [],
+			unreadable: [],
+		});
 		expect((await s.mock.call("datadisk.status", {})).slots).toEqual([]);
 	});
 
@@ -610,8 +620,10 @@ describe("a set up that was cut off", () => {
 		s.helper.call = (async (op: never, args: never, opts: never) => {
 			const answer = await call(op, args, opts);
 			if (op !== "datadisk.status") return answer;
+			const status = answer as DataDiskStatus;
 			return {
-				slots: (answer as DataDiskStatus).slots.map((x) => ({
+				...status,
+				slots: status.slots.map((x) => ({
 					...x,
 					uuid: "0f0f0f0f-0000-4000-8000-000000000000",
 				})),
@@ -621,6 +633,24 @@ describe("a set up that was cut off", () => {
 		await s.disks.clear("disk1");
 		expect(s.calls).not.toContain("datadisk.detach");
 		expect((await s.disks.list()).disks).toEqual([]);
+	});
+
+	test("an unfinished set up whose unit cannot be read is not carried on at its place", async () => {
+		const s = await cutAt(
+			"datadisk.attach",
+			(b) => keep(b, SPARE, "Archive"),
+			true,
+		);
+		const call = s.helper.call.bind(s.helper);
+		s.helper.call = (async (op: never, args: never, opts: never) => {
+			const answer = await call(op, args, opts);
+			return op === "datadisk.status"
+				? { slots: [], unreadable: ["disk1"] }
+				: answer;
+		}) as HelperClient["call"];
+		await expect(
+			s.disks.attach(await keep(s, SPARE, "Archive")),
+		).rejects.toThrow("Another disk has that name");
 	});
 
 	test("forgetting it from the shell takes it off too, and nothing is done to it meanwhile", async () => {
@@ -635,7 +665,11 @@ describe("a set up that was cut off", () => {
 			);
 		expect(await s.disks.repair()).toEqual([]);
 		await s.disks.forget("disk1");
-		expect(await s.disks.list()).toEqual({ disks: [], leftovers: [] });
+		expect(await s.disks.list()).toEqual({
+			disks: [],
+			leftovers: [],
+			unreadable: [],
+		});
 	});
 
 	test("the helper going first, or neod told to stop, keeps it too", async () => {
@@ -681,7 +715,7 @@ describe("what a disk is now", () => {
 		on: false,
 		status(answer: DataDiskStatus): DataDiskStatus {
 			return this.on
-				? { slots: answer.slots.map((x) => ({ ...x, ...over })) }
+				? { ...answer, slots: answer.slots.map((x) => ({ ...x, ...over })) }
 				: answer;
 		},
 	});
@@ -748,7 +782,59 @@ describe("what a disk is now", () => {
 			s.calls.filter((op) => !/^(datadisk\.status|disk\.drives)$/.test(op)),
 		).toEqual([]);
 		// the unit is still there, and neod has no record of it now
-		expect(await s.disks.list()).toEqual({ disks: [], leftovers: ["disk1"] });
+		expect(await s.disks.list()).toEqual({
+			disks: [],
+			leftovers: ["disk1"],
+			unreadable: [],
+		});
+	});
+
+	const BY_HAND =
+		"neod cannot read the unit of this place. Remove /etc/systemd/system/srv-disks-disk1.mount by hand, run sudo systemctl daemon-reload, then try again.";
+	/** The unit of disk1 was changed by hand: the helper cannot say what it is for. */
+	const hand = () => ({
+		on: false,
+		status(answer: DataDiskStatus): DataDiskStatus {
+			return this.on
+				? {
+						slots: answer.slots.filter((x) => x.slot !== "disk1"),
+						unreadable: ["disk1"],
+					}
+				: answer;
+		},
+	});
+
+	test("a unit neod cannot read is shown, keeps its place, and is removed by hand", async () => {
+		const change = hand();
+		const s = setup({ status: (a) => change.status(a) });
+		await done(s, await keep(s, SPARE, "Archive"));
+		change.on = true;
+		const list = await s.disks.list();
+		expect(list.disks).toEqual([
+			expect.objectContaining({ state: "unreadable", driveId: null }),
+		]);
+		expect(list.unreadable).toEqual([]);
+		s.calls.length = 0;
+		await expect(s.disks.forget("disk1")).rejects.toThrow(BY_HAND);
+		await expect(s.disks.stop("disk1")).rejects.toThrow(BY_HAND);
+		await expect(s.disks.retry("disk1")).rejects.toThrow(BY_HAND);
+		await expect(s.disks.ensureMounted("disk1")).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+		expect(s.calls.filter((op) => op !== "datadisk.status")).toEqual([]);
+		lines.length = 0;
+		await s.disks.check();
+		expect(lines).toEqual(["data disks: the unit at disk1 cannot be read"]);
+
+		db.$client.exec("DELETE FROM data_disk");
+		expect(await s.disks.list()).toEqual({
+			disks: [],
+			leftovers: [],
+			unreadable: ["disk1"],
+		});
+		await expect(s.disks.clear("disk1")).rejects.toThrow(BY_HAND);
+		const next = await done(s, await erase(s, STICK, "Stick"));
+		expect(next.slot).toBe("disk2");
 	});
 
 	test("a disk neod remembers with no unit for it is not set up", async () => {
@@ -762,7 +848,11 @@ describe("what a disk is now", () => {
 		const s = setup();
 		await done(s, await keep(s, SPARE, "Archive"));
 		db.$client.exec("DELETE FROM data_disk");
-		expect(await s.disks.list()).toEqual({ disks: [], leftovers: ["disk1"] });
+		expect(await s.disks.list()).toEqual({
+			disks: [],
+			leftovers: ["disk1"],
+			unreadable: [],
+		});
 		await s.disks.check();
 		expect(lines).toEqual([
 			"data disks: a set up that was cut off is still there (disk1)",
@@ -958,7 +1048,11 @@ describe("taking a disk out of use", () => {
 		s.calls.length = 0;
 		await s.disks.forget("disk1");
 		expect(s.calls).toEqual(["datadisk.status", "datadisk.detach"]);
-		expect(await s.disks.list()).toEqual({ disks: [], leftovers: [] });
+		expect(await s.disks.list()).toEqual({
+			disks: [],
+			leftovers: [],
+			unreadable: [],
+		});
 	});
 
 	test("repair writes the unit of a disk neod remembers again", async () => {

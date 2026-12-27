@@ -1221,11 +1221,15 @@ export function createDataDiskOpsModule(
 
 	async function status() {
 		const units: [DataSlot, DataUnit][] = [];
-		for (const slot of DATA_SLOTS) {
-			const unit = await unitAt(slot).catch(() => null);
-			if (unit) units.push([slot, unit]);
-		}
-		if (units.length === 0) return { slots: [] };
+		const unreadable: DataSlot[] = [];
+		for (const slot of DATA_SLOTS)
+			try {
+				const unit = await unitAt(slot);
+				if (unit) units.push([slot, unit]);
+			} catch {
+				unreadable.push(slot);
+			}
+		if (units.length === 0) return { slots: [], unreadable };
 		const { list } = await kit.readFresh("datadisk.status");
 		const looks = await child(
 			"datadisk.status",
@@ -1265,7 +1269,7 @@ export function createDataDiskOpsModule(
 				freeBytes: look?.freeBytes ?? null,
 			});
 		}
-		return { slots };
+		return { slots, unreadable };
 	}
 
 	// ---- who owns what ------------------------------------------------------------------------------------------------------

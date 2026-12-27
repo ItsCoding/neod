@@ -16,6 +16,7 @@ import {
 	DRIVE_CHANGED_MESSAGE,
 	type Drive,
 	DriveEjectResult,
+	dataDiskByHand,
 	dataDiskPath,
 	driveLayoutDigest,
 	isBlankDrive,
@@ -99,8 +100,10 @@ export class DataDisks {
 	/** Compares what the system connects with what neod remembers, and says the differences. Nothing is changed. */
 	async check(): Promise<void> {
 		const before = this.stops;
-		const { slots } = await this.status();
+		const { slots, unreadable } = await this.status();
 		const rows = this.deps.store.list();
+		for (const slot of unreadable)
+			this.deps.log(`data disks: the unit at ${slot} cannot be read`);
 		const known = new Set<DataSlot>([
 			...rows.map((r) => r.slot),
 			...this.preparing().map((p) => p.slot),
@@ -111,7 +114,8 @@ export class DataDisks {
 					`data disks: a set up that was cut off is still there (${slot})`,
 				);
 		for (const row of rows)
-			if (!row.finished)
+			if (unreadable.includes(row.slot)) continue;
+			else if (!row.finished)
 				this.deps.log(`data disks: a set up was not finished (${row.slot})`);
 			else {
 				const at = slots.find((s) => s.slot === row.slot);
@@ -175,7 +179,10 @@ export class DataDisks {
 	private stateOf(
 		row: DataDiskRow,
 		at: DataDiskSlotStatus | undefined,
+		unreadable: boolean,
 	): DataDiskState {
+		if (unreadable && !this.preparing().some((p) => p.slot === row.slot))
+			return "unreadable";
 		if (!row.finished)
 			return this.preparing().some((p) => p.slot === row.slot)
 				? "preparing"
@@ -193,8 +200,9 @@ export class DataDisks {
 	private viewOf(
 		row: DataDiskRow,
 		at: DataDiskSlotStatus | undefined,
+		unreadable: boolean,
 	): DataDiskView {
-		const state = this.stateOf(row, at);
+		const state = this.stateOf(row, at, unreadable);
 		const fsType = DataDiskFs.safeParse(row.fsType);
 		const connected = state === "ready" || state === "read-only";
 		const under = this.preparing().find((p) => p.slot === row.slot);
@@ -206,7 +214,9 @@ export class DataDisks {
 			fsType: fsType.success ? fsType.data : null,
 			removable: row.removable,
 			driveId: !row.finished
-				? row.driveId
+				? unreadable
+					? null
+					: row.driveId
 				: at?.present && at.uuid === row.fsUuid
 					? at.driveId
 					: null,
@@ -217,17 +227,19 @@ export class DataDisks {
 	}
 
 	async list(): Promise<DataDiskList> {
-		const { slots } = await this.status();
+		const { slots, unreadable } = await this.status();
 		const disks = this.deps.store.list().map((row) =>
 			this.viewOf(
 				row,
 				slots.find((s) => s.slot === row.slot),
+				unreadable.includes(row.slot),
 			),
 		);
 		const known = new Set(disks.map((d) => d.slot));
 		return {
 			disks,
 			leftovers: slots.map((s) => s.slot).filter((slot) => !known.has(slot)),
+			unreadable: unreadable.filter((slot) => !known.has(slot)),
 		};
 	}
 
@@ -239,15 +251,21 @@ export class DataDisks {
 	/** The path of a disk that is connected, is the one neod knows and takes writes; a disk that can be connected is. */
 	async ensureMounted(slot: DataSlot): Promise<string> {
 		const row = this.row(slot);
-		const look = async () =>
-			(await this.status()).slots.find((s) => s.slot === slot);
-		let at = await look();
-		if (this.stateOf(row, at) === "failed") {
+		const look = async () => {
+			const { slots, unreadable } = await this.status();
+			return this.stateOf(
+				row,
+				slots.find((s) => s.slot === slot),
+				unreadable.includes(slot),
+			);
+		};
+		let found = await look();
+		if (found === "failed") {
 			await this.deps.helper.call("datadisk.start", { slot });
-			at = await look();
+			found = await look();
 		}
 		// a disk on its way out takes nothing new, even while it is still mounted
-		const state = this.stopping.has(slot) ? "stopped" : this.stateOf(row, at);
+		const state = this.stopping.has(slot) ? "stopped" : found;
 		if (state !== "ready")
 			throw new NeoError(
 				"UNAVAILABLE",
@@ -389,13 +407,18 @@ export class DataDisks {
 			partition = found.path;
 			uuid = found.uuid;
 		}
-		const { slots } = await this.status();
-		// a unit at its place that names another file system is not of that set up: the row and the unit stay as they are
+		const { slots, unreadable } = await this.status();
+		// a unit at its place that cannot be read or names another file system is not of that set up: the row and the unit stay
 		const unit = slots.find((s) => s.slot === earlier?.slot);
 		const reused =
-			earlier && (!unit || unit.uuid === earlier.fsUuid) ? earlier : null;
+			earlier &&
+			!unreadable.includes(earlier.slot) &&
+			(!unit || unit.uuid === earlier.fsUuid)
+				? earlier
+				: null;
 		const taken = new Set<DataSlot>(
 			[
+				...unreadable,
 				...slots.map((s) => s.slot),
 				...this.deps.store.list().map((r) => r.slot),
 			].filter((s) => s !== reused?.slot),
@@ -454,9 +477,15 @@ export class DataDisks {
 		this.deps.store.update(slot, { name });
 	}
 
-	/** Refused when the unit at the place of a disk names another file system: nothing of neod acts on that one. */
+	/**
+	 * Refused when the unit at the place of a disk cannot be read or names another file system: nothing of neod acts on that
+	 * one.
+	 */
 	private async requireOwnUnit(row: DataDiskRow): Promise<void> {
-		const at = (await this.status()).slots.find((s) => s.slot === row.slot);
+		const { slots, unreadable } = await this.status();
+		if (unreadable.includes(row.slot))
+			throw new NeoError("CONFLICT", dataDiskByHand(row.slot));
+		const at = slots.find((s) => s.slot === row.slot);
 		if (at && at.uuid !== row.fsUuid)
 			throw new NeoError(
 				"CONFLICT",
@@ -549,8 +578,10 @@ export class DataDisks {
 					"That changed meanwhile. Look at the list again.",
 				);
 		};
-		const { slots } = await this.status();
+		const { slots, unreadable } = await this.status();
 		unchanged();
+		if (unreadable.includes(slot))
+			throw new NeoError("CONFLICT", dataDiskByHand(slot));
 		// without a row and without a unit the helper says so itself; a unit of another file system than the row's stays
 		if (!row || slots.some((s) => s.slot === slot && s.uuid === row.fsUuid))
 			await this.deps.helper.call("datadisk.detach", { slot });
@@ -563,7 +594,9 @@ export class DataDisks {
 		const row = this.row(slot);
 		if (!row.finished) return this.clear(slot);
 		await this.requireUnused(row);
-		const { slots } = await this.status();
+		const { slots, unreadable } = await this.status();
+		if (unreadable.includes(slot))
+			throw new NeoError("CONFLICT", dataDiskByHand(slot));
 		if (slots.some((s) => s.slot === slot && s.uuid === row.fsUuid))
 			await this.deps.helper.call("datadisk.detach", { slot });
 		this.deps.store.remove(slot);

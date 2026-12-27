@@ -1,5 +1,10 @@
 import type { HelperClient } from "@neo/host";
-import { DataSlot, escapeUnsafeNameChars, NeoError } from "@neo/shared";
+import {
+	DataSlot,
+	dataDiskUnit,
+	escapeUnsafeNameChars,
+	NeoError,
+} from "@neo/shared";
 import { writeAudit } from "../auth/audit.js";
 import type { Db } from "../db/open.js";
 import { DataDisks } from "../disk/data-disks/service.js";
@@ -72,7 +77,15 @@ export async function disksCommand(
 			out(
 				`${slot}\tleft over from a set up that was cut off (sudo neo disks forget ${slot})`,
 			);
-		if (list.disks.length + list.leftovers.length === 0) out("No data disks.");
+		for (const slot of list.unreadable)
+			out(
+				`${slot}\tneod cannot read the unit here (sudo rm /etc/systemd/system/${dataDiskUnit(slot)}, then sudo systemctl daemon-reload)`,
+			);
+		if (
+			list.disks.length + list.leftovers.length + list.unreadable.length ===
+			0
+		)
+			out("No data disks.");
 		return EXIT.done;
 	}
 	if (command.sub === "repair") {
@@ -96,7 +109,8 @@ export async function disksCommand(
 				: `neod took ${name} off the list. It was not set up to the end.`,
 		);
 	} else {
-		if (!(await disks.list()).leftovers.includes(command.slot))
+		const { leftovers, unreadable } = await disks.list();
+		if (![...leftovers, ...unreadable].includes(command.slot))
 			throw new NeoError("NOT_FOUND", "There is no disk there");
 		await disks.clear(command.slot);
 		out(`neod took away what was left at ${command.slot}.`);

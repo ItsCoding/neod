@@ -10,6 +10,7 @@ import {
 	type DataDiskPeekResult,
 	type DataDiskRestoreArgs,
 	type DataDiskSlotStatus,
+	type DataDiskStatus,
 	type DataSlot,
 	type Drive,
 	type DrivePartition,
@@ -76,7 +77,7 @@ export interface MockDataDisks {
 	detach(args: { slot: DataSlot }): { ok: true };
 	restore(args: DataDiskRestoreArgs): { ok: true };
 	folder(args: { slot: DataSlot; folder: "apps" | "drop" }): { ok: true };
-	status(): { slots: DataDiskSlotStatus[] };
+	status(): DataDiskStatus;
 }
 
 export function createMockDataDisks(
@@ -384,6 +385,8 @@ export function createMockDataDisks(
 						},
 					];
 				}),
+				// the mock writes no unit files, so it has none to lose
+				unreadable: [],
 			};
 		},
 	};

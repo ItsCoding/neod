@@ -124,6 +124,23 @@ describe("neo disks", () => {
 		expect((await f.mock.call("datadisk.status", {})).slots).toEqual([]);
 	});
 
+	test("a place whose unit cannot be read is listed with what to do by hand", async () => {
+		const f = await fixture();
+		const call = f.mock.call.bind(f.mock);
+		f.mock.call = (async (op: never, args: never) =>
+			op === "datadisk.status"
+				? { slots: [], unreadable: ["disk2"] }
+				: call(op, args)) as typeof f.mock.call;
+		expect(await f.run("disks", "list")).toBe(0);
+		expect(f.out).toEqual([
+			"disk2\tneod cannot read the unit here (sudo rm /etc/systemd/system/srv-disks-disk2.mount, then sudo systemctl daemon-reload)",
+		]);
+		expect(await f.run("disks", "forget", "disk2")).toBe(1);
+		expect(f.err.join(" ")).toContain(
+			"Remove /etc/systemd/system/srv-disks-disk2.mount by hand",
+		);
+	});
+
 	test("a set up that was cut off is listed and can be forgotten", async () => {
 		const f = await fixture();
 		await f.setUp("disk1", "Archive");

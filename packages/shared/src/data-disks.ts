@@ -25,6 +25,9 @@ export const dataDiskPath = (slot: DataSlot): string =>
 /** The systemd unit of a slot (the name systemd derives from the path). */
 export const dataDiskUnit = (slot: DataSlot): string =>
 	`srv-disks-${slot}.mount`;
+/** What to do about a unit of a slot that neod cannot read: only a person takes it away. */
+export const dataDiskByHand = (slot: DataSlot): string =>
+	`neod cannot read the unit of this place. Remove /etc/systemd/system/${dataDiskUnit(slot)} by hand, run sudo systemctl daemon-reload, then try again.`;
 
 /** The small file in the top folder of a data disk that says it is one, and which. It holds no name. */
 export const DATA_DISK_MARKER = ".neod-disk";
@@ -237,6 +240,8 @@ export type DataDiskSlotStatus = z.infer<typeof DataDiskSlotStatus>;
 
 export const DataDiskStatus = z.strictObject({
 	slots: z.array(DataDiskSlotStatus).max(DATA_SLOTS.length),
+	/** Places with a unit that neod wrote and can no longer read: taken, and nothing acts on them. */
+	unreadable: z.array(DataSlot).max(DATA_SLOTS.length),
 });
 export type DataDiskStatus = z.infer<typeof DataDiskStatus>;
 
@@ -246,7 +251,7 @@ export type DataDiskStatus = z.infer<typeof DataDiskStatus>;
  * How a data disk is now. `ready` and `read-only`: connected. `preparing`: being set up. `stopped`: the owner took it out of
  * use. `missing`: not there. `failed`: there, and not connected. `wrong`: something else is at its place. `not-set-up`: neod
  * remembers it, but this system has no way to connect it (`neo disks repair`). `not-finished`: its set up was cut off; it
- * can be set up again or taken off.
+ * can be set up again or taken off. `unreadable`: the unit of its place was changed by hand.
  */
 export const DataDiskState = z.enum([
 	"ready",
@@ -258,6 +263,7 @@ export const DataDiskState = z.enum([
 	"wrong",
 	"not-set-up",
 	"not-finished",
+	"unreadable",
 ]);
 export type DataDiskState = z.infer<typeof DataDiskState>;
 
@@ -284,6 +290,8 @@ export const DataDiskList = z.strictObject({
 	disks: z.array(DataDiskView).max(DATA_SLOTS.length),
 	/** Places the system still connects a disk at that neod does not remember: a set up that was cut off. */
 	leftovers: z.array(DataSlot).max(DATA_SLOTS.length),
+	/** Places neod does not remember whose unit it cannot read. */
+	unreadable: z.array(DataSlot).max(DATA_SLOTS.length),
 });
 export type DataDiskList = z.infer<typeof DataDiskList>;
 

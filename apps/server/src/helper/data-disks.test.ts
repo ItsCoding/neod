@@ -2429,6 +2429,23 @@ describe("datadisk.folder", () => {
 });
 
 describe("datadisk.status", () => {
+	it("names a place whose unit it cannot read, and still says the others", async () => {
+		const r = rig();
+		await r.attach();
+		writeFileSync(unitFile("disk3"), "# written by neo-helper\n[Mount]\n");
+		expect(await r.call("datadisk.status", {})).toMatchObject({
+			slots: [{ slot: "disk1" }],
+			unreadable: ["disk3"],
+		});
+		// with nothing but such a unit, too
+		const only = rig();
+		writeFileSync(unitFile("disk2"), "# written by neo-helper\n");
+		expect(await only.call("datadisk.status", {})).toEqual({
+			slots: [],
+			unreadable: ["disk2"],
+		});
+	});
+
 	it("says per slot what the host shows, with no file names", async () => {
 		const r = rig();
 		await r.attach();
@@ -2451,12 +2468,16 @@ describe("datadisk.status", () => {
 					freeBytes: 1000,
 				},
 			],
+			unreadable: [],
 		});
 	});
 
 	it("says a disk that is gone is gone, and runs nothing with no data disk", async () => {
 		const empty = rig();
-		expect(await empty.call("datadisk.status", {})).toEqual({ slots: [] });
+		expect(await empty.call("datadisk.status", {})).toEqual({
+			slots: [],
+			unreadable: [],
+		});
 		expect(empty.world.cmds).toEqual([]);
 		const r = rig();
 		await r.attach();
