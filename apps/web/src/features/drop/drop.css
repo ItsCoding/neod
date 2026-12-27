@@ -217,6 +217,182 @@
 	overflow-wrap: anywhere;
 }
 
+/* The one list: what it is, how far it got, and what can be done, in columns that line up */
+.dr-under {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 4px 22px;
+	margin: -6px 0 0;
+}
+.dr-listbox {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+.dr-lh {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+}
+.dr-lh h2 {
+	margin: 0;
+	font-size: 13.5px;
+	font-weight: 600;
+}
+.dr-search {
+	width: 260px;
+}
+.dr-filters {
+	gap: 6px;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+.dr-list {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto auto;
+	column-gap: 12px;
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--surface);
+}
+.dr-row {
+	display: grid;
+	grid-column: 1 / -1;
+	grid-template-columns: subgrid;
+	align-items: center;
+	row-gap: 8px;
+	padding: 10px 12px;
+	border-bottom: 1px solid var(--line);
+}
+.dr-row:last-child {
+	border-bottom: 0;
+}
+.dr-meta {
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.dr-soon {
+	color: var(--warn);
+}
+.dr-main,
+.dr-state {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	min-width: 0;
+}
+.dr-main b,
+.dr-main .dr-meta {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.dr-main b {
+	font-weight: 500;
+}
+.dr-word {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+	font-size: 12.5px;
+}
+.dr-state .dr-meta {
+	padding-left: 14px;
+}
+.dr-lock {
+	color: var(--fg-3);
+}
+.dr-lock svg {
+	width: 12px;
+	height: 12px;
+	vertical-align: -1px;
+}
+.dr-acts {
+	display: flex;
+	justify-content: flex-end;
+	gap: 4px;
+}
+.dr-ended-h {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-height: 32px;
+	padding: 0;
+	font: inherit;
+	font-weight: 500;
+	color: var(--fg-2);
+	background: none;
+	border: 0;
+	cursor: pointer;
+}
+.dr-ended-h svg {
+	width: 16px;
+	height: 16px;
+}
+.dr-help {
+	margin: 0 0 8px;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.dr-row.is-ended b {
+	color: var(--fg-2);
+}
+.dr-what {
+	display: block;
+	margin-bottom: 6px;
+	overflow-wrap: anywhere;
+}
+
+/* A small window or a phone: the state goes under the name, the buttons under both */
+@container app (max-width: 859px) {
+	.dr-list {
+		display: block;
+	}
+	.dr-row {
+		grid-template-columns: auto minmax(0, 1fr);
+	}
+	.dr-row > .drp-item-ic {
+		grid-row: span 2;
+		align-self: start;
+	}
+	.dr-row > .dr-state {
+		grid-column: 2;
+	}
+	.dr-row > .dr-acts {
+		grid-column: 1 / -1;
+		flex-wrap: wrap;
+		justify-content: flex-start;
+	}
+	.dr-row.is-ended > .dr-acts {
+		grid-column: 2;
+	}
+}
+@container app (max-width: 619px) {
+	.dr-search {
+		width: 100%;
+	}
+	.dr-filters {
+		flex-wrap: nowrap;
+		overflow-x: auto;
+		scrollbar-width: none;
+	}
+	.dr-filters .chip {
+		height: 34px;
+	}
+	.dr-main b,
+	.dr-main .dr-meta {
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+}
+
 /* A narrow frame (a phone, or a small window): the actions go under the text */
 @container app (max-width: 719.98px) {
 	.drp-item {

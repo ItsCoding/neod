@@ -87,7 +87,11 @@ const only = (input: Parameters<typeof entriesOf>[0]) => {
 	expect(entries).toHaveLength(1);
 	return entries[0] as (typeof entries)[number];
 };
-const none = { items: [], links: [], rooms: [] };
+const none: Parameters<typeof entriesOf>[0] = {
+	items: [],
+	links: [],
+	rooms: [],
+};
 const say = (input: Partial<typeof none>) =>
 	stateOf(only({ ...none, ...input }), devices, NOW);
 
@@ -344,6 +348,13 @@ describe("who it is for, how big and when", () => {
 		expect(meta({ items: [item({ origin: { by: "guest" } })] })).toBe(
 			"From a guest · 52 kB · 1 hour ago",
 		);
+		expect(
+			meta({
+				items: [
+					item({ origin: { by: "guest", linkId: "l2", label: "Wedding" } }),
+				],
+			}),
+		).toBe("From a guest, link Wedding · 52 kB · 1 hour ago");
 	});
 });
 
@@ -376,8 +387,8 @@ describe("the chips and the search", () => {
 	test("links and rooms are searched here; items come already searched", () => {
 		const found = entries.filter((e) => matches(e, "wedd")).map((e) => e.kind);
 		expect(found.sort()).toEqual(["device", "receive", "received"]);
-		expect(nameOf(entries.find((e) => e.kind === "room")!)).toBe(
+		expect(entries.filter((e) => e.kind === "room").map(nameOf)).toEqual([
 			"Birthday pictures",
-		);
+		]);
 	});
 });

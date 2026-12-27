@@ -105,6 +105,7 @@ beforeEach(() => {
 		item({ id: "t", kind: "text", name: text.slice(0, 20), text }),
 	);
 	api.drop.rooms.list.query.mockResolvedValue([]);
+	api.drop.links.list.query.mockResolvedValue([]);
 	api.drop.settings.get.query.mockImplementation(async () => settings);
 	api.drop.settings.set.mutate.mockResolvedValue({});
 	api.drop.publishing.status.query.mockResolvedValue({
@@ -126,8 +127,8 @@ describe("the Drop app is registered", () => {
 	});
 });
 
-describe("the history", () => {
-	it("lists each kind with who sent it, and says when a guest item expires", async () => {
+describe("the list", () => {
+	it("says who each thing is for, how far it got, and when a guest item goes away", async () => {
 		items = [
 			item(),
 			item({
@@ -155,21 +156,70 @@ describe("the history", () => {
 		renderNative("/drop", { device: "desktop", features: FEATURES });
 		const win = await screen.findByRole("region", { name: /^Drop/ });
 		expect(await within(win).findByText("report.pdf")).toBeTruthy();
-		expect(within(win).getByText("buy milk")).toBeTruthy();
-		expect(within(win).getByText(/3 files/)).toBeTruthy();
-		expect(within(win).getAllByText(/This device/)).toBeTruthy();
-		expect(within(win).getByText(/Guest Sam/)).toBeTruthy();
-		expect(within(win).getByText("Expires in 5 days")).toBeTruthy();
-		// only the guest item can be kept
-		expect(within(win).getAllByRole("button", { name: "Keep" })).toHaveLength(
+		expect(within(win).getByText("a note")).toBeTruthy();
+		expect(within(win).getByText(/For my devices · 3 files, /)).toBeTruthy();
+		expect(within(win).getAllByText("On all my devices")).toHaveLength(3);
+		expect(within(win).getByText(/From Sam/)).toBeTruthy();
+		expect(within(win).getByText("From a guest")).toBeTruthy();
+		expect(within(win).getByText("Goes away in 5 days")).toBeTruthy();
+		// only the guest item can be kept; a text is copied, a file downloaded
+		expect(within(win).getAllByRole("button", { name: /^Keep:/ })).toHaveLength(
 			1,
 		);
+		expect(
+			within(win).getByRole("button", { name: "Copy: a note" }),
+		).toBeTruthy();
+		expect(
+			within(win).getByRole("link", { name: "Download: report.pdf" }),
+		).toBeTruthy();
+	});
+
+	it("says where a send got, and that neod is not open on the device it waits for", async () => {
+		api.drop.devices.list.query.mockResolvedValue([
+			{
+				id: "d2",
+				name: "iPhone",
+				createdAt: NOW,
+				lastSeenAt: NOW,
+				open: false,
+			},
+		]);
+		items = [
+			item({
+				sends: [
+					{
+						deviceId: "d2",
+						deviceName: "iPhone",
+						sentAt: NOW,
+						arrivedAt: null,
+					},
+				],
+			}),
+		];
+		renderNative("/drop", { device: "desktop", features: FEATURES });
+		const win = await screen.findByRole("region", { name: /^Drop/ });
+		expect(await within(win).findByText("Waiting for iPhone")).toBeTruthy();
+		expect(await within(win).findByText("neod is not open there")).toBeTruthy();
+		expect(within(win).getByText(/For iPhone/)).toBeTruthy();
+	});
+
+	it("is one page: no sections, the gear leads to the settings", async () => {
+		renderNative("/drop", { device: "desktop", features: FEATURES });
+		const win = await screen.findByRole("region", { name: /^Drop/ });
+		await within(win).findByText("Nothing sent yet");
+		for (const name of ["History", "Links", "Rooms", "Settings"])
+			expect(within(win).queryByRole("link", { name })).toBeNull();
+		expect(
+			within(win)
+				.getByRole("link", { name: "Drop settings" })
+				.getAttribute("href"),
+		).toBe("/drop/settings");
 	});
 
 	it("keeps pasted text as a text item", async () => {
 		renderNative("/drop", { device: "desktop", features: FEATURES });
 		const win = await screen.findByRole("region", { name: /^Drop/ });
-		await within(win).findByText("Nothing here yet");
+		await within(win).findByText("Nothing sent yet");
 		const paste = new Event("paste", { bubbles: true, cancelable: true });
 		Object.defineProperty(paste, "clipboardData", {
 			value: { files: [], getData: () => "hello from the clipboard" },
@@ -238,7 +288,7 @@ describe("the history", () => {
 					})
 				: Promise.resolve({ items, nextCursor: null }),
 		);
-		await user.type(within(win).getByLabelText("Search the history"), "rep");
+		await user.type(within(win).getByLabelText("Search names and text"), "rep");
 		await waitFor(() =>
 			expect(api.drop.items.list.query).toHaveBeenCalledWith(
 				expect.objectContaining({ query: "rep" }),
@@ -251,10 +301,10 @@ describe("the history", () => {
 		// the previous results are kept until the new ones arrive
 		expect(within(win).getByText("report.pdf")).toBeTruthy();
 		release({ items: [], nextCursor: null });
-		expect(await within(win).findByText("Nothing found")).toBeTruthy();
+		expect(await within(win).findByText("Nothing found.")).toBeTruthy();
 	});
 
-	it("Delete removes the row at once and puts it back with a reason when the server refuses", async () => {
+	it("Take back removes the row at once and puts it back with a reason when the server refuses", async () => {
 		items = [item()];
 		let refuse: (error: Error) => void = () => {};
 		api.drop.items.remove.mutate.mockImplementation(
@@ -267,13 +317,11 @@ describe("the history", () => {
 		renderNative("/drop", { device: "desktop", features: FEATURES });
 		const win = await screen.findByRole("region", { name: "Drop" });
 		await user.click(
-			await within(win).findByRole("button", { name: "Delete report.pdf" }),
+			await within(win).findByRole("button", { name: "Take back: report.pdf" }),
 		);
 		const dialog = await screen.findByRole("dialog");
-		expect(dialog.textContent).toMatch(/will be deleted for good/);
-		await user.click(
-			within(dialog).getByRole("button", { name: "Delete file" }),
-		);
+		expect(dialog.textContent).toMatch(/It is removed from neod/);
+		await user.click(within(dialog).getByRole("button", { name: "Take back" }));
 		await waitFor(() =>
 			expect(within(win).queryByText("report.pdf")).toBeNull(),
 		);
@@ -294,11 +342,13 @@ describe("the history", () => {
 		const user = userEvent.setup();
 		renderNative("/drop", { device: "desktop", features: FEATURES });
 		const win = await screen.findByRole("region", { name: "Drop" });
-		await user.click(await within(win).findByRole("button", { name: "Keep" }));
+		await user.click(
+			await within(win).findByRole("button", { name: "Keep: report.pdf" }),
+		);
 		expect(await screen.findByText("Could not keep it")).toBeTruthy();
 		expect(await screen.findByText("No room left")).toBeTruthy();
 		expect(
-			await within(win).findByRole("button", { name: "Keep" }),
+			await within(win).findByRole("button", { name: "Keep: report.pdf" }),
 		).toBeTruthy();
 	});
 
@@ -311,7 +361,7 @@ describe("the history", () => {
 		renderNative("/drop", { device: "desktop", features: FEATURES });
 		const win = await screen.findByRole("region", { name: "Drop" });
 		await user.click(
-			await within(win).findByRole("button", { name: "Send report.pdf to" }),
+			await within(win).findByRole("button", { name: "Share: report.pdf" }),
 		);
 		expect(
 			await screen.findByText(/Sign in to neod on your other device/),
@@ -323,7 +373,7 @@ describe("the history", () => {
 		vi.stubGlobal("fetch", fetchFn);
 		renderNative("/drop", { device: "desktop", features: FEATURES });
 		const win = await screen.findByRole("region", { name: /^Drop/ });
-		await within(win).findByText("Nothing here yet");
+		await within(win).findByText("Nothing sent yet");
 		const file = new File([new Uint8Array(8)], "image.png", {
 			type: "image/png",
 		});
@@ -366,7 +416,7 @@ describe("the history", () => {
 		const user = userEvent.setup();
 		renderNative("/drop", { device: "desktop", features: FEATURES });
 		const win = await screen.findByRole("region", { name: /^Drop/ });
-		await within(win).findByText("Nothing here yet");
+		await within(win).findByText("Nothing sent yet");
 		const file = new File([new Uint8Array(8)], "image.png", {
 			type: "image/png",
 		});
@@ -416,7 +466,7 @@ describe("the history", () => {
 		const win = await screen.findByRole("region", { name: /^Drop/ });
 		await within(win).findByText("report.pdf");
 		await user.click(
-			await within(win).findByRole("button", { name: "Send report.pdf to" }),
+			await within(win).findByRole("button", { name: "Share: report.pdf" }),
 		);
 		await user.click(await screen.findByRole("menuitem", { name: /iPhone/ }));
 		await waitFor(() =>

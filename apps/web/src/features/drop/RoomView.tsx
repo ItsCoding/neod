@@ -15,9 +15,9 @@ import { trpcClient } from "@/lib/trpc";
 import { DirectPanel, useDirectEngine } from "./DirectPanel";
 import { type Dropped, DropZone, sourcesOf, usePasteToDrop } from "./DropZone";
 import type { DirectEngine } from "./direct";
-import { Transfers } from "./HistoryList";
 import { ROOMS_KEY, refreshHistory, useItemActions } from "./queries";
 import { useRoomFeed } from "./room-feed";
+import { Transfers } from "./TransferList";
 import { useTransfers } from "./transfers";
 import { resumeDropUpload, uploadToDrop } from "./upload-client";
 
@@ -224,7 +224,7 @@ export function RoomView({
 		<>
 			<div className="drp-room-head">
 				<Button size="sm" variant="ghost" icon="arrow-left" onClick={onBack}>
-					All rooms
+					Drop
 				</Button>
 				<div className="drp-room-title">
 					<b>{room.title}</b>
@@ -251,8 +251,8 @@ export function RoomView({
 			) : null}
 			{closed ? (
 				<Banner kind="info" title="This room is closed">
-					Guests are out. What they sent is removed within the hour unless you
-					keep it (History).
+					Guests are out. What they sent stays in your list for 7 days unless
+					you keep it.
 				</Banner>
 			) : null}
 			<section className="drp-room-here" aria-label="Who is here">
@@ -299,8 +299,8 @@ export function RoomView({
 			<ConfirmDialog
 				open={confirming}
 				onOpenChange={setConfirming}
-				title={`Close ${room.title}?`}
-				message="Guests are sent out at once and the link stops working. What guests sent that you have not kept is removed within the hour; keep what you want first. What you sent stays in your history. This cannot be undone."
+				title="Close the room?"
+				message="Nobody can open it any more. What guests sent stays in your list for 7 days unless you keep it."
 				confirmLabel="Close room"
 				danger
 				onConfirm={() => close.mutateAsync()}

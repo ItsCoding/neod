@@ -23,20 +23,17 @@ export const FILTERS: readonly { id: Filter; label: string }[] = [
 	{ id: "received", label: "Received" },
 ];
 
-export type Entry =
-	| {
-			kind: "device" | "received";
-			id: string;
-			createdAt: number;
-			item: DropItemView;
-	  }
-	| {
-			kind: "link" | "receive";
-			id: string;
-			createdAt: number;
-			link: DropLinkView;
-	  }
-	| { kind: "room"; id: string; createdAt: number; room: DropRoomView };
+type Placed = { id: string; createdAt: number };
+
+// One member per kind: a member with two kinds would not be told apart after two comparisons.
+export type Entry = Placed &
+	(
+		| { kind: "device"; item: DropItemView }
+		| { kind: "received"; item: DropItemView }
+		| { kind: "link"; link: DropLinkView }
+		| { kind: "receive"; link: DropLinkView }
+		| { kind: "room"; room: DropRoomView }
+	);
 
 export type Ended = {
 	kind: "link" | "receive" | "room";
@@ -335,13 +332,18 @@ export function metaOf(
 		);
 	} else if (entry.kind === "received") {
 		const { origin, kind, size, fileCount } = entry.item;
+		// A guest who came through a link has no name; the item carries the link's.
+		const link =
+			origin.by === "guest" && origin.linkId !== undefined
+				? origin.label
+				: undefined;
 		const who =
-			origin.by === "guest" && origin.label ? origin.label : "a guest";
+			origin.by === "guest" && origin.linkId === undefined && origin.label
+				? origin.label
+				: "a guest";
 		const room = rooms.find((r) => r.id === origin.roomId)?.title;
-		parts.push(
-			room ? `From ${who}, room ${room}` : `From ${who}`,
-			sizeOf(kind, size, fileCount),
-		);
+		const through = link ? `, link ${link}` : room ? `, room ${room}` : "";
+		parts.push(`From ${who}${through}`, sizeOf(kind, size, fileCount));
 	} else if (entry.kind === "room") {
 		const { files = 0, usedBytes, capBytes } = entry.room;
 		parts.push(

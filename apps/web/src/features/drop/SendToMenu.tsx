@@ -8,7 +8,14 @@ import { useDevices, useItemActions, useMyDevice } from "./queries";
  * "Send to": the other devices of the owner that have neo open. The one chosen gets a toast with Download or Copy at once; a
  * device that is not open sees the item in its history the next time.
  */
-export function SendToMenu({ item }: { item: DropItemView }) {
+export function SendToMenu({
+	item,
+	label = "Send to",
+}: {
+	item: DropItemView;
+	/** The words on the button. */
+	label?: string;
+}) {
 	const toast = useToast();
 	const me = useMyDevice();
 	const devices = useDevices();
@@ -50,8 +57,8 @@ export function SendToMenu({ item }: { item: DropItemView }) {
 			align="end"
 			items={items}
 			trigger={
-				<Button size="sm" icon="send" aria-label={`Send ${item.name} to`}>
-					Send to
+				<Button size="sm" icon="share-2" aria-label={`${label}: ${item.name}`}>
+					{label}
 				</Button>
 			}
 		/>
