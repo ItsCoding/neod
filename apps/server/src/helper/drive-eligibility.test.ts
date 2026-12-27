@@ -84,6 +84,21 @@ describe("eligibility", () => {
 			"Holds the system",
 		],
 		[
+			"a data disk that is mounted",
+			drive({
+				use: ["data-disk", "mounted"],
+				partitions: [partition(["mounted"], ["/srv/disks/disk1"])],
+			}),
+			{},
+			"A data disk of neod",
+		],
+		[
+			"a removable data disk that is not mounted",
+			drive({ removable: true, use: ["data-disk"] }),
+			{},
+			"A data disk of neod",
+		],
+		[
 			"neod's data (use)",
 			drive({ use: ["neo-state"] }),
 			{},

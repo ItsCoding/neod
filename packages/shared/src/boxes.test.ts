@@ -208,6 +208,10 @@ describe("AGENT_OPS", () => {
 			"drive.partition",
 		])
 			expect(AGENT_HELPER_OPS).not.toContain(op);
+		// A second box has no data disks: none of their operations is open to the first one.
+		expect(AGENT_HELPER_OPS.filter((op) => op.startsWith("datadisk."))).toEqual(
+			[],
+		);
 	});
 
 	test("the helper allow-list names reboot, switch off, release, the terminal switch and the hardware check", () => {

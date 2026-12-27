@@ -184,10 +184,7 @@ async function names(root: string): Promise<string[]> {
 	return out;
 }
 
-async function look(
-	root: string,
-	deps: DiskChildDeps,
-): Promise<DiskLook> {
+async function look(root: string, deps: DiskChildDeps): Promise<DiskLook> {
 	const theirs = (await names(root))
 		.filter((n) => !NOT_THE_OWNERS.has(n))
 		.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -206,8 +203,7 @@ async function look(
 				? { diskId: marker.marker.diskId, slot: marker.marker.slot }
 				: null,
 		neodTaken:
-			marker.kind === "not-a-file" ||
-			(await folderTaken(root, deps.rootUid)),
+			marker.kind === "not-a-file" || (await folderTaken(root, deps.rootUid)),
 		totalBytes: space.total,
 		freeBytes: space.free,
 	};
@@ -238,10 +234,7 @@ async function peek(
 
 /** A folder opened so that no link is followed; the caller owns the handle. */
 const openFolder = (path: string): Promise<FileHandle> =>
-	open(
-		path,
-		constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
-	);
+	open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
 
 /** Makes the folder unless it is there, and gives it its owner and mode through the opened folder. */
 async function ownFolder(
@@ -364,8 +357,7 @@ async function status(
 		// A disk with errors answers some of this and not the rest: what cannot be read stays null.
 		if (state.mounted) {
 			const marker = await readMarker(path, deps.rootUid).catch(() => null);
-			if (marker?.kind === "file")
-				markerDiskId = marker.marker?.diskId ?? null;
+			if (marker?.kind === "file") markerDiskId = marker.marker?.diskId ?? null;
 			space = await deps.space(path).catch(() => null);
 		}
 		slots.push({
@@ -450,9 +442,7 @@ const realDeps = (): DiskChildDeps => ({
 
 async function main(): Promise<void> {
 	const request = DiskChildRequest.parse(JSON.parse(process.argv[2] ?? ""));
-	process.stdout.write(
-		JSON.stringify(await runDiskChild(request, realDeps())),
-	);
+	process.stdout.write(JSON.stringify(await runDiskChild(request, realDeps())));
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url))

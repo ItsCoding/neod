@@ -17,6 +17,7 @@ import {
 import { z } from "zod";
 import { type MountInfoEntry, parseMountinfo } from "../mountinfo.js";
 import { PB_REENCRYPT_FILE, PB_STATE } from "../preboot/paths.js";
+import { readDataDiskUuids } from "./data-disk-units.js";
 import { type DriveFacts, eligibility } from "./drive-eligibility.js";
 import { type RunChild, runChild } from "./limits.js";
 import type { Handlers, OpsModule } from "./ops.js";
@@ -290,6 +291,8 @@ export interface RawHost {
 	 * `/etc/neo/drives-allow-loop` exists. Absent on a real install; see `loopAllowed`.
 	 */
 	allowLoop?: boolean;
+	/** The file system ids the data disks of this host are mounted by (their mount units); absent: none. */
+	dataUuids?: ReadonlySet<string>;
 	/** The record of a system move (`/etc/neo/system-move.json`); absent: none was looked for. */
 	move?: MoveRecordRead;
 	/** The progress of an in-place encryption of the system disk (`/run/neo-preboot/reencrypt.json`); null or absent: none. */
@@ -433,6 +436,7 @@ const ORDER: DriveUse[] = [
 	"old-system",
 	"move-target",
 	"neo-state",
+	"data-disk",
 	"vm-pool",
 	"nas",
 	"mounted",
@@ -637,6 +641,17 @@ export function analyse(host: RawHost): { list: DriveList; facts: DriveFacts } {
 		for (const drive of drives)
 			if (paths.includes(drive.path)) drive.use = ordered([...drive.use, use]);
 	};
+	// A drive with the file system of a data disk, mounted or not: its disk is neod's until the owner stops using it.
+	addUse(
+		drives
+			.filter((d) =>
+				d.partitions.some(
+					(p) => p.uuid !== null && host.dataUuids?.has(p.uuid) === true,
+				),
+			)
+			.map((d) => d.path),
+		"data-disk",
+	);
 	addUse(move.keptDisks, "old-system");
 	addUse(move.moveTargetDisks, "move-target");
 	const encryptingFailed = host.reencrypt?.state === "failed";
@@ -690,6 +705,8 @@ export interface DrivesDeps {
 	allowLoop?: () => Promise<boolean>;
 	/** Whether a program is installed (the file systems the host can make). Absent: only ext4 is offered. */
 	exists?: (path: string) => Promise<boolean>;
+	/** The file system ids the data disks of this host are mounted by. Absent: none. */
+	dataUuids?: () => Promise<ReadonlySet<string>>;
 	/** The record of a system move. Absent: none (tests that do not care). */
 	moveRecord?: () => Promise<MoveRecordRead>;
 	/** The progress of an in-place encryption. Absent or null: none. An unreadable file counts as none (the system lock does not depend on it). */
@@ -754,6 +771,7 @@ export const defaultDrivesDeps = (): DrivesDeps => ({
 	},
 	now: Date.now,
 	moveRecord: () => readMoveRecord(),
+	dataUuids: () => readDataDiskUuids("/etc/systemd/system"),
 	reencrypt: readReencrypt,
 	allowLoop: () => loopAllowed(),
 	exists: async (path) => {
@@ -867,8 +885,10 @@ export async function readHost(deps: DrivesDeps): Promise<RawHost> {
 
 	const move = deps.moveRecord ? await deps.moveRecord() : undefined;
 	const reencrypt = deps.reencrypt ? await deps.reencrypt() : null;
+	const dataUuids = deps.dataUuids ? await deps.dataUuids() : undefined;
 	return {
 		lsblk,
+		...(dataUuids && dataUuids.size > 0 ? { dataUuids } : {}),
 		...(move ? { move } : {}),
 		...(reencrypt ? { reencrypt } : {}),
 		swaps: swaps === null ? [] : parseSwaps(swaps),

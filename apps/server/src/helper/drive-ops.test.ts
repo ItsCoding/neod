@@ -190,6 +190,8 @@ class World {
 	gate: Promise<void> | undefined;
 	passwd = `root:x:0:0::/root:/bin/sh\nneo:x:995:994::/var/lib/neo:/bin/false\n`;
 	allowLoop = false;
+	/** The file system ids the data disks of the host are mounted by. */
+	dataUuids = new Set<string>();
 	/** statfs type of the media folder (a tmpfs, as media-neo.mount makes it) and whether stage 63 left the tmpfs for the next boot. */
 	fsType = TMPFS_MAGIC;
 	deferred = false;
@@ -306,6 +308,7 @@ function rig(world: World): {
 		now: () => 1_800_000_000_000,
 		allowLoop: async () => world.allowLoop,
 		exists: async (path) => world.tools.has(path),
+		dataUuids: async () => world.dataUuids,
 	};
 	const deps: DriveOpsDeps = {
 		drives,
@@ -1453,6 +1456,33 @@ describe("drive.format", () => {
 			expect(c.props).toContain("PrivateNetwork=yes");
 			expect(c.props).toContain("ProtectHome=yes");
 		}
+	});
+
+	it("never formats, partitions, mounts or ejects a drive that is a data disk", async () => {
+		const w = new World(nvme(), stick());
+		// The ext4 partition of the stick is what a data disk of this host is mounted by.
+		w.dataUuids = new Set(["aaaa-bbbb"]);
+		const { ops } = rig(w);
+		const calls: [keyof typeof ops, unknown][] = [
+			["drive.format", fmt("/dev/sdc1", "ext4")],
+			[
+				"drive.partition",
+				{
+					driveId: STICK_ID,
+					table: "gpt",
+					parts: [{ sizeBytes: "rest", fs: "ext4", label: "" }],
+				},
+			],
+			["drive.mount", { partition: "/dev/sdc1", driveId: STICK_ID }],
+			["drive.eject", { driveId: STICK_ID }],
+		];
+		for (const [name, args] of calls)
+			await refused(
+				op(ops, name)(args as never),
+				"CONFLICT",
+				/A data disk of neod/,
+			);
+		expect(w.acts).toEqual([]);
 	});
 
 	it("a FAT32 label with a dot is refused before wipefs, even when the handler is called past the schema", async () => {

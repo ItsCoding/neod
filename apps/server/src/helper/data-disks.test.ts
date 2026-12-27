@@ -1,0 +1,1171 @@
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { lstat, mkdir, readdir, rmdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { driveLayoutDigest, NeoError } from "@neo/shared";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parseMountinfo } from "../mountinfo.js";
+import {
+	createDataDiskUnitStore,
+	dropInName,
+	readDataDiskUuids,
+} from "./data-disk-units.js";
+import {
+	createDataDiskOpsModule,
+	DATA_DISK_BINS,
+	type DataDiskDeps,
+} from "./data-disks.js";
+import { createDriveKit } from "./drive-kit.js";
+import {
+	analyse,
+	DRIVES_FIXED,
+	type DrivesDeps,
+	parseLsblk,
+} from "./drives.js";
+
+// The root operations of data disks. Nothing here runs a program: `run` answers what systemd-run would start and changes its
+// own picture of the host when a program would, `systemctl` is the same for the units, and the unit files are real files in a
+// temporary folder.
+
+const GIB = 2 ** 30;
+const UID = process.getuid?.() ?? 1000;
+
+const U_PHOTOS = "0f0e0d0c-1111-2222-3333-444455556666";
+const U_NEW = "99999999-1111-2222-3333-444455556666";
+const DISK_ID = "c".repeat(32);
+
+type N = Record<string, unknown>;
+
+const dev = (over: N): N => ({
+	name: over.kname,
+	path: `/dev/${over.kname}`,
+	size: 0,
+	rm: false,
+	ro: false,
+	hotplug: false,
+	mountpoints: [null],
+	...over,
+});
+
+const system = (): N =>
+	dev({
+		kname: "nvme0n1",
+		"maj:min": "259:0",
+		type: "disk",
+		size: 500 * GIB,
+		tran: "nvme",
+		model: "Samsung SSD 980",
+		serial: "S6B1",
+		pttype: "gpt",
+		children: [
+			dev({
+				kname: "nvme0n1p1",
+				"maj:min": "259:1",
+				type: "part",
+				size: 460 * GIB,
+				partn: 1,
+				start: 2048,
+				fstype: "ext4",
+				uuid: "11111111-1111-2222-3333-444455556666",
+				mountpoints: ["/"],
+			}),
+		],
+	});
+
+/** An internal disk with one ext4 partition of files. */
+const photos = (over: N = {}, part: N = {}): N =>
+	dev({
+		kname: "sdb",
+		"maj:min": "8:16",
+		type: "disk",
+		size: 4000 * GIB,
+		tran: "sata",
+		vendor: "ATA",
+		model: "ST4000",
+		serial: "ZW60",
+		pttype: "gpt",
+		ptuuid: "1111-aaaa",
+		children: [
+			dev({
+				kname: "sdb1",
+				"maj:min": "8:17",
+				type: "part",
+				size: 3999 * GIB,
+				partn: 1,
+				start: 2048,
+				fstype: "ext4",
+				label: "photos",
+				uuid: U_PHOTOS,
+				...part,
+			}),
+		],
+		...over,
+	});
+
+/** A new USB disk: no table, no file system. */
+const blank = (): N =>
+	dev({
+		kname: "sdc",
+		"maj:min": "8:32",
+		type: "disk",
+		size: 1000 * GIB,
+		tran: "usb",
+		rm: true,
+		hotplug: true,
+		model: "Elements",
+		serial: "WX12",
+	});
+
+const SDB = `ATA_ST4000-ZW60-${4000 * GIB}`;
+const lsblkText = (devices: N[]): string =>
+	JSON.stringify({ blockdevices: devices });
+
+interface Cmd {
+	file: string;
+	args: string[];
+	props: string[];
+}
+
+interface ChildRequest {
+	action: string;
+	[key: string]: unknown;
+}
+
+class World {
+	lsblk: N[];
+	cmds: Cmd[] = [];
+	/** `systemctl` calls, without the fixed options. */
+	systemctl: string[][] = [];
+	/** Everything in order, for "this before that". */
+	order: string[] = [];
+	exit = new Map<string, number>();
+	systemctlExit = new Map<string, number>();
+	busy = false;
+	powerOff = true;
+	ext4State = "clean";
+	/** Answers of the child by action. */
+	child = new Map<string, unknown>();
+	childCalls: ChildRequest[] = [];
+	/** Lines `blkid -t UUID=` prints; null: what lsblk shows with that id. */
+	byUuid: string[] | null = null;
+	/** What is mounted at a slot according to the child (a stale mount lsblk does not show). */
+	staleAt = new Set<string>();
+	lsblkRuns = 0;
+	onLsblk: ((runs: number) => void) | undefined;
+	progress: string[] = [];
+
+	constructor(
+		readonly root: string,
+		readonly unitDir: string,
+		...devices: N[]
+	) {
+		this.lsblk = devices;
+	}
+
+	private all(): N[] {
+		return this.lsblk.flatMap((d) => [d, ...((d.children as N[]) ?? [])]);
+	}
+
+	private byPath(path: string): N | undefined {
+		return this.all().find((d) => d.path === path);
+	}
+
+	run: DataDiskDeps["run"] = async (call) => {
+		const dash = call.args.indexOf("--");
+		const [file = "", ...args] = call.args.slice(dash + 1);
+		const props = call.args
+			.filter((a) => a.startsWith("--property="))
+			.map((a) => a.slice("--property=".length));
+		this.cmds.push({ file, args, props });
+		const code = this.exit.get(file) ?? 0;
+		const name = file.slice(file.lastIndexOf("/") + 1);
+		const answer = (stdout = "") => ({ code, stdout });
+		switch (file) {
+			case DRIVES_FIXED.lsblk:
+				this.lsblkRuns += 1;
+				this.onLsblk?.(this.lsblkRuns);
+				return answer(lsblkText(this.lsblk));
+			case DRIVES_FIXED.pvs:
+				return { code: 5, stdout: "" };
+			case DATA_DISK_BINS.blkid: {
+				const uuid = args.find((a) => a.startsWith("UUID="))?.slice(5);
+				if (uuid !== undefined) {
+					const found =
+						this.byUuid ??
+						this.all()
+							.filter((d) => d.uuid === uuid)
+							.map((d) => d.path as string);
+					return found.length === 0
+						? { code: 2, stdout: "" }
+						: { code: 0, stdout: `${found.join("\n")}\n` };
+				}
+				const d = this.byPath(args.at(-1) ?? "");
+				const lines = [
+					...(d?.fstype ? [`TYPE=${d.fstype}`] : []),
+					...(d?.uuid ? [`UUID=${d.uuid}`] : []),
+					...(d?.label ? [`LABEL=${d.label}`] : []),
+					...(d?.pttype && d.type === "disk" ? [`PTTYPE=${d.pttype}`] : []),
+				];
+				return lines.length === 0
+					? { code: 2, stdout: "" }
+					: { code: 0, stdout: `${lines.join("\n")}\n` };
+			}
+			case DATA_DISK_BINS.test:
+				return { code: this.byPath(args.at(-1) ?? "") ? 0 : 1, stdout: "" };
+			case DATA_DISK_BINS.dumpe2fs:
+				return answer(`Filesystem state:         ${this.ext4State}\n`);
+			case DATA_DISK_BINS.node: {
+				const request = JSON.parse(args.at(-1) ?? "{}") as ChildRequest;
+				this.childCalls.push(request);
+				this.order.push(`child ${request.action}`);
+				if (code !== 0) return answer();
+				return { code, stdout: JSON.stringify(this.childAnswer(request)) };
+			}
+			default:
+				this.order.push(
+					name === "chattr" ? `chattr ${args[0]}` : `${name} ${args.at(-1)}`,
+				);
+				if (code === 0 && file === DATA_DISK_BINS.sfdisk)
+					this.partitioned(args.at(-1) ?? "");
+				if (code === 0 && file === DATA_DISK_BINS.mkfs)
+					Object.assign(this.byPath(args.at(-1) ?? "") as N, {
+						fstype: "ext4",
+						uuid: U_NEW,
+					});
+				if (code === 0 && file === DATA_DISK_BINS.wipefs) {
+					const d = this.byPath(args.at(-1) ?? "");
+					if (d) {
+						delete d.fstype;
+						delete d.uuid;
+					}
+				}
+				if (code === 0 && file === DATA_DISK_BINS.umount) {
+					this.staleAt.delete(args.at(-1) ?? "");
+				}
+				return answer();
+		}
+	};
+
+	private partitioned(path: string): void {
+		const d = this.byPath(path) as N;
+		const kname = `${d.kname}1`;
+		d.pttype = "gpt";
+		d.ptuuid = "2222-bbbb";
+		d.children = [
+			dev({
+				kname,
+				"maj:min": "8:200",
+				type: "part",
+				size: (d.size as number) - 2 * 2 ** 20,
+				partn: 1,
+				start: 2048,
+			}),
+		];
+	}
+
+	private childAnswer(request: ChildRequest): unknown {
+		const set = this.child.get(request.action);
+		if (set !== undefined) return set;
+		if (request.action === "peek")
+			return {
+				ok: true,
+				entries: ["Movies", "Photos"],
+				more: 3,
+				empty: false,
+				marker: null,
+				neodTaken: false,
+				totalBytes: 3000,
+				freeBytes: 1000,
+			};
+		if (request.action === "status")
+			return {
+				ok: true,
+				slots: (request.slots as { slot: string; path: string }[]).map((s) => ({
+					slot: s.slot,
+					mounted:
+						this.staleAt.has(s.path) ||
+						this.all().some((d) =>
+							(d.mountpoints as (string | null)[]).includes(s.path),
+						),
+					readOnly: false,
+					markerDiskId: DISK_ID,
+					totalBytes: 3000,
+					freeBytes: 1000,
+				})),
+			};
+		return { ok: true };
+	}
+
+	/** `systemctl`, as the unit store runs it: a start mounts the file system of the unit, a stop lets it go. */
+	ctl: DataDiskDeps["run"] = async (call) => {
+		const args = call.args.filter((a) => !a.startsWith("--no-"));
+		this.systemctl.push(args);
+		const [verb = ""] = args;
+		this.order.push(`systemctl ${verb}`);
+		const code = this.systemctlExit.get(verb) ?? 0;
+		if (verb === "show")
+			return { code, stdout: "ActiveState=active\nResult=success\n" };
+		if (code !== 0) return { code, stdout: "" };
+		const unit = args.at(-1) ?? "";
+		if (unit.endsWith(".mount")) {
+			const text = existsSync(join(this.unitDir, unit))
+				? readFileSync(join(this.unitDir, unit), "utf8")
+				: "";
+			const uuid = /by-uuid\/(\S+)/.exec(text)?.[1];
+			const where = /^Where=(.*)$/m.exec(text)?.[1];
+			const d = this.all().find((x) => x.uuid === uuid);
+			if (d && where) {
+				if (verb === "start" || verb === "enable") d.mountpoints = [where];
+				if (verb === "stop" || verb === "disable") d.mountpoints = [null];
+			}
+		}
+		return { code, stdout: "" };
+	};
+
+	text = (path: string): string | null => {
+		if (path === DRIVES_FIXED.mountinfo)
+			return "31 1 259:1 / / rw - ext4 /dev/nvme0n1p1 rw";
+		if (path === DRIVES_FIXED.swaps) return "Filename\n";
+		if (path === DRIVES_FIXED.mdstat) return "Personalities :\n";
+		if (path === "/etc/passwd")
+			return "neo:x:995:994::/var/lib/neo:/bin/false\nuser:x:1000:1001::/home/user:/bin/bash\n";
+		if (path === "/etc/group") return "neo-stacks:x:990:neo\n";
+		if (path === "/etc/neo/neo.env") return "NEO_LOGIN_USER=user\n";
+		return null;
+	};
+
+	/** The programs that ran, without the reads. */
+	get wrote(): string[] {
+		const writers = new Set<string>([
+			DATA_DISK_BINS.wipefs,
+			DATA_DISK_BINS.sfdisk,
+			DATA_DISK_BINS.mkfs,
+			DATA_DISK_BINS.tee,
+		]);
+		return this.cmds.filter((c) => writers.has(c.file)).map((c) => c.file);
+	}
+
+	/** The uuid of the file system on a partition now. */
+	uuidOf(path: string): unknown {
+		return this.byPath(path)?.uuid;
+	}
+}
+
+let base = "";
+let root = "";
+let unitDir = "";
+let rigs = 0;
+beforeEach(() => {
+	base = mkdtempSync(join(tmpdir(), "neo-datadisks-"));
+});
+afterEach(() => {
+	rmSync(base, { recursive: true, force: true });
+});
+
+const digestOf = (world: World, driveId: string): string => {
+	const drive = analyse({
+		lsblk: parseLsblk(lsblkText(world.lsblk)),
+		swaps: [],
+		mounts: parseMountinfo(world.text(DRIVES_FIXED.mountinfo) ?? ""),
+		mdMembers: new Set(),
+		pvs: new Set(),
+		holders: {},
+		now: 1,
+	}).list.drives.find((d) => d.id === driveId);
+	return drive ? driveLayoutDigest(drive) : "0".repeat(32);
+};
+
+/** A host of its own; `root` and `unitDir` are those of the rig made last. */
+function rig(...devices: N[]) {
+	rigs += 1;
+	root = join(base, `disks-${rigs}`);
+	unitDir = join(base, `units-${rigs}`);
+	mkdirSync(root);
+	mkdirSync(unitDir);
+	const [rootDir, units] = [root, unitDir];
+	const world = new World(
+		rootDir,
+		units,
+		...(devices.length > 0 ? devices : [system(), photos(), blank()]),
+	);
+	const drives: DrivesDeps = {
+		run: async () => {
+			throw new Error("the sandbox must not run programs itself");
+		},
+		readText: async (path) => world.text(path),
+		listDir: async () => null,
+		now: () => 1_800_000_000_000,
+		exists: async () => true,
+		dataUuids: () => readDataDiskUuids(units),
+	};
+	const deps: DataDiskDeps = {
+		drives,
+		run: world.run,
+		bins: DATA_DISK_BINS,
+		units: createDataDiskUnitStore({ dir: units, run: world.ctl }),
+		root: rootDir,
+		rootUid: UID,
+		lstat: (p) => lstat(p),
+		mkdir: async (p) => {
+			await mkdir(p, { mode: 0o755 });
+		},
+		rmdir: (p) => rmdir(p),
+		readdir: (p) => readdir(p),
+		hostBusy: async () => {
+			if (world.busy)
+				throw new NeoError("CONFLICT", "An update is running on the host");
+		},
+		canPowerOff: async () => world.powerOff,
+		sleep: async () => {},
+		now: () => 1_800_000_000_000,
+	};
+	const kit = createDriveKit(deps);
+	const ops = createDataDiskOpsModule(deps, kit).ops;
+	const call = (name: keyof typeof ops, args: unknown): Promise<unknown> =>
+		(ops[name] as (a: unknown, c: unknown) => Promise<unknown>)(args, {
+			signal: new AbortController().signal,
+			progress: (p: { step: string }) => world.progress.push(p.step),
+		});
+	/** A call as the page would make it: pinned to the drive as it looks now. */
+	const drive = (name: keyof typeof ops, driveId: string, args: object) =>
+		call(name, { driveId, expect: digestOf(world, driveId), ...args });
+	const attach = (over: object = {}) =>
+		drive("datadisk.attach", SDB, {
+			partition: "/dev/sdb1",
+			uuid: U_PHOTOS,
+			slot: "disk1",
+			diskId: DISK_ID,
+			erased: false,
+			takeOver: false,
+			...over,
+		});
+	return { world, call, drive, attach };
+}
+
+const refused = async (p: Promise<unknown>, code: string, text?: RegExp) => {
+	const error = await p.then(
+		() => null,
+		(e: unknown) => e,
+	);
+	expect(error, "an error").toBeInstanceOf(NeoError);
+	expect((error as NeoError).code).toBe(code);
+	if (text) expect((error as NeoError).message).toMatch(text);
+};
+
+const unitFile = (slot = "disk1") => join(unitDir, `srv-disks-${slot}.mount`);
+const nothingMade = () => {
+	expect(readdirSync(unitDir)).toEqual([]);
+	expect(readdirSync(root)).toEqual([]);
+};
+
+const sdbId = (world: World) => digestOf(world, SDB);
+
+describe("datadisk.peek", () => {
+	const peek = (r: ReturnType<typeof rig>, id = SDB, partition = null) =>
+		r.drive("datadisk.peek", id, { partition });
+
+	it("reads an ext4 disk through a read only mount nobody else sees", async () => {
+		const r = rig();
+		expect(await peek(r)).toEqual({
+			blank: false,
+			partitions: ["/dev/sdb1"],
+			partition: "/dev/sdb1",
+			fsType: "ext4",
+			label: "photos",
+			uuid: U_PHOTOS,
+			sizeBytes: 3999 * GIB,
+			usedBytes: 2000,
+			entries: ["Movies", "Photos"],
+			more: 3,
+			empty: false,
+			marker: null,
+			cannotKeep: null,
+		});
+		const child = r.world.cmds.find((c) => c.file === DATA_DISK_BINS.node);
+		expect(child?.props).toContain("PrivateMounts=yes");
+		expect(child?.props).toContain("ProtectSystem=strict");
+		expect(child?.props.some((p) => p.startsWith("ReadWritePaths"))).toBe(
+			false,
+		);
+		expect(r.world.childCalls).toEqual([
+			{ action: "peek", device: "/dev/sdb1", fsType: "ext4" },
+		]);
+		expect(r.world.wrote).toEqual([]);
+	});
+
+	it("does not look into a disk whose file system says it has errors", async () => {
+		const r = rig();
+		r.world.ext4State = "clean with errors";
+		expect(await peek(r)).toMatchObject({
+			cannotKeep: "errors",
+			entries: [],
+		});
+		expect(r.world.childCalls).toEqual([]);
+	});
+
+	it("says that a disk it cannot mount has errors", async () => {
+		const r = rig();
+		r.world.exit.set(DATA_DISK_BINS.node, 2);
+		expect(await peek(r)).toMatchObject({ cannotKeep: "errors" });
+	});
+
+	it("does not mount a file system it cannot keep", async () => {
+		const r = rig(system(), photos({}, { fstype: "exfat", uuid: "5E2A-1B7C" }));
+		expect(await peek(r)).toMatchObject({
+			fsType: "exfat",
+			cannotKeep: "type",
+		});
+		expect(r.world.childCalls).toEqual([]);
+	});
+
+	it("says a blank disk is blank", async () => {
+		const r = rig();
+		expect(await peek(r, `Elements-WX12-${1000 * GIB}`)).toMatchObject({
+			blank: true,
+			partitions: [],
+			partition: null,
+		});
+		expect(r.world.childCalls).toEqual([]);
+	});
+
+	it("asks which partition when there are several", async () => {
+		const two = photos();
+		(two.children as N[]).push(
+			dev({
+				kname: "sdb2",
+				"maj:min": "8:18",
+				type: "part",
+				size: GIB,
+				partn: 2,
+				start: 9_000_000_000,
+				fstype: "xfs",
+				uuid: U_NEW,
+			}),
+		);
+		const r = rig(system(), two);
+		expect(await peek(r)).toMatchObject({
+			partitions: ["/dev/sdb1", "/dev/sdb2"],
+			partition: null,
+			fsType: null,
+		});
+		expect(r.world.childCalls).toEqual([]);
+	});
+
+	it("says when something called neod is already on the disk", async () => {
+		const r = rig();
+		r.world.child.set("peek", {
+			ok: true,
+			entries: [],
+			more: 0,
+			empty: true,
+			marker: null,
+			neodTaken: true,
+			totalBytes: 1,
+			freeBytes: 1,
+		});
+		expect(await peek(r)).toMatchObject({ cannotKeep: "folder" });
+	});
+
+	it("refuses the system disk, a mounted disk and a data disk before reading them", async () => {
+		const r = rig();
+		await refused(
+			r.drive("datadisk.peek", `Samsung_SSD_980-S6B1-${500 * GIB}`, {
+				partition: null,
+			}),
+			"CONFLICT",
+			/Holds the system/,
+		);
+		const mounted = rig(
+			system(),
+			photos({}, { mountpoints: ["/media/neo/photos"] }),
+		);
+		await refused(peek(mounted), "CONFLICT", /mounted/);
+		const taken = rig();
+		await taken.attach();
+		(taken.world.lsblk[1] as N).children = [
+			{
+				...((taken.world.lsblk[1] as N).children as N[])[0],
+				mountpoints: [null],
+			},
+		];
+		await refused(peek(taken), "CONFLICT", /data disk/);
+		expect(r.world.childCalls).toEqual([]);
+	});
+
+	it("refuses a drive that changed since it was looked at, and a partition of another drive", async () => {
+		const r = rig();
+		await refused(
+			r.call("datadisk.peek", {
+				driveId: SDB,
+				expect: "0".repeat(32),
+				partition: null,
+			}),
+			"CONFLICT",
+			/changed/,
+		);
+		await refused(
+			r.drive("datadisk.peek", SDB, { partition: "/dev/nvme0n1p1" }),
+			"INVALID",
+		);
+	});
+});
+
+describe("datadisk.erase", () => {
+	const erase = (r: ReturnType<typeof rig>, id = SDB, over: object = {}) =>
+		r.drive("datadisk.erase", id, {
+			holdsFiles: true,
+			label: "photos",
+			...over,
+		});
+
+	it("wipes, writes one partition and an ext4 file system, in that order", async () => {
+		const r = rig();
+		const out = await erase(r);
+		expect(out).toEqual({
+			partition: "/dev/sdb1",
+			uuid: U_NEW,
+			driveId: SDB,
+			expect: sdbId(r.world),
+		});
+		expect(r.world.wrote).toEqual([
+			DATA_DISK_BINS.wipefs,
+			DATA_DISK_BINS.wipefs,
+			DATA_DISK_BINS.sfdisk,
+			DATA_DISK_BINS.mkfs,
+		]);
+		expect(
+			r.world.cmds.find((c) => c.file === DATA_DISK_BINS.mkfs)?.args,
+		).toEqual([
+			"-F",
+			"-q",
+			"-m",
+			"1",
+			"-L",
+			"photos",
+			"-E",
+			"lazy_itable_init=1,lazy_journal_init=1",
+			"--",
+			"/dev/sdb1",
+		]);
+		expect(r.world.progress).toEqual(["erase", "format"]);
+	});
+
+	it("refuses a drive with files unless the owner was told it holds files", async () => {
+		const r = rig();
+		await refused(
+			erase(r, SDB, { holdsFiles: false }),
+			"CONFLICT",
+			/files on this drive/,
+		);
+		expect(r.world.wrote).toEqual([]);
+	});
+
+	it("refuses the system disk and a mounted disk and writes nothing", async () => {
+		const r = rig();
+		await refused(
+			erase(r, `Samsung_SSD_980-S6B1-${500 * GIB}`),
+			"CONFLICT",
+			/system/,
+		);
+		const mounted = rig(system(), photos({}, { mountpoints: ["/mnt/x"] }));
+		await refused(erase(mounted), "CONFLICT", /mounted/);
+		expect([...r.world.wrote, ...mounted.world.wrote]).toEqual([]);
+	});
+
+	it("does not write when the drive was swapped after the first look", async () => {
+		const r = rig();
+		const expect1 = sdbId(r.world);
+		r.world.onLsblk = (runs) => {
+			if (runs === 2) (r.world.lsblk[1] as N).ptuuid = "9999-cccc";
+		};
+		await refused(
+			r.call("datadisk.erase", {
+				driveId: SDB,
+				expect: expect1,
+				holdsFiles: true,
+				label: "",
+			}),
+			"CONFLICT",
+			/changed/,
+		);
+		expect(r.world.wrote).toEqual([]);
+	});
+
+	it("does not make the file system when the drive changed after the table was written", async () => {
+		const r = rig();
+		r.world.onLsblk = () => {
+			const d = r.world.lsblk[1] as N;
+			if (d.ptuuid === "2222-bbbb") d.ro = true;
+		};
+		await refused(erase(r), "CONFLICT");
+		expect(r.world.wrote).not.toContain(DATA_DISK_BINS.mkfs);
+	});
+
+	it("refuses while an update runs on the host", async () => {
+		const r = rig();
+		r.world.busy = true;
+		await refused(erase(r), "CONFLICT", /update/);
+		expect(r.world.cmds).toEqual([]);
+	});
+});
+
+describe("datadisk.attach", () => {
+	it("keeps the files: check, look, guard the folder, unit, mount, neod's own things", async () => {
+		const r = rig();
+		expect(await r.attach()).toEqual({ fsType: "ext4", removable: false });
+		expect(r.world.order).toEqual([
+			"e2fsck /dev/sdb1",
+			"child peek",
+			"chattr +i",
+			"systemctl daemon-reload",
+			"systemctl daemon-reload",
+			"systemctl enable",
+			"child prepare",
+		]);
+		expect(readFileSync(unitFile(), "utf8")).toBe(
+			[
+				"# written by neo-helper",
+				"# neod data disk (change it in Disk > Drives)",
+				"[Unit]",
+				"Description=neod data disk disk1",
+				"[Mount]",
+				`What=/dev/disk/by-uuid/${U_PHOTOS}`,
+				`Where=${join(root, "disk1")}`,
+				"Type=ext4",
+				"Options=noatime,nosuid,nodev,errors=remount-ro",
+				"TimeoutSec=120",
+				"[Install]",
+				"WantedBy=local-fs.target",
+				"",
+			].join("\n"),
+		);
+		expect(readFileSync(join(unitDir, dropInName(U_PHOTOS)), "utf8")).toBe(
+			"# written by neo-helper\n[Unit]\nJobRunningTimeoutSec=10s\n",
+		);
+		expect(r.world.childCalls[1]).toEqual({
+			action: "prepare",
+			root: join(root, "disk1"),
+			marker: {
+				format: "neod-disk",
+				v: 1,
+				diskId: DISK_ID,
+				slot: "disk1",
+				fsUuid: U_PHOTOS,
+				createdAt: 1_800_000_000_000,
+			},
+			takeOver: false,
+			ownerGid: null,
+		});
+		const child = r.world.cmds.filter((c) => c.file === DATA_DISK_BINS.node);
+		expect(child[1]?.props).toContain(`ReadWritePaths=${join(root, "disk1")}`);
+		expect(r.world.progress).toEqual([
+			"check-files",
+			"protect",
+			"connect",
+			"folder",
+		]);
+		expect(r.world.wrote).toEqual([]);
+	});
+
+	it("mounts a removable disk again when it is plugged in", async () => {
+		const r = rig(system(), photos({ tran: "usb", rm: true }));
+		expect(await r.attach()).toEqual({ fsType: "ext4", removable: true });
+		expect(readFileSync(unitFile(), "utf8")).toContain(
+			`WantedBy=dev-disk-by\\x2duuid-${U_PHOTOS.replaceAll("-", "\\x2d")}.device`,
+		);
+	});
+
+	it("gives the top folder to the owner only after an erase this helper made", async () => {
+		const r = rig();
+		await refused(r.attach({ erased: true }), "CONFLICT", /erased/);
+		nothingMade();
+		await r.drive("datadisk.erase", SDB, { holdsFiles: true, label: "" });
+		await r.attach({ erased: true, uuid: U_NEW });
+		expect(r.world.childCalls.at(-1)).toMatchObject({
+			action: "prepare",
+			ownerGid: 1001,
+		});
+		// A file system made a moment ago needs no check.
+		expect(r.world.order.some((s) => s.startsWith("e2fsck"))).toBe(false);
+	});
+
+	it.each([
+		["the file system has errors", "e2fsck", DATA_DISK_BINS.e2fsck, 4],
+		["the check cannot run", "e2fsck", DATA_DISK_BINS.e2fsck, 8],
+	])("refuses when %s, and makes nothing", async (_, _name, bin, code) => {
+		const r = rig();
+		r.world.exit.set(bin, code);
+		await refused(r.attach(), "CONFLICT", /errors/);
+		nothingMade();
+		expect(r.world.childCalls).toEqual([]);
+	});
+
+	it("checks an xfs disk with xfs_repair and refuses its errors", async () => {
+		const r = rig(system(), photos({}, { fstype: "xfs" }));
+		r.world.exit.set(DATA_DISK_BINS.xfsRepair, 1);
+		await refused(r.attach(), "CONFLICT", /errors/);
+		expect(
+			r.world.cmds.find((c) => c.file === DATA_DISK_BINS.xfsRepair)?.args,
+		).toEqual(["-n", "--", "/dev/sdb1"]);
+		nothingMade();
+	});
+
+	it("refuses another file system than the one that was shown, and one neod cannot keep", async () => {
+		const r = rig();
+		await refused(r.attach({ uuid: U_NEW }), "CONFLICT", /changed/);
+		const fat = rig(system(), photos({}, { fstype: "vfat" }));
+		await refused(fat.attach(), "INVALID");
+		nothingMade();
+	});
+
+	it("refuses when two devices have the same file system id", async () => {
+		const r = rig();
+		r.world.byUuid = ["/dev/sdb1", "/dev/sdd1"];
+		await refused(r.attach(), "CONFLICT", /same file system id/);
+		nothingMade();
+		expect(r.world.cmds.find((c) => c.args.includes("-t"))?.args).toEqual([
+			"-c",
+			"/dev/null",
+			"-t",
+			`UUID=${U_PHOTOS}`,
+			"-o",
+			"device",
+		]);
+	});
+
+	it("refuses when something called neod is there, and makes nothing", async () => {
+		const r = rig();
+		r.world.child.set("peek", {
+			ok: true,
+			entries: [],
+			more: 0,
+			empty: true,
+			marker: null,
+			neodTaken: true,
+			totalBytes: 1,
+			freeBytes: 1,
+		});
+		await refused(r.attach(), "CONFLICT", /neod is already on this disk/);
+		nothingMade();
+	});
+
+	it("takes the disk of another data disk only when asked to", async () => {
+		const r = rig();
+		r.world.child.set("peek", {
+			ok: true,
+			entries: [],
+			more: 0,
+			empty: true,
+			marker: { diskId: "d".repeat(32), slot: "disk1" },
+			neodTaken: false,
+			totalBytes: 1,
+			freeBytes: 1,
+		});
+		await refused(r.attach(), "CONFLICT", /another/);
+		nothingMade();
+		await r.attach({ takeOver: true });
+		expect(r.world.childCalls.at(-1)).toMatchObject({ takeOver: true });
+	});
+
+	it("refuses a slot that is taken and leaves a unit that is not neod's", async () => {
+		const r = rig();
+		writeFileSync(unitFile(), "[Mount]\nWhat=/dev/sdz1\n");
+		await refused(r.attach(), "CONFLICT");
+		expect(readFileSync(unitFile(), "utf8")).toBe("[Mount]\nWhat=/dev/sdz1\n");
+		expect(r.world.order.filter((s) => s.startsWith("chattr"))).toEqual([]);
+		const second = rig(
+			system(),
+			photos(),
+			photos({ kname: "sdd", serial: "Q" }, { kname: "sdd1", uuid: U_NEW }),
+		);
+		await second.attach();
+		await refused(
+			second.drive("datadisk.attach", `ATA_ST4000-Q-${4000 * GIB}`, {
+				partition: "/dev/sdd1",
+				uuid: U_NEW,
+				slot: "disk1",
+				diskId: DISK_ID,
+				erased: false,
+				takeOver: false,
+			}),
+			"CONFLICT",
+			/taken/,
+		);
+	});
+
+	it("refuses a folder that holds something or is a file", async () => {
+		const r = rig();
+		mkdirSync(join(root, "disk1"));
+		writeFileSync(join(root, "disk1", "x"), "");
+		await refused(r.attach(), "CONFLICT", /not empty/);
+		expect(readdirSync(unitDir)).toEqual([]);
+		expect(existsSync(join(root, "disk1", "x"))).toBe(true);
+	});
+
+	it("takes everything back when the disk does not mount", async () => {
+		const r = rig();
+		r.world.systemctlExit.set("enable", 1);
+		await refused(r.attach(), "UNAVAILABLE", /did not mount/);
+		nothingMade();
+		expect(r.world.order).toContain("chattr -i");
+		expect(r.world.childCalls.map((c) => c.action)).not.toContain("prepare");
+	});
+
+	it("takes everything back when neod's folder cannot be made", async () => {
+		const r = rig();
+		r.world.child.set("prepare", { ok: false, refusal: "neod-taken" });
+		await refused(r.attach(), "CONFLICT", /neod is already on this disk/);
+		nothingMade();
+		expect(r.world.systemctl.map((a) => a[0])).toContain("stop");
+	});
+});
+
+describe("datadisk.start, stop and eject", () => {
+	const attached = async (...devices: N[]) => {
+		const r = rig(...devices);
+		await r.attach();
+		r.world.order = [];
+		r.world.cmds = [];
+		return r;
+	};
+
+	it("guards the empty folder again before it mounts", async () => {
+		const r = await attached();
+		await r.call("datadisk.stop", { slot: "disk1" });
+		r.world.order = [];
+		await r.call("datadisk.start", { slot: "disk1" });
+		expect(r.world.order.indexOf("chattr +i")).toBeLessThan(
+			r.world.order.indexOf("systemctl start"),
+		);
+	});
+
+	it("does not touch the folder's flag while the disk is mounted there", async () => {
+		const r = await attached();
+		await r.call("datadisk.start", { slot: "disk1" });
+		expect(r.world.order).not.toContain("chattr +i");
+		expect(r.world.order.some((s) => s.startsWith("umount"))).toBe(false);
+	});
+
+	it("lets go of a mount whose device is gone, and only then", async () => {
+		const r = await attached();
+		const d = ((r.world.lsblk[1] as N).children as N[])[0] as N;
+		d.mountpoints = [null];
+		r.world.staleAt.add(join(root, "disk1"));
+		await r.call("datadisk.start", { slot: "disk1" });
+		expect(
+			r.world.cmds.find((c) => c.file === DATA_DISK_BINS.umount)?.args,
+		).toEqual(["-l", "--", join(root, "disk1")]);
+	});
+
+	it("says there is no such data disk for a slot without a unit", async () => {
+		const r = rig();
+		await refused(r.call("datadisk.start", { slot: "disk2" }), "NOT_FOUND");
+		await refused(r.call("datadisk.stop", { slot: "disk2" }), "NOT_FOUND");
+		expect(r.world.systemctl).toEqual([]);
+	});
+
+	it("says a disk in use cannot be stopped", async () => {
+		const r = await attached();
+		r.world.systemctlExit.set("stop", 1);
+		await refused(
+			r.call("datadisk.stop", { slot: "disk1" }),
+			"CONFLICT",
+			/using/,
+		);
+	});
+
+	it("ejects only a removable drive that holds that slot's disk", async () => {
+		const internal = await attached();
+		await refused(
+			internal.drive("datadisk.eject", SDB, { slot: "disk1" }),
+			"CONFLICT",
+			/removable/,
+		);
+		const usb = await attached(
+			system(),
+			photos({ tran: "usb", rm: true }),
+			blank(),
+		);
+		await refused(
+			usb.drive("datadisk.eject", `Elements-WX12-${1000 * GIB}`, {
+				slot: "disk1",
+			}),
+			"CONFLICT",
+		);
+		expect(usb.world.wrote).toEqual([]);
+		expect(await usb.drive("datadisk.eject", SDB, { slot: "disk1" })).toEqual({
+			poweredOff: true,
+		});
+		expect(usb.world.wrote).toEqual([DATA_DISK_BINS.tee]);
+		// The unit stays: plugging it in mounts it again.
+		expect(existsSync(unitFile())).toBe(true);
+	});
+
+	it("does not power off a drive in use", async () => {
+		const usb = await attached(system(), photos({ tran: "usb", rm: true }));
+		usb.world.systemctlExit.set("stop", 1);
+		await refused(
+			usb.drive("datadisk.eject", SDB, { slot: "disk1" }),
+			"CONFLICT",
+			/using/,
+		);
+		expect(usb.world.wrote).toEqual([]);
+	});
+});
+
+describe("datadisk.detach", () => {
+	it("stops, removes the units and the empty folder, and never touches the disk", async () => {
+		const r = rig();
+		await r.attach();
+		r.world.order = [];
+		r.world.childCalls = [];
+		await r.call("datadisk.detach", { slot: "disk1" });
+		expect(r.world.order).toContain("chattr -i");
+		nothingMade();
+		expect(r.world.childCalls.filter((c) => c.action !== "status")).toEqual([]);
+		expect(r.world.wrote).toEqual([]);
+	});
+
+	it("keeps the unit while the disk is still mounted", async () => {
+		const r = rig();
+		await r.attach();
+		r.world.systemctlExit.set("stop", 1);
+		await refused(r.call("datadisk.detach", { slot: "disk1" }), "CONFLICT");
+		expect(existsSync(unitFile())).toBe(true);
+	});
+
+	it("never removes a folder that holds something", async () => {
+		const r = rig();
+		await r.attach();
+		writeFileSync(join(root, "disk1", "x"), "");
+		await r.call("datadisk.detach", { slot: "disk1" });
+		expect(existsSync(join(root, "disk1", "x"))).toBe(true);
+		expect(readdirSync(unitDir)).toEqual([]);
+	});
+
+	it("leaves a unit that is not neod's", async () => {
+		const r = rig();
+		writeFileSync(unitFile(), "[Mount]\n");
+		await refused(r.call("datadisk.detach", { slot: "disk1" }), "CONFLICT");
+		expect(readFileSync(unitFile(), "utf8")).toBe("[Mount]\n");
+		expect(r.world.systemctl).toEqual([]);
+	});
+});
+
+describe("datadisk.restore", () => {
+	const restore = (r: ReturnType<typeof rig>, over: object = {}) =>
+		r.call("datadisk.restore", {
+			slot: "disk1",
+			uuid: U_PHOTOS,
+			fsType: "ext4",
+			removable: false,
+			...over,
+		});
+
+	it("writes the unit and the folder again without touching the disk", async () => {
+		const r = rig();
+		await restore(r);
+		expect(readFileSync(unitFile(), "utf8")).toContain(U_PHOTOS);
+		expect(existsSync(join(root, "disk1"))).toBe(true);
+		expect(r.world.childCalls).toEqual([]);
+		expect(r.world.wrote).toEqual([]);
+	});
+
+	it("refuses another unit at the slot, an id another slot has, and another file system", async () => {
+		const r = rig();
+		await restore(r);
+		await refused(restore(r, { uuid: U_NEW }), "CONFLICT", /taken/);
+		await refused(restore(r, { slot: "disk2" }), "CONFLICT", /already/);
+		rmSync(unitFile());
+		rmSync(join(unitDir, dropInName(U_PHOTOS), ".."), { recursive: true });
+		await refused(restore(r, { fsType: "xfs" }), "CONFLICT");
+		expect(existsSync(unitFile())).toBe(false);
+	});
+});
+
+describe("datadisk.folder", () => {
+	it("makes the folder only on the disk that is mounted there", async () => {
+		const r = rig();
+		await r.attach();
+		r.world.cmds = [];
+		await r.call("datadisk.folder", { slot: "disk1", folder: "apps" });
+		expect(r.world.childCalls.at(-1)).toEqual({
+			action: "folder",
+			root: join(root, "disk1"),
+			folder: "apps",
+			uid: UID,
+			gid: 990,
+		});
+		await r.call("datadisk.folder", { slot: "disk1", folder: "drop" });
+		expect(r.world.childCalls.at(-1)).toMatchObject({ uid: 995, gid: 994 });
+	});
+
+	it("makes nothing when the disk is not there", async () => {
+		const r = rig();
+		await r.attach();
+		await r.call("datadisk.stop", { slot: "disk1" });
+		r.world.childCalls = [];
+		await refused(
+			r.call("datadisk.folder", { slot: "disk1", folder: "apps" }),
+			"UNAVAILABLE",
+		);
+		expect(r.world.childCalls).toEqual([]);
+	});
+
+	it("says when something else is where the folder goes", async () => {
+		const r = rig();
+		await r.attach();
+		r.world.child.set("folder", { ok: false, refusal: "link" });
+		await refused(
+			r.call("datadisk.folder", { slot: "disk1", folder: "drop" }),
+			"CONFLICT",
+		);
+	});
+});
+
+describe("datadisk.status", () => {
+	it("says per slot what the host shows, with no file names", async () => {
+		const r = rig();
+		await r.attach();
+		expect(await r.call("datadisk.status", {})).toEqual({
+			slots: [
+				{
+					slot: "disk1",
+					uuid: U_PHOTOS,
+					fsType: "ext4",
+					removable: false,
+					unit: "active",
+					result: "success",
+					present: true,
+					driveId: SDB,
+					mounted: true,
+					ours: true,
+					readOnly: false,
+					markerDiskId: DISK_ID,
+					totalBytes: 3000,
+					freeBytes: 1000,
+				},
+			],
+		});
+	});
+
+	it("says a disk that is gone is gone, and runs nothing with no data disk", async () => {
+		const empty = rig();
+		expect(await empty.call("datadisk.status", {})).toEqual({ slots: [] });
+		expect(empty.world.cmds).toEqual([]);
+		const r = rig();
+		await r.attach();
+		r.world.lsblk = [system()];
+		expect(await r.call("datadisk.status", {})).toMatchObject({
+			slots: [{ present: false, driveId: null, ours: false }],
+		});
+	});
+});

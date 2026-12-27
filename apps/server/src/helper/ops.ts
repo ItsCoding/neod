@@ -17,10 +17,16 @@ import {
 } from "./autoupdate.js";
 import { type BoxOpsDeps, createBoxModule } from "./box.js";
 import {
+	createDataDiskOpsModule,
+	type DataDiskDeps,
+	defaultDataDiskDeps,
+} from "./data-disks.js";
+import {
 	createDiskModule,
 	type DiskDeps,
 	defaultDiskDeps,
 } from "./disk-scan.js";
+import { createDriveKit } from "./drive-kit.js";
 import {
 	createDriveOpsModule,
 	type DriveOpsDeps,
@@ -195,6 +201,7 @@ export interface OpsDeps {
 	smart?: SmartDeps;
 	/** `drive.mount`, `drive.unmount`, `drive.eject`, `drive.format`, `drive.partition` (Disk > Drives); tests replace the programs and the host. */
 	driveOps?: DriveOpsDeps;
+	dataDisks?: DataDiskDeps;
 	/** `system-move.erase-plan`, `system-move.erase-old` (the old system disk after a move); tests replace the programs, the record and the drives. */
 	systemMoveErase?: EraseDeps;
 	/** `hwcheck.*` and `smart.read` (the hardware check); tests replace systemd, the folder and the tools. */
@@ -491,9 +498,19 @@ export function createOps(deps: OpsDeps): Handlers {
 	);
 	registerOps(handlers, createDiskModule(deps.disk ?? defaultDiskDeps()));
 	registerOps(handlers, createDrivesModule(deps.drives ?? defaultDrivesDeps()));
+	const driveDeps = deps.driveOps ?? defaultDriveOpsDeps();
+	const dataDiskDeps = deps.dataDisks ?? defaultDataDiskDeps();
+	const busyDrives = new Set<string>();
 	registerOps(
 		handlers,
-		createDriveOpsModule(deps.driveOps ?? defaultDriveOpsDeps()),
+		createDriveOpsModule(driveDeps, createDriveKit(driveDeps, busyDrives)),
+	);
+	registerOps(
+		handlers,
+		createDataDiskOpsModule(
+			dataDiskDeps,
+			createDriveKit(dataDiskDeps, busyDrives),
+		),
 	);
 	registerOps(
 		handlers,

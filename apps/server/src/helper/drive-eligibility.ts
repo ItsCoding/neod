@@ -105,6 +105,7 @@ export function eligibility(
 		return locked(
 			"The record of the system move cannot be read (/etc/neo/system-move.json)",
 		);
+	if (uses.has("data-disk")) return locked("A data disk of neod");
 	const mountpoint = firstMountpoint(drive);
 	if (mountpoint !== null)
 		return locked(`A partition is mounted at ${mountpoint}`);

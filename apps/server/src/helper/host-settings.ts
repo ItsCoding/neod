@@ -45,6 +45,56 @@ const BUSY_UNITS = [
 	...Object.values(APT_UNIT_FILES),
 ];
 
+/**
+ * Refuses (CONFLICT) while an update, a restore or a package run is running on the host: what would restart neod or meet the
+ * package locks must not start beside them.
+ */
+export async function refuseWhileHostBusy(run: RunChild): Promise<void> {
+	const out = await run({
+		file: FIXED.systemctl,
+		args: [
+			"--no-pager",
+			"--no-ask-password",
+			"show",
+			"-p",
+			"Id",
+			"-p",
+			"LoadState",
+			"-p",
+			"ActiveState",
+			"-p",
+			"SubState",
+			"--",
+			...BUSY_UNITS,
+		],
+		timeoutMs: RUN_TIMEOUT_MS,
+		maxOutputBytes: 64 * 1024,
+		stderrBytes: 2048,
+		label: "systemctl",
+	});
+	if (out.code !== 0)
+		throw new NeoError("UNAVAILABLE", "systemd did not answer");
+	for (const block of out.stdout.split(/\n\s*\n/)) {
+		const fields = new Map<string, string>();
+		for (const line of block.split("\n")) {
+			const at = line.indexOf("=");
+			if (at > 0) fields.set(line.slice(0, at), line.slice(at + 1));
+		}
+		if (fields.get("LoadState") !== "loaded") continue;
+		const active = fields.get("ActiveState");
+		if (
+			active === "activating" ||
+			active === "deactivating" ||
+			active === "reloading" ||
+			(active === "active" && fields.get("SubState") === "running")
+		)
+			throw new NeoError(
+				"CONFLICT",
+				"An update or a restore is running on the host; wait until it is done",
+			);
+	}
+}
+
 export interface HostSettingsDeps {
 	run?: RunChild;
 	/** Six hex characters for the name of the transient unit. */
@@ -96,51 +146,8 @@ export function createHostSettingsModule(
 		return new NeoError("UNAVAILABLE", why ? `${what}: ${why}` : what);
 	};
 
-	async function refuseWhileBusy(): Promise<void> {
-		const out = await exec(
-			FIXED.systemctl,
-			[
-				"--no-pager",
-				"--no-ask-password",
-				"show",
-				"-p",
-				"Id",
-				"-p",
-				"LoadState",
-				"-p",
-				"ActiveState",
-				"-p",
-				"SubState",
-				"--",
-				...BUSY_UNITS,
-			],
-			"systemctl",
-		);
-		if (out.code !== 0)
-			throw new NeoError("UNAVAILABLE", "systemd did not answer");
-		for (const block of out.stdout.split(/\n\s*\n/)) {
-			const fields = new Map<string, string>();
-			for (const line of block.split("\n")) {
-				const at = line.indexOf("=");
-				if (at > 0) fields.set(line.slice(0, at), line.slice(at + 1));
-			}
-			if (fields.get("LoadState") !== "loaded") continue;
-			const active = fields.get("ActiveState");
-			if (
-				active === "activating" ||
-				active === "deactivating" ||
-				active === "reloading" ||
-				(active === "active" && fields.get("SubState") === "running")
-			)
-				throw new NeoError(
-					"CONFLICT",
-					"An update or a restore is running on the host; wait until it is done",
-				);
-		}
-	}
-
 	async function restartNeod(): Promise<{ ok: true }> {
-		await refuseWhileBusy();
+		await refuseWhileHostBusy(run);
 		let out: Awaited<ReturnType<typeof exec>>;
 		try {
 			out = await exec(
@@ -176,7 +183,7 @@ export function createHostSettingsModule(
 	async function setZone(zone: string): Promise<{ ok: true }> {
 		if (!TIME_ZONE_PATTERN.test(zone) || zone.length > 64)
 			throw new NeoError("INVALID", "This is not a time zone name");
-		await refuseWhileBusy();
+		await refuseWhileHostBusy(run);
 		const list = await timedatectl(["list-timezones"]);
 		if (list.code !== 0)
 			throw failed("The host did not list its time zones", list.stderr);
@@ -194,7 +201,7 @@ export function createHostSettingsModule(
 	async function setName(name: string): Promise<{ ok: true }> {
 		if (hostNameProblem(name) !== null)
 			throw new NeoError("INVALID", "This is not a host name");
-		await refuseWhileBusy();
+		await refuseWhileHostBusy(run);
 		if (!(await isFile(FIXED.setName)))
 			throw new NeoError(
 				"UNAVAILABLE",
