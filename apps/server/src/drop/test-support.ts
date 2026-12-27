@@ -115,6 +115,13 @@ export function makeDrop(overrides: Partial<DropSettings> = {}): DropHarness {
 	});
 	const dropCleanup = new DropCleanup({
 		hooks: [
+			{
+				name: "guest uploads",
+				run: async () => {
+					await uploads.releaseIdle();
+					return 0;
+				},
+			},
 			{ name: "frozen copies", run: () => links.sweepFrozen() },
 			{ name: "rooms", run: (now) => rooms.sweep(now) },
 			{

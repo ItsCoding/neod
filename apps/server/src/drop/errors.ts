@@ -10,6 +10,8 @@ export type DropReason =
 	| "not-found"
 	| "incomplete"
 	| "forbidden"
+	/** A guest already has an upload that is still moving. */
+	| "taken"
 	/** neod is about to restart: nothing new is taken for a moment. */
 	| "busy";
 
@@ -23,6 +25,7 @@ const STATUS: Record<DropReason, number> = {
 	"not-found": 404,
 	incomplete: 409,
 	forbidden: 403,
+	taken: 409,
 };
 
 const CODE: Record<DropReason, NeoErrorCode> = {
@@ -35,6 +38,7 @@ const CODE: Record<DropReason, NeoErrorCode> = {
 	"not-found": "NOT_FOUND",
 	incomplete: "CONFLICT",
 	forbidden: "FORBIDDEN",
+	taken: "CONFLICT",
 };
 
 /**

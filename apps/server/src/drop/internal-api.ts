@@ -330,6 +330,8 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 	/** Who may upload and how: its owner string (the rows that hold its room), the cap check, and what its items say of their origin. */
 	interface Uploader {
 		owner: string;
+		/** Which guest it is, for "one upload at a time": the way in they were given, or their place in the room. */
+		holder: string;
 		admit: (size: number) => void;
 		origin: DropOrigin;
 	}
@@ -404,6 +406,7 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 				const title = link.title.trim();
 				return {
 					owner: linkUploadOwner(link.id),
+					holder: String(request.headers[GRANT_HEADER]),
 					admit: (size) => {
 						if (!deps.links.hasRoom(link.id, size)) {
 							throw new DropError("quota", "That is more than this link takes");
@@ -424,6 +427,7 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 			const rooms = deps.rooms;
 			return {
 				owner: roomUploadOwner(room.id),
+				holder: `member:${member.id}`,
 				admit: (size) => {
 					if (!rooms.hasRoom(room.id, size)) {
 						throw new DropError("quota", "That is more than this room takes");
@@ -443,10 +447,15 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 				if (!body.success)
 					return reply.code(400).send({ error: "Bad request" });
 				try {
+					await deps.uploads.releaseIdle(up.owner, up.holder);
 					// The room is the row of the upload: the cap is checked in the step that inserts it, and the row (not a map
 					// in memory) is what holds the room until the upload is committed, aborted or swept.
-					return await deps.uploads.begin(up.owner, body.data, "guest", () =>
-						up.admit(body.data.size),
+					return await deps.uploads.begin(
+						up.owner,
+						body.data,
+						"guest",
+						() => up.admit(body.data.size),
+						up.holder,
 					);
 				} catch (error) {
 					return failure(reply, error);
@@ -718,6 +727,7 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 				if (!body.success)
 					return reply.code(400).send({ error: "Bad request" });
 				try {
+					await deps.uploads.releaseIdle(roomUploadOwner(found.room.id));
 					const item = await found.rooms.post(
 						found.room.id,
 						found.member.id,

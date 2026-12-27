@@ -85,6 +85,7 @@ const SCRIPT = `"use strict";
     }).then(function (begun) {
       if (begun.status === 413) throw new Stop("This " + noun + " has no room left for that file.");
       if (begun.status === 404) throw new Stop("This " + noun + " is not available any more.");
+      if (begun.status === 409) throw new Stop("Another file is still being sent. Try again when it is done.");
       if (begun.status !== 200) throw new Stop("That file could not be sent.");
       var id = begun.json.id;
       var chunkBytes = Math.min(CHUNK, begun.json.chunkBytes || CHUNK);
