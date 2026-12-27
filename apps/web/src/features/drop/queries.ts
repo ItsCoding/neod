@@ -34,6 +34,12 @@ export function refreshDevices(queryClient: QueryClient): void {
 	void queryClient.invalidateQueries({ queryKey: DEVICES_KEY });
 }
 
+/** What a change of a link or a room refreshes. */
+export function refreshLinks(queryClient: QueryClient): void {
+	void queryClient.invalidateQueries({ queryKey: LINKS_KEY });
+	void queryClient.invalidateQueries({ queryKey: ROOMS_KEY });
+}
+
 /** A cached history (an infinite query's pages) with `change` applied to the items of every page. */
 function mapHistory(
 	current: { pages: DropListOutput[]; pageParams: unknown[] },

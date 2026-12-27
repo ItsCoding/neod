@@ -6,7 +6,12 @@ import { useRetryWhenAllowed } from "@/lib/allowed-more";
 import { neoCode } from "@/lib/errors";
 import { copyText } from "@/lib/hooks";
 import { trpcClient } from "@/lib/trpc";
-import { refreshDevices, refreshHistory, useMyDevice } from "./queries";
+import {
+	refreshDevices,
+	refreshHistory,
+	refreshLinks,
+	useMyDevice,
+} from "./queries";
 import { ShareConfirm } from "./ShareConfirm";
 import { useShareIntake } from "./share-intake";
 
@@ -30,9 +35,12 @@ export function DropListener() {
 			const { toast, queryClient } = latest.current;
 			// Only what the event changes: the registration of this device and the settings are not read again.
 			if (event.type === "devices") refreshDevices(queryClient);
+			else if (event.type === "links") refreshLinks(queryClient);
 			else refreshHistory(queryClient);
 			if (event.type !== "sendTo") return;
 			const { item, from } = event;
+			// This device's receipt. Without it (offline by now) the send is handed over again the next time.
+			trpcClient.drop.arrived.mutate({ itemId: item.id }).catch(() => {});
 			toast(`${from.name} sent you ${item.name}`, {
 				kind: "info",
 				sub: "Drop",
