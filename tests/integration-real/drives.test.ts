@@ -158,8 +158,9 @@ describe.skipIf(skipRealHost)("disk.drives on the dev target", () => {
 
 	// ---- the operations (D2) ---------------------------------------------------------------------------------------------
 	// A loop device on a sparse file stands in for a drive. It counts as one (removable, free of the system rule) only while the
-	// root-owned file /etc/neo/drives-allow-loop exists: the test aid of the helper, absent on a real install. The container has no
-	// udev, so the device nodes of new partitions are made by `keepNodes` (the kernel knows the partitions; only /dev lacks them).
+	// root-owned file /etc/neo/drives-allow-loop exists: the test aid of the helper, absent on a real install. The container has
+	// udev (libvirt brings it) but no devtmpfs, so the device nodes of new partitions are made by `keepNodes` (the kernel knows
+	// the partitions; only /dev lacks them).
 	// Every program runs where the helper runs it on a real host: in a transient unit outside its sandbox.
 	describe("drive operations on a loop device", () => {
 		const ALLOW = "/etc/neo/drives-allow-loop";
@@ -169,7 +170,7 @@ describe.skipIf(skipRealHost)("disk.drives on the dev target", () => {
 		let pump: ReturnType<typeof setInterval> | undefined;
 
 		/**
-		 * Keeps the /dev node of every partition of the loop device as the kernel has it (no udev here): makes a missing one, and
+		 * Keeps the /dev node of every partition of the loop device as the kernel has it (udev makes none): makes a missing one, and
 		 * replaces one with old numbers (a second read of the table gives the partitions new minor numbers; the node stays).
 		 */
 		const makeNodes = () => {
@@ -360,8 +361,8 @@ describe.skipIf(skipRealHost)("disk.drives on the dev target", () => {
 			);
 			const after = await mine();
 			expect(after.table).toBe("gpt");
-			// fsType and label of the listing come from udev data, which this container does not have;
-			// the signatures themselves were checked with blkid above
+			// fsType and label of the listing come from udev's data, which knows nothing of a partition that had no node when udev
+			// was told of it; the signatures themselves were checked with blkid above
 			expect(after.partitions.map((p) => p.path)).toEqual([
 				`${loop}p1`,
 				`${loop}p2`,
