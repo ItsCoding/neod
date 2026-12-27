@@ -116,6 +116,7 @@ describe("DropListener", () => {
 	});
 
 	it("reads the links and rooms again when an item came or went: they count what came through them", () => {
+		vi.useFakeTimers();
 		const { invalidate } = mount();
 		for (const event of [
 			{ type: "item.added", item: sent().item },
@@ -123,10 +124,32 @@ describe("DropListener", () => {
 		]) {
 			invalidate.mockClear();
 			act(() => emit(event));
+			act(() => vi.advanceTimersByTime(3000));
 			expect(invalidate).toHaveBeenCalledWith({ queryKey: ["drop", "links"] });
 			expect(invalidate).toHaveBeenCalledWith({ queryKey: ["drop", "rooms"] });
 			expect(invalidate).toHaveBeenCalledWith({ queryKey: ["drop", "items"] });
 		}
+		vi.useRealTimers();
+	});
+
+	it("reads the links once for many files that arrive together, and once more after them", () => {
+		vi.useFakeTimers();
+		const { invalidate } = mount();
+		const linkReads = () =>
+			invalidate.mock.calls.filter(
+				([arg]) => JSON.stringify(arg) === '{"queryKey":["drop","links"]}',
+			).length;
+		act(() => {
+			for (let i = 0; i < 300; i += 1) {
+				emit({ type: "item.added", item: sent().item });
+			}
+		});
+		expect(linkReads()).toBe(1);
+		act(() => vi.advanceTimersByTime(3000));
+		expect(linkReads()).toBe(2);
+		act(() => vi.advanceTimersByTime(10_000));
+		expect(linkReads()).toBe(2);
+		vi.useRealTimers();
 	});
 
 	it("stops listening when it goes away", () => {
