@@ -29,7 +29,7 @@ describe("page settings", () => {
 		expect(MemoryPageSettings.parse({})).toEqual({
 			on: false,
 			at: "02:00",
-			model: "claude-sonnet-5-5",
+			model: "claude-sonnet-5-6",
 			limitUsd: 5,
 			checkMine: true,
 		});

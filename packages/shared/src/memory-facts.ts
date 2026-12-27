@@ -2,7 +2,7 @@
 // the server and the app.
 
 import { z } from "zod";
-import { ASSISTANT_DEFAULT_MODEL, AssistantModel } from "./assistant.js";
+import { ASSISTANT_DEFAULT_MODEL, ChosenModel } from "./assistant.js";
 import {
 	MemoryId,
 	MemoryLocalId,
@@ -127,7 +127,7 @@ export type MemoryFact = z.infer<typeof MemoryFact>;
 
 export const MemoryDrawSettings = z.strictObject({
 	on: z.boolean().default(false),
-	model: AssistantModel.default(ASSISTANT_DEFAULT_MODEL),
+	model: ChosenModel.default(ASSISTANT_DEFAULT_MODEL),
 	/** Dollars a month for drawing facts. */
 	limitUsd: z.number().min(0).max(1000).default(10),
 	/** Facts from Assistant chats too. */

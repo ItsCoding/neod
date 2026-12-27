@@ -12,7 +12,7 @@ const open = async (webGranted: boolean, level: AutonomyLevel = "normal") => {
 	const user = userEvent.setup();
 	render(
 		<PhoneChip
-			model="claude-sonnet-5-5"
+			model="claude-sonnet-5-6"
 			level={level}
 			onModel={() => {}}
 			onLevel={() => {}}

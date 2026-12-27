@@ -11,6 +11,7 @@ import {
 	levelChange,
 	MODELS,
 	modelLabel,
+	OPUS_NOTE,
 	webGrantNote,
 } from "./autonomy";
 
@@ -90,17 +91,18 @@ export function ModelMenu({
 			items={[
 				{ heading: "Model for this chat" },
 				...MODELS.map((entry) => ({
-					label: `Claude ${entry.label}${entry.id === "claude-sonnet-5-5" ? " (default)" : ""}`,
+					label: `Claude ${entry.label}${entry.id === "claude-sonnet-5-6" ? " (default)" : ""}`,
 					checked: entry.id === model,
 					onSelect: () => onChange(entry.id),
 				})),
+				{ heading: OPUS_NOTE },
 			]}
 		/>
 	);
 }
 
 /**
- * The phone's prompt bar has one combined chip ("Normal · Sonnet 5.5") that opens a sheet with the levels (with their
+ * The phone's prompt bar has one combined chip ("Normal · Sonnet 5.6") that opens a sheet with the levels (with their
  * descriptions) and the models. Auto keeps its warning colour on the chip, and asks before it is chosen.
  */
 export function PhoneChip({

@@ -40,7 +40,7 @@ async function urls(options: { baseURL?: string }) {
 		...options,
 	});
 	await runner.run({
-		model: "claude-sonnet-5-5",
+		model: "claude-sonnet-5-6",
 		system: "rules",
 		messages: [{ role: "user", content: "go" }],
 		tools: {

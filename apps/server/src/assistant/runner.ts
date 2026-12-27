@@ -1,15 +1,19 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
-import type { AssistantModel } from "@neo/shared";
+import { type AssistantModel, NEEDS_RETENTION } from "@neo/shared";
 import {
 	APICallError,
 	isStepCount,
 	type ModelMessage,
+	type StepResult,
 	streamText,
 	type Tool,
+	type ToolSet,
 	type UIMessageChunk,
 } from "ai";
 import type { SecretStore } from "../secrets/store.js";
 import {
+	type FetchedPage,
+	fetchedPagesOf,
 	MAX_REQUEST_BYTES,
 	MAX_REQUEST_IMAGES,
 	partsOfStep,
@@ -19,6 +23,7 @@ import {
 	TOO_MANY_SCREENSHOTS,
 } from "./messages.js";
 import { errorDetail, type Logger, ToolFailure } from "./registry.js";
+import { isRetentionRefusal, thinkingOptions } from "./thinking.js";
 import { StreamMeter, type TokenUsage } from "./usage.js";
 import {
 	createServerTools,
@@ -135,7 +140,15 @@ export interface RunOutcome {
 	partialText: string;
 	/** What to tell the owner when the run failed. */
 	error?: string;
+	/** The sentence the thread shows, where the reason's own fixed one would not say what to do. */
+	say?: string;
 }
+
+/** The sentences for stops that have no reason of their own: a stored run keeps one of `RunReason`. */
+export const CHAT_TOO_LONG =
+	"This chat is too long for the model. Start a new chat.";
+export const ANSWER_WENT_WRONG =
+	"The model's answer did not come out right. Send your message again.";
 
 export interface RunHandle {
 	uiStream: ReadableStream<UIMessageChunk>;
@@ -152,9 +165,20 @@ export interface Runner {
 // makes the API cache the growing history. Never add a third without counting: a request may carry at most four.
 const CACHE = { anthropic: { cacheControl: { type: "ephemeral" as const } } };
 
+// What these models do when nothing is said. Said all the same, so that a changed default changes nothing here.
+const EFFORT = "medium";
+
+/** Why the API leaves a thinking block out: an edited history, another model, another account. */
+const DROP_REASONS = [
+	"prefix_binding_mismatch",
+	"model_binding_mismatch",
+	"organization_binding_mismatch",
+] as const;
+
 /**
- * The call's own provider options: the cache point, and the clearing of old screenshots (`screenshotClearing`: the API clears
- * them, the history we send is never cut). The clearing marks no cache point, so the count above stays at two.
+ * The call's own provider options: the cache point, thinking and effort, and the clearing of old screenshots
+ * (`screenshotClearing`: the API clears them, the history we send is never cut). The clearing marks no cache point, so the count
+ * above stays at two.
  */
 function callOptions(input: RunInput) {
 	const contextManagement = screenshotClearing({
@@ -165,6 +189,7 @@ function callOptions(input: RunInput) {
 	return {
 		anthropic: {
 			...CACHE.anthropic,
+			...thinkingOptions(EFFORT),
 			...(contextManagement && { contextManagement }),
 		},
 	};
@@ -194,13 +219,16 @@ const causeOf = (error: unknown): unknown =>
 	(error as { lastError?: unknown } | undefined)?.lastError ?? error;
 
 /** What the owner may be told about a failed model call: the API's own message, or nothing specific. */
-export function describeError(error: unknown): string {
+export function describeError(error: unknown, model?: string): string {
 	if (error instanceof ToolFailure) return error.message;
 	const cause = causeOf(error);
 	if (cause instanceof RequestTooLarge) return cause.message;
 	if (APICallError.isInstance(cause)) {
 		try {
 			const message = JSON.parse(cause.responseBody ?? "")?.error?.message;
+			// Opus 5.6 is the one model neod offers that Anthropic serves only with 30 days of data retention.
+			if (isRetentionRefusal(model, cause.statusCode, message))
+				return NEEDS_RETENTION;
 			if (typeof message === "string" && message) return message;
 		} catch {
 			// The body is not JSON.
@@ -261,16 +289,16 @@ function failureDetail(error: unknown): Record<string, unknown> {
  * `fetch` that reads the usage of every streamed answer as it passes by. `onCall` runs once per answer when its stream ends,
  * is cancelled or breaks; an answer whose `message_start` never arrived is not reported.
  */
-function meteredFetch(
+export function meteredFetch(
 	base: typeof fetch,
 	onCall: (usage: TokenUsage) => void,
 	draining: Set<Promise<void>>,
-	limits: RequestLimits,
+	limits?: RequestLimits,
 ): typeof fetch {
 	return async (input, init) => {
 		// Every request re-sends every screenshot of the chat, so it is counted as it goes out (not after the API would clear
 		// it): over a bound it is not sent at all, and the run ends with a sentence instead of the API's raw refusal.
-		if (typeof init?.body === "string") {
+		if (limits && typeof init?.body === "string") {
 			const load = requestLoad(init.body);
 			if (load.images > limits.maxImages || load.bytes > limits.maxBytes)
 				throw new RequestTooLarge(load.images, load.bytes);
@@ -420,6 +448,34 @@ export function createRunner(deps: RunnerDeps): Runner {
 				}
 			};
 
+			// Thinking blocks the API left out of a request (`input_transformations`): counts by reason, never content, for every
+			// request whose answer reports them, noughts too. Only the reasons known here are counted, so no text from outside gets
+			// into the log.
+			const logDropped = (metadata: unknown) => {
+				const transformations = (
+					metadata as
+						| {
+								anthropic?: {
+									inputTransformations?: {
+										type?: string;
+										reason?: string;
+									}[];
+								};
+						  }
+						| undefined
+				)?.anthropic?.inputTransformations;
+				if (!transformations) return;
+				const counts = Object.fromEntries(
+					DROP_REASONS.map((name) => [
+						name,
+						transformations.filter(
+							(t) => t.type === "thinking_dropped" && t.reason === name,
+						).length,
+					]),
+				);
+				input.log("thinking left out of this request", counts, "info");
+			};
+
 			const toolSignal = AbortSignal.any([
 				input.abortSignal,
 				own.signal,
@@ -564,6 +620,22 @@ export function createRunner(deps: RunnerDeps): Runner {
 			// What the segments before the current one said, as the SDK's own messages: the paused turn goes back unchanged.
 			const carried: ModelMessage[] = [];
 			let segments = 0;
+			// The server calls of a paused answer that have no result yet. The result comes with the next answer, so each call is
+			// stored with that one; the rest of the paused answer is stored at once.
+			let held: StepResult<ToolSet>["content"] = [];
+			// While a call is held, the pages fetched so far stay known: the next answer may cite them.
+			let heldPages: FetchedPage[] = [];
+			const openServerCalls = (content: StepResult<ToolSet>["content"]) =>
+				content.filter(
+					(part) =>
+						part.type === "tool-call" &&
+						part.providerExecuted === true &&
+						!content.some(
+							(other) =>
+								(other.type === "tool-result" || other.type === "tool-error") &&
+								other.toolCallId === part.toolCallId,
+						),
+				);
 
 			const startSegment = () => {
 				segments += 1;
@@ -583,6 +655,11 @@ export function createRunner(deps: RunnerDeps): Runner {
 					stopWhen: [
 						isStepCount(Math.max(1, input.maxSteps - stepsDone)),
 						() => stopRequested,
+						// Only a finished answer, a pause (which is "stop") and a tool call go on. Every other stop ends the run.
+						({ steps }) => {
+							const reason = steps.at(-1)?.finishReason;
+							return reason !== "stop" && reason !== "tool-calls";
+						},
 					],
 					maxOutputTokens: input.maxOutputTokens,
 					abortSignal: AbortSignal.any([
@@ -615,8 +692,30 @@ export function createRunner(deps: RunnerDeps): Runner {
 						stepsDone += 1;
 						lastRaw = step.rawFinishReason;
 						logCleared(step.providerMetadata);
-						const parts = partsOfStep(step.content);
+						logDropped(step.providerMetadata);
 						partialText = "";
+						// A refused answer, or one that does not fit its schema, is not to be used: nothing of it is stored, so nothing of
+						// it goes back with the next request. An answer cut off by a limit is real text and stays.
+						if (
+							step.finishReason === "content-filter" ||
+							step.rawFinishReason === "schema_enforcement_failed"
+						)
+							return;
+						let content = [...held, ...step.content];
+						held = [];
+						if (
+							step.rawFinishReason === "pause_turn" &&
+							stepsDone < input.maxSteps
+						) {
+							held = openServerCalls(content);
+							content = content.filter((part) => !held.includes(part));
+						}
+						const earlier = heldPages;
+						heldPages =
+							held.length > 0 ? [...earlier, ...fetchedPagesOf(content)] : [];
+						// only the call: it comes with its result
+						if (content.length === 0) return;
+						const parts = partsOfStep(content, earlier);
 						await input.onStep({ parts, finishReason: step.finishReason });
 					},
 					onFinish({ finishReason }) {
@@ -625,6 +724,15 @@ export function createRunner(deps: RunnerDeps): Runner {
 						// model failure, so neither is logged as one. A stop comes first: its last step ends with tool-calls.
 						if (stopRequested)
 							return settle({ status: "stopped", partialText: "" });
+						if (lastRaw === "model_context_window_exceeded") {
+							return settle({
+								status: "failed",
+								reason: "output-limit",
+								partialText,
+								error: CHAT_TOO_LONG,
+								say: CHAT_TOO_LONG,
+							});
+						}
 						if (finishReason === "length") {
 							return settle({
 								status: "failed",
@@ -664,6 +772,16 @@ export function createRunner(deps: RunnerDeps): Runner {
 								error: "The model declined to continue.",
 							});
 						}
+						// A schema stop (`schema_enforcement_failed`), or a stop this neod does not know, ends in a sentence.
+						if (finishReason !== "stop") {
+							return settle({
+								status: "failed",
+								reason: "model-error",
+								partialText,
+								error: ANSWER_WENT_WRONG,
+								say: ANSWER_WENT_WRONG,
+							});
+						}
 						settle({ status: "complete", partialText: "" });
 					},
 					onAbort() {
@@ -685,12 +803,14 @@ export function createRunner(deps: RunnerDeps): Runner {
 								error: TOO_MANY_SCREENSHOTS,
 							});
 						}
+						const said = describeError(error, input.model);
 						settle(
 							{
 								status: "failed",
 								reason: "model-error",
 								partialText,
-								error: describeError(error),
+								error: said,
+								...(said === NEEDS_RETENTION && { say: said }),
 							},
 							{ error },
 						);
@@ -711,7 +831,7 @@ export function createRunner(deps: RunnerDeps): Runner {
 					const reader = result
 						.toUIMessageStream({
 							sendReasoning: false,
-							onError: describeError,
+							onError: (error) => describeError(error, input.model),
 						})
 						.getReader();
 					try {
@@ -781,6 +901,12 @@ export function createRunner(deps: RunnerDeps): Runner {
 						Promise.allSettled([...draining]),
 						new Promise((resolve) => setTimeout(resolve, 2_000).unref()),
 					]);
+					// A paused answer whose continuation never came is stored as it was.
+					if (held.length > 0) {
+						const parts = partsOfStep(held);
+						held = [];
+						await input.onStep({ parts, finishReason: "stop" });
+					}
 					return result;
 				}),
 				stop() {

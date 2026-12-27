@@ -6,6 +6,7 @@ import {
 	levelChange,
 	MODELS,
 	modelLabel,
+	OPUS_NOTE,
 } from "./autonomy";
 
 describe("the autonomy switch", () => {
@@ -36,15 +37,23 @@ describe("the autonomy switch", () => {
 describe("the model menu", () => {
 	it("offers the three models, Sonnet first", () => {
 		expect(MODELS.map((m) => m.id)).toEqual([
-			"claude-sonnet-5-5",
-			"claude-opus-5-5",
+			"claude-sonnet-5-6",
+			"claude-opus-5-6",
 			"claude-haiku-5-5",
 		]);
-		expect(modelLabel("claude-opus-5-5")).toBe("Opus 5.5");
+		expect(modelLabel("claude-opus-5-6")).toBe("Opus 5.6");
+	});
+	it("says beside Opus what Anthropic keeps", () => {
+		const hint = (id: string) => MODELS.find((m) => m.id === id)?.hint ?? "";
+		expect(hint("claude-opus-5-6")).toContain(OPUS_NOTE);
+		expect(hint("claude-sonnet-5-6")).not.toContain("30 days");
+		expect(OPUS_NOTE).toBe(
+			"Opus needs Anthropic to keep what you send for 30 days.",
+		);
 	});
 	it("writes the phone chip as level and model", () => {
-		expect(chipLabel("normal", "claude-sonnet-5-5")).toBe(
-			"Normal · Sonnet 5.5",
+		expect(chipLabel("normal", "claude-sonnet-5-6")).toBe(
+			"Normal · Sonnet 5.6",
 		);
 		expect(chipLabel("auto", "claude-haiku-5-5")).toBe("Auto · Haiku 5.5");
 	});

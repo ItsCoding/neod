@@ -732,7 +732,7 @@ describe("machine tools: machine_create", () => {
 	test("a create that succeeds waits for its job, reports it and grants the machine to the chat", async () => {
 		const store = createStore(db);
 		const chat = store.createChat({
-			model: "claude-sonnet-5-5",
+			model: "claude-sonnet-5-6",
 			level: "normal",
 		});
 		const ctx = toolCtx({

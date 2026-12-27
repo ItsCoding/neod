@@ -140,7 +140,7 @@ export async function createHarness(options: HarnessOptions = {}) {
 		...(options.webLimits && { webLimits: options.webLimits }),
 	};
 	const chat = store.createChat({
-		model: options.model ?? "claude-sonnet-5-5",
+		model: options.model ?? "claude-sonnet-5-6",
 		level: options.level ?? "normal",
 	});
 

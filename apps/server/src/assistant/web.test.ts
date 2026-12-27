@@ -88,8 +88,8 @@ describe("webOffer: the uses the next request may have", () => {
 
 describe("serverToolVariants: one function maps a model to its tool versions", () => {
 	test.each([
-		["claude-opus-5-5", "webSearch_20260209", "webFetch_20260209", true],
-		["claude-sonnet-5-5", "webSearch_20260209", "webFetch_20260209", true],
+		["claude-opus-5-6", "webSearch_20260209", "webFetch_20260209", true],
+		["claude-sonnet-5-6", "webSearch_20260209", "webFetch_20260209", true],
 		["claude-haiku-5-5", "webSearch_20250305", "webFetch_20250910", false],
 	] as const)("%s", (model, search, fetch, dynamic) => {
 		expect(serverToolVariants(model)).toEqual({ search, fetch, dynamic });
@@ -106,7 +106,7 @@ describe("createServerTools", () => {
 
 	test("the tools carry the spec's arguments and read max_uses when asked", () => {
 		const limits = { search: 5, fetch: 5 };
-		const tools = createServerTools(provider, "claude-sonnet-5-5", limits);
+		const tools = createServerTools(provider, "claude-sonnet-5-6", limits);
 		expect(Object.keys(tools)).toEqual([...SERVER_TOOL_NAMES]);
 		const search = tools.web_search as unknown as {
 			id: string;

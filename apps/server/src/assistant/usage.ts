@@ -37,14 +37,22 @@ interface Price {
 /**
  * USD per million tokens, which is the same number as micro-dollars per token. Source: claude-api skill reference (model table
  * "cached: 2026-11-03", `shared/models.md` and `shared/prompt-caching.md`), checked on 2026-11-21. It states: Opus 5.5 $4 in and
- * $20 out with cache reads $0.20; Sonnet 5.5 $2 and $10 with cache reads $0.10; Haiku 5.5 $0.10 and $0.50 up to 100K prompt
+ * $20 out with cache reads $0.20; Sonnet 5.5 $2 and $10 with cache reads $0.10; Opus 5.6 and Sonnet 5.6 the same as those
+ * (model table "cached: 2026-12-10", checked on 2026-12-27); Haiku 5.5 $0.10 and $0.50 up to 100K prompt
  * tokens and $0.50 and $2.50 above. It states cache writes only as multipliers of the input price: 1.25x for five minutes and 2x
  * for one hour (the Assistant asks for the five-minute cache). Cache read, Opus and Sonnet: stated. Cache write, every model:
  * derived from those multipliers. ASSUMED (the reference does not state them): Haiku 5.5 cache read $0.01 (0.1x) and the
- * long-tier cache columns (write 0.625, read 0.05), and that Opus 5.5 and Sonnet 5.5 have no long-prompt tier. Not fetched from
+ * long-tier cache columns (write 0.625, read 0.05), and that the Opus and Sonnet models have no long-prompt tier. Not fetched from
  * the live pricing page. This table is the only place prices live; the sums in `usage.test.ts` pin it.
  */
 const PRICES = {
+	"claude-opus-5-6": {
+		base: { input: 4, cacheWrite: 5, cacheRead: 0.2, output: 20 },
+	},
+	"claude-sonnet-5-6": {
+		base: { input: 2, cacheWrite: 2.5, cacheRead: 0.1, output: 10 },
+	},
+	// The 5.5 rows stay: batches sent before an update are priced by the model they were sent to.
 	"claude-opus-5-5": {
 		base: { input: 4, cacheWrite: 5, cacheRead: 0.2, output: 20 },
 	},
@@ -328,12 +336,13 @@ export interface Usage {
 	): { costMicros: number };
 	/**
 	 * Stores the usage row of one request of a batch that wrote Memory's pages (`source` `pages`, no chat) and returns its
-	 * cost, at the batch price.
+	 * cost, at the batch price. For a model without a price, `unpriced` (the most the request could cost) is booked.
 	 */
 	recordPages(
 		model: string,
 		usage: TokenUsage,
 		runId: string,
+		unpriced?: number,
 	): { costMicros: number };
 	/** What the month so far (UTC) has cost, over every chat and every source. */
 	monthMicros(): number;
@@ -439,8 +448,12 @@ export function createUsage(db: Db, clock: () => number = Date.now): Usage {
 			const cost = costMicros(model, usage);
 			return alone("memory", model, usage, cost, runId);
 		},
-		recordPages(model, usage, runId) {
-			return alone("pages", model, usage, batchCostMicros(model, usage), runId);
+		recordPages(model, usage, runId, unpriced) {
+			const cost =
+				knownModel(model) || unpriced === undefined
+					? batchCostMicros(model, usage)
+					: unpriced;
+			return alone("pages", model, usage, cost, runId);
 		},
 		sourceMonthMicros,
 		record(chatId, model, usage, runId = null) {

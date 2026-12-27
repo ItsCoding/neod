@@ -825,6 +825,53 @@ describe("what a run left in the thread", () => {
 	});
 });
 
+describe("an answer the server does not keep", () => {
+	it("takes the streamed text from the page when the stream ends, and leaves the sentence", async () => {
+		let end = () => {};
+		const { server, user } = open("c1");
+		const spy = vi
+			.spyOn(FakeAssistantTransport.prototype, "sendMessages")
+			.mockImplementationOnce(async () => {
+				server.append("c1", "user", [{ type: "text", text: "go" }]);
+				return new ReadableStream({
+					start(controller) {
+						controller.enqueue({ type: "start" });
+						controller.enqueue({ type: "text-start", id: "t" });
+						controller.enqueue({
+							type: "text-delta",
+							id: "t",
+							delta: "DISCARDED TEXT",
+						});
+						controller.enqueue({ type: "text-end", id: "t" });
+						// The server ends the response once the turn is stored: here, the sentence only.
+						end = () => {
+							server.append("c1", "assistant", [
+								{
+									type: "error",
+									reason: "model-refused",
+									message: "The model declined to continue.",
+									text: "",
+								},
+							]);
+							controller.enqueue({ type: "finish" });
+							controller.close();
+						};
+					},
+				});
+			});
+		await send(user, "go");
+		expect(await screen.findByText("DISCARDED TEXT")).toBeTruthy();
+		act(() => end());
+		expect(
+			await screen.findByText("The model declined to continue."),
+		).toBeTruthy();
+		await waitFor(() =>
+			expect(screen.queryByText("DISCARDED TEXT")).toBeNull(),
+		);
+		spy.mockRestore();
+	});
+});
+
 describe("the chat rail", () => {
 	it("drops a chat the server removed, in this tab or another, and shows the no-key message from the config", async () => {
 		const { server } = open("c1", (s) => {

@@ -51,7 +51,7 @@ const seedChat = (
 ): AssistantChat => ({
 	id,
 	title,
-	model: "claude-sonnet-5-5",
+	model: "claude-sonnet-5-6",
 	level: "normal",
 	state: "idle",
 	costMicros: 0,
@@ -95,7 +95,7 @@ export class FakeAssistantServer implements AssistantApi {
 	constructor(options: FakeOptions = {}) {
 		this.beat = options.beat ?? 0;
 		this.settingsValue = {
-			defaultModel: "claude-sonnet-5-5",
+			defaultModel: "claude-sonnet-5-6",
 			defaultLevel: "normal",
 			warnChatUsd: 5,
 			warnMonthUsd: 100,

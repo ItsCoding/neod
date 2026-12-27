@@ -818,8 +818,8 @@ describe("the size of a request", () => {
 describe("usage", () => {
 	test.each([
 		// Tokens: 1,000 in, 500 cache write, 2,000 cache read, 100 out.
-		["claude-opus-5-5", 1_000 * 4 + 500 * 5 + 2_000 * 0.2 + 100 * 20],
-		["claude-sonnet-5-5", 1_000 * 2 + 500 * 2.5 + 2_000 * 0.1 + 100 * 10],
+		["claude-opus-5-6", 1_000 * 4 + 500 * 5 + 2_000 * 0.2 + 100 * 20],
+		["claude-sonnet-5-6", 1_000 * 2 + 500 * 2.5 + 2_000 * 0.1 + 100 * 10],
 		[
 			"claude-haiku-5-5",
 			Math.ceil(1_000 * 0.1 + 500 * 0.125 + 2_000 * 0.01 + 100 * 0.5),
@@ -1044,19 +1044,65 @@ describe("limits", () => {
 		);
 	});
 
-	test("a refusal after some text keeps the text and adds the sentence", async () => {
-		harness = await createHarness();
-		harness.fake.script([
-			{ content: [text("I can start with")], stopReason: "refusal" },
-		]);
-		const { result } = await harness.send("go");
-		expect(result).toMatchObject({ status: "failed", reason: "model-refused" });
-		const rows = harness.stored();
-		expect(rows.at(-2)?.content[0]).toMatchObject({ text: "I can start with" });
-		expect(rows.at(-1)?.content).toContainEqual(
-			expect.objectContaining({ type: "error", message: REFUSED }),
-		);
-	});
+	test.each([
+		["refusal", "model-refused", REFUSED],
+		[
+			"schema_enforcement_failed",
+			"model-error",
+			"The model's answer did not come out right. Send your message again.",
+		],
+	] as const)(
+		"nothing of an answer that stops with %s is stored, run or sent back: only the sentence stays, and it is paid for",
+		async (stopReason, reason, sentence) => {
+			const { def, calls } = echo();
+			harness = await createHarness({ tools: [def] });
+			harness.fake.script([
+				{
+					content: [
+						{ type: "thinking", thinking: "DISCARDED THOUGHT" },
+						text("DISCARDED TEXT"),
+						use("echo"),
+					],
+					stopReason,
+				},
+				{ content: [text("fine")] },
+			]);
+			const { result } = await harness.send("go");
+			expect(result).toMatchObject({ status: "failed", reason });
+			expect(calls).toHaveLength(0);
+			const rows = harness.stored();
+			expect(
+				rows
+					.filter((row) => row.role === "assistant")
+					.map((row) => row.content),
+			).toEqual([
+				[
+					{ type: "text", text: "" },
+					expect.objectContaining({ type: "error", message: sentence }),
+				],
+			]);
+			expect(
+				harness.store.getChat(harness.chat.id)?.costMicros,
+			).toBeGreaterThan(0);
+			await harness.send("again");
+			const sent = JSON.stringify(
+				harness.fake.requests().at(-1)?.body.messages,
+			);
+			expect(sent).not.toContain("DISCARDED");
+			expect(sent).not.toContain("tool_use");
+			expect(sent).not.toContain("tool_result");
+		},
+	);
+
+	test.each(["max_tokens", "model_context_window_exceeded"] as const)(
+		"the text of an answer cut off with %s stays",
+		async (stopReason) => {
+			harness = await createHarness();
+			harness.fake.script([{ content: [text("as far as I got")], stopReason }]);
+			await harness.send("go");
+			expect(JSON.stringify(harness.stored())).toContain("as far as I got");
+		},
+	);
 
 	test("a refusal in the second step of a tool loop ends the run failed and keeps the first step", async () => {
 		const { def } = echo();
@@ -1074,6 +1120,89 @@ describe("limits", () => {
 });
 
 describe("failures of the model call", () => {
+	test.each([
+		[
+			"schema_enforcement_failed",
+			"model-error",
+			"The model's answer did not come out right. Send your message again.",
+		],
+		[
+			"model_context_window_exceeded",
+			"output-limit",
+			"This chat is too long for the model. Start a new chat.",
+		],
+	] as const)(
+		"a stop with %s ends in its sentence",
+		async (stopReason, reason, sentence) => {
+			harness = await createHarness();
+			harness.fake.script([{ content: [], stopReason }]);
+			const { result } = await harness.send("go");
+			expect(result).toMatchObject({ status: "failed", reason });
+			expect(JSON.stringify(harness.stored().at(-1)?.content)).toContain(
+				sentence,
+			);
+		},
+	);
+
+	test.each([
+		["refusal", "model-refused"],
+		["max_tokens", "output-limit"],
+		["schema_enforcement_failed", "model-error"],
+		["model_context_window_exceeded", "output-limit"],
+	] as const)(
+		"a stop with %s while a web search is still open ends the turn after that one request",
+		async (stopReason, reason) => {
+			harness = await createHarness({
+				web: true,
+				maxSteps: 6,
+				askOwner: async () => true,
+			});
+			harness.fake.script([
+				{
+					content: [
+						{
+							type: "tool_use",
+							name: "web_access",
+							input: { reason: "a release note" },
+						},
+					],
+				},
+				{
+					content: [
+						{ type: "text", text: "Let me look." },
+						{
+							type: "server_tool_use",
+							name: "web_search",
+							input: { query: "neod" },
+						},
+					],
+					stopReason,
+				},
+			]);
+			const { result } = await harness.send("go");
+			expect(result).toMatchObject({ status: "failed", reason });
+			// Two requests: the one that asks for the web, and the one that stops.
+			expect(harness.fake.requests()).toHaveLength(2);
+		},
+	);
+
+	test("Opus refused for data retention: the thread says so and offers Sonnet", async () => {
+		harness = await createHarness({ model: "claude-opus-5-6" });
+		harness.fake.refuseNext(1, {
+			status: 400,
+			message:
+				"In order to access this model, your organization or workspace must have data retention enabled.",
+		});
+		const { result } = await harness.send("go");
+		expect(result).toMatchObject({ status: "failed", reason: "model-error" });
+		expect(harness.stored().at(-1)?.content).toContainEqual(
+			expect.objectContaining({
+				type: "error",
+				message: expect.stringContaining("Choose Sonnet 5.6 instead."),
+			}),
+		);
+	});
+
 	test("no key: the run fails at once with a sentence the owner can act on, and no request is made", async () => {
 		harness = await createHarness({ apiKey: undefined });
 		const { result } = await harness.send("hi");

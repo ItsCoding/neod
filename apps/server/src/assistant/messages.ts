@@ -177,14 +177,16 @@ const SHOT_GONE = "[screenshot not available]";
  * The parts one finished step stores, in the order the model produced them: text, reasoning (with the provider's signature, which
  * must go back unchanged), and one part per tool call with its result or its error. A call that no result answers (the answer was
  * cut off at the output limit) is stored as not run: the API refuses a `tool_use` that no `tool_result` answers.
+ * `earlier` are pages fetched before a pause, when the step they were read in waits for this one.
  */
 export function partsOfStep(
 	content: StepResult<ToolSet>["content"],
+	earlier: FetchedPage[] = [],
 ): StoredPart[] {
 	const parts: StoredPart[] = [];
 	const calls = new Map<string, StoredPart>();
 	const cited = new Set<string>();
-	const fetched = fetchedPagesOf(content);
+	const fetched = [...earlier, ...fetchedPagesOf(content)];
 	for (const part of content) {
 		if (part.type === "text") {
 			parts.push({
@@ -319,7 +321,7 @@ const isWebTool = (name: string) =>
  * text with the whitespace collapsed (a text page only; a PDF comes as base64 and has none). The text is read only to check a
  * citation against it, in this function's scope; it is never stored.
  */
-interface FetchedPage {
+export interface FetchedPage {
 	url: string;
 	title: string;
 	text?: string;
@@ -328,7 +330,7 @@ interface FetchedPage {
 const collapse = (text: string) => text.replace(/\s+/g, " ").trim();
 
 /** The pages the step's `web_fetch` calls read, in the order they came back. A fetch that failed is not a page. */
-function fetchedPagesOf(
+export function fetchedPagesOf(
 	content: StepResult<ToolSet>["content"],
 ): FetchedPage[] {
 	const pages: FetchedPage[] = [];

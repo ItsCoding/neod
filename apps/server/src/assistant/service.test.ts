@@ -542,7 +542,7 @@ describe("the run slot", () => {
 					.values({
 						id: "c-wait",
 						title: "t",
-						model: "claude-sonnet-5-5",
+						model: "claude-sonnet-5-6",
 						level: "normal",
 						state: "waiting",
 						needsYou: true,
@@ -916,9 +916,9 @@ describe("chats", () => {
 		]);
 		const model = await owner.mutate("assistant.chats.setModel", {
 			id,
-			model: "claude-opus-5-5",
+			model: "claude-opus-5-6",
 		});
-		expect(model.body.result.data.model).toBe("claude-opus-5-5");
+		expect(model.body.result.data.model).toBe("claude-opus-5-6");
 		const bad = await owner.mutate("assistant.chats.setModel", {
 			id,
 			model: "gpt-4",
@@ -941,8 +941,8 @@ describe("chats", () => {
 		await start();
 		const config = (await owner.query("assistant.config")).body.result.data;
 		expect(config).toMatchObject({
-			models: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"],
-			defaults: { model: "claude-sonnet-5-5", level: "normal" },
+			models: ["claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5"],
+			defaults: { model: "claude-sonnet-5-6", level: "normal" },
 			maxSteps: 150,
 			continueSteps: 30,
 			keySet: true,

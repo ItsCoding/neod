@@ -85,9 +85,9 @@ export function serverToolVariants(model: AssistantModel): {
 	fetch: "webFetch_20260209" | "webFetch_20250910";
 	dynamic: boolean;
 } {
-	// Opus 5.5 and Sonnet 5.5 take the `_20260209` tools. Haiku does not run the code execution that dynamic filtering needs, and a
-	// model this list does not know gets the pair every model accepts.
-	const dynamic = model === "claude-opus-5-5" || model === "claude-sonnet-5-5";
+	// Opus 5.6 and Sonnet 5.6 take the `_20260209` tools. Haiku and a model this list does not know get the basic pair, which
+	// every model accepts.
+	const dynamic = model === "claude-opus-5-6" || model === "claude-sonnet-5-6";
 	return dynamic
 		? {
 				search: "webSearch_20260209",

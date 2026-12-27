@@ -1,5 +1,6 @@
 import {
 	type AssistantDataPart,
+	AssistantModel,
 	type AssistantSettings,
 	AutonomyLevel,
 	decideApproval,
@@ -30,7 +31,7 @@ import {
 import type { Runner, RunReason } from "./runner.js";
 import type { Shots } from "./shots.js";
 import { modelRows, type Store, type StoredMessage } from "./store.js";
-import { knownModel, type Usage } from "./usage.js";
+import type { Usage } from "./usage.js";
 import {
 	WEB_DENIED,
 	WEB_LIMITS,
@@ -232,9 +233,10 @@ export async function startTurn(
 	const chat = store.getChat(chatId);
 	if (!chat) throw new NeoError("NOT_FOUND", "no such chat");
 	// An unknown model is refused before anything is stored or sent.
-	if (!knownModel(chat.model))
+	const chosen = AssistantModel.safeParse(chat.model);
+	if (!chosen.success)
 		throw new NeoError("INVALID", `unknown model ${chat.model}`);
-	const model = chat.model;
+	const model = chosen.data;
 	let history = store.path(chatId, leafId);
 	if (history.length === 0)
 		throw new NeoError("NOT_FOUND", "no such message in this chat");
@@ -700,11 +702,11 @@ export async function startTurn(
 										type: "error",
 										reason: outcome.reason ?? "model-error",
 										// The sentence the page draws: fixed per reason. `text` is the cause as the run saw it (for a model
-										// error the API's own words) and is not drawn.
-										message: failureMessage(
-											outcome.reason ?? "model-error",
-											maxSteps,
-										),
+										// error the API's own words) and is not drawn. `say`: a sentence of the runner's own, for a cause that asks
+										// for something else than the reason's fixed one.
+										message:
+											outcome.say ??
+											failureMessage(outcome.reason ?? "model-error", maxSteps),
 										text: outcome.error ?? "",
 									},
 									// The page reads the step-limit banner ("continue with 30 more steps") from this stored part.

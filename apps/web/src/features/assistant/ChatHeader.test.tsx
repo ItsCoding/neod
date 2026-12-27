@@ -10,7 +10,7 @@ import { ChatHeader } from "./ChatHeader";
 const chat = (level: AutonomyLevel, webGranted: boolean): AssistantChat => ({
 	id: "c1",
 	title: "c1",
-	model: "claude-sonnet-5-5",
+	model: "claude-sonnet-5-6",
 	level,
 	state: "idle",
 	costMicros: 0,

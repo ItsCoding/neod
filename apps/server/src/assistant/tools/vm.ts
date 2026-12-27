@@ -872,11 +872,10 @@ export function registerVmTools(
 		// The toolset has no machine parameter: it acts on the machine `machine_use` set, which is what the approval and the
 		// grant check must be told. Without this a call would never count as granted.
 		machine: (_input, run: MachineRun) => run.active,
-		// Anthropic's computer toolset (`computer_toolset_20260801`, GA, no beta header). The SDK's own docstring lists only
-		// Opus 5.5 and older models as supported, but Anthropic's model guides state that Opus 5.5, Sonnet 5.5 and Haiku 5.5
-		// accept computer use only through this toolset on the Claude API (`computer_20251124` is refused with a 400 there), so
-		// all three models a chat may use get it (A5 report). `configs` switches off the members the Assistant does not
-		// perform; zoom stays on.
+		// Anthropic's computer toolset (`computer_toolset_20260801`, GA, no beta header). Anthropic's model guides state that
+		// Opus 5.6, Sonnet 5.6 and Haiku 5.5 accept computer use only through this toolset on the Claude API
+		// (`computer_20251124` is refused with a 400 there), so all three models a chat may use get it (A5 report). `configs`
+		// switches off the members the Assistant does not perform; zoom stays on.
 		providerTool: (hooks) =>
 			anthropic.tools.computerToolset_20260801({
 				...hooks,
