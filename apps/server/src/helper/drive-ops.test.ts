@@ -202,6 +202,8 @@ class World {
 	allowLoop = false;
 	/** The file system ids the data disks of the host are mounted by. */
 	dataUuids = new Set<string>();
+	/** Set: what the host says it is busy with. */
+	hostBusy: string | null = null;
 	/** statfs type of the media folder (a tmpfs, as media-neo.mount makes it) and whether stage 63 left the tmpfs for the next boot. */
 	fsType = TMPFS_MAGIC;
 	deferred = false;
@@ -352,6 +354,9 @@ function rig(world: World): {
 		rmdir: (p) => rmdir(p),
 		canPowerOff: async () => world.powerOff,
 		sleep: async () => {},
+		hostBusy: async () => {
+			if (world.hostBusy) throw new NeoError("CONFLICT", world.hostBusy);
+		},
 	};
 	const mod = createDriveOpsModule(deps);
 	return { deps, ops: withDigest(world, mod.ops) };
@@ -1492,6 +1497,30 @@ describe("drive.unmount and drive.eject", () => {
 describe("drive.format", () => {
 	const fmt = (target: string, fs: DriveFs, label = "") =>
 		({ target, driveId: STICK_ID, fs, label }) as never;
+
+	it("neither formats nor partitions while neod or the system is being updated", async () => {
+		const w = new World(nvme(), stick());
+		w.hostBusy = "An update is running. Try again when it is done.";
+		const { ops } = rig(w);
+		await refused(
+			op(ops, "drive.format")(fmt("/dev/sdc2", "ext4", "backup")),
+			"CONFLICT",
+			/update is running/,
+		);
+		await refused(
+			op(
+				ops,
+				"drive.partition",
+			)({
+				driveId: STICK_ID,
+				table: "gpt",
+				parts: [{ sizeBytes: "rest", fs: "ext4", label: "" }],
+			} as never),
+			"CONFLICT",
+			/update is running/,
+		);
+		expect(w.acts).toEqual([]);
+	});
 
 	it("clears the signatures first, then makes ext4 owned by neod", async () => {
 		const w = new World(nvme(), stick());

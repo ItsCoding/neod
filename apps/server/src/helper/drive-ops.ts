@@ -24,6 +24,7 @@ import {
 	withSignatures,
 } from "./drive-kit.js";
 import { DRIVE_MKFS, type DrivesDeps, defaultDrivesDeps } from "./drives.js";
+import { refuseWhileHostBusy } from "./host-settings.js";
 import { FIXED, type RunChild, runChild } from "./limits.js";
 import type { Handlers, OpsModule } from "./ops.js";
 
@@ -131,11 +132,14 @@ export interface DriveOpsDeps {
 	/** Whether `/sys/block/<name>/device/delete` exists (a SCSI or USB device that can be switched off). */
 	canPowerOff: (kname: string) => Promise<boolean>;
 	sleep: (ms: number) => Promise<void>;
+	/** Refuses while an update, a restore or a package run is on the host (`refuseWhileHostBusy`). */
+	hostBusy: () => Promise<void>;
 }
 
 export const defaultDriveOpsDeps = (): DriveOpsDeps => ({
 	drives: defaultDrivesDeps(),
 	run: runChild,
+	hostBusy: () => refuseWhileHostBusy(runChild),
 	bins: DRIVE_BINS,
 	mediaRoot: DRIVES_MEDIA_ROOT,
 	passwd: FIXED.passwd,
@@ -648,6 +652,7 @@ export function createDriveOpsModule(
 		return exclusive(args.driveId, async () => {
 			// The schema refuses these already; mkfs.fat fails on a dot AFTER wipefs, so the helper checks again before it writes.
 			requireLabel(args.fs, args.label);
+			await deps.hostBusy();
 			const { drive, facts } = await findPinned(args.driveId, args.expect);
 			const sameMedium = await kit.sameMedium(drive);
 			const whole = args.target === drive.path;
@@ -686,6 +691,7 @@ export function createDriveOpsModule(
 	}> {
 		return exclusive(args.driveId, async () => {
 			for (const p of args.parts) requireLabel(p.fs, p.label);
+			await deps.hostBusy();
 			const { drive, facts } = await findPinned(args.driveId, args.expect);
 			const sameMedium = await kit.sameMedium(drive);
 			const sigs = await signatures(args.driveId, drive);
