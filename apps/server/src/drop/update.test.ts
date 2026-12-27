@@ -137,6 +137,24 @@ describe("a link", () => {
 		expect((await content(made.item.id, next)).statusCode).toBe(200);
 	});
 
+	test("a new password frees the room that unfinished uploads had taken", async () => {
+		const made = await h.links.create({
+			kind: "upload",
+			title: "Trip",
+			capBytes: 1000,
+		});
+		const grant = await grantFor(made.url);
+		await app.inject({
+			method: "POST",
+			url: "/upload/begin",
+			headers: withGrant(grant),
+			payload: { name: "a.bin", size: 1000, kind: "file" },
+		});
+		expect(h.links.hasRoom(made.link.id, 1)).toBe(false);
+		await h.links.update({ id: made.link.id, password: FIRST });
+		expect(h.links.hasRoom(made.link.id, 1000)).toBe(true);
+	});
+
 	test("that gets its first password closes what was open without one", async () => {
 		const made = await downloadLink();
 		const grant = await grantFor(made.url);
@@ -240,6 +258,28 @@ describe("a room", () => {
 		expect((await post(grant)).statusCode).toBe(404);
 		const again = await join(made.url, SECOND);
 		expect((await post(again.grant)).statusCode).toBe(200);
+	});
+
+	test("a new password frees the room that unfinished uploads had taken", async () => {
+		const made = await h.rooms.create({
+			title: "Small",
+			directAllowed: false,
+			password: FIRST,
+			capBytes: 1000,
+		});
+		const { grant } = await join(made.url, FIRST);
+		const begun = await app.inject({
+			method: "POST",
+			url: "/upload/begin",
+			headers: withGrant(grant),
+			payload: { name: "a.bin", size: 1000, kind: "file" },
+		});
+		expect(begun.statusCode).toBe(200);
+		expect(h.rooms.hasRoom(made.room.id, 1)).toBe(false);
+		await h.rooms.update({ id: made.room.id, title: "Still small" });
+		expect(h.rooms.hasRoom(made.room.id, 1)).toBe(false);
+		await h.rooms.update({ id: made.room.id, password: SECOND });
+		expect(h.rooms.hasRoom(made.room.id, 1000)).toBe(true);
 	});
 
 	test("changed without touching the password keeps its members", async () => {

@@ -283,6 +283,9 @@ export class DropLinks {
 			...(capBytes !== undefined ? { capBytes } : {}),
 		};
 		this.deps.db.update(dropLink).set(next).where(eq(dropLink.id, id)).run();
+		if (next.passwordHash !== row.passwordHash) {
+			await this.deps.uploads.abortAll(linkUploadOwner(id));
+		}
 		this.changed();
 		return this.view(next);
 	}

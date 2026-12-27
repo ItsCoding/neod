@@ -293,22 +293,7 @@ export class DropRooms {
 			this.directs.delete(id);
 			this.announced.delete(id);
 			this.deps.events.emit("room.closed", id);
-			const open = this.deps.db
-				.select({ id: dropUpload.id })
-				.from(dropUpload)
-				.where(
-					and(
-						eq(dropUpload.owner, roomUploadOwner(id)),
-						isNull(dropUpload.committedAt),
-					),
-				)
-				.all();
-			for (const upload of open) {
-				// One that is being written right now stays; the stale sweep removes it.
-				await this.deps.uploads
-					.abort(upload.id, roomUploadOwner(id))
-					.catch(() => {});
-			}
+			await this.deps.uploads.abortAll(roomUploadOwner(id));
 		}
 		return this.view(row);
 	}
@@ -342,6 +327,7 @@ export class DropRooms {
 		this.deps.db.update(dropRoom).set(next).where(eq(dropRoom.id, id)).run();
 		if (next.passwordHash !== row.passwordHash) {
 			this.deps.events.emit("room.rekeyed", id);
+			await this.deps.uploads.abortAll(roomUploadOwner(id));
 		}
 		this.changed();
 		return this.view(next);

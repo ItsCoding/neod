@@ -729,6 +729,19 @@ export class DropUploads {
 	}
 
 	/** Drops an upload and its staging folder. */
+	/**
+	 * Aborts every unfinished upload of `owner` (a link or a room that lets nobody in any more who had begun one): the room
+	 * they held is free again. One that is being written right now stays; it ends like any upload that stops.
+	 */
+	async abortAll(owner: string): Promise<void> {
+		const open = this.deps.db
+			.select({ id: dropUpload.id })
+			.from(dropUpload)
+			.where(and(eq(dropUpload.owner, owner), isNull(dropUpload.committedAt)))
+			.all();
+		for (const { id } of open) await this.abort(id, owner).catch(() => {});
+	}
+
 	async abort(id: string, owner: string): Promise<void> {
 		const row = this.open(id, owner);
 		if (this.busy.has(id)) {
