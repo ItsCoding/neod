@@ -1,6 +1,22 @@
 import { z } from "zod";
 import { FirmwareFile } from "./backups.js";
 import {
+	DataDiskAttachArgs,
+	DataDiskAttachProgress,
+	DataDiskAttachResult,
+	DataDiskEjectArgs,
+	DataDiskEraseArgs,
+	DataDiskEraseProgress,
+	DataDiskEraseResult,
+	DataDiskFolderArgs,
+	DataDiskPeekArgs,
+	DataDiskPeekResult,
+	DataDiskRestoreArgs,
+	DataDiskSlotArgs,
+	DataDiskStatus,
+	DataDiskStatusArgs,
+} from "./data-disks.js";
+import {
 	DISK_SCAN_OP_TIMEOUT_MS,
 	DiskScanArgs,
 	DiskScanProgress,
@@ -710,6 +726,61 @@ export const HELPER_OPS = {
 		args: DrivePartitionArgs,
 		result: DrivePartitionResult,
 		timeoutMs: 20 * 60_000,
+	},
+	// Data disks (helper/data-disks.ts): a second disk mounted at /srv/disks/diskN at every start. The helper reads the drives
+	// again for each of these; `peek` mounts read only where nobody else sees it, `detach` never touches the disk.
+	"datadisk.peek": {
+		args: DataDiskPeekArgs,
+		result: DataDiskPeekResult,
+		timeoutMs: 120_000,
+	},
+	"datadisk.erase": {
+		args: DataDiskEraseArgs,
+		result: DataDiskEraseResult,
+		timeoutMs: 20 * 60_000,
+		progress: DataDiskEraseProgress,
+	},
+	// The read-only check of a big xfs disk takes long.
+	"datadisk.attach": {
+		args: DataDiskAttachArgs,
+		result: DataDiskAttachResult,
+		timeoutMs: 45 * 60_000,
+		progress: DataDiskAttachProgress,
+	},
+	"datadisk.start": {
+		args: DataDiskSlotArgs,
+		result: HelperOk,
+		timeoutMs: 180_000,
+	},
+	"datadisk.stop": {
+		args: DataDiskSlotArgs,
+		result: HelperOk,
+		timeoutMs: 180_000,
+	},
+	"datadisk.eject": {
+		args: DataDiskEjectArgs,
+		result: DriveEjectResult,
+		timeoutMs: 300_000,
+	},
+	"datadisk.detach": {
+		args: DataDiskSlotArgs,
+		result: HelperOk,
+		timeoutMs: 300_000,
+	},
+	"datadisk.restore": {
+		args: DataDiskRestoreArgs,
+		result: HelperOk,
+		timeoutMs: 120_000,
+	},
+	"datadisk.folder": {
+		args: DataDiskFolderArgs,
+		result: HelperOk,
+		timeoutMs: 60_000,
+	},
+	"datadisk.status": {
+		args: DataDiskStatusArgs,
+		result: DataDiskStatus,
+		timeoutMs: 90_000,
 	},
 	// The old system disk after a move (install/tools/system-move/): `erase-plan` says which methods would be tried (read only),
 	// `erase-old` erases it. The helper reads the move record and the drives again; the arguments only name the disk. Hours long on

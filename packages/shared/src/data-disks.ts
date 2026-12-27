@@ -1,0 +1,223 @@
+import { z } from "zod";
+import { DriveDevicePath, DriveDigest, DriveId, DriveLabel } from "./drives.js";
+
+// Data disks (Disk > Drives): a second disk neod mounts at /srv/disks/diskN at every start and may keep things on. The root helper
+// (apps/server/src/helper/data-disks.ts) takes only the shapes below; it reads the drives again itself before it does anything, so
+// nothing here is a promise about the host.
+
+/** The places a data disk can have. A name the owner gives a disk never becomes a path: the slot does. */
+export const DATA_SLOTS = [
+	"disk1",
+	"disk2",
+	"disk3",
+	"disk4",
+	"disk5",
+	"disk6",
+	"disk7",
+	"disk8",
+] as const;
+export const DataSlot = z.enum(DATA_SLOTS);
+export type DataSlot = z.infer<typeof DataSlot>;
+
+export const DATA_DISKS_ROOT = "/srv/disks";
+export const dataDiskPath = (slot: DataSlot): string =>
+	`${DATA_DISKS_ROOT}/${slot}`;
+/** The systemd unit of a slot (the name systemd derives from the path). */
+export const dataDiskUnit = (slot: DataSlot): string =>
+	`srv-disks-${slot}.mount`;
+
+/** The small file in the top folder of a data disk that says it is one, and which. It holds no name. */
+export const DATA_DISK_MARKER = ".neod-disk";
+/** neod's own folder on a data disk. Everything outside it is the owner's. */
+export const DATA_DISK_FOLDER = "neod";
+
+/** The file systems a disk with files can be kept with. neod makes ext4 when it erases one. */
+export const DATA_DISK_FS = ["ext4", "xfs"] as const;
+export const DataDiskFs = z.enum(DATA_DISK_FS);
+export type DataDiskFs = z.infer<typeof DataDiskFs>;
+
+/** A file system id as ext4 and xfs write it. It goes into a unit file and a path under /dev, so nothing else passes. */
+export const DataFsUuid = z
+	.string()
+	.regex(
+		/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+	);
+
+/** neod's own random name for a disk, written into the marker: it tells a copy of a disk from the disk. */
+export const DataDiskId = z.string().regex(/^[0-9a-f]{32}$/);
+
+export const DataDiskMarker = z.strictObject({
+	format: z.literal("neod-disk"),
+	v: z.literal(1),
+	diskId: DataDiskId,
+	slot: DataSlot,
+	fsUuid: DataFsUuid,
+	createdAt: z.number().int().nonnegative(),
+});
+export type DataDiskMarker = z.infer<typeof DataDiskMarker>;
+
+export const DATA_DISK_NAME_MAX = 32;
+/** What the owner calls a disk. Shown only; never a path, a unit or a program argument. */
+export const DataDiskName = z
+	.string()
+	.trim()
+	.min(1)
+	.max(DATA_DISK_NAME_MAX)
+	.regex(/^[\p{L}\p{N} ._()'-]+$/u);
+
+/** At most this many names of the top folder are shown before the owner decides. */
+export const DATA_DISK_PEEK_NAMES = 20;
+
+/** The phrase that erases a drive: its name, with `erase ` before it when the drive holds files. */
+export const erasePhrase = (device: string, holdsFiles: boolean): string => {
+	const name = device.replace(/^\/dev\//, "");
+	return holdsFiles ? `erase ${name}` : name;
+};
+
+const Bytes = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const Text = z.string().max(128);
+
+export const DataDiskPeekArgs = z.strictObject({
+	driveId: DriveId,
+	expect: DriveDigest,
+	/** Which partition to look into; null when the drive is to be asked (it has one file system at most, or none). */
+	partition: DriveDevicePath.nullable(),
+});
+export type DataDiskPeekArgs = z.infer<typeof DataDiskPeekArgs>;
+
+/**
+ * Why the files on a disk cannot be kept. `type`: not a file system neod can keep. `errors`: the file system says it has errors.
+ * `folder`: something called `neod` is already there and is not neod's. `no-id`: the file system has no id to find it by.
+ */
+export const DataDiskKeepProblem = z.enum(["type", "errors", "folder", "no-id"]);
+export type DataDiskKeepProblem = z.infer<typeof DataDiskKeepProblem>;
+
+export const DataDiskPeekResult = z.strictObject({
+	/** No partition table and no file system anywhere on the drive: there is nothing to lose. */
+	blank: z.boolean(),
+	/** Every partition (or the drive itself) with a file system. More than one and no `partition` asked: nothing below is read. */
+	partitions: z.array(DriveDevicePath).max(128),
+	partition: DriveDevicePath.nullable(),
+	fsType: Text.nullable(),
+	label: Text.nullable(),
+	uuid: Text.nullable(),
+	sizeBytes: Bytes.nullable(),
+	usedBytes: Bytes.nullable(),
+	/** Names in the top folder, cleaned, at most 20. Shown to the owner only: never stored, logged or put in the activity log. */
+	entries: z.array(z.string().max(255)).max(DATA_DISK_PEEK_NAMES),
+	/** How many names there are besides those. */
+	more: z.number().int().nonnegative(),
+	/** Nothing in the top folder (`lost+found` does not count). */
+	empty: z.boolean(),
+	/** The disk says it was a data disk of neod. */
+	marker: z.strictObject({ diskId: DataDiskId, slot: DataSlot }).nullable(),
+	/** Null when the files can be kept. */
+	cannotKeep: DataDiskKeepProblem.nullable(),
+});
+export type DataDiskPeekResult = z.infer<typeof DataDiskPeekResult>;
+
+export const DataDiskEraseArgs = z.strictObject({
+	driveId: DriveId,
+	expect: DriveDigest,
+	/** What the owner was told when they confirmed. A drive with a file system is refused unless this is true. */
+	holdsFiles: z.boolean(),
+	label: DriveLabel,
+});
+export type DataDiskEraseArgs = z.infer<typeof DataDiskEraseArgs>;
+
+export const DataDiskEraseResult = z.strictObject({
+	partition: DriveDevicePath,
+	uuid: DataFsUuid,
+	/** The drive as it is now: what the attach that follows is pinned to. */
+	driveId: DriveId,
+	expect: DriveDigest,
+});
+export type DataDiskEraseResult = z.infer<typeof DataDiskEraseResult>;
+
+export const DataDiskEraseProgress = z.strictObject({
+	step: z.enum(["erase", "format"]),
+});
+export type DataDiskEraseProgress = z.infer<typeof DataDiskEraseProgress>;
+
+export const DataDiskAttachArgs = z.strictObject({
+	driveId: DriveId,
+	expect: DriveDigest,
+	partition: DriveDevicePath,
+	uuid: DataFsUuid,
+	slot: DataSlot,
+	diskId: DataDiskId,
+	/** This attach follows an erase the helper just did: only then does the top folder get an owner. */
+	erased: z.boolean(),
+	/** The disk carries the marker of another data disk and the owner wants this neod to take it. */
+	takeOver: z.boolean(),
+});
+export type DataDiskAttachArgs = z.infer<typeof DataDiskAttachArgs>;
+
+export const DataDiskAttachResult = z.strictObject({
+	fsType: DataDiskFs,
+	removable: z.boolean(),
+});
+export type DataDiskAttachResult = z.infer<typeof DataDiskAttachResult>;
+
+export const DataDiskAttachProgress = z.strictObject({
+	step: z.enum(["check-files", "connect", "protect", "folder"]),
+});
+export type DataDiskAttachProgress = z.infer<typeof DataDiskAttachProgress>;
+
+export const DataDiskSlotArgs = z.strictObject({ slot: DataSlot });
+export type DataDiskSlotArgs = z.infer<typeof DataDiskSlotArgs>;
+
+export const DataDiskEjectArgs = z.strictObject({
+	slot: DataSlot,
+	driveId: DriveId,
+	expect: DriveDigest,
+});
+export type DataDiskEjectArgs = z.infer<typeof DataDiskEjectArgs>;
+
+/** Writes the unit of a slot again from what neod has stored (`neo disks repair`). Touches no disk. */
+export const DataDiskRestoreArgs = z.strictObject({
+	slot: DataSlot,
+	uuid: DataFsUuid,
+	fsType: DataDiskFs,
+	removable: z.boolean(),
+});
+export type DataDiskRestoreArgs = z.infer<typeof DataDiskRestoreArgs>;
+
+export const DATA_DISK_SUBFOLDERS = ["apps", "drop"] as const;
+export const DataDiskFolderArgs = z.strictObject({
+	slot: DataSlot,
+	folder: z.enum(DATA_DISK_SUBFOLDERS),
+});
+export type DataDiskFolderArgs = z.infer<typeof DataDiskFolderArgs>;
+
+export const DataDiskStatusArgs = z.strictObject({});
+
+/** What the host says about one slot that has a unit. No file names. */
+export const DataDiskSlotStatus = z.strictObject({
+	slot: DataSlot,
+	uuid: DataFsUuid,
+	fsType: DataDiskFs,
+	removable: z.boolean(),
+	/** systemd's `ActiveState` and `Result` of the mount unit. */
+	unit: Text,
+	result: Text,
+	/** A block device with that file system id is there. */
+	present: z.boolean(),
+	/** The drive it is on, when present. */
+	driveId: DriveId.nullable(),
+	/** Something is mounted at the slot. */
+	mounted: z.boolean(),
+	/** What is mounted there is this file system. */
+	ours: z.boolean(),
+	readOnly: z.boolean(),
+	/** The disk id of the marker at the slot, when mounted and readable. */
+	markerDiskId: DataDiskId.nullable(),
+	totalBytes: Bytes.nullable(),
+	freeBytes: Bytes.nullable(),
+});
+export type DataDiskSlotStatus = z.infer<typeof DataDiskSlotStatus>;
+
+export const DataDiskStatus = z.strictObject({
+	slots: z.array(DataDiskSlotStatus).max(DATA_SLOTS.length),
+});
+export type DataDiskStatus = z.infer<typeof DataDiskStatus>;

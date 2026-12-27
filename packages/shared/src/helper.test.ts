@@ -130,8 +130,26 @@ describe("progress lines", () => {
 			schema?.safeParse({ bytes: 1, entries: 2, folder: "", extra: 1 }).success,
 		).toBe(false);
 		for (const op of Object.keys(HELPER_OPS) as HelperOp[])
-			if (op !== "disk.scan" && op !== "system-move.erase-old")
+			if (
+				![
+					"disk.scan",
+					"system-move.erase-old",
+					"datadisk.erase",
+					"datadisk.attach",
+				].includes(op)
+			)
 				expect(helperProgressSchema(op), op).toBeUndefined();
+		// Data disks report only which of their steps they are at.
+		expect(
+			helperProgressSchema("datadisk.attach")?.safeParse({ step: "connect" })
+				.success,
+		).toBe(true);
+		expect(
+			helperProgressSchema("datadisk.erase")?.safeParse({
+				step: "erase",
+				name: "x",
+			}).success,
+		).toBe(false);
 		const erase = helperProgressSchema("system-move.erase-old");
 		expect(
 			erase?.safeParse({ step: "Writing zeros", bytes: 5, total: 10 }).success,

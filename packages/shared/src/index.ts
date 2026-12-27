@@ -29,6 +29,7 @@ export * from "./cloudflare.js";
 export * from "./cloudflare-health.js";
 export * from "./colors.js";
 export * from "./connectivity.js";
+export * from "./data-disks.js";
 export * from "./desktop.js";
 export * from "./desktop-apps.js";
 export * from "./desktop-prefs.js";

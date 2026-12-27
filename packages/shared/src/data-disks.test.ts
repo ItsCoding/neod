@@ -1,0 +1,45 @@
+import { describe, expect, it } from "vitest";
+import {
+	DataDiskName,
+	DataFsUuid,
+	DataSlot,
+	dataDiskPath,
+	dataDiskUnit,
+	erasePhrase,
+} from "./data-disks.js";
+
+describe("data disk shapes", () => {
+	it("has eight slots and nothing else", () => {
+		expect(DataSlot.safeParse("disk8").success).toBe(true);
+		for (const bad of ["disk0", "disk9", "disk1/..", "disk10", ""])
+			expect(DataSlot.safeParse(bad).success, bad).toBe(false);
+		expect(dataDiskPath("disk2")).toBe("/srv/disks/disk2");
+		expect(dataDiskUnit("disk2")).toBe("srv-disks-disk2.mount");
+	});
+
+	it("takes only the file system id ext4 and xfs write", () => {
+		expect(
+			DataFsUuid.safeParse("0f0e0d0c-1111-2222-3333-444455556666").success,
+		).toBe(true);
+		for (const bad of [
+			"5E2A-1B7C",
+			"0f0e0d0c-1111-2222-3333-444455556666\n",
+			"../0f0e0d0c-1111-2222-3333-444455556666",
+		])
+			expect(DataFsUuid.safeParse(bad).success, bad).toBe(false);
+	});
+
+	it("takes a plain name of at most 32 characters", () => {
+		expect(DataDiskName.parse(" Photos (2019) ")).toBe("Photos (2019)");
+		expect(DataDiskName.safeParse("Büro Daten").success).toBe(true);
+		for (const bad of ["", "   ", "a/b", "a\nb", "x".repeat(33), "<b>"])
+			expect(DataDiskName.safeParse(bad).success, JSON.stringify(bad)).toBe(
+				false,
+			);
+	});
+
+	it("asks for the word erase only when there are files", () => {
+		expect(erasePhrase("/dev/sdb", true)).toBe("erase sdb");
+		expect(erasePhrase("/dev/nvme1n1", false)).toBe("nvme1n1");
+	});
+});
