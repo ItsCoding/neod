@@ -1153,7 +1153,7 @@
 .dlg .hm-card {
 	min-height: 56px;
 }
-@media (max-width: 719.98px) {
+@media (pointer: coarse) {
 	.hm-find input {
 		font-size: 16px;
 	}
