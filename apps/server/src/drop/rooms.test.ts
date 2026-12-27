@@ -959,6 +959,30 @@ describe("names and left-over state (review-8)", () => {
 		expect(h.rooms.join(id, `${zwsp}${bom}`).label).toMatch(/^Guest /);
 	});
 
+	test("the words a room has for its owner and for oneself are no guest's name, however they are spaced", async () => {
+		const { id } = await makeRoom();
+		const [filler, blank, fullwidthO] = [0x3164, 0x2800, 0xff2f].map((c) =>
+			String.fromCodePoint(c),
+		);
+		for (const name of [
+			"You",
+			"y o u",
+			`Yo${filler}u`,
+			"Du",
+			"Besitzer",
+			"besitzerin",
+			"O wner",
+			`${fullwidthO}wner`,
+		]) {
+			expect(h.rooms.join(id, name).label).toMatch(/ \(guest\)$/);
+		}
+		for (const name of [filler, `${blank}${blank}`, " \u0301 "]) {
+			expect(h.rooms.join(id, name ?? "").label).toMatch(/^Guest \d+$/);
+		}
+		expect(h.rooms.join(id, "Youssef").label).toBe("Youssef");
+		expect(h.rooms.join(id, "Dudu").label).toBe("Dudu");
+	});
+
 	test("the direct entries of a room that expired are forgotten", async () => {
 		const { id } = await makeRoom({
 			title: "Short",

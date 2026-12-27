@@ -110,9 +110,16 @@ const CONTROL = /[\u0000-\u001f\u007f]/g;
 // joiner, byte order mark) are invisible or turn the text around them; they have no place in a name.
 const FORMAT = /\p{Cf}/gu;
 
+// What takes no room on a screen or is drawn as nothing: spaces, format characters, fillers, the empty braille pattern, and
+// marks that have no letter to sit on.
+const UNSEEN = /[\s\p{Cf}\p{Default_Ignorable_Code_Point}\p{M}\u2800]/gu;
+
+// How a room names its owner and oneself, on the owner's page and on a guest's.
+const TAKEN = new Set(["owner", "you", "besitzer", "besitzerin", "du"]);
+
 /**
- * What a guest's page is called by: no control or direction characters, one space between words, at most 40 characters. The
- * name "Owner" is the owner's: a guest who asks for it is "Owner (guest)".
+ * What a guest's page is called by: no control or direction characters, one space between words, at most 40 characters. A name
+ * with nothing to see is no name. A guest who asks for a word of `TAKEN`, however it is written, is marked as a guest.
  */
 function cleanLabel(label: string | undefined): string | undefined {
 	if (label === undefined) return undefined;
@@ -124,9 +131,9 @@ function cleanLabel(label: string | undefined): string | undefined {
 		Array.from(plain.trim()).slice(0, 40).join(""),
 	);
 	if (!parsed.success) return undefined;
-	return parsed.data.trim().toLowerCase() === "owner"
-		? `${parsed.data} (guest)`
-		: parsed.data;
+	const seen = parsed.data.normalize("NFKC").replace(UNSEEN, "").toLowerCase();
+	if (seen === "") return undefined;
+	return TAKEN.has(seen) ? `${parsed.data} (guest)` : parsed.data;
 }
 
 /** What everybody in a room sees of an item. */
