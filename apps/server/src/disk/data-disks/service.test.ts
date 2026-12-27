@@ -1060,7 +1060,7 @@ describe("taking a disk out of use", () => {
 		await done(s, await keep(s, SPARE, "Archive"));
 		await s.helper.call("datadisk.detach", { slot: "disk1" });
 		expect(await s.disks.repair()).toEqual([
-			{ slot: "disk1", name: "Archive", done: true },
+			{ slot: "disk1", name: "Archive", done: true, connected: true },
 		]);
 		expect(await stateOf(s)).toBe("ready");
 	});

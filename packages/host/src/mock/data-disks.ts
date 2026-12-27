@@ -75,7 +75,7 @@ export interface MockDataDisks {
 	stop(args: { slot: DataSlot }): { ok: true };
 	eject(args: DataDiskEjectArgs): { poweredOff: boolean };
 	detach(args: { slot: DataSlot }): { ok: true };
-	restore(args: DataDiskRestoreArgs): { ok: true };
+	restore(args: DataDiskRestoreArgs): { ok: true; mounted: boolean };
 	folder(args: { slot: DataSlot; folder: "apps" | "drop" }): { ok: true };
 	status(): DataDiskStatus;
 }
@@ -346,7 +346,7 @@ export function createMockDataDisks(
 			state.mounted = whereIs(uuid) !== null;
 			slots.set(slot, state);
 			apply(slot, state);
-			return { ok: true };
+			return { ok: true, mounted: state.mounted };
 		},
 
 		folder({ slot }) {

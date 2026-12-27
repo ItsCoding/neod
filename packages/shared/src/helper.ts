@@ -12,6 +12,7 @@ import {
 	DataDiskPeekArgs,
 	DataDiskPeekResult,
 	DataDiskRestoreArgs,
+	DataDiskRestoreResult,
 	DataDiskSlotArgs,
 	DataDiskStatus,
 	DataDiskStatusArgs,
@@ -769,7 +770,7 @@ export const HELPER_OPS = {
 	},
 	"datadisk.restore": {
 		args: DataDiskRestoreArgs,
-		result: HelperOk,
+		result: DataDiskRestoreResult,
 		timeoutMs: 420_000,
 	},
 	"datadisk.folder": {

@@ -92,7 +92,13 @@ export async function disksCommand(
 		const answers = await disks.repair();
 		for (const a of answers) {
 			out(
-				`${a.slot}\t${escapeUnsafeNameChars(a.name)}\t${a.done ? "set up again" : "could not be set up"}`,
+				`${a.slot}\t${escapeUnsafeNameChars(a.name)}\t${
+					!a.done
+						? "could not be set up"
+						: a.connected
+							? "set up again"
+							: "set up again, not connected"
+				}`,
 			);
 			if (a.done) audit("disk.data.repair", a.slot);
 		}

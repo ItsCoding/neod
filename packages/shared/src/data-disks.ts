@@ -203,6 +203,11 @@ export const DataDiskRestoreArgs = z.strictObject({
 	removable: z.boolean(),
 });
 export type DataDiskRestoreArgs = z.infer<typeof DataDiskRestoreArgs>;
+export const DataDiskRestoreResult = z.strictObject({
+	ok: z.literal(true),
+	/** The disk is connected now; false when its unit is written and the mount did not work. */
+	mounted: z.boolean(),
+});
 
 export const DATA_DISK_SUBFOLDERS = ["apps", "drop"] as const;
 export const DataDiskFolderArgs = z.strictObject({

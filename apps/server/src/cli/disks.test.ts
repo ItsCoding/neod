@@ -111,6 +111,19 @@ describe("neo disks", () => {
 		expect(f.actions()).toEqual([["disk.data.repair", "disk1"]]);
 	});
 
+	test("repair says when a disk is set up and not connected", async () => {
+		const f = await fixture();
+		await f.setUp("disk1", "Archive");
+		await f.mock.call("datadisk.detach", { slot: "disk1" });
+		const call = f.mock.call.bind(f.mock);
+		f.mock.call = (async (op: never, args: never) => {
+			const answer = await call(op, args);
+			return op === "datadisk.restore" ? { ok: true, mounted: false } : answer;
+		}) as typeof f.mock.call;
+		expect(await f.run("disks", "repair")).toBe(0);
+		expect(f.out).toEqual(["disk1\tArchive\tset up again, not connected"]);
+	});
+
 	test("forget takes the unit and the row away and touches no disk", async () => {
 		const f = await fixture();
 		await f.setUp("disk1", "Archive");

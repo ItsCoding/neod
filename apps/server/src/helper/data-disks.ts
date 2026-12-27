@@ -1174,9 +1174,10 @@ export function createDataDiskOpsModule(
 			const write = async () => {
 				if (!(await stateAt(slot)).mounted) await requireSlotFolder(slot);
 				await writeUnits(slot, { uuid, fsType, removable });
-				// A disk that is not there makes this fail; the unit is written and the status says the rest.
+				// A disk that is not there makes this fail; the unit is written and the answer says it is not connected.
 				await deps.units.enableNow(dataDiskUnit(slot)).catch(() => {});
-				return { ok: true as const };
+				const { mounted } = await stateAt(slot);
+				return { ok: true as const, mounted };
 			};
 			const device = devices[0];
 			if (device === undefined) {

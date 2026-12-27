@@ -2344,8 +2344,15 @@ describe("datadisk.restore", () => {
 	it("writes the unit of a disk that is mounted at its own slot", async () => {
 		const r = rig();
 		await r.attach();
-		expect(await restore(r)).toEqual({ ok: true });
-		expect(await restore(r)).toEqual({ ok: true });
+		expect(await restore(r)).toEqual({ ok: true, mounted: true });
+		expect(await restore(r)).toEqual({ ok: true, mounted: true });
+	});
+
+	it("says when the unit is written and the disk did not connect", async () => {
+		const r = rig();
+		r.world.systemctlExit.set("enable", 1);
+		expect(await restore(r)).toEqual({ ok: true, mounted: false });
+		expect(existsSync(unitFile())).toBe(true);
 	});
 
 	it("needs the slot folder protected while nothing is mounted there", async () => {
@@ -2386,7 +2393,7 @@ describe("datadisk.restore", () => {
 		const there = rig();
 		await restore(there);
 		there.world.lsblk = [system()];
-		expect(await restore(there)).toEqual({ ok: true });
+		expect(await restore(there)).toMatchObject({ ok: true });
 		await refused(
 			restore(there, { removable: true }),
 			"CONFLICT",

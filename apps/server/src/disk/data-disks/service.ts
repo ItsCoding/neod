@@ -8,6 +8,7 @@ import {
 	DataDiskFs,
 	type DataDiskList,
 	type DataDiskRenameInput,
+	DataDiskRestoreResult,
 	type DataDiskSlotStatus,
 	type DataDiskState,
 	DataDiskStatus,
@@ -47,6 +48,14 @@ const lasting = (drive: Drive, drives: Drive[]): boolean =>
 				d.id.startsWith(`${drive.id}-`) ||
 				drive.id.startsWith(`${d.id}-`)),
 	);
+
+/** What `neo disks repair` did with one disk. */
+export interface RepairAnswer {
+	slot: DataSlot;
+	name: string;
+	done: boolean;
+	connected: boolean;
+}
 
 export const DISK_WORK_MESSAGE =
 	"A disk is being set up or formatted. Wait until that is done.";
@@ -603,20 +612,23 @@ export class DataDisks {
 	}
 
 	/** Writes the unit of every disk neod remembers and the system has none for. */
-	async repair(): Promise<{ slot: DataSlot; name: string; done: boolean }[]> {
+	async repair(): Promise<RepairAnswer[]> {
 		const { slots } = await this.status();
-		const answers: { slot: DataSlot; name: string; done: boolean }[] = [];
+		const answers: RepairAnswer[] = [];
 		for (const row of this.deps.store.list()) {
 			if (!row.finished || !row.fsUuid) continue;
 			if (slots.some((s) => s.slot === row.slot)) continue;
 			let done = true;
+			let connected = false;
 			try {
-				await this.deps.helper.call("datadisk.restore", {
-					slot: row.slot,
-					uuid: row.fsUuid,
-					fsType: DataDiskFs.parse(row.fsType),
-					removable: row.removable,
-				});
+				connected = DataDiskRestoreResult.parse(
+					await this.deps.helper.call("datadisk.restore", {
+						slot: row.slot,
+						uuid: row.fsUuid,
+						fsType: DataDiskFs.parse(row.fsType),
+						removable: row.removable,
+					}),
+				).mounted;
 			} catch (error) {
 				done = false;
 				this.deps.onError(
@@ -624,7 +636,7 @@ export class DataDisks {
 					error,
 				);
 			}
-			answers.push({ slot: row.slot, name: row.name, done });
+			answers.push({ slot: row.slot, name: row.name, done, connected });
 		}
 		return answers;
 	}
