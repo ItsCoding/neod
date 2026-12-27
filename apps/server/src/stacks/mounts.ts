@@ -3,6 +3,7 @@ import { isAbsolute, join, normalize } from "node:path";
 import type { DockerDriver } from "@neo/host";
 import {
 	type AddMountInput,
+	DATA_DISKS_ROOT,
 	type DockerVolume,
 	MOUNT_ROOT,
 	type MountView,
@@ -38,6 +39,8 @@ const BIND_ROOTS = ["/srv", "/mnt", "/media"];
 const REFUSED_TARGETS = ["/proc", "/sys", "/dev"];
 const VOLUME_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 export const NAS_TOKEN = /\/mnt\/neo\/[^\s"'`:,}\]#]+/g;
+/** A path on a data disk anywhere in a text. */
+const DISK_TOKEN = /\/srv\/disks\/[^\s"'`:,}\]#]+/g;
 
 /**
  * The services and their mounts as the panel mounts are judged against. An addition or a change (`acting`) throws where
@@ -175,6 +178,8 @@ export interface MountsDeps {
 	) => Promise<{ services: string[]; mounts: MountView[] } | null>;
 	composeText: (row: StackRow) => Promise<string | null>;
 	overrideText: (row: StackRow) => string | null;
+	/** The model of the deploy that runs, as Compose resolved it; null before the first one. */
+	modelText?: (row: StackRow) => string | null;
 	/** The projects root (`/srv/stacks`): no panel source may lie inside it. */
 	projectsRoot?: string;
 	/** A folder below the login user's home folder may be a source, looked at through the file helper (never by `realPath`). */
@@ -537,14 +542,23 @@ export class StackMounts {
 		const found = new Set<string>();
 		const scan = (text: string | null) => {
 			for (const m of text?.match(NAS_TOKEN) ?? []) found.add(m);
+			for (const m of text?.match(DISK_TOKEN) ?? []) found.add(m);
 		};
 		scan(await this.d.composeText(row).catch(() => null));
 		scan(this.d.overrideText(row));
+		// the model that runs has every source resolved, also one the file names through a variable; only data disks are
+		// taken from it, where a folder that is missed would be the empty one below the disk
+		for (const m of this.d.modelText?.(row)?.match(DISK_TOKEN) ?? [])
+			found.add(m);
 		// the stack's own folder, by name: its share is still one it uses while the compose file there cannot be read
 		let folder: string | null = null;
 		if (row.source.kind === "directory" && !isElsewhere(row)) {
 			const file = join(row.source.path, row.source.composeFile);
-			if (file.startsWith(`${MOUNT_ROOT}/`)) folder = file;
+			if (
+				file.startsWith(`${MOUNT_ROOT}/`) ||
+				file.startsWith(`${DATA_DISKS_ROOT}/`)
+			)
+				folder = file;
 		}
 		const volumes = await this.d.volumes().catch(() => []);
 		for (const m of readNeoMounts(this.d.db, row.id)) {

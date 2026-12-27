@@ -566,6 +566,40 @@ describe("StackMounts.remove, pathsOf and usersOf", () => {
 		]);
 	});
 
+	test("pathsOf finds folders on data disks, also those only the model that runs names", async () => {
+		const row = h.service.store.byName("blog");
+		if (!row) throw new Error("no stack");
+		const m = new StackMounts({
+			db: h.db,
+			store: h.service.store,
+			docker: h.host.docker,
+			storage: nas,
+			volumes: async () => [],
+			composeView: async () => null,
+			composeText: async () =>
+				[
+					"services:",
+					"  web:",
+					"    volumes:",
+					"      - /srv/disks/disk1/apps/blog:/data",
+					"      - ${FILMS}:/films",
+					"volumes:",
+					"  db:",
+					"    driver_opts: { o: bind, device: /srv/disks/disk3/db }",
+				].join("\n"),
+			overrideText: () => "source: /srv/disks/disk2\n",
+			// what Compose resolved: a source the file only names through a variable
+			modelText: () =>
+				'{"volumes":[{"type":"bind","source":"/srv/disks/disk4/films"}]}',
+		});
+		expect((await m.pathsOf(row)).sort()).toEqual([
+			"/srv/disks/disk1/apps/blog",
+			"/srv/disks/disk2",
+			"/srv/disks/disk3/db",
+			"/srv/disks/disk4/films",
+		]);
+	});
+
 	test("pathsOf names a stack's folder on a share also while its compose file cannot be read", async () => {
 		const row = h.service.store.byName("blog");
 		if (!row) throw new Error("no stack");
