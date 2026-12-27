@@ -29,6 +29,12 @@ export class NasWanted {
 
 	/** The newest revision a stack had when it was stopped, since neod started. */
 	private readonly stoppedAt = new Map<string, number>();
+	/** How often each stack was stopped or forgotten since neod started: what was read before that is old. */
+	private readonly stops = new Map<string, number>();
+
+	changes(stackId: string): number {
+		return this.stops.get(stackId) ?? 0;
+	}
 
 	/** The stack was stopped or downed; `rev` is its newest revision. */
 	stopped(stackId: string, rev: number): void {
@@ -53,6 +59,7 @@ export class NasWanted {
 	}
 
 	clear(stackId: string): void {
+		this.stops.set(stackId, this.changes(stackId) + 1);
 		this.db
 			.delete(stackNasWanted)
 			.where(eq(stackNasWanted.stackId, stackId))
@@ -79,7 +86,7 @@ export interface WatchHost {
 	busy(name: string): boolean;
 	/** `stack.action up`. */
 	up(name: string): Promise<unknown>;
-	/** `stack.action stop`, when the storage under a running stack is gone. */
+	/** neod's own stop, when the storage under a running stack is gone: it leaves the owner's wish as it is. */
 	stop?(name: string): Promise<unknown>;
 }
 
@@ -182,6 +189,11 @@ export class NasWatch {
 			// A deploy, an action, a backup or a restore is under way: what the containers show now is not the owner's wish
 			// (a stop leaves the container running for seconds, and a pass then would mark the stack wanted again).
 			if (this.d.host.busy(stack.name)) continue;
+			// Asked again before anything is written or stopped: the owner may have stopped it while this looked.
+			const seen = this.d.wanted.changes(stack.id);
+			const untouched = () =>
+				this.d.wanted.changes(stack.id) === seen &&
+				!this.d.host.busy(stack.name);
 			try {
 				const deps = await this.d.host.depsOf(stack.id);
 				if (deps.length === 0) {
@@ -194,15 +206,15 @@ export class NasWatch {
 					const lost = this.d.host.stop
 						? await this.d.gates.firstLost(deps)
 						: null;
+					if (!untouched()) continue;
+					this.d.wanted.mark(stack.id);
 					if (lost) {
-						await this.d.host.stop?.(stack.name);
-						// the stop is neod's, not the owner's: the stack stays wanted, and is brought up without the pause
-						this.d.wanted.mark(stack.id);
+						// neod's own stop: the stack stays wanted, and is brought up without the pause
 						this.waiting.set(stack.id, lost);
 						this.tried.delete(stack.id);
+						await this.d.host.stop?.(stack.name);
 						continue;
 					}
-					this.d.wanted.mark(stack.id);
 					this.waiting.delete(stack.id);
 					if (bad?.dep.kind === "nas")
 						stalled.push({

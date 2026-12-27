@@ -1361,11 +1361,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						{ name: name as StackName, action: "up", opId: randomUUID() },
 						"automation",
 					),
-				stop: (name) =>
-					stacks.action(
-						{ name: name as StackName, action: "stop", opId: randomUUID() },
-						"automation",
-					),
+				stop: (name) => stacks.stopForStorage(name),
 			},
 			onError: failed("nas watch failed"),
 		});

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import { createNasGate } from "./nas.js";
@@ -254,6 +254,72 @@ describe("StorageGates", () => {
 	});
 });
 
+describe("a stop the owner makes while the watch looks", () => {
+	/** A call that waits until it is let go. */
+	const held = () => {
+		let go = () => {};
+		const wait = new Promise<void>((resolve) => {
+			go = resolve;
+		});
+		return { wait, go: () => go() };
+	};
+
+	test.each([
+		["the containers", "containers"],
+		["the storage", "ready"],
+		["whether the storage is gone", "lost"],
+	] as const)("stays, also while the watch asks for %s", async (_, slow) => {
+		const gate = held();
+		let asked = false;
+		const wait = async (what: string) => {
+			if (what !== slow) return;
+			asked = true;
+			await gate.wait;
+		};
+		const stopped: string[] = [];
+		gates.register("block", {
+			depsOf: () => [],
+			ready: async () => {
+				await wait("ready");
+				return { ok: true, message: null };
+			},
+			lost: async () => {
+				await wait("lost");
+				return "The disk Films is not connected";
+			},
+			onReady: () => () => {},
+		});
+		const watching = new NasWatch({
+			gates,
+			wanted,
+			clock: () => now,
+			host: {
+				stacks: () => [{ id: "id1", name: "s-id1" }],
+				depsOf: async () => [{ kind: "block", slot: "disk1" }],
+				containers: async () => {
+					await wait("containers");
+					return { total: 1, running: 1 };
+				},
+				busy: () => false,
+				up: async (name) => {
+					started.push(name);
+				},
+				stop: async (name) => {
+					stopped.push(name);
+				},
+			},
+		});
+		wanted.mark("id1");
+		const pass = watching.tick();
+		await vi.waitFor(() => expect(asked).toBe(true));
+		wanted.stopped("id1", 1);
+		gate.go();
+		await pass;
+		expect(wanted.has("id1")).toBe(false);
+		expect(stopped).toEqual([]);
+	});
+});
+
 describe("NasWatch and a data disk", () => {
 	/** A disk that is there, gone, or back and not yet for long enough. */
 	let disk: "ready" | "gone" | "back";
@@ -289,8 +355,6 @@ describe("NasWatch and a data disk", () => {
 				},
 				stop: async (name) => {
 					stopped.push(name);
-					// as the stop of anyone else does
-					wanted.stopped("id1", 1);
 					running.id1 = { total: 1, running: 0 };
 				},
 			},

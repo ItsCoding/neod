@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { realpath } from "node:fs/promises";
@@ -2586,6 +2587,17 @@ export class StackService {
 						.catch((error) => this.opts.onError?.(error));
 				return started;
 			},
+		);
+	}
+
+	/** neod's own stop of a stack whose storage is gone: the owner's wish to have it running stays. */
+	async stopForStorage(name: string): Promise<{ jobId: string }> {
+		return this.queue.run(`stack:${name}`, randomUUID(), "stop", async () =>
+			this.deployer.action(
+				this.require(name),
+				{ action: "stop" },
+				{ keepWish: true },
+			),
 		);
 	}
 

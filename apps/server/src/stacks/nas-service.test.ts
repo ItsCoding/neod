@@ -196,6 +196,47 @@ describe("a stack with a NAS folder", () => {
 });
 
 describe("a stack with a folder on a data disk", () => {
+	const wantedNow = () => wanted.has(h.service.store.byName("media")?.id ?? "");
+
+	test("neod's own stop keeps that the owner wants it running; the owner's stop meanwhile takes that back", async () => {
+		await deployed();
+		await watch.tick();
+		const own = await h.service.stopForStorage("media");
+		expect(wantedNow()).toBe(true);
+		await over(own.jobId);
+		expect(await stateOf("media")).toBe("stopped");
+		expect(wantedNow()).toBe(true);
+		const up = await h.service.action({
+			name: "media" as never,
+			action: "up",
+			opId: opId(),
+		});
+		await over(up.jobId);
+		// Docker takes its time over neod's stop
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const compose = h.host.docker.compose;
+		const act = compose.action.bind(compose);
+		compose.action = async (...args) => {
+			await held;
+			return act(...args);
+		};
+		const again = await h.service.stopForStorage("media");
+		// pressed while neod's stop is still running
+		await expect(
+			h.service.action({
+				name: "media" as never,
+				action: "stop",
+				opId: opId(),
+			}),
+		).resolves.toEqual({ jobId: again.jobId });
+		expect(wantedNow()).toBe(false);
+		release();
+		await over(again.jobId);
+	});
+
 	test("is refused while the disk is not connected, and says it waits for a disk", async () => {
 		await deployed();
 		const down = await h.service.action({

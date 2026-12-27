@@ -285,14 +285,26 @@ export class Deployer {
 		return "started";
 	}
 
+	/** The stop jobs neod itself asked for, by stack: the owner's stop goes with one that still runs. */
+	private readonly ownStops = new Map<string, string>();
+
 	/** `stack.action`: the job is watched only to tell the views when it is over. */
 	async action(
 		row: StackRow,
 		input: { action: StackOp; service?: ServiceName },
+		/** neod's own stop: the owner's wish to have the stack running is left as it is. */
+		opts: { keepWish?: boolean } = {},
 	): Promise<{ jobId: string }> {
 		// first: while a stack's box is away, that is why nothing starts (not what waits for it)
 		const box = this.host.box?.(row);
 		await this.host.putBackDone(row.name);
+		const own = this.ownStops.get(row.name);
+		if (own && !opts.keepWish && this.host.busy(row.name)) {
+			// the owner's stop always counts, also while neod's runs
+			if (input.action === "stop" || input.action === "down")
+				this.host.stopped?.(row);
+			if (input.action === "stop") return { jobId: own };
+		}
 		this.ensureIdle(row.name);
 		if (
 			input.action === "up" ||
@@ -300,7 +312,10 @@ export class Deployer {
 			input.action === "restart"
 		)
 			await this.host.gate?.(row);
-		else if (input.action === "stop" || input.action === "down")
+		else if (
+			!opts.keepWish &&
+			(input.action === "stop" || input.action === "down")
+		)
 			this.host.stopped?.(row);
 		const job = await this.host.jobs.start("stack.action", {
 			stack: row.name,
@@ -309,9 +324,12 @@ export class Deployer {
 			...(input.service ? { service: input.service } : {}),
 			...(box ? { box: { id: box.id, name: box.name } } : {}),
 		});
+		if (opts.keepWish) this.ownStops.set(row.name, job.id);
 		const unwatch = this.host.jobs.watch(job.id, (view) => {
 			if (!isFinal(view.state)) return;
 			queueMicrotask(() => unwatch());
+			if (this.ownStops.get(row.name) === job.id)
+				this.ownStops.delete(row.name);
 			this.prune(row.name);
 			this.host.touch(row.name);
 			void this.next(row.name);
