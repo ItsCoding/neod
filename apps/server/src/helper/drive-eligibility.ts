@@ -63,6 +63,27 @@ const locked = (reason: string): Eligibility => ({
 	lockedReason: reason,
 });
 
+/** What a member of a pool is called, by the file system `lsblk` shows on it. */
+const POOL_NAMES: ReadonlyMap<string, string> = new Map([
+	["zfs_member", "A ZFS disk, alone or part of a pool."],
+	["ceph_bluestore", "A disk of a Ceph cluster."],
+	["bcache", "A bcache disk."],
+	["drbd", "A DRBD disk."],
+	["bcachefs", "A bcachefs disk, alone or part of a pool."],
+	["stratis", "A Stratis disk."],
+]);
+
+/** Why a member of a pool is locked. neod erases none of them: that is done where the pool is known. */
+function poolReason(drive: DriveForEligibility): string {
+	const types = drive.partitions.map((p) => p.fsType ?? "");
+	const name =
+		types.map((t) => POOL_NAMES.get(t)).find((n) => n !== undefined) ??
+		(types.includes("btrfs")
+			? "A disk of a btrfs file system over several disks."
+			: "Part of a pool that spans disks.");
+	return `${name} Clear it elsewhere first, then neod can use it.`;
+}
+
 /** Every use on the drive itself and on its partitions, each once. */
 export function usesOf(drive: DriveForEligibility): Set<DriveUse> {
 	const uses = new Set<DriveUse>(drive.use);
@@ -120,10 +141,7 @@ export function eligibility(
 	if (uses.has("swap")) return locked("A partition is used as swap");
 	if (uses.has("lvm")) return locked("Part of an LVM volume group");
 	if (uses.has("raid")) return locked("Part of a RAID array");
-	if (uses.has("pool"))
-		return locked(
-			"Part of a pool that spans disks (ZFS, btrfs, Ceph or similar)",
-		);
+	if (uses.has("pool")) return locked(poolReason(drive));
 	if (uses.has("luks")) return locked("An encrypted volume of it is open");
 	if (facts.heldDisks.includes(drive.path))
 		return locked("Another device uses this drive");

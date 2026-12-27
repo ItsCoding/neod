@@ -1348,7 +1348,7 @@ describe("reading the host: the move record and the encryption progress", () => 
 	});
 });
 
-describe("disks that are in use without a mount", () => {
+describe("the rule for pools and machine disks", () => {
 	const disk = (kname: string, fstype: string, uuid = `id-${kname}`): N =>
 		dev({
 			kname,
@@ -1373,19 +1373,19 @@ describe("disks that are in use without a mount", () => {
 			...host({ lsblk: [nvme(), ...devices], mounts: NVME_MOUNTS }),
 			...over,
 		}).list.drives;
-	const POOL = "Part of a pool that spans disks (ZFS, btrfs, Ceph or similar)";
+	const clear = "Clear it elsewhere first, then neod can use it.";
 
 	it.each([
-		"zfs_member",
-		"bcache",
-		"ceph_bluestore",
-		"drbd",
-		"bcachefs",
-		"stratis",
-	])("locks a drive with a %s signature", (type) => {
+		["zfs_member", "A ZFS disk, alone or part of a pool."],
+		["ceph_bluestore", "A disk of a Ceph cluster."],
+		["bcache", "A bcache disk."],
+		["drbd", "A DRBD disk."],
+		["bcachefs", "A bcachefs disk, alone or part of a pool."],
+		["stratis", "A Stratis disk."],
+	])("says what a drive with a %s signature holds", (type, what) => {
 		const sdb = find(read([disk("sdb", type)]), "/dev/sdb");
 		expect(sdb.use).toContain("pool");
-		expect(sdb.lockedReason).toBe(POOL);
+		expect(sdb.lockedReason).toBe(`${what} ${clear}`);
 	});
 
 	it("locks the drives that carry one btrfs together, and not a btrfs on its own", () => {
@@ -1393,8 +1393,10 @@ describe("disks that are in use without a mount", () => {
 			disk("sdb", "btrfs", "same"),
 			disk("sdc", "btrfs", "same"),
 		]);
-		expect(find(two, "/dev/sdb").lockedReason).toBe(POOL);
-		expect(find(two, "/dev/sdc").lockedReason).toBe(POOL);
+		for (const path of ["/dev/sdb", "/dev/sdc"])
+			expect(find(two, path).lockedReason).toBe(
+				`A disk of a btrfs file system over several disks. ${clear}`,
+			);
 		const one = read([disk("sdb", "btrfs")]);
 		expect(find(one, "/dev/sdb").changeable).toBe(true);
 	});

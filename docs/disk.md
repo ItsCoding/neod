@@ -34,6 +34,10 @@ uses, and **locked** with a sentence otherwise:
 | `/`, `/boot`, `/boot/efi`, `/usr`, `/var` or `/etc` is on it (also through LVM, LUKS or RAID) | Holds the system |
 | neod's data (`/var/lib/neo`, the encrypted state volume) is on it | Holds neod's own data |
 | the machines' disks are on it | Holds the disks of the machines |
+| it is one of neod's data disks | A data disk of neod |
+| a virtual machine has the drive or a partition of it | A virtual machine uses this disk |
+| the machines' disks cannot be read (Unmount and Eject still work) | neod cannot tell which disks the virtual machines use |
+| it is a member of ZFS, bcache, Ceph, DRBD, bcachefs, Stratis or a btrfs over several disks | For example: A ZFS disk, alone or part of a pool. Clear it elsewhere first, then neod can use it. |
 | a partition is mounted (also a bind mount, or under the NAS folder) | A partition is mounted at /srv |
 | swap, an LVM physical volume, a RAID member, an open LUKS container | A partition is used as swap, Part of an LVM volume group, ... |
 | the medium is missing, the drive is write protected | There is no medium in this drive, The drive is write protected |
