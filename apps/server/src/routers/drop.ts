@@ -794,6 +794,9 @@ export const dropRouter = router({
 			parts.events.on("item.changed", (item) =>
 				push({ type: "item.changed", item }),
 			),
+			parts.events.on("item.panel", (item) =>
+				push({ type: "item.changed", item }),
+			),
 			parts.events.on("item.removed", (id) =>
 				push({ type: "item.removed", id }),
 			),

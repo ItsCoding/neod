@@ -467,9 +467,7 @@ describe("downloads", () => {
 			],
 		});
 		const made = await h.links.create({ kind: "download", itemId: folder.id });
-		const reply = ResolveReply.parse(
-			(await resolve(tokenOf(made.url))).json(),
-		);
+		const reply = ResolveReply.parse((await resolve(tokenOf(made.url))).json());
 		if (reply.state !== "ok") throw new Error("no grant");
 		const zip = await app.inject({
 			method: "GET",

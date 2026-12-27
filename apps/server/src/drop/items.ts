@@ -101,7 +101,7 @@ export class DropItems {
 		const row = liveItem(this.deps.db, id);
 		if (!row || row.hidden) return;
 		const view = this.withSends([toItemView(row)])[0];
-		if (view) this.deps.events.emit("item.changed", view);
+		if (view) this.deps.events.emit("item.panel", view);
 	}
 
 	private withSends(views: DropItemView[]): DropItemView[] {

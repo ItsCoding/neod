@@ -24,6 +24,8 @@ export interface DropEventMap {
 	"room.rekeyed": [roomId: string];
 	"item.added": [view: DropItemView];
 	"item.changed": [view: DropItemView];
+	/** Only what the panel is told of an item changed (a send, its date): the rooms are not told. */
+	"item.panel": [view: DropItemView];
 	"item.removed": [id: string];
 	/** The owner chose "Send to" for one device: only that device's session may see this. */
 	"device.sendTo": [

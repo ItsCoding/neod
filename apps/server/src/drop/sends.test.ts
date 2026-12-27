@@ -121,6 +121,24 @@ describe("a send", () => {
 	});
 });
 
+describe("telling the panel", () => {
+	test("that a room's item was sent or arrived says nothing to the room", async () => {
+		const { mac } = await setUp();
+		const item = await h.items.addText("in the room", {
+			by: "owner",
+			deviceId: mac.id,
+			roomId: "r1",
+		});
+		const room: unknown[] = [];
+		const panel: string[] = [];
+		h.events.on("room.item", (...args) => room.push(args));
+		h.events.on("item.panel", (view) => panel.push(view.id));
+		h.items.announce(item.id);
+		expect(panel).toEqual([item.id]);
+		expect(room).toEqual([]);
+	});
+});
+
 describe("what is waiting for a device", () => {
 	test("is every send it has not said it got, oldest first, with who sent it", async () => {
 		const { mac, phone, item } = await setUp();
