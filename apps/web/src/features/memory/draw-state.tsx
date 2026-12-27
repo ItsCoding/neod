@@ -1,3 +1,4 @@
+import { NEEDS_RETENTION } from "@neo/shared";
 import { Banner } from "@/components/ui/banner";
 import { formatDate, formatTime } from "@/lib/format";
 import type { DrawStatus } from "./facts-api";
@@ -46,6 +47,12 @@ export function DrawNote({ status }: { status: DrawStatus | undefined }) {
 			<Banner kind="warn" title="This month’s limit is used up">
 				No new facts are drawn until {formatDate(nextMonth(Date.now()))}.
 				<BannerLink href="/memory/storage">Raise the limit</BannerLink>
+			</Banner>
+		),
+		retention: (
+			<Banner kind="warn" title="Facts are not drawn right now">
+				{NEEDS_RETENTION}
+				<BannerLink href="/memory/storage">Choose Sonnet 5.6</BannerLink>
 			</Banner>
 		),
 		failing: (

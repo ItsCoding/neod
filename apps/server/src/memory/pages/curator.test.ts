@@ -8,6 +8,7 @@ import {
 } from "../../../../../tests/support/fake-anthropic/server.js";
 import { createUsage } from "../../assistant/usage.js";
 import {
+	assistantUsage,
 	memoryPageCursor,
 	memoryProject,
 	memoryRun,
@@ -185,6 +186,47 @@ describe("a run", () => {
 			reason: null,
 		});
 		expect(batches()[0]?.deleted).toBe(true);
+	});
+
+	const requestModels = () =>
+		h.db
+			.select()
+			.from(memoryRunRequest)
+			.all()
+			.map((row) => row.model);
+	const bookedTo = () =>
+		h.db
+			.select()
+			.from(assistantUsage)
+			.all()
+			.map((row) => row.model);
+
+	test("a request is stored under the name an older neod prices, and booked to the model that answered", async () => {
+		project("p1", "garden-planner");
+		await curator().runNow();
+		expect(requestModels()).toEqual(["claude-sonnet-5-5"]);
+		await curator().tick();
+		expect(bookedTo()).toEqual(["claude-sonnet-5-6"]);
+		expect(lastRun().state).toBe("done");
+	});
+
+	test("an answer of a model without a price ends the run with a reason, and the most it can cost stays counted", async () => {
+		project("p1", "garden-planner");
+		await curator().runNow();
+		h.db.update(memoryRunRequest).set({ model: "claude-future-9" }).run();
+		for (const request of batches()[0]?.requests ?? [])
+			request.params.model = "claude-future-9";
+		const worst = h.db.select().from(memoryRunRequest).get()?.worstMicros;
+		await curator().tick();
+		expect(lastRun()).toMatchObject({
+			state: "failed",
+			reason: "model",
+			costMicros: worst,
+		});
+		expect(spent()).toBe(worst);
+		expect(texts("p1")).toEqual([]);
+		expect(batches()[0]?.deleted).toBe(true);
+		expect(await curator().runNow()).toBe("started");
 	});
 
 	test("one at a time", async () => {
@@ -456,6 +498,19 @@ describe("an answer that cannot be used", () => {
 				fake.script([answer([paragraph("Half.")], { stopReason: "refusal" })], {
 					match: "garden-planner keeps",
 				}),
+		],
+		[
+			"against its schema",
+			"api",
+			() =>
+				fake.script(
+					[
+						answer([paragraph("Half.")], {
+							stopReason: "schema_enforcement_failed",
+						}),
+					],
+					{ match: "garden-planner keeps" },
+				),
 		],
 		[
 			"cut",

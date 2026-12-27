@@ -355,7 +355,8 @@ export function createWeekAnswer(deps: {
 				return list(
 					found.code === "off" ||
 						found.code === "no-key" ||
-						found.code === "limit"
+						found.code === "limit" ||
+						found.code === "retention"
 						? found.code
 						: "failed",
 					leftOut,

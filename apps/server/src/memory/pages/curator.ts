@@ -1,12 +1,14 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import {
 	type AttentionItem,
+	currentModelName,
 	type MemoryFact,
 	type MemoryPageSettings,
 	type MemoryRun,
 	type MemoryRunNow,
 	type MemoryRunReason,
 	memoryTextHash,
+	storedModelName,
 } from "@neo/shared";
 import {
 	and,
@@ -20,7 +22,11 @@ import {
 	sql,
 } from "drizzle-orm";
 import { z } from "zod";
-import { type Usage, usageFromMessage } from "../../assistant/usage.js";
+import {
+	knownModel,
+	type Usage,
+	usageFromMessage,
+} from "../../assistant/usage.js";
 import { hostZone, lastPlanned } from "../../backups/time.js";
 import type { Db } from "../../db/open.js";
 import {
@@ -459,7 +465,11 @@ export function createCurator(deps: CuratorDeps): Curator {
 	}
 
 	/** The run and what is needed to read its answers, before anything leaves. */
-	function record(requests: Prepared[], checks: Check[], model: string): Run {
+	function record(
+		requests: Prepared[],
+		checks: Check[],
+		model: MemoryPageSettings["model"],
+	): Run {
 		const run: Run = {
 			id: randomUUID(),
 			state: "submitting",
@@ -481,7 +491,8 @@ export function createCurator(deps: CuratorDeps): Curator {
 						runId: run.id,
 						kind: "write",
 						projectId: request.project,
-						model,
+						// an older name, so that the neod before can still price a batch that is out when it is gone back to
+						model: storedModelName(model),
 						worstMicros: request.worstMicros,
 						cursorAt: request.next?.at ?? null,
 						cursorFact: request.next?.fact ?? null,
@@ -524,7 +535,7 @@ export function createCurator(deps: CuratorDeps): Curator {
 						kind: "check",
 						projectId: check.project,
 						pageId: check.page,
-						model,
+						model: storedModelName(model),
 						worstMicros: check.worstMicros,
 					})
 					.run();
@@ -741,14 +752,22 @@ export function createCurator(deps: CuratorDeps): Curator {
 		}
 	};
 
+	/** The model an answer is priced by: the one that answered, else the one asked for. Undefined: no price for either. */
+	const pricedAs = (row: Request, message: { model: string }) =>
+		[message.model, currentModelName(row.model)].find(knownModel);
+
 	const costOf = (run: Run, row: Request, result: BatchResult) =>
 		"message" in result
 			? deps.usage.recordPages(
-					row.model,
+					pricedAs(row, result.message) ?? result.message.model,
 					usageFromMessage(result.message),
 					run.id,
+					// without a price, the most the request can have cost stays counted
+					row.worstMicros,
 				).costMicros
 			: 0;
+	const unpriced = (row: Request, result: BatchResult) =>
+		"message" in result && pricedAs(row, result.message) === undefined;
 
 	function done(
 		run: Run,
@@ -800,7 +819,7 @@ export function createCurator(deps: CuratorDeps): Curator {
 					done(run, row, cost, nothing);
 					return "discarded";
 				}
-				const answer = answerOf(result);
+				const answer = unpriced(row, result) ? undefined : answerOf(result);
 				const sent = answer === undefined ? null : sentOf(row, project);
 				if (answer === undefined || !sent) {
 					done(run, row, cost, nothing);
@@ -911,7 +930,7 @@ export function createCurator(deps: CuratorDeps): Curator {
 			if (!result) continue;
 			// a check says nothing about whether the pages could be written
 			if (row.kind === "check") {
-				checked(run, row, result, false);
+				checked(run, row, result, unpriced(row, result));
 				continue;
 			}
 			const outcome = settle(run, row, result, touched);
@@ -922,7 +941,9 @@ export function createCurator(deps: CuratorDeps): Curator {
 				failures.push(
 					"failed" in result
 						? result.failed
-						: (result.message.stop_reason ?? "api"),
+						: unpriced(row, result)
+							? "model"
+							: (result.message.stop_reason ?? "api"),
 				);
 		}
 		const none = failures.length > 0 && !outcomes.some((o) => o !== "failed");
@@ -933,9 +954,11 @@ export function createCurator(deps: CuratorDeps): Curator {
 				? null
 				: failures.every((f) => f === "expired")
 					? "expired"
-					: failures.includes("refusal")
-						? "refused"
-						: "api",
+					: failures.includes("model")
+						? "model"
+						: failures.includes("refusal")
+							? "refused"
+							: "api",
 		});
 		sync(touched);
 	}

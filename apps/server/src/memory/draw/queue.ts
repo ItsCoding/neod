@@ -3,6 +3,7 @@ import {
 	type MemoryFact,
 	type MemoryFactSource,
 	type MemoryViewRow,
+	NEEDS_RETENTION,
 	NeoError,
 } from "@neo/shared";
 import { and, desc, eq, gte, sql } from "drizzle-orm";
@@ -55,6 +56,8 @@ export const SET_ASIDE = RETRY_MS.length + 1;
 /** So many failures in a row, over all sessions, stop all drawing for a while. */
 const FAILURES = 3;
 const PAUSE_MS = 60 * 60_000;
+/** How often a model that the account's data retention refuses is asked again: it cannot change by itself. */
+const REFUSED_MS = 24 * 60 * 60_000;
 const KNOWN_MAX = 60;
 /** What an answer is guessed to be for an estimate, in tokens. */
 const GUESSED_OUTPUT = 1000;
@@ -78,6 +81,8 @@ export interface DrawStatus {
 	overLimit: boolean;
 	/** Since when calls fail; null while they do not. */
 	failingSince: number | null;
+	/** The account keeps too little for the model: nothing is sent before this time, unless the model changes. */
+	refusedUntil: number | null;
 	lastAt: number | null;
 }
 
@@ -120,13 +125,15 @@ export interface DrawQueue {
 	/** Takes a project's older sessions in too. Returns how many. Throws `NeoError` while drawing is off. */
 	older(project: string): number;
 	status(): DrawStatus;
-	/** Whether drawing is paused after failures. */
+	/** Whether nothing can be drawn now: paused after failures, or refused for the account's data retention. */
 	failing(): boolean;
 	setAside(): SetAside[];
 	/** Takes a session that was set aside again. */
 	retry(session: string): void;
 	/** Takes all of them again, and ends a pause after failures. */
 	retryAll(): void;
+	/** Forgets a refusal for data retention: the owner asked to try again. */
+	lift(): void;
 	/** By project; nothing while drawing is off. */
 	olderList(): Older[];
 	/** The "Only facts" sessions whose text waits. */
@@ -217,6 +224,20 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 	let pausedUntil = 0;
 	let failingSince: number | null = null;
 	let lastAt: number | null = null;
+	/** The model and key Anthropic last refused for the account's data retention, and when. */
+	let refusal: { model: string; key: string | undefined; at: number } | null =
+		null;
+	/** Until when nothing is sent; another model, another key or a day ends it. */
+	const refusedUntil = () => {
+		if (
+			refusal &&
+			(refusal.model !== readDrawSettings(db).model ||
+				refusal.key !== model.keyTag?.() ||
+				clock() >= refusal.at + REFUSED_MS)
+		)
+			refusal = null;
+		return refusal ? refusal.at + REFUSED_MS : null;
+	};
 	/** Whether the last round left a session that did not fit what is left of the month. */
 	let overLimit = false;
 	/** One session at a time, a round or one asked for by the owner. */
@@ -389,6 +410,16 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			}
 			if (!result.ok) {
 				if (result.code === "held") return { skip: true };
+				// no session's failure: nothing can be drawn with this model until a day has passed or it is another one
+				if (result.code === "retention") {
+					// what was called, which the owner may have changed while it was out
+					refusal = {
+						model: result.model ?? readDrawSettings(db).model,
+						key: result.key,
+						at: clock(),
+					};
+					return { stop: true };
+				}
 				return ["no-key", "limit", "off"].includes(result.code)
 					? { stop: true }
 					: { failed: result.code };
@@ -506,6 +537,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		failures = 0;
 		pausedUntil = 0;
 		failingSince = null;
+		refusal = null;
 	}
 
 	// ------------------------------------------------------------------------------------------------ stored sessions
@@ -961,6 +993,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 
 	const ready = () =>
 		clock() >= pausedUntil &&
+		refusedUntil() === null &&
 		deps.open?.() !== false &&
 		model.ready() === "ready";
 
@@ -1156,11 +1189,12 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 				lost: pending?.lost() ?? 0,
 				failing: clock() < pausedUntil,
 				failingSince: clock() < pausedUntil ? failingSince : null,
+				refusedUntil: refusedUntil(),
 				overLimit,
 				lastAt,
 			};
 		},
-		failing: () => clock() < pausedUntil,
+		failing: () => clock() < pausedUntil || refusedUntil() !== null,
 		setAside: () =>
 			waiting()
 				.filter((s) => s.attempts >= SET_ASIDE)
@@ -1187,6 +1221,9 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 				.where(gte(memoryChatDraw.attempts, SET_ASIDE))
 				.run();
 			fresh();
+		},
+		lift() {
+			refusal = null;
 		},
 		olderList() {
 			const { on, since, older } = readDrawSettings(db);
@@ -1230,7 +1267,10 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 				}
 				fresh();
 				if (!(await drawPending({ ...found, attempts: 0 })))
-					throw new NeoError("CONFLICT", limit);
+					throw new NeoError(
+						"CONFLICT",
+						refusedUntil() === null ? limit : NEEDS_RETENTION,
+					);
 			});
 		},
 	};

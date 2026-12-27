@@ -62,7 +62,7 @@ export const drawStatus = (over: Partial<DrawStatus> = {}): DrawStatus =>
 		{
 			settings: {
 				on: true,
-				model: "claude-sonnet-5-5",
+				model: "claude-sonnet-5-6",
 				limitUsd: 10,
 				chats: true,
 			},

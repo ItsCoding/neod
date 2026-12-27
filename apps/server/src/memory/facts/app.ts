@@ -81,7 +81,7 @@ export interface DrawStatusView {
 	settings: MemoryDrawSettings;
 	key: boolean;
 	monthMicros: number;
-	state: "off" | "no-key" | "limit" | "ready" | "failing";
+	state: "off" | "no-key" | "limit" | "retention" | "ready" | "failing";
 	waiting: number;
 	setAside: number;
 	lost: number;
@@ -308,9 +308,11 @@ export function createFactsApp(deps: FactsAppDeps) {
 					? "no-key"
 					: model.ready() === "limit" || now.overLimit
 						? "limit"
-						: now.failing
-							? "failing"
-							: "ready",
+						: now.refusedUntil !== null
+							? "retention"
+							: now.failing
+								? "failing"
+								: "ready",
 			waiting: now.waiting,
 			setAside: now.setAside,
 			lost: now.lost,
@@ -436,11 +438,18 @@ export function createFactsApp(deps: FactsAppDeps) {
 			return status();
 		},
 		project(project: string): ProjectDrawView {
-			// only what could not be drawn: the rest waits for quiet, which is no news
-			const failed = waitingOf(project).filter((p) => p.attempts > 0);
-			const next = failed
-				.filter((p) => p.attempts < SET_ASIDE && p.nextAt !== null)
-				.map((p) => p.nextAt as number);
+			const { refusedUntil } = queue.status();
+			// only what could not be drawn: the rest waits for quiet, which is no news. With the model refused, all of it waits
+			// for the same thing
+			const failed = waitingOf(project).filter(
+				(p) => refusedUntil !== null || p.attempts > 0,
+			);
+			const next =
+				refusedUntil !== null
+					? [refusedUntil]
+					: failed
+							.filter((p) => p.attempts < SET_ASIDE && p.nextAt !== null)
+							.map((p) => p.nextAt as number);
 			return {
 				waiting:
 					failed.length === 0
@@ -457,8 +466,13 @@ export function createFactsApp(deps: FactsAppDeps) {
 		},
 		async tryNow(project: string): Promise<void> {
 			const waiting = waitingOf(project);
-			if (waiting.length === 0)
-				throw new NeoError("NOT_FOUND", "No such waiting session");
+			if (waiting.length === 0) {
+				// refused with nothing waiting: the next conversation is taken and tried
+				if (queue.status().refusedUntil === null)
+					throw new NeoError("NOT_FOUND", "No such waiting session");
+				queue.lift();
+				return;
+			}
 			for (const one of waiting) await queue.tryNow(one.id);
 		},
 		/** The owner's "delete the text now": nothing is drawn from it. */

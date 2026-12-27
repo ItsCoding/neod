@@ -1,4 +1,8 @@
-import type { MemoryWeek, MemoryWeekText } from "@neo/shared";
+import {
+	type MemoryWeek,
+	type MemoryWeekText,
+	NEEDS_RETENTION,
+} from "@neo/shared";
 import { useMutation } from "@tanstack/react-query";
 import { Icon, type IconName } from "@/components/icons";
 import { Button } from "@/components/ui/button";
@@ -31,6 +35,7 @@ const WHY: Record<NonNullable<MemoryWeek["why"]>, string> = {
 		"Without the Assistant’s key neod lists what happened instead of summing it up.",
 	limit:
 		"This month’s limit for Memory is reached, so neod lists what happened.",
+	retention: `${NEEDS_RETENTION} neod lists what happened.`,
 	failed: "The model gave no usable answer, so neod lists what happened.",
 	withheld:
 		"Nothing of last week may go to a model now, so neod lists what happened.",

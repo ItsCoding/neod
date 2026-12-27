@@ -193,6 +193,7 @@ describe("what did I do last week", () => {
 		["no-key", /Without the Assistant’s key/],
 		["limit", /limit for Memory is reached/],
 		["failed", /no usable answer/],
+		["retention", /Choose Sonnet 5\.6 instead\. neod lists what happened\./],
 	] as const)("%s: the list, and why", async (why, text) => {
 		api.memory.timeline.answer.mutate.mockResolvedValue({
 			counts,

@@ -322,7 +322,11 @@ what a fact replaced, with the date.
 - Only what ends after you switched it on. Older conversations of a project are drawn when you ask; the app first says how
   many and what they would roughly cost.
 - A monthly limit, 10 dollars unless you change it. At the limit nothing more is sent until the next month or until you raise
-  it. The model is the one neod uses for the Assistant by default; you can choose another.
+  it. The model is the one neod uses for the Assistant by default; you can choose another. Opus needs Anthropic to keep
+  what you send for 30 days (`docs/assistant-runbook.md`). Where your account does not, Anthropic refuses every call: neod
+  says so where facts are read and beside the choice of the model, takes no more "Only facts" text and asks again once a
+  day, or at once with another model, a new key or "Try now". No session is set aside for it, and waiting text still goes
+  after its 24 hours.
 - What the month has used is an estimate. Each call is counted at the most it can cost before it goes, and put right by its
   answer. A call that breaks off, by the network, the time limit or a restart of neod, stays counted at that most, so the
   number can stand above what Anthropic bills.

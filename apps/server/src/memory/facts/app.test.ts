@@ -709,6 +709,64 @@ describe("drawing", () => {
 	});
 });
 
+describe("Opus refused for data retention", () => {
+	const refused =
+		"In order to access this model, your organization or workspace must have data retention enabled.";
+
+	test("the page is told why and until when, no more Only facts text is taken, and Try now says it", async () => {
+		await switchOn({ model: "claude-opus-5-6" });
+		const { work, project } = await folder("facts");
+		await work.send("s1", [message("u1", "The roof leaks")]);
+		app.h.fake.refuseNext(1, { status: 400, message: refused });
+		await expect(app.run("memory.draw.tryNow", { project })).rejects.toThrow(
+			"Opus 5.6 needs Anthropic to keep what you send for 30 days",
+		);
+		expect(await app.get("memory.draw.status")).toMatchObject({
+			state: "retention",
+		});
+		const deadline = app.h.clock.now + DAY;
+		// a session nothing was asked about yet waits for the same reason, and goes on the same day
+		expect(await app.get("memory.draw.project", { project })).toMatchObject({
+			waiting: { sessions: 1, nextAt: deadline, deadline },
+		});
+		await work.send("s2", [message("u2", "The gate sticks")]);
+		expect(await app.get("memory.draw.project", { project })).toMatchObject({
+			waiting: { sessions: 1 },
+		});
+		// another model: nothing holds it any more
+		await switchOn({ model: ASSISTANT_DEFAULT_MODEL });
+		expect(await app.get("memory.draw.status")).toMatchObject({
+			state: "ready",
+		});
+	});
+});
+
+describe("Opus refused, nothing waiting", () => {
+	test("Try now ends the wait, and the next conversation is taken again", async () => {
+		await switchOn({ model: "claude-opus-5-6" });
+		const { work, project } = await folder("facts");
+		await work.send("s1", [message("u1", "The roof leaks")]);
+		app.h.fake.refuseNext(1, {
+			status: 400,
+			message:
+				"In order to access this model, your organization or workspace must have data retention enabled.",
+		});
+		await expect(app.run("memory.draw.tryNow", { project })).rejects.toThrow();
+		await app.run("memory.draw.dropText", { project });
+		expect(await app.get("memory.draw.status")).toMatchObject({
+			state: "retention",
+		});
+		await app.run("memory.draw.tryNow", { project });
+		expect(await app.get("memory.draw.status")).toMatchObject({
+			state: "ready",
+		});
+		// without a refusal there is nothing to try
+		await expect(app.run("memory.draw.tryNow", { project })).rejects.toThrow(
+			"No such waiting session",
+		);
+	});
+});
+
 describe("Assistant chats", () => {
 	test("a drawing that ends while its chat is deleted leaves no fact", async () => {
 		const chat = await app.session.createChat();

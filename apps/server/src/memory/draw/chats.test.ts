@@ -87,7 +87,7 @@ function setup(settings: { chats?: boolean } = {}) {
 	/** A new chat with these messages, in order. */
 	function chat(...messages: NewMessage[]) {
 		const made = chats.createChat({
-			model: "claude-sonnet-5-5",
+			model: "claude-sonnet-5-6",
 			level: "normal",
 		});
 		chats.appendMany(made.id, null, messages);

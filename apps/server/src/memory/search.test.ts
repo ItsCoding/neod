@@ -431,7 +431,7 @@ describe("search in the app", () => {
 		});
 		const chats = createStore(app.h.db, () => app.h.clock.now);
 		const chat = chats.createChat({
-			model: "claude-sonnet-5-5",
+			model: "claude-sonnet-5-6",
 			level: "normal",
 		});
 		chats.appendMany(chat.id, null, [
