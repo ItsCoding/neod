@@ -10,7 +10,7 @@ import { createInitialState, type OpenInput, reduce } from "./reducer";
 import type { AppDef } from "./registry";
 import { PLACEHOLDER_APPS } from "./test-apps";
 import { testController } from "./test-utils";
-import type { DesktopState, } from "./types";
+import type { DesktopState } from "./types";
 
 const apps = PLACEHOLDER_APPS;
 const area = { x: 0, y: 0, w: 1200, h: 700 };
