@@ -15,6 +15,7 @@ import { issueSetupToken } from "./auth/setup-token.js";
 import { runMigrations } from "./db/migrate.js";
 import { openDb } from "./db/open.js";
 import { neoUpdate } from "./db/schema.js";
+import { RestartGate } from "./host-settings/gate.js";
 
 // Data disks inside the real app on the mock host: setting one up and an update of neod wait for each other, and so does a
 // restart of the server.
@@ -36,19 +37,29 @@ async function setup() {
 	runMigrations(db);
 	const auth = createAuth(db, { now: () => Date.now() });
 	const features: FeatureId[] = ["settings", "updates"];
+	const host = createHost(
+		{ NEO_HOST: "mock" },
+		{
+			mockHelper: {
+				usbStick: true,
+				dataStepMs: 400,
+				hwcheck: { durationMs: 20_000 },
+			},
+		},
+	);
+	/** Runs when the server reads the drives. */
+	const hooks: { drives?: () => void } = {};
+	const call = host.helper.call.bind(host.helper);
+	host.helper.call = (async (op: never, args: never, opts: never) => {
+		if (op === "disk.drives") hooks.drives?.();
+		return call(op, args, opts);
+	}) as typeof host.helper.call;
+	const restart = new RestartGate();
 	const app = await createApp({
 		db,
 		auth,
-		host: createHost(
-			{ NEO_HOST: "mock" },
-			{
-				mockHelper: {
-					usbStick: true,
-					dataStepMs: 400,
-					hwcheck: { durationMs: 20_000 },
-				},
-			},
-		),
+		host,
+		services: { restart },
 		clock: () => Date.now(),
 		// neod's own updates switched on, over folders of the test: nothing is ever installed
 		neoUpdate: {
@@ -120,7 +131,7 @@ async function setup() {
 			confirm: `erase ${drive.path.slice(5)}`,
 		});
 	};
-	return { app, db, query, mutate, erase };
+	return { app, db, query, mutate, erase, hooks, restart };
 }
 
 const messageOf = (answer: { json(): { error?: { message?: string } } }) =>
@@ -177,6 +188,33 @@ describe("data disks in the app", () => {
 				}),
 			),
 		).toBe(reason);
+	}, 30_000);
+
+	test("work on a drive that was asked for is not begun once neod is about to restart", async () => {
+		const t = await setup();
+		const drives = (await t.query("disk.drives")).json().result
+			.data as ListedDriveList;
+		const stick = drives.drives.find((d) => d.removable);
+		if (!stick) throw new Error("no stick in the mock");
+		const { key: _key, ...facts } = stick;
+		// the change that restarts neod takes its hold while the request is being checked
+		let release = () => {};
+		t.hooks.drives = () => {
+			t.hooks.drives = undefined;
+			release = t.restart.hold();
+		};
+		const answer = await t.mutate("disk.drive.format", {
+			driveId: stick.id,
+			expect: driveLayoutDigest(facts),
+			target: stick.partitions[0]?.path,
+			fs: "ext4",
+			label: "x",
+			confirm: `erase ${stick.path.slice(5)}`,
+		});
+		expect(messageOf(answer)).toBe(
+			"neod is about to restart. Try again in a moment.",
+		);
+		release();
 	}, 30_000);
 
 	test("while neod is updated no disk is set up", async () => {

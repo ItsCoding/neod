@@ -3735,10 +3735,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		log: (line) => app.log.info(line),
 		onError: (what, error) => failed(what)(error),
 		override: deps.services?.disk,
-		blocked: () =>
-			neoUpdate?.underWay()
-				? "neod is being updated. Wait until that is done."
-				: (hwcheckBlocks()?.replace(/^busy: a/, "A") ?? null),
+		blocked: () => {
+			if (neoUpdate?.underWay())
+				return "neod is being updated. Wait until that is done.";
+			// a drive operation is not begun once neod is about to restart: its answer would be lost
+			if (restartGate.holding()) return HOLDING_TEXT;
+			return hwcheckBlocks()?.replace(/^busy: a/, "A") ?? null;
+		},
 	});
 	dataDisks = disk.parts.data;
 	attentionSources.push(() => disk.parts.attention.attention());
