@@ -209,8 +209,21 @@ async function refusesUnchanged(
 
 // ---- what the dev target must give, and what is put into it ----------------------------------------------------------------
 
-/** Installs packages with no service of theirs started and `/sys` read only, so no script of theirs asks for device events. */
+/**
+ * Installs packages with no service of theirs started, `/sys` read only and `udevadm` (where there is one) doing nothing, so
+ * no script of theirs asks for device events.
+ */
 function aptGet(packages: string): void {
+	const quiet = exists("/usr/bin/udevadm");
+	if (quiet) ok(["mount", "--bind", "/usr/bin/true", "/usr/bin/udevadm"]);
+	try {
+		aptInstall(packages);
+	} finally {
+		if (quiet) run(["umount", "/usr/bin/udevadm"]);
+	}
+}
+
+function aptInstall(packages: string): void {
 	ok([
 		"unshare",
 		"--mount",
@@ -273,6 +286,8 @@ const state = {
 	hadRunUdev: false,
 	hadDevDisk: false,
 	maskedTrigger: false,
+	/** What of udev ran before this file touched it. */
+	udevRan: [] as string[],
 	udevRules: [] as string[],
 	aptRan: false,
 	madeNodes: [] as string[],
@@ -299,6 +314,9 @@ rm -f /etc/udev/rules.d/60-persistent-storage.rules /etc/udev/rules.d/99-systemd
 	state.udevRules = sh("ls -A /etc/udev/rules.d").trim().split("\n");
 	ok(["systemctl", "daemon-reload"]);
 	ok(["systemctl", "start", "systemd-udevd.service"]);
+	// PID 1 listens for udev's events only when udev ran as it first looked for devices. In a container it may not have, and a
+	// reload does not change that: started anew it listens.
+	ok(["systemctl", "daemon-reexec"]);
 }
 
 /**
@@ -306,6 +324,9 @@ rm -f /etc/udev/rules.d/60-persistent-storage.rules /etc/udev/rules.d/99-systemd
  * it runs no udev does, and `udevadm` does nothing; what it brought is masked before udev starts again.
  */
 function installWithoutUdev(): ReturnType<typeof install> {
+	// The installer's own check refuses a host that lets loop devices pass for drives.
+	const allowed = exists(ALLOW);
+	run(["rm", "-f", ALLOW]);
 	run(["systemctl", "stop", ...UDEVD]);
 	ok(["systemctl", "mask", "--runtime", ...UDEVD]);
 	ok(["mount", "--bind", "/usr/bin/true", "/usr/bin/udevadm"]);
@@ -315,12 +336,17 @@ function installWithoutUdev(): ReturnType<typeof install> {
 		run(["umount", "/usr/bin/udevadm"]);
 		run(["systemctl", "unmask", "--runtime", ...UDEVD]);
 		startUdevd();
+		if (allowed) sh(`install -m 0644 -o root -g root /dev/null ${ALLOW}`);
 	}
 }
 
 function startUdev(): void {
 	state.hadRunUdev = exists("/run/udev/data");
 	state.hadDevDisk = exists("/dev/disk");
+	// An image can bring udev, running: it is put back as it was.
+	state.udevRan = UDEVD.filter(
+		(unit) => run(["systemctl", "is-active", "--quiet", unit]).status === 0,
+	);
 	const theirs = sh("ls -A /etc/udev/rules.d 2>/dev/null || true").trim();
 	// A rules file of somebody else would run beside this file's two: nothing is started then.
 	if (theirs !== "")
@@ -335,7 +361,7 @@ function startUdev(): void {
 		run(["dpkg-query", "-W", "-f=${Status}", "udev"]).out ===
 		"install ok installed";
 	state.aptRan = true;
-	aptGet(`${state.hadUdev ? "" : "udev "}btrfs-progs xfsprogs`);
+	aptGet(`${state.hadUdev ? "" : "udev "}btrfs-progs`);
 	run(["systemctl", "stop", ...UDEVD]);
 	startUdevd();
 }
@@ -359,6 +385,17 @@ function stopUdev(): void {
 	if (!state.hadRunUdev) run(["rm", "-rf", "/run/udev"]);
 	if (!state.hadDevDisk) run(["rm", "-rf", "/dev/disk"]);
 	run(["systemctl", "daemon-reload"]);
+	if (state.udevRan.length === 0) return;
+	run(["systemctl", "start", ...state.udevRan]);
+	// The loop devices of this file are let go by now: its rules are told so once more, as at a start of the container.
+	for (const disk of disks)
+		if (backing(disk.dev) === "")
+			run([
+				"udevadm",
+				"trigger",
+				"--action=change",
+				`/sys/class/block/${disk.name}`,
+			]);
 }
 
 /** Takes away what the data disk cases leave: machines, holders, units, mounts, loop devices. */
@@ -399,17 +436,19 @@ describe.skipIf(skipRealHost)("data disks on the dev target", () => {
 		ok(["rm", "-rf", WORK]);
 		ok(["mkdir", "-p", REMOTE, MNT]);
 		ok(["touch", `${WORK}/loops`]);
+		// The image may lack the tools the checks and the disks of this file need before neod's installer brings them.
+		aptGet("e2fsprogs xfsprogs");
 		// The container has the nodes of the loop devices the machine had when it started; more are needed here.
 		state.madeNodes = sh(
 			"for i in $(seq 0 63); do [ -e /dev/loop$i ] || { mknod /dev/loop$i b 7 $i && echo /dev/loop$i; }; done; true",
 		)
 			.split("\n")
 			.filter(Boolean);
-	}, 120_000);
+	}, 600_000);
 
 	afterAll(() => {
 		removeCases();
-		run(["rm", "-f", ALLOW]);
+		run(["rm", "-f", ALLOW, `/dev/neo-dd-${process.pid}`]);
 		// Both hold a copy of the mounts that were there when they started.
 		run(["systemctl", "stop", "neo-helper.service", "neo.service"]);
 		run(["systemctl", "stop", NODES_UNIT]);
@@ -418,6 +457,7 @@ describe.skipIf(skipRealHost)("data disks on the dev target", () => {
 			run(["bash", "-c", `umount ${ROOT} || umount -l ${ROOT}`]);
 		if (state.rootMade) run(["rmdir", ROOT]);
 		for (const disk of disks) detachLoop(disk);
+		run(["udevadm", "settle", "--timeout=20"]);
 		run([
 			"bash",
 			"-c",
@@ -793,7 +833,8 @@ debugfs -w -f journal ${own(disk)}`,
 			"refuses a disk whose journal has %s, and changes nothing",
 			async (what, offset, value) => {
 				const disk = loop(`journal-${offset}`, 128);
-				sh(`mkfs.ext4 -q -F ${own(disk)}`);
+				// Blocks of 4 KiB, so that the place of the journal's own superblock is known.
+				sh(`mkfs.ext4 -q -F -b 4096 ${own(disk)}`);
 				pull(disk, "echo a > kept");
 				const at = Number(
 					sh(`debugfs -R "bmap <8> 0" ${own(disk)} 2>/dev/null`).trim(),
@@ -972,8 +1013,13 @@ debugfs -w -f journal ${own(disk)}`,
 			makeFs(taken, "ext4");
 			const free = loop("no-machine", 128);
 			makeFs(free, "ext4");
-			const named = `${WORK}/machine-disk`;
+			const also = loop("machine-also", 128);
+			makeFs(also, "ext4");
+			// One named by a link in the host's own /dev, which the helper does not have, and one by a link elsewhere.
+			const named = `/dev/neo-dd-${process.pid}`;
+			const elsewhere = `${WORK}/machine-disk`;
 			ok(["ln", "-sfn", taken.dev, named]);
+			ok(["ln", "-sfn", also.dev, elsewhere]);
 			ok([
 				"qemu-img",
 				"create",
@@ -992,7 +1038,7 @@ debugfs -w -f journal ${own(disk)}`,
 			};
 			define(
 				DOMAINS[0] as string,
-				`<disk type='block' device='disk'><source dev='${named}'/><target dev='vda' bus='virtio'/></disk>`,
+				`<disk type='block' device='disk'><source dev='${named}'/><target dev='vda' bus='virtio'/></disk><disk type='block' device='disk'><source dev='${elsewhere}'/><target dev='vdb' bus='virtio'/></disk>`,
 			);
 			define(
 				DOMAINS[1] as string,
@@ -1003,6 +1049,7 @@ debugfs -w -f journal ${own(disk)}`,
 				const reason = (disk: Disk) =>
 					listed.find((d) => d.path === disk.dev)?.lockedReason;
 				expect(reason(taken)).toBe("A virtual machine uses this disk");
+				expect(reason(also)).toBe("A virtual machine uses this disk");
 				expect(reason(free)).toBeNull();
 				const before = bytes(taken);
 				await expect(peek(taken)).rejects.toMatchObject({ code: "CONFLICT" });
@@ -1015,7 +1062,9 @@ debugfs -w -f journal ${own(disk)}`,
 			} finally {
 				for (const name of DOMAINS)
 					run(["virsh", "-c", "qemu:///system", "undefine", name]);
+				run(["rm", "-f", named]);
 			}
+			detachLoop(also);
 
 			const one = loop("pool-1", 256);
 			const two = loop("pool-2", 256);
