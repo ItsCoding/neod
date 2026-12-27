@@ -127,9 +127,9 @@ describe("uninstall and data disks", () => {
 		expect(readdirSync(units).sort()).toEqual(
 			[DROP_IN, "srv-disks-disk1.mount"].sort(),
 		);
-		expect(
-			readFileSync(join(disks, "disk1", "neod", "kept.txt"), "utf8"),
-		).toBe("kept");
+		expect(readFileSync(join(disks, "disk1", "neod", "kept.txt"), "utf8")).toBe(
+			"kept",
+		);
 		expect(r.log).toMatch(/still mounted/);
 		expect(r.log).toContain("systemctl disable --now srv-disks-disk1.mount");
 	});
