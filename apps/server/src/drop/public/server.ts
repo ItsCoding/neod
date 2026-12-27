@@ -20,8 +20,9 @@ import {
 } from "../internal-protocol.js";
 import type { DropApi } from "./api-client.js";
 import { ASSETS } from "./assets.js";
-import { linkPage, NEUTRAL_PAGE, passwordPage, roomPage } from "./pages.js";
+import { linkPage, neutralPage, passwordPage, roomPage } from "./pages.js";
 import { attachRoomSocket } from "./room-socket.js";
+import { languageOf } from "./texts.js";
 
 // neo-drop-public: the only part of Drop that faces the internet (through Caddy and the tunnel). It opens no database and no Drop
 // file; it holds no secret. Everything it knows comes from neo over one unix socket, and every failure looks the same.
@@ -159,7 +160,11 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 		app.server as unknown as { connectionsCheckingInterval: number }
 	).connectionsCheckingInterval = t.checkMs ?? 5_000;
 
-	/** The one answer for everything that is not available. */
+	/** The language of the page a request gets. */
+	const langOf = (reply: FastifyReply) =>
+		languageOf(reply.request.headers["accept-language"]);
+
+	/** The one answer for everything that is not available, the same bytes in a language whatever the reason. */
 	const neutral = (reply: FastifyReply, status = 404) => {
 		// The headers are set here too: the framework answers a URL it cannot take before the onRequest hook runs.
 		for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
@@ -176,7 +181,7 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 		return reply
 			.code(status)
 			.type("text/html; charset=utf-8")
-			.send(NEUTRAL_PAGE);
+			.send(neutralPage(langOf(reply)));
 	};
 
 	app.addHook("onRequest", async (request, reply) => {
@@ -264,13 +269,16 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 		const { token, outcome } = found;
 		const base = `/l/${token}`;
 		if (outcome.kind === "password")
-			return html(reply, passwordPage(base, false));
+			return html(reply, passwordPage(langOf(reply), base, false));
 		// A room's token is not a link's: a view of the other kind is the neutral page.
 		if (outcome.kind !== "ok" || outcome.view.kind === "room") {
 			return neutral(reply);
 		}
 		reply.header("set-cookie", cookieFor("l", token, outcome.grant));
-		return html(reply, linkPage(base, outcome.view, deps.chunkBytes));
+		return html(
+			reply,
+			linkPage(langOf(reply), base, outcome.view, deps.chunkBytes),
+		);
 	});
 
 	// "Try again" of a file that is still being uploaded. A guest who gave the password holds the link's grant, and is not
@@ -286,14 +294,17 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 				? await deps.api.linkView(grant, clientIp(deps, request))
 				: undefined;
 			return view && view.kind !== "room"
-				? html(reply, linkPage(base, view, deps.chunkBytes))
-				: html(reply, passwordPage(base, false));
+				? html(reply, linkPage(langOf(reply), base, view, deps.chunkBytes))
+				: html(reply, passwordPage(langOf(reply), base, false));
 		}
 		if (outcome.kind !== "ok" || outcome.view.kind === "room") {
 			return neutral(reply);
 		}
 		reply.header("set-cookie", cookieFor("l", token, outcome.grant));
-		return html(reply, linkPage(base, outcome.view, deps.chunkBytes));
+		return html(
+			reply,
+			linkPage(langOf(reply), base, outcome.view, deps.chunkBytes),
+		);
 	});
 
 	app.post("/l/:token/password", async (request, reply) => {
@@ -305,7 +316,7 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 		const { token, outcome } = found;
 		const base = `/l/${token}`;
 		if (outcome.kind === "password") {
-			return html(reply, passwordPage(base, outcome.wrong));
+			return html(reply, passwordPage(langOf(reply), base, outcome.wrong));
 		}
 		// A room's token is not a link's: a view of the other kind is the neutral page.
 		if (outcome.kind !== "ok" || outcome.view.kind === "room") {
@@ -313,7 +324,10 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 		}
 		// The page itself, not a redirect: asking again for the link would ask for the password again.
 		reply.header("set-cookie", cookieFor("l", token, outcome.grant));
-		return html(reply, linkPage(base, outcome.view, deps.chunkBytes));
+		return html(
+			reply,
+			linkPage(langOf(reply), base, outcome.view, deps.chunkBytes),
+		);
 	});
 
 	// ---- Rooms ------------------------------------------------------------------------------------------------------------
@@ -337,7 +351,7 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 				),
 			);
 		}
-		return html(reply, roomPage(base, view, deps.chunkBytes));
+		return html(reply, roomPage(langOf(reply), base, view, deps.chunkBytes));
 	}
 
 	/** The room a grant (a guest who is in already: a reload) is for, or nothing. No password is asked again while the grant lasts. */
@@ -381,7 +395,7 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 		const base = `/r/${found.token}`;
 		const { outcome } = found;
 		if (outcome.kind === "password") {
-			return html(reply, passwordPage(base, false));
+			return html(reply, passwordPage(langOf(reply), base, false));
 		}
 		if (outcome.kind !== "ok" || outcome.view.kind !== "room") {
 			return neutral(reply);
@@ -399,7 +413,7 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 		const base = `/r/${found.token}`;
 		const { outcome } = found;
 		if (outcome.kind === "password") {
-			return html(reply, passwordPage(base, outcome.wrong));
+			return html(reply, passwordPage(langOf(reply), base, outcome.wrong));
 		}
 		if (outcome.kind !== "ok" || outcome.view.kind !== "room") {
 			return neutral(reply);

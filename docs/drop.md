@@ -102,6 +102,16 @@ To remove it: Settings > Remove the public hostname. Every link stops working at
 If you publish again, the links have new addresses.
 
 Every failure looks the same to a guest: one neutral "Not available" page, whether the link is unknown, expired, revoked or wrong.
+It names the reasons a link may not open, the same ones every time.
+
+## What a guest sees
+
+The guest pages say what is there, how large it is and until when it is there, with one button. A page to send files through says
+so when everything has arrived, and offers to send more. In a room a guest sees who is there and what was sent, newest first. When
+the password of a room changes while a guest is in it, the page says the room asks for its password again.
+
+The pages are in German when the browser asks for German first, else in English. They load nothing from outside, and downloads and
+the password form work without scripts.
 
 ## The iPhone Shortcut
 

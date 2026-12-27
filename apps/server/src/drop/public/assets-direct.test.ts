@@ -200,12 +200,12 @@ describe("the room page's direct mode", () => {
 			remainingBytes: 1000,
 			directAllowed: true,
 		};
-		const on = roomPage("/r/T", view);
+		const on = roomPage("en", "/r/T", view);
 		expect(on).toContain('id="room-direct"');
 		expect(on).toContain("/assets/drop-direct.js");
 		// what direct mode gives away is said where it is offered
-		expect(on).toContain("The other person sees your internet address.");
-		const off = roomPage("/r/T", { ...view, directAllowed: false });
+		expect(on).toContain("Each of you sees the other's internet address.");
+		const off = roomPage("en", "/r/T", { ...view, directAllowed: false });
 		expect(off).not.toContain("room-direct");
 		expect(off).not.toContain("drop-direct.js");
 	});
@@ -307,7 +307,7 @@ describe("the room page's direct mode", () => {
 		expect(channel.sent.at(-1)).toBe("done");
 	});
 
-	it("asks about the NUC when the channel is not open 15 seconds after the answer; Send through the NUC adds the file to the normal upload", async () => {
+	it("asks about the room when the channel is not open 15 seconds after the answer; Send through the room adds the file to the normal upload", async () => {
 		const p = page();
 		p.state(MEMBERS);
 		(p.els["room-direct-to"] as El).value = "m2";
@@ -321,7 +321,7 @@ describe("the room page's direct mode", () => {
 		expect(p.list()).not.toContain("Direct connection not possible");
 		vi.advanceTimersByTime(2000);
 		expect(p.list()).toContain(
-			"Direct connection not possible. Send through the NUC instead?",
+			"Direct connection not possible. Send it through the room instead?",
 		);
 		expect(p.sent.at(-1)).toMatchObject({ type: "signal", to: "m2" });
 		expect(JSON.parse(p.sent.at(-1)?.data as string)).toEqual({
@@ -330,7 +330,7 @@ describe("the room page's direct mode", () => {
 		});
 		expect((FakePeer.all[0] as FakePeer).closed).toBe(true);
 		const labels = p.buttons().map((b) => b.read().trim());
-		expect(labels).toEqual(["Send through the NUC", "Cancel"]);
+		expect(labels).toEqual(["Send through the room", "Cancel"]);
 		p.buttons()[0]?.click();
 		expect(p.window.dropAdd).toHaveBeenCalledWith([file]);
 		expect(p.list()).toBe("");

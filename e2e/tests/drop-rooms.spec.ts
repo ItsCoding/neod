@@ -18,7 +18,7 @@ test.use({
 	launchOptions: { args: ["--disable-features=WebRtcHideLocalIpsWithMdns"] },
 });
 
-const NEUTRAL = "This link is not available.";
+const NEUTRAL = "This link cannot be opened.";
 
 function publish(server: MockServer) {
 	const settings = {
@@ -96,9 +96,9 @@ async function makeRoom(
 async function enter(page: Page, url: string, name: string) {
 	await page.goto(url);
 	await page.locator("#room-name").fill(name);
-	await page.getByRole("button", { name: "Join the room" }).click();
+	await page.getByRole("button", { name: "Enter the room" }).click();
 	await expect(page.locator("#room-main")).toBeVisible();
-	await expect(page.locator("#room-members")).toContainText(`${name} (you)`);
+	await expect(page.locator("#room-members")).toContainText("Here now: you");
 }
 
 test("a room: two guests join, post text and a file, everyone sees it, the owner keeps one item and closes the room", async ({
@@ -295,6 +295,22 @@ test("a room with a password: a wrong one is refused, the right one opens it", a
 	await expect(
 		visitor.getByRole("heading", { name: "Secret room" }),
 	).toBeVisible();
+	await visitor.getByRole("button", { name: "Enter the room" }).click();
+	await expect(visitor.locator("#room-main")).toBeVisible();
+
+	// a new password puts the guest out, and the page says why
+	await page.keyboard.press("Escape");
+	await drop.getByRole("button", { name: /^Change/ }).click();
+	const change = page.getByRole("dialog", { name: "Change the room" });
+	await change.getByLabel("New password").fill("another battery staple");
+	await change.getByRole("button", { name: "Save" }).click();
+	await expect(visitor.locator("#room-closed")).toContainText(
+		"This room now asks for its password again.",
+	);
+	await visitor.getByRole("link", { name: "Enter the password" }).click();
+	await expect(
+		visitor.getByRole("heading", { name: "Password needed" }),
+	).toBeVisible();
 });
 
 test.describe("direct mode", () => {
@@ -317,7 +333,7 @@ test.describe("direct mode", () => {
 		const ben = await guest(browser, testInfo);
 		await enter(anna, url, "Anna");
 		await enter(ben, url, "Ben");
-		await expect(anna.locator("#room-direct")).toBeVisible();
+		await anna.getByText("Send a file straight to someone").click();
 		await expect(anna.locator("#room-direct-to")).toContainText("Ben");
 
 		const bytes = Buffer.alloc(150_000);

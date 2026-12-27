@@ -1,14 +1,20 @@
-// Direct mode on a room page: a file goes from this browser to another member's over a WebRTC data channel, without the NUC.
+import { withTexts } from "./script-texts.js";
+import { DIRECT_TEXTS } from "./texts.js";
+
+// Direct mode on a room page: a file goes from this browser to another member's over a WebRTC data channel, without the server.
 // Served only for rooms that allow it. Plain text like the other assets (no backtick, no dollar brace, no backslash in it); it
 // has no dependency and uses the room script's events: "room:state" (who is here), "room:signal" (a message from a member),
 // and "room:send" (what to send to neo). The owner's end is apps/web/src/features/drop/direct.ts; the protocol is described
 // there, and the two are changed together.
 
-export const DIRECT_SCRIPT = `"use strict";
+const SOURCE = `"use strict";
 (function () {
   var root = document.getElementById("room");
   var box = document.getElementById("room-direct");
   if (!root || !box) return;
+  var LANG = document.documentElement && document.documentElement.lang === "de" ? "de" : "en";
+  var TEXTS = __TEXTS__;
+  var T = TEXTS[LANG];
   var toSelect = document.getElementById("room-direct-to");
   var fileInput = document.getElementById("room-direct-file");
   var sendButton = document.getElementById("room-direct-send");
@@ -24,7 +30,7 @@ export const DIRECT_SCRIPT = `"use strict";
   var MAX = 1073741824;
   var MAX_PENDING = 5;
   var SIGNAL_MAX = 16384;
-  var FALLBACK = "Direct connection not possible. Send through the NUC instead?";
+  var FALLBACK = T.fallback;
   var BACKSLASH = String.fromCharCode(92);
 
   var self = null;
@@ -33,10 +39,16 @@ export const DIRECT_SCRIPT = `"use strict";
   var order = [];
 
   function size(n) {
-    var units = ["B", "KB", "MB", "GB", "TB"];
+    var units = ["B", "kB", "MB", "GB", "TB"];
     var i = 0;
     while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
-    return (i === 0 ? String(n) : n.toFixed(n < 10 ? 1 : 0)) + " " + units[i];
+    var number = i === 0 ? String(n) : n.toFixed(n < 10 ? 1 : 0);
+    return (LANG === "de" ? number.replace(".", ",") : number) + " " + units[i];
+  }
+
+  // puts the values into the {blanks} of a text, each once
+  function fill(text, values) {
+    return text.replace(/[{]([a-z]+)[}]/g, function (all, key) { return key in values ? values[key] : all; });
   }
 
   function el(tag, className, text) {
@@ -47,7 +59,7 @@ export const DIRECT_SCRIPT = `"use strict";
   }
 
   function button(text, onClick, primary) {
-    var b = el("button", primary ? "button" : "button secondary", text);
+    var b = el("button", primary ? "button" : "button second", text);
     b.type = "button";
     b.addEventListener("click", onClick);
     return b;
@@ -73,9 +85,12 @@ export const DIRECT_SCRIPT = `"use strict";
     return out;
   }
 
+  // the server calls the owner "Owner"; a guest cannot take that name
+  function who(name) { return name === "Owner" ? T.owner : name; }
+
   function labelOf(id) {
-    for (var i = 0; i < members.length; i++) if (members[i].id === id) return members[i].label;
-    return "Someone";
+    for (var i = 0; i < members.length; i++) if (members[i].id === id) return who(members[i].label);
+    return T.someone;
   }
 
   function say(text, bad) {
@@ -90,7 +105,7 @@ export const DIRECT_SCRIPT = `"use strict";
   function tell(s, wire) {
     var data = JSON.stringify(wire);
     if (new TextEncoder().encode(data).length > SIGNAL_MAX) {
-      fail(s, "The connection details are too large to send.");
+      fail(s, T.tooLargeDetails);
       return;
     }
     transmit({ type: "signal", to: s.peer, data: data });
@@ -108,46 +123,46 @@ export const DIRECT_SCRIPT = `"use strict";
       if (!s) return;
       var li = el("li", "direct-session");
       li.setAttribute("data-state", s.state);
-      var who = (s.role === "send" ? "to " : "from ") + s.peerLabel;
-      li.appendChild(el("div", "file", s.name + " (" + size(s.size) + ") " + who));
+      var peer = fill(s.role === "send" ? T.toPeer : T.fromPeer, { name: s.peerLabel });
+      li.appendChild(el("div", "file", s.name + " (" + size(s.size) + ") " + peer));
       var labels = {
-        offered: "Waiting for you",
-        waiting: "Waiting for an answer",
-        connecting: "Connecting",
-        transferring: "Sending",
-        done: "Sent directly",
-        failed: "Failed",
-        declined: "Declined",
-        fallback: "No direct connection"
+        offered: T.offered,
+        waiting: T.waiting,
+        connecting: T.connecting,
+        transferring: T.transferring,
+        done: T.done,
+        failed: T.failed,
+        declined: T.declined,
+        fallback: T.noConnection
       };
-      li.appendChild(el("div", "muted small", labels[s.state] + (s.state === "transferring" ? ": " + size(s.bytes) + " of " + size(s.size) : "")));
+      li.appendChild(el("div", "muted", labels[s.state] + (s.state === "transferring" ? ": " + fill(T.progress, { done: size(s.bytes), all: size(s.size) }) : "")));
       if (s.state === "transferring") {
         var bar = el("progress");
         bar.max = Math.max(1, s.size);
         bar.value = s.bytes;
         li.appendChild(bar);
       }
-      if (s.state === "failed" && s.error) li.appendChild(el("div", "muted small", s.error));
+      if (s.state === "failed" && s.error) li.appendChild(el("div", "muted", s.error));
       var row = el("div", "actions");
       if (s.state === "offered") {
-        row.appendChild(button("Accept", function () { accept(id); }, true));
-        row.appendChild(button("Decline", function () { decline(id); }));
+        row.appendChild(button(T.accept, function () { accept(id); }, true));
+        row.appendChild(button(T.decline, function () { decline(id); }));
       } else if (s.state === "fallback") {
         var prompt = el("div", "prompt");
         prompt.appendChild(el("p", "", FALLBACK));
-        prompt.appendChild(button("Send through the NUC", function () { useServer(id); }, true));
-        prompt.appendChild(button("Cancel", function () { dismiss(id); }));
+        prompt.appendChild(button(T.useRoom, function () { useServer(id); }, true));
+        prompt.appendChild(button(T.cancel, function () { dismiss(id); }));
         li.appendChild(prompt);
       } else if (s.state === "done" && s.url) {
-        var link = el("a", "button", "Save " + s.name);
+        var link = el("a", "button", fill(T.save, { name: s.name }));
         link.href = s.url;
         link.download = s.name;
         row.appendChild(link);
-        row.appendChild(button("Dismiss", function () { dismiss(id); }));
+        row.appendChild(button(T.dismiss, function () { dismiss(id); }));
       } else if (s.state === "waiting" || s.state === "connecting" || s.state === "transferring") {
-        row.appendChild(button("Cancel", function () { decline(id); }));
+        row.appendChild(button(T.cancel, function () { decline(id); }));
       } else {
-        row.appendChild(button("Dismiss", function () { dismiss(id); }));
+        row.appendChild(button(T.dismiss, function () { dismiss(id); }));
       }
       li.appendChild(row);
       list.appendChild(li);
@@ -195,7 +210,7 @@ export const DIRECT_SCRIPT = `"use strict";
     s.chunks = [];
   }
 
-  // a connection that did not come or broke: the sender is asked about the NUC, the receiver is told
+  // a connection that did not come or broke: the sender is asked about sending through the room, the receiver is told
   function fail(s, reason) {
     if (s.dead) return;
     stop(s);
@@ -215,7 +230,7 @@ export const DIRECT_SCRIPT = `"use strict";
   }
 
   function send(to, file) {
-    if (file.size > MAX) return "That file is too large to send directly (1 GB at most).";
+    if (file.size > MAX) return T.tooLarge;
     var s = make(newId(), "send", to, file.name, file.size);
     s.file = file;
     var pc = peerOf(s);
@@ -240,9 +255,9 @@ export const DIRECT_SCRIPT = `"use strict";
       }
     };
     dc.onclose = function () {
-      if (!s.dead && s.state === "transferring") fail(s, "The other side closed the connection.");
+      if (!s.dead && s.state === "transferring") fail(s, T.otherClosed);
     };
-    s.timer = setTimeout(function () { fail(s, "No answer."); }, ANSWER_MS);
+    s.timer = setTimeout(function () { fail(s, T.noAnswer); }, ANSWER_MS);
     pc.createOffer().then(function (offer) {
       return pc.setLocalDescription(offer).then(function () {
         if (s.dead) return;
@@ -272,7 +287,7 @@ export const DIRECT_SCRIPT = `"use strict";
         s.bytes = end;
         render();
         next();
-      }).catch(function () { fail(s, "The file could not be read."); });
+      }).catch(function () { fail(s, T.unreadable); });
     }
     next();
   }
@@ -307,7 +322,7 @@ export const DIRECT_SCRIPT = `"use strict";
       };
       dc.onmessage = function (message) { onChunk(s, dc, message.data); };
       dc.onclose = function () {
-        if (!s.dead && s.state === "transferring") fail(s, "The sender closed the connection.");
+        if (!s.dead && s.state === "transferring") fail(s, T.senderClosed);
       };
     };
     pc.setRemoteDescription({ type: "offer", sdp: s.offerSdp }).then(function () {
@@ -317,14 +332,14 @@ export const DIRECT_SCRIPT = `"use strict";
       return pc.setLocalDescription(answer).then(function () {
         tell(s, { t: "answer", id: id, sdp: pc.localDescription ? pc.localDescription.sdp : answer.sdp });
       });
-    }).catch(function () { fail(s, "The connection could not be made."); });
+    }).catch(function () { fail(s, T.notMade); });
     render();
   }
 
   function onChunk(s, dc, data) {
     if (s.dead) return;
     if (data === "done") {
-      if (s.bytes !== s.size) { fail(s, "The file arrived incomplete."); return; }
+      if (s.bytes !== s.size) { fail(s, T.incomplete); return; }
       s.url = URL.createObjectURL(new Blob(s.chunks, { type: "application/octet-stream" }));
       s.chunks = [];
       s.state = "done";
@@ -338,7 +353,7 @@ export const DIRECT_SCRIPT = `"use strict";
     if (!(data instanceof ArrayBuffer)) return;
     s.chunks.push(data);
     s.bytes += data.byteLength;
-    if (s.bytes > s.size) { fail(s, "More arrived than was offered."); return; }
+    if (s.bytes > s.size) { fail(s, T.tooMuch); return; }
     render();
   }
 
@@ -390,7 +405,7 @@ export const DIRECT_SCRIPT = `"use strict";
     if (!s || s.dead || s.peer !== from) return;
     if (wire.t === "decline") {
       stop(s);
-      if (s.role === "send") { s.state = "declined"; } else { s.state = "failed"; s.error = "The sender stopped it."; }
+      if (s.role === "send") { s.state = "declined"; } else { s.state = "failed"; s.error = T.stopped; }
       render();
     } else if (wire.t === "answer" && s.role === "send" && s.pc) {
       if (s.state !== "waiting") return;
@@ -410,13 +425,13 @@ export const DIRECT_SCRIPT = `"use strict";
     toSelect.textContent = "";
     var others = members.filter(function (m) { return m.id !== self; });
     others.forEach(function (m) {
-      var option = el("option", "", m.label);
+      var option = el("option", "", who(m.label));
       option.value = m.id;
       toSelect.appendChild(option);
     });
     if (others.some(function (m) { return m.id === chosen; })) toSelect.value = chosen;
     sendButton.disabled = others.length === 0;
-    if (others.length === 0) say("Nobody else is here to send to.", false);
+    if (others.length === 0) say(T.nobody, false);
     else say("");
   }
 
@@ -448,3 +463,5 @@ export const DIRECT_SCRIPT = `"use strict";
   box.hidden = false;
 })();
 `;
+
+export const DIRECT_SCRIPT = withTexts(SOURCE, DIRECT_TEXTS);

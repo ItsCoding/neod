@@ -10,7 +10,7 @@ import {
 	PROBE_HEADER,
 	SHA_HEADER,
 } from "../internal-protocol.js";
-import { NEUTRAL_PAGE } from "./pages.js";
+import { NEUTRAL_PAGE, neutralPage } from "./pages.js";
 import { GRANT_COOKIE } from "./server.js";
 import { type FakeLink, type PublicRig, startPublic } from "./test-support.js";
 
@@ -159,12 +159,12 @@ describe("a download link", () => {
 			}),
 		);
 		const page = await rig.get(`/l/${TOKEN}`);
-		expect(page.body).toContain("Download all (zip)");
+		expect(page.body).toContain("Download all</a>");
 		expect(page.body).toContain("a.txt");
 		// names are escaped
 		expect(page.body).toContain("sub/&lt;b&gt;.txt");
 		expect(page.body).not.toContain("<b>.txt");
-		expect(page.body).toContain("3.0 KB");
+		expect(page.body).toContain("3.0 kB");
 		const zip = await rig.get(`/l/${TOKEN}/item/I2/zip`, {
 			headers: { cookie: cookieOf(page) },
 		});
@@ -178,6 +178,42 @@ describe("a download link", () => {
 		const res = await rig.get(`/l/${TOKEN}/item/I1/content`);
 		expect(res.statusCode).toBe(404);
 		expect(res.body).toBe(NEUTRAL_PAGE);
+	});
+});
+
+describe("the language", () => {
+	const german = { "accept-language": "de-DE,de;q=0.9,en;q=0.8" };
+
+	test("goes by the browser: a link's page, the password page and the room's", async () => {
+		rig.fake.links.push(fileLink());
+		const page = await rig.get(`/l/${TOKEN}`, { headers: german });
+		expect(page.body).toContain('<html lang="de">');
+		expect(page.body).toContain("Herunterladen</a>");
+		rig.fake.links[0] = fileLink({ password: PASSWORD });
+		const asks = await rig.get(`/l/${TOKEN}`, { headers: german });
+		expect(asks.body).toContain("Passwort nötig");
+		const unknown = await rig.get(`/l/${TOKEN}`, {
+			headers: { "accept-language": "xx" },
+		});
+		expect(unknown.body).toContain("Password needed");
+	});
+
+	test("one neutral page per language, the same bytes whatever went wrong", async () => {
+		const bodies = [];
+		for (const path of [
+			"/l/nosuchtoken123",
+			"/r/nosuchtoken123",
+			"/l/short",
+			"/anything",
+			`/l/${TOKEN}/item/I1/content`,
+			`/l/${"x".repeat(400)}`,
+		]) {
+			const res = await rig.get(path, { headers: german });
+			expect(res.statusCode, path).toBe(404);
+			bodies.push(res.body);
+		}
+		expect(new Set(bodies)).toEqual(new Set([neutralPage("de")]));
+		expect(bodies[0]).not.toBe(NEUTRAL_PAGE);
 	});
 });
 

@@ -2,10 +2,16 @@
 // The script lives in a template string, so it has no backtick, no dollar brace and no backslash in it, and it has no dependency;
 // it runs under the page's CSP (script-src 'self', no inline script).
 
-export const ROOM_SCRIPT = `"use strict";
+import { withTexts } from "./script-texts.js";
+import { ROOM_TEXTS } from "./texts.js";
+
+const SOURCE = `"use strict";
 (function () {
   var root = document.getElementById("room");
   if (!root) return;
+  var LANG = document.documentElement && document.documentElement.lang === "de" ? "de" : "en";
+  var TEXTS = __TEXTS__;
+  var T = TEXTS[LANG];
   var base = root.getAttribute("data-base");
   var joinForm = document.getElementById("room-join");
   var nameInput = document.getElementById("room-name");
@@ -39,21 +45,17 @@ export const ROOM_SCRIPT = `"use strict";
     statusLine.className = bad ? "error" : "muted";
   }
 
-  function size(n) {
-    var units = ["B", "KB", "MB", "GB", "TB"];
-    var i = 0;
-    while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
-    return (i === 0 ? String(n) : n.toFixed(n < 10 ? 1 : 0)) + " " + units[i];
+  // puts the values into the {blanks} of a text, each once
+  function fill(text, values) {
+    return text.replace(/[{]([a-z]+)[}]/g, function (all, key) { return key in values ? values[key] : all; });
   }
 
-  function pad(n) { return n < 10 ? "0" + n : String(n); }
-  function clock(ms) {
-    var d = new Date(ms);
-    return pad(d.getHours()) + ":" + pad(d.getMinutes());
-  }
-  function day(ms) {
-    var d = new Date(ms);
-    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+  function size(n) {
+    var units = ["B", "kB", "MB", "GB", "TB"];
+    var i = 0;
+    while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
+    var number = i === 0 ? String(n) : n.toFixed(n < 10 ? 1 : 0);
+    return (LANG === "de" ? number.replace(".", ",") : number) + " " + units[i];
   }
 
   function el(tag, className, text) {
@@ -63,8 +65,28 @@ export const ROOM_SCRIPT = `"use strict";
     return node;
   }
 
+  function mark(name) {
+    var node = el("span", "i i-" + name);
+    node.setAttribute("aria-hidden", "true");
+    return node;
+  }
+
+  function badge(name) {
+    var node = el("span", "ic small");
+    node.appendChild(mark(name));
+    return node;
+  }
+
+  function square(node, icon, label) {
+    node.className = "button second square";
+    node.setAttribute("aria-label", label);
+    node.setAttribute("title", label);
+    node.appendChild(mark(icon));
+    return node;
+  }
+
   function copy(text, note) {
-    function done(ok) { note.textContent = ok ? "Copied" : "Could not copy"; setTimeout(function () { note.textContent = ""; }, 2000); }
+    function done(ok) { note.textContent = ok ? T.copied : T.copyFailed; setTimeout(function () { note.textContent = ""; }, 2000); }
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); });
     } else {
@@ -72,39 +94,57 @@ export const ROOM_SCRIPT = `"use strict";
     }
   }
 
+  // the server calls the owner "Owner"; a guest cannot take that name
+  function who(name) { return name === "Owner" ? T.owner : name; }
+
   function renderMembers() {
-    memberList.textContent = "";
+    var names = [];
     members.forEach(function (m) {
-      memberList.appendChild(el("li", m.id === self ? "me" : "", m.id === self ? m.label + " (you)" : m.label));
+      if (m.id === self) names.unshift(T.you);
+      else names.push(who(m.label));
     });
+    memberList.textContent = fill(T.here, { names: names.join(", ") });
+  }
+
+  function iconOf(item) {
+    if (item.kind === "folder") return "folder";
+    if (item.kind === "image") return "image";
+    if (/[.](mp4|mov|webm|mkv|avi)$/i.test(item.name)) return "video";
+    if (/[.]zip$/i.test(item.name)) return "archive";
+    if (/[.]pdf$/i.test(item.name)) return "text";
+    return "file";
   }
 
   function renderItem(item) {
     var li = el("li", "item " + item.by);
     li.setAttribute("data-id", item.id);
-    var head = el("div", "head");
-    head.appendChild(el("span", "who", item.label));
-    head.appendChild(el("span", "when muted", clock(item.createdAt)));
-    li.appendChild(head);
+    var by = item.by === "owner" ? T.owner : item.label;
+    var body = el("div", "headt");
     if (item.kind === "text") {
-      li.appendChild(el("pre", "msg", item.text || ""));
-      var row = el("div", "actions");
-      var copyButton = el("button", "button secondary", "Copy");
-      copyButton.type = "button";
+      var text = item.text || "";
+      li.appendChild(badge("clipboard"));
+      body.appendChild(el("pre", "msg", text));
+      body.appendChild(el("span", "muted", by));
       var note = el("span", "muted");
-      copyButton.addEventListener("click", function () { copy(item.text || "", note); });
-      row.appendChild(copyButton);
-      row.appendChild(note);
-      li.appendChild(row);
+      note.setAttribute("role", "status");
+      body.appendChild(note);
+      li.appendChild(body);
+      var copyButton = square(el("button"), "copy", T.copy + ": " + item.name);
+      copyButton.type = "button";
+      copyButton.addEventListener("click", function () { copy(text, note); });
+      li.appendChild(copyButton);
     } else {
       var folder = item.kind === "folder";
-      li.appendChild(el("div", "file", item.name + " (" + size(item.size) + (folder && item.fileCount ? ", " + item.fileCount + (item.fileCount === 1 ? " file" : " files") : "") + ")"));
-      var link = el("a", "button", folder ? "Download (zip)" : "Download");
+      var detail = [by];
+      if (folder && item.fileCount) detail.push(item.fileCount === 1 ? T.oneFile : fill(T.manyFiles, { n: String(item.fileCount) }));
+      detail.push(size(item.size));
+      li.appendChild(badge(iconOf(item)));
+      body.appendChild(el("b", "", item.name));
+      body.appendChild(el("span", "muted", detail.join(" · ")));
+      li.appendChild(body);
+      var link = square(el("a"), "download", T.download + ": " + item.name);
       link.href = base + "/item/" + encodeURIComponent(item.id) + (folder ? "/zip" : "/content");
       li.appendChild(link);
-    }
-    if (item.by === "guest" && !item.kept && item.expiresAt) {
-      li.appendChild(el("div", "muted small", "Available until " + day(item.expiresAt)));
     }
     return li;
   }
@@ -112,20 +152,19 @@ export const ROOM_SCRIPT = `"use strict";
   function renderDirect(entry) {
     var li = el("li", "item direct");
     li.setAttribute("data-id", entry.id);
-    li.appendChild(el("div", "head", clock(entry.at)));
-    li.appendChild(el("div", "file", entry.from + " sent " + entry.name + " (" + size(entry.size) + ") directly to " + entry.to + ". Nothing is stored."));
+    li.appendChild(badge("send"));
+    li.appendChild(el("div", "headt muted", fill(T.directLine, { from: who(entry.from), name: entry.name, size: size(entry.size), to: who(entry.to) })));
     return li;
   }
 
+  // newest first
   function renderFeed() {
     var all = [];
     items.forEach(function (item) { all.push({ at: item.createdAt, node: function () { return renderItem(item); } }); });
     directs.forEach(function (entry) { all.push({ at: entry.at, node: function () { return renderDirect(entry); } }); });
-    all.sort(function (a, b) { return a.at - b.at; });
-    var stick = feedList.scrollHeight - feedList.scrollTop - feedList.clientHeight < 80;
+    all.sort(function (a, b) { return b.at - a.at; });
     feedList.textContent = "";
     all.forEach(function (entry) { feedList.appendChild(entry.node()); });
-    if (stick) feedList.scrollTop = feedList.scrollHeight;
   }
 
   function emit(name, detail) {
@@ -139,10 +178,30 @@ export const ROOM_SCRIPT = `"use strict";
     list.push(entry);
   }
 
+  // A sentence about why the guest is out, with the way back in when there is one.
+  function tell(node, message) {
+    node.textContent = message;
+    if (message !== T.passwordAgain) return;
+    var link = el("a", "button big second", T.enterPassword);
+    link.href = base;
+    node.appendChild(link);
+  }
+
+  // Why the room lets this page no longer in: opening the room again tells a new password from a room that is gone. It says
+  // no more than opening the link would.
+  function why() {
+    return fetch(base, { credentials: "same-origin" }).then(function (res) {
+      if (res.status !== 200) return T.gone;
+      return res.text().then(function (page) { return page.indexOf(base + "/password") >= 0 ? T.passwordAgain : T.gone; });
+    }).catch(function () { return T.gone; });
+  }
+  // the upload script asks the same when a file is refused
+  window.dropGone = why;
+
   function finish(message) {
     over = true;
     if (beat) clearInterval(beat);
-    closedNote.textContent = message;
+    tell(closedNote, message);
     closedNote.hidden = false;
     textBox.disabled = true;
     sendButton.disabled = true;
@@ -184,10 +243,10 @@ export const ROOM_SCRIPT = `"use strict";
       if (event.for === "post" && typeof event.text === "string") {
         textBox.value = textBox.value ? event.text + String.fromCharCode(10) + textBox.value : event.text;
       }
-      say(event.message, true);
+      say(event.reason === "quota" ? T.overQuota : event.reason === "forbidden" ? T.noDirect : T.refused, true);
       emit("room:error", event);
     } else if (event.type === "closed") {
-      finish("This room was closed.");
+      finish(T.closed);
     }
   }
 
@@ -215,9 +274,13 @@ export const ROOM_SCRIPT = `"use strict";
     socket.onclose = function (event) {
       if (beat) clearInterval(beat);
       if (over) return;
-      if (event.code === 1008) { finish("This room is not available any more."); return; }
+      if (event.code === 1008) {
+        over = true;
+        why().then(finish);
+        return;
+      }
       retry++;
-      say("Reconnecting", false);
+      say(T.reconnecting, false);
       setTimeout(connect, Math.min(15000, 1000 * Math.pow(2, Math.min(retry, 4))));
     };
   }
@@ -229,9 +292,9 @@ export const ROOM_SCRIPT = `"use strict";
       headers: { "content-type": "application/json" },
       body: JSON.stringify(label ? { label: label } : {})
     }).then(function (res) {
-      if (res.status === 413) throw new Error("This room is full.");
-      if (res.status === 429) throw new Error("Too many tries. Wait a few minutes and try again.");
-      if (res.status !== 200) throw new Error("This room is not available any more.");
+      if (res.status === 413) throw new Error(T.full);
+      if (res.status === 429) throw new Error(T.tooMany);
+      if (res.status !== 200) return why().then(function (message) { throw new Error(message); });
       return res.json();
     }).then(function (json) {
       remember(json.member.label);
@@ -241,25 +304,28 @@ export const ROOM_SCRIPT = `"use strict";
     });
   }
 
+  function joinFailed(error) {
+    // what the browser says about a failed request is not in the page's language
+    var known = [T.full, T.tooMany, T.gone, T.passwordAgain].indexOf(error.message) >= 0;
+    tell(document.getElementById("room-join-error"), known ? error.message : T.failed);
+  }
+
   function post() {
     var text = textBox.value;
     if (text.trim() === "") return;
     var message = { type: "post", text: text };
     if (new TextEncoder().encode(JSON.stringify(message)).length > POST_MAX_BYTES) {
-      say("That text is too long. Put it in a file and send the file.", true);
+      say(T.tooLong, true);
       return;
     }
-    if (!transmit(message)) { say("Not connected yet. Try again in a moment.", true); return; }
+    if (!transmit(message)) { say(T.notConnected, true); return; }
     textBox.value = "";
     say("");
   }
 
   joinForm.addEventListener("submit", function (event) {
     event.preventDefault();
-    join(nameInput.value.trim()).catch(function (error) {
-      var note = document.getElementById("room-join-error");
-      note.textContent = error.message || "That did not work.";
-    });
+    join(nameInput.value.trim()).catch(joinFailed);
   });
   sendButton.addEventListener("click", post);
   textBox.addEventListener("keydown", function (event) {
@@ -279,38 +345,27 @@ export const ROOM_SCRIPT = `"use strict";
     nameInput.value = saved;
     join(saved).catch(function (error) {
       joinForm.hidden = false;
-      document.getElementById("room-join-error").textContent = error.message || "That did not work.";
+      joinFailed(error);
     });
   }
 })();
 `;
 
+export const ROOM_SCRIPT = withTexts(SOURCE, ROOM_TEXTS);
+
 export const ROOM_STYLE = `
-main.room { max-width: 760px; }
-#room-join { margin: 16px 0; }
-#room-join input { width: 100%; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); font: inherit; }
-#room-members { margin: 8px 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
-#room-members li { padding: 2px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: 0.85rem; }
-#room-members li.me { border-color: var(--accent); }
-#room-feed { margin: 12px 0; padding: 0; list-style: none; max-height: 50vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+#room-join-error:empty, #room-status:empty, #room-members:empty, #room-direct-list:empty, #room-direct-status:empty { display: none; }
+#room-join-error a, #room-closed a { margin-top: 10px; }
 #room-feed:empty::before { content: "Nothing here yet."; display: block; padding: 16px; color: var(--muted); }
-#room-feed li.item { padding: 10px 12px; border-bottom: 1px solid var(--line); }
-#room-feed li.item:last-child { border-bottom: 0; }
-#room-feed .head { display: flex; justify-content: space-between; gap: 12px; font-size: 0.85rem; }
-#room-feed .who { font-weight: 600; }
-#room-feed .msg { margin: 6px 0; white-space: pre-wrap; word-break: break-word; font: inherit; }
-#room-feed .file { margin: 6px 0; word-break: break-all; }
-#room-feed .actions { display: flex; align-items: center; gap: 8px; }
-#room-feed li.owner .who { color: var(--accent); }
-#room-feed li.direct { color: var(--muted); }
-.small { font-size: 0.8rem; }
-#room-text { width: 100%; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); font: inherit; resize: vertical; }
-#room-direct { margin: 16px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
-#room-direct select { padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); font: inherit; }
-#room-direct-list { margin: 8px 0; padding: 0; list-style: none; }
-#room-direct-list li { padding: 8px 0; border-top: 1px solid var(--line); }
-#room-direct-list .prompt { margin: 8px 0; padding: 10px; border: 1px solid var(--accent); border-radius: 8px; }
-#room-direct-list .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+:root:lang(de) #room-feed:empty::before { content: "Noch nichts hier."; }
+#room-feed { border: 1px solid var(--line); border-radius: 10px; }
+#room-feed li { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+#room-feed li:last-child { border-bottom: 0; }
+#room-feed b { font-weight: 600; overflow-wrap: anywhere; }
+#room-feed .msg { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+#room-text { resize: vertical; }
+#room-direct-list li { padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+#room-direct-list .prompt { margin: 8px 0; padding: 10px; border: 1px solid var(--accent); border-radius: 10px; }
+#room-direct-list .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 #room-direct-list progress { width: 100%; }
-[hidden] { display: none !important; }
 `;

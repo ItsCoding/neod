@@ -8,6 +8,8 @@ class El {
 	textContent = "";
 	className = "";
 	value: unknown = "";
+	hidden = false;
+	onclick?: () => void;
 	max = 0;
 	files: unknown[] = [];
 	listeners: Record<string, () => void> = {};
@@ -25,7 +27,7 @@ class El {
 }
 
 /** The page with one file picked; `answers` says what the server answers to each request. */
-function pick(answers: (path: string) => number) {
+function pick(answers: (path: string) => number, lang = "en") {
 	const els: Record<string, El> = {};
 	const at = (id: string) => {
 		els[id] ??= new El();
@@ -49,7 +51,11 @@ function pick(answers: (path: string) => number) {
 		"setTimeout",
 		String(ASSETS[SCRIPT_PATH]?.body),
 	)(
-		{ getElementById: at, createElement: () => new El() },
+		{
+			documentElement: { lang },
+			getElementById: at,
+			createElement: () => new El(),
+		},
 		{},
 		fetchLike,
 		timer,
@@ -58,7 +64,7 @@ function pick(answers: (path: string) => number) {
 	input.files = [{ name: "a.txt", size: 0 }];
 	input.listeners.change?.();
 	const note = () => at("drop-list").children[0]?.children[2]?.textContent;
-	return { calls, waits, note };
+	return { at, calls, waits, note };
 }
 
 describe("the upload script", () => {
@@ -70,6 +76,36 @@ describe("the upload script", () => {
 		await vi.waitFor(() => expect(p.note()).toBe("Sent"));
 		expect(begins).toBe(4);
 		expect(p.waits).toEqual([5000, 5000, 5000]);
+	});
+
+	it("turns a send page to its sent state once everything has arrived, and back for more", async () => {
+		const p = pick(() => 200);
+		await vi.waitFor(() =>
+			expect(p.at("send-title").textContent).toBe("1 file sent"),
+		);
+		expect(p.at("send-text").textContent).toBe(
+			"It arrived. You can close this page, or send more.",
+		);
+		expect(p.at("drop-zone").hidden).toBe(true);
+		expect(p.at("send-more").hidden).toBe(false);
+		p.at("send-more").onclick?.();
+		expect(p.at("send-title").textContent).toBe("");
+		expect(p.at("drop-zone").hidden).toBe(false);
+		expect(p.at("send-more").hidden).toBe(true);
+	});
+
+	it("keeps the send page as it is when a file did not arrive", async () => {
+		const p = pick((path) => (path.endsWith("/upload/begin") ? 413 : 200));
+		await vi.waitFor(() =>
+			expect(p.note()).toBe("This link has no room left for that file."),
+		);
+		expect(p.at("send-title").textContent).toBe("");
+		expect(p.at("send-more").onclick).toBeUndefined();
+	});
+
+	it("speaks the page's language", async () => {
+		const p = pick(() => 200, "de");
+		await vi.waitFor(() => expect(p.note()).toBe("Gesendet"));
 	});
 
 	it("says so when the other file is still being sent after a long wait", async () => {

@@ -17,7 +17,7 @@ test.use({
 	},
 });
 
-const NEUTRAL = "This link is not available.";
+const NEUTRAL = "This link cannot be opened.";
 
 /** What publishing the hostname leaves in the settings (the Cloudflare side of it is the tests of the gateway). */
 function publish(server: MockServer) {
@@ -251,6 +251,11 @@ test("an upload-only link: a guest sends two files, one of several chunks, the o
 		timeout: 30_000,
 	});
 	await expect(visitor.locator("#drop-list li.failed")).toHaveCount(0);
+	await expect(
+		visitor.getByRole("heading", { name: "2 files sent" }),
+	).toBeVisible();
+	await visitor.getByRole("button", { name: "Send more" }).click();
+	await expect(visitor.getByText("Choose files to send")).toBeVisible();
 
 	// the owner: both are in the list as a guest's, each saying when it goes away, and the link counts them
 	await gotoApp(page, "/drop");
@@ -370,7 +375,7 @@ test("two files put in become one link for someone else, and Take back ends it",
 		visitor.getByRole("heading", { name: "one.txt and 1 more" }),
 	).toBeVisible();
 	const download = visitor.waitForEvent("download");
-	await visitor.getByRole("link", { name: "Download all (zip)" }).click();
+	await visitor.getByRole("link", { name: "Download all" }).click();
 	const { readFile } = await import("node:fs/promises");
 	const zip = await readFile(await (await download).path());
 	for (const part of ["one.txt", "two.txt", "first", "second"]) {
