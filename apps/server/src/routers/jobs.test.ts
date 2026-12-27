@@ -273,6 +273,7 @@ const KINDS_OF: Array<[readonly AppId[], readonly JobKind[]]> = [
 			"autoupdate.run",
 			"preboot.refresh",
 			"system-move.erase",
+			"disk.attach",
 			"icloud.sync",
 			"icloud.test",
 			"icloud.folder",
