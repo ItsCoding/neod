@@ -28,7 +28,7 @@ import {
 	renderDataUnit,
 } from "./data-disk-units.js";
 import type { DiskChildRefusal, DiskChildRequest } from "./disk-child.js";
-import { createDriveKit, type DriveKit } from "./drive-kit.js";
+import { createDriveKit, type DriveKit, readerSandbox } from "./drive-kit.js";
 import {
 	DRIVE_MKFS,
 	DRIVES_FIXED,
@@ -72,6 +72,32 @@ export const DATA_DISK_BINS = {
 	xfsRepair: "/usr/sbin/xfs_repair",
 	node: process.execPath,
 } as const;
+
+/** What the child may do, per action: the capabilities it keeps and the devices it may open. */
+function childSandbox(request: DiskChildRequest): string[] {
+	const closed = (caps: string, ...devices: string[]) => [
+		`CapabilityBoundingSet=${caps}`,
+		"DevicePolicy=closed",
+		...devices.map((d) => `DeviceAllow=${d}`),
+	];
+	switch (request.action) {
+		// It mounts through a read only loop device.
+		case "peek":
+			return closed(
+				"CAP_SYS_ADMIN CAP_DAC_READ_SEARCH",
+				`${request.device} r`,
+				"/dev/loop-control rw",
+				"block-loop rw",
+			);
+		case "replay":
+			return closed("CAP_SYS_ADMIN", `${request.device} rw`);
+		case "prepare":
+		case "folder":
+			return closed("CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_FSETID");
+		case "status":
+			return closed("CAP_DAC_READ_SEARCH");
+	}
+}
 
 /** The compiled child next to this file. */
 const CHILD_SCRIPT = fileURLToPath(
@@ -250,6 +276,7 @@ export function createDataDiskOpsModule(
 			capture: true,
 			properties: [
 				"ProtectSystem=strict",
+				...childSandbox(request),
 				...(over.writable ? [`ReadWritePaths=${over.writable}`] : []),
 				// What it mounts to look at a disk is seen by nobody else and goes with the unit.
 				...(over.mounts ? ["PrivateMounts=yes"] : []),
@@ -296,8 +323,13 @@ export function createDataDiskOpsModule(
 		return ext4Superblock(await superblock(scope, ["-h", "--", device])).errors;
 	}
 
+	/** `dumpe2fs`; the device is the last argument. */
 	const superblock = (scope: string, args: string[]) =>
-		program(scope, deps.bins.dumpe2fs, args, { kind: "read", capture: true });
+		program(scope, deps.bins.dumpe2fs, args, {
+			kind: "read",
+			capture: true,
+			properties: readerSandbox(args.at(-1) ?? ""),
+		});
 
 	/**
 	 * Refuses when anything sits on the drive (a mapping, an array, a cache), asked of the kernel itself: `/sys/block` lists
@@ -327,7 +359,7 @@ export function createDataDiskOpsModule(
 			scope,
 			deps.bins.blkid,
 			["-c", "/dev/null", "-t", `UUID=${uuid}`, "-o", "device"],
-			{ kind: "read", capture: true },
+			{ kind: "read", capture: true, properties: readerSandbox("block-*") },
 		);
 		if (out.code === 2) return [];
 		if (out.code !== 0)
@@ -758,7 +790,11 @@ export function createDataDiskOpsModule(
 			e2fsck: (args) =>
 				program(scope, deps.bins.e2fsck, args, {
 					...long,
-					properties: ["StandardOutput=null", "StandardError=null"],
+					properties: [
+						...readerSandbox(device),
+						"StandardOutput=null",
+						"StandardError=null",
+					],
 				}),
 			// Its warnings go to stderr, and one of them says that there is a log to replay.
 			xfsRepair: (args) =>
@@ -766,7 +802,7 @@ export function createDataDiskOpsModule(
 					...long,
 					capture: true,
 					maxOutputBytes: 4 * 1024 * 1024,
-					properties: ["StandardError=inherit"],
+					properties: [...readerSandbox(device), "StandardError=inherit"],
 				}),
 			replay: async () =>
 				(

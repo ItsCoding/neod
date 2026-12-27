@@ -122,6 +122,18 @@ export interface Fresh {
 	mounts: readonly MountInfoEntry[];
 }
 
+/**
+ * The properties of a unit whose program reads what is on a stranger's disk, as root: nothing of the host to write, only the
+ * devices named (to read), no capability, and a bound on its memory.
+ */
+export const readerSandbox = (devices: string): string[] => [
+	"ProtectSystem=strict",
+	"DevicePolicy=closed",
+	`DeviceAllow=${devices} r`,
+	"CapabilityBoundingSet=",
+	"MemoryMax=50%",
+];
+
 export interface UnitCall {
 	/** A mount must happen in the host's own mount namespace, so a unit that mounts has no sandbox that would make a namespace. */
 	kind: "read" | "write" | "mount";
@@ -222,6 +234,7 @@ export function createDriveKit(
 			kind: "read",
 			file: deps.bins.blkid,
 			args: ["-p", "-o", "export", "--", path],
+			properties: readerSandbox(path),
 			timeoutMs: 20_000,
 			maxOutputBytes: 8192,
 			label: "blkid",
@@ -303,6 +316,7 @@ export function createDriveKit(
 			],
 			timeoutMs: 20_000,
 			label: "od",
+			properties: readerSandbox(path),
 			capture: true,
 		});
 		return out.code === 0 && out.stdout.trim() === "1";

@@ -1456,6 +1456,92 @@ describe("the check of a disk whose files are kept", () => {
 	});
 });
 
+describe("the units that read what is on a disk", () => {
+	const closed = [
+		"ProtectSystem=strict",
+		"DevicePolicy=closed",
+		"MemoryMax=50%",
+		"CapabilityBoundingSet=",
+	];
+	const units = (r: ReturnType<typeof rig>, file: string) =>
+		r.world.cmds.filter((c) => c.file === file);
+
+	it.each([
+		["ext4", DATA_DISK_BINS.dumpe2fs],
+		["ext4", DATA_DISK_BINS.e2fsck],
+		["xfs", DATA_DISK_BINS.xfsRepair],
+		["ext4", DATA_DISK_BINS.blkid],
+		["btrfs", DATA_DISK_BINS.od],
+	])(
+		"may only read one device and keeps no capability (%s, %s)",
+		async (fstype, file) => {
+			const r = rig(system(), photos({}, { fstype }));
+			await (fstype === "btrfs"
+				? r.drive("datadisk.peek", SDB, { partition: null })
+				: r.attach());
+			const found = units(r, file).filter(
+				(c) => !c.args.includes("-t") || file === DATA_DISK_BINS.od,
+			);
+			expect(found.length).toBeGreaterThan(0);
+			for (const unit of found) {
+				for (const prop of closed) expect(unit.props).toContain(prop);
+				const allowed = unit.props.filter((p) => p.startsWith("DeviceAllow="));
+				expect(allowed).toHaveLength(1);
+				expect(allowed[0]).toBe(`DeviceAllow=${unit.args.at(-1)} r`);
+			}
+		},
+	);
+
+	it("may read every block device to find a file system id, and nothing else", async () => {
+		const r = rig();
+		await r.attach();
+		const search = units(r, DATA_DISK_BINS.blkid).find((c) =>
+			c.args.includes("-t"),
+		);
+		for (const prop of closed) expect(search?.props).toContain(prop);
+		expect(search?.props).toContain("DeviceAllow=block-* r");
+	});
+
+	const childProps = (r: ReturnType<typeof rig>, action: string) =>
+		r.world.cmds.find(
+			(c) =>
+				c.file === DATA_DISK_BINS.node &&
+				(JSON.parse(c.args.at(-1) ?? "{}") as ChildRequest).action === action,
+		)?.props;
+
+	it("give the child only what its action needs", async () => {
+		const r = rig();
+		r.world.ext4Open = true;
+		await r.attach();
+		await r.call("datadisk.folder", { slot: "disk1", folder: "apps" });
+		const of = (action: string) =>
+			(childProps(r, action) ?? []).filter((p) =>
+				/^(Device|CapabilityBoundingSet)/.test(p),
+			);
+		expect(of("peek")).toEqual([
+			"CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH",
+			"DevicePolicy=closed",
+			"DeviceAllow=/dev/sdb1 r",
+			"DeviceAllow=/dev/loop-control rw",
+			"DeviceAllow=block-loop rw",
+		]);
+		expect(of("replay")).toEqual([
+			"CapabilityBoundingSet=CAP_SYS_ADMIN",
+			"DevicePolicy=closed",
+			"DeviceAllow=/dev/sdb1 rw",
+		]);
+		for (const action of ["prepare", "folder"])
+			expect(of(action)).toEqual([
+				"CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_FSETID",
+				"DevicePolicy=closed",
+			]);
+		expect(of("status")).toEqual([
+			"CapabilityBoundingSet=CAP_DAC_READ_SEARCH",
+			"DevicePolicy=closed",
+		]);
+	});
+});
+
 describe("refusals of attach", () => {
 	const sentence = async (
 		r: ReturnType<typeof rig>,
