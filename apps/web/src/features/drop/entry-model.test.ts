@@ -4,10 +4,11 @@ import type {
 	DropLinkView,
 	DropRoomView,
 } from "@neo/shared";
-import { describe, expect, test } from "vitest";
+import { describe, expect, it, test } from "vitest";
 import { formatWeekdayDate } from "@/lib/format";
 import {
 	entriesOf,
+	iconFor,
 	iconOf,
 	inFilter,
 	matches,
@@ -354,7 +355,7 @@ describe("searching", () => {
 		const { entries } = entriesOf(
 			{ ...none, items: [inRoom], rooms: [room()] },
 			NOW,
-			{ searching: true },
+			{ roomItems: true },
 		);
 		const found = entries.find((e) => e.kind === "device");
 		expect(found && metaOf(found, [room()], NOW)).toBe(
@@ -497,5 +498,15 @@ describe("the chips and the search", () => {
 		expect(entries.filter((e) => e.kind === "room").map(nameOf)).toEqual([
 			"Birthday pictures",
 		]);
+	});
+});
+
+describe("icons by name", () => {
+	it("shows an archive for a packed file", () => {
+		for (const name of ["a.zip", "b.tar.gz", "c.7z", "D.RAR"]) {
+			expect(iconFor("file", name)).toBe("archive");
+		}
+		expect(iconFor("file", "zip.txt")).toBe("file-text");
+		expect(iconFor("folder", "a.zip")).toBe("folder");
 	});
 });

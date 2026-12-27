@@ -408,13 +408,15 @@ function List({
 	const { entries, ended } = entriesOf(
 		{ items, links: links.data ?? [], rooms: rooms.data ?? [] },
 		now,
-		{ searching: searched !== "" },
+		{ roomItems: searched !== "" || filter === "mydevices" },
 	);
 	const shown = entries.filter(
 		(entry) => inFilter(entry, filter) && matches(entry, searched),
 	);
-	const endedShown = ended.filter((one) =>
-		one.name.toLowerCase().includes(searched.toLowerCase()),
+	const endedShown = ended.filter(
+		(one) =>
+			inFilter(one, filter) &&
+			one.name.toLowerCase().includes(searched.toLowerCase()),
 	);
 	const noHostname =
 		settings.data !== undefined && !settings.data.publicHostname;
@@ -468,7 +470,7 @@ function List({
 			/>
 		);
 	// only ended ones to show: they are below
-	else if (searched ? endedShown.length > 0 : entries.length === 0) body = null;
+	else if (endedShown.length > 0) body = null;
 	else body = <p className="empty-line">Nothing found.</p>;
 
 	return (

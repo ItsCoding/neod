@@ -68,6 +68,7 @@ export function iconFor(kind: DropItemView["kind"], name: string): IconName {
 		if (/\.(jpe?g|png|gif|webp|heic|heif|avif|bmp|tiff?)$/i.test(name))
 			return "image";
 		if (/\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(name)) return "video";
+		if (/\.(zip|tar|gz|tgz|bz2|xz|zst|7z|rar)$/i.test(name)) return "archive";
 	}
 	return ITEM_ICON[kind];
 }
@@ -113,7 +114,7 @@ function endedLink(link: DropLinkView, now: number): Ended {
 		name: linkName(link),
 		icon: linkIcon(link),
 		what: "Link",
-		how: `${revoked ? "Taken back" : "Expired"} ${timeAgo(endedAt, now)}`,
+		how: `${link.stopped ? "The upload stopped" : revoked ? "Taken back" : "Expired"} ${timeAgo(endedAt, now)}`,
 		endedAt,
 	};
 }
@@ -135,8 +136,8 @@ function endedRoom(room: DropRoomView, now: number): Ended {
 /**
  * The rows, newest first, and what ended. An item that an open download link hands out is that link's row, and what the
  * owner put into an open room is part of the room's row; both show as items again when the link or room has ended. What
- * a guest sent always has a row of its own. While `searching`, what the owner put into a room has a row too: the search
- * found it by its text, which the room's row does not have.
+ * a guest sent always has a row of its own. With `roomItems`, what the owner put into a room has a row too: a search finds
+ * it by its text, which the room's row does not have, and "My devices" lists what the owner put there.
  */
 export function entriesOf(
 	input: {
@@ -145,7 +146,7 @@ export function entriesOf(
 		rooms: readonly DropRoomView[];
 	},
 	now: number,
-	{ searching = false } = {},
+	{ roomItems = false } = {},
 ): { entries: Entry[]; ended: Ended[] } {
 	const entries: Entry[] = [];
 	const ended: Ended[] = [];
@@ -190,7 +191,7 @@ export function entriesOf(
 		}
 		if (handedOut.has(item.id)) continue;
 		const inRoom = origin.roomId !== undefined && openRooms.has(origin.roomId);
-		if (inRoom && !searching) continue;
+		if (inRoom && !roomItems) continue;
 		entries.push({ ...placed, kind: "device" });
 	}
 	entries.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
@@ -198,7 +199,11 @@ export function entriesOf(
 	return { entries, ended };
 }
 
-export function inFilter(entry: Entry, filter: Filter): boolean {
+/** Whether a row, open or ended, belongs under a chip. */
+export function inFilter(
+	entry: { kind: Entry["kind"] },
+	filter: Filter,
+): boolean {
 	switch (filter) {
 		case "all":
 			return true;
