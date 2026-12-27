@@ -847,7 +847,7 @@ debugfs -w -f journal ${own(disk)}`,
 				await refusesUnchanged(
 					disk,
 					"disk4",
-					/could not (write to|check) this disk/,
+					/could not write to this disk, so what was left open on it is not finished/,
 				);
 				detachLoop(disk);
 			},
