@@ -223,7 +223,16 @@ A drive is shown as asleep only when `smartctl` says it is in standby; one that 
 calls that "SLEEP") is shown as not read.
 
 A drive that warns or is failing, that at the rate it is written to lasts less than a year, or that is past the maker's figure, is
-told on Home (one item per drive) and on its card. Nothing is sent by e-mail or push.
+told on Home (one item per drive) and on its card. A failing drive also goes out by e-mail and push, early wear by e-mail alone
+with a reminder a week later. A data disk that has not been connected for two minutes goes out by e-mail and push. Each of the
+three can be switched off in Settings > Notifications.
+
+### A data disk that goes
+
+A stack with a folder on a data disk does not start while the disk is not connected, so it never starts on the empty folder
+below. When the disk goes while the stack runs, neod stops the stack, and starts it again once the disk has been back for half a
+minute. A stack you stopped yourself stays stopped. Home has one item for the disk that says how many apps wait for it. A
+removable disk that nothing uses is quiet.
 
 ### When a drive is failing, and when it warns
 
