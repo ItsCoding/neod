@@ -767,6 +767,11 @@
 .dr-row.is-feed > .dr-acts {
 	grid-column: 3 / -1;
 }
+/* what a guest named is read whole: a cut name would hide what kind of file it is */
+.dr-row.is-feed > .dr-main > b {
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
 .dr-row.is-feed .drp-item-text {
 	margin: 2px 0 0;
 }

@@ -1,6 +1,6 @@
 import type { DropRoomView, RoomDirect, RoomItem } from "@neo/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -55,7 +55,21 @@ export function whoIsHere(names: readonly string[]): string {
 	return `${first}, ${second} and ${names.length - 2} more are here`;
 }
 
-function FeedItem({ item }: { item: RoomItem }) {
+/** True from the moment `at` has passed, while the page is open: nothing tells it when a room runs out. */
+function useHasPassed(at: number): boolean {
+	const [now, setNow] = useState(Date.now);
+	useEffect(() => {
+		if (now >= at) return;
+		const timer = setTimeout(
+			() => setNow(Date.now()),
+			Math.min(at - now, HOUR),
+		);
+		return () => clearTimeout(timer);
+	}, [at, now]);
+	return now >= at;
+}
+
+function FeedItem({ item, mayKeep }: { item: RoomItem; mayKeep: boolean }) {
 	const toast = useToast();
 	const { keep } = useItemActions();
 	const expiry = roomExpiryText(item);
@@ -90,6 +104,7 @@ function FeedItem({ item }: { item: RoomItem }) {
 					<Button
 						size="sm"
 						icon="copy"
+						aria-label={`Copy ${item.name}`}
 						onClick={() => {
 							void copyText(item.text ?? "").then(() =>
 								toast("Copied", { kind: "success", duration: 1500 }),
@@ -105,10 +120,11 @@ function FeedItem({ item }: { item: RoomItem }) {
 						</a>
 					</Button>
 				)}
-				{item.by === "guest" && !item.kept ? (
+				{mayKeep && item.by === "guest" && !item.kept ? (
 					<Button
 						size="sm"
 						icon="check"
+						aria-label={`Keep ${item.name}`}
 						loading={keep.isPending}
 						onClick={() => keep.mutate(item.id)}
 					>
@@ -163,7 +179,12 @@ export function RoomView({
 	const [changing, setChanging] = useState(false);
 	const [closing, setClosing] = useState(false);
 	useScreen(
-		host ? { title: host.kind === "window" ? "Drop" : room.title } : null,
+		host
+			? {
+					title: host.kind === "window" ? "Drop" : room.title,
+					...(phone ? { back: { label: "Drop", onBack } } : {}),
+				}
+			: null,
 	);
 
 	const post = useMutation({
@@ -172,7 +193,9 @@ export function RoomView({
 		onSettled: () => refreshHistory(queryClient),
 	});
 
-	const closed = feed.status === "closed" || room.state !== "open";
+	const ranOut = useHasPassed(room.expiresAt);
+	const expired = room.state === "expired" || (room.state === "open" && ranOut);
+	const closed = expired || feed.status === "closed" || room.state !== "open";
 	const sendText = (text: string) =>
 		post.mutateAsync(text).then(
 			() => toast("Sent to the room", { kind: "success", duration: 1500 }),
@@ -196,17 +219,17 @@ export function RoomView({
 	};
 	const engine = useDirectEngine(
 		room.id,
-		room.directAllowed && !closed,
+		room.directAllowed && !closed && !viewOnly,
 		(id) => feed.members.find((m) => m.id === id)?.label ?? "Someone",
 		(file) => upload({ files: [file], folders: [] }),
 	);
 	engineRef.current = engine;
 	usePasteToDrop({
 		onText: (text) => {
-			if (!closed) void sendText(text);
+			if (!closed && !viewOnly) void sendText(text);
 		},
 		onFiles: (files) => {
-			if (!closed) upload({ files, folders: [] }, true);
+			if (!closed && !viewOnly) upload({ files, folders: [] }, true);
 		},
 	});
 
@@ -214,21 +237,25 @@ export function RoomView({
 		...feed.items.map((item) => ({
 			at: item.createdAt,
 			id: item.id,
-			node: <FeedItem key={item.id} item={item} />,
+			node: <FeedItem key={item.id} item={item} mayKeep={!viewOnly} />,
 		})),
 		...feed.directs.map((entry) => ({
 			at: entry.at,
 			id: entry.id,
 			node: <DirectRow key={entry.id} entry={entry} />,
 		})),
-	].sort((a, b) => a.at - b.at);
+	].sort((a, b) => b.at - a.at);
 	const guests = feed.members
 		.filter((m) => m.id !== "owner")
 		.map((m) => m.label);
 
 	const line = (
 		<>
-			{closed ? "Closed" : `Open until ${formatWeekdayDate(room.expiresAt)}`}
+			{closed
+				? expired
+					? "Expired"
+					: "Closed"
+				: `Open until ${formatWeekdayDate(room.expiresAt)}`}
 			{closed ? null : (
 				<>
 					{" · "}
@@ -280,7 +307,6 @@ export function RoomView({
 			<div className="drp-body">
 				{phone ? (
 					<div className="dr-room-head">
-						{back}
 						<p className="dr-meta">{line}</p>
 						{actions ? <div className="dr-room-acts">{actions}</div> : null}
 					</div>
@@ -303,7 +329,10 @@ export function RoomView({
 					</Banner>
 				) : null}
 				{closed ? (
-					<Banner kind="info" title="This room is closed">
+					<Banner
+						kind="info"
+						title={expired ? "This room has expired" : "This room is closed"}
+					>
 						Guests are out. What they sent stays in your list for 7 days unless
 						you keep it.
 					</Banner>
@@ -322,7 +351,7 @@ export function RoomView({
 					</ul>
 				)}
 				<Transfers />
-				{closed ? null : (
+				{closed || viewOnly ? null : (
 					<DropZone
 						room
 						onDropped={(dropped) => upload(dropped)}
