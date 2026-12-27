@@ -195,6 +195,17 @@ describe("uninstall and data disks", () => {
 		expect(r.systemctl).toEqual([]);
 	});
 
+	test("leaves a unit that is a link", () => {
+		const elsewhere = join(base, "unit-elsewhere");
+		writeFileSync(elsewhere, "# written by neo-helper\n");
+		symlinkSync(elsewhere, join(units, "srv-disks-disk1.mount"));
+		const r = remove();
+		expect(r.status).toBe(0);
+		expect(r.systemctl).toEqual([]);
+		expect(existsSync(join(units, "srv-disks-disk1.mount"))).toBe(true);
+		expect(existsSync(elsewhere)).toBe(true);
+	});
+
 	test("removes an empty slot folder that has no unit, and follows no link", () => {
 		mkdirSync(join(disks, "disk4"));
 		const elsewhere = join(base, "elsewhere");

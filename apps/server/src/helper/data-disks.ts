@@ -191,6 +191,8 @@ const NO_FOLDER =
 	"The folder for this disk is missing or not protected. Run the neod installer again.";
 const NO_FLAGS =
 	"The system disk cannot protect the folder for a data disk, so neod does not use data disks on this server.";
+const STILL_TAKEN =
+	"The disk could not be added, and neod could not take it out again: its place is still taken. Remove it from that place, or it mounts at the next start.";
 const BUSY_DISK =
 	"Something is still using this disk. Close it there and try again.";
 const TAKEN = "That place is taken by another data disk";
@@ -490,27 +492,34 @@ export function createDataDiskOpsModule(
 		return false;
 	}
 
-	/** A device a unit may be written for without the owner looking: on a listed drive, and nothing of the host's is on it. */
+	/**
+	 * The drive of a disk a unit is written for without the owner looking: judged by the rule of every other operation, where
+	 * only its being a data disk and its mount at that slot do not count.
+	 */
 	async function requireDataPlace(
-		scope: string,
+		driveId: string,
 		device: string,
+		fsType: DataDiskFs,
 		path: string,
 	): Promise<void> {
-		const { list } = await kit.readFresh(scope);
-		const drive = list.drives.find((d) =>
-			d.partitions.some((p) => p.path === device),
+		const { drive, facts } = await kit.find(driveId);
+		const sigs = await kit.signatures(driveId, drive);
+		if (sigs.get(device)?.type !== fsType)
+			throw new NeoError("CONFLICT", CHANGED);
+		const elsewhere = drive.partitions.some((p) =>
+			p.mountpoints.some((m) => m !== path),
 		);
-		const part = drive?.partitions.find((p) => p.path === device);
-		if (
-			!drive ||
-			!part ||
-			drive.use.some((u) => u !== "data-disk" && u !== "mounted") ||
-			part.mountpoints.some((m) => m !== path)
-		)
-			throw new NeoError(
-				"CONFLICT",
-				"That disk is in use and cannot be a data disk",
-			);
+		const counts = (use: Drive["use"]): Drive["use"] =>
+			use.filter((u) => u !== "data-disk" && (u !== "mounted" || elsewhere));
+		kit.requireChangeable(
+			{
+				...drive,
+				use: counts(drive.use),
+				partitions: drive.partitions.map((p) => ({ ...p, use: counts(p.use) })),
+			},
+			facts,
+			sigs,
+		);
 	}
 
 	// ---- the operations -----------------------------------------------------------------------------------------------------
@@ -891,8 +900,12 @@ export function createDataDiskOpsModule(
 						path,
 					);
 				} catch (error) {
-					// Nothing half done stays behind. What could not be taken back shows in the status.
-					await release(slot, unit).catch(() => {});
+					// Nothing half done stays behind; when that cannot be done either, the owner is told.
+					try {
+						await release(slot, unit);
+					} catch {
+						throw new NeoError("CONFLICT", STILL_TAKEN);
+					}
 					throw error;
 				}
 				return { fsType: fsType.data, removable: drive.removable };
@@ -1007,19 +1020,37 @@ export function createDataDiskOpsModule(
 				throw new NeoError("CONFLICT", ALREADY);
 			const devices = await devicesWith(slot, uuid);
 			if (devices.length > 1) throw new NeoError("CONFLICT", TWINS);
-			// The disk need not be there; when it is, it must be what neod stored, on a drive that holds nothing else of the host's.
-			const path = pathOf(slot);
+			const write = async () => {
+				if (!(await stateAt(slot)).mounted) await requireSlotFolder(slot);
+				await writeUnits(slot, { uuid, fsType, removable });
+				// A disk that is not there makes this fail; the unit is written and the status says the rest.
+				await deps.units.enableNow(dataDiskUnit(slot)).catch(() => {});
+				return { ok: true as const };
+			};
 			const device = devices[0];
-			if (device !== undefined) {
-				if ((await kit.probe(slot, device)).type !== fsType)
-					throw new NeoError("CONFLICT", CHANGED);
-				await requireDataPlace(slot, device, path);
+			if (device === undefined) {
+				// A disk that is away cannot be judged: only the unit that is there already is written again.
+				if (
+					existing === null ||
+					existing.fsType !== fsType ||
+					existing.removable !== removable
+				)
+					throw new NeoError("CONFLICT", "Connect the disk first");
+				return write();
 			}
-			if (!(await stateAt(slot)).mounted) await requireSlotFolder(slot);
-			await writeUnits(slot, { uuid, fsType, removable });
-			// A disk that is not there makes this fail; the unit is written and the status says the rest.
-			await deps.units.enableNow(dataDiskUnit(slot)).catch(() => {});
-			return { ok: true as const };
+			const { list } = await kit.readFresh(slot);
+			const found = list.drives.find((d) =>
+				d.partitions.some((p) => p.path === device),
+			);
+			if (!found)
+				throw new NeoError(
+					"CONFLICT",
+					"That disk is in use and cannot be a data disk",
+				);
+			return kit.exclusive(found.id, async () => {
+				await requireDataPlace(found.id, device, fsType, pathOf(slot));
+				return write();
+			});
 		});
 	}
 

@@ -161,6 +161,8 @@ class World {
 	kernelOnly: string[] = [];
 	/** `/sys/block` cannot be listed. */
 	noSysfs = false;
+	/** The folders of the holders cannot be listed. */
+	noHolders = false;
 	/** Answers of the child by action. */
 	child = new Map<string, unknown>();
 	childCalls: ChildRequest[] = [];
@@ -185,6 +187,12 @@ class World {
 	/** How many devices each btrfs file system says it spans. */
 	btrfsDevices = "1";
 	machineDisks: string[] | null = [];
+	/** How long each `systemctl` call may take, by verb. */
+	systemctlTimeouts = new Map<string, number>();
+	/** Called after `systemctl` did its work, with the verb. */
+	onSystemctl: ((verb: string) => void) | undefined;
+	/** `sfdisk` leaves a second partition (another card with the same table id). */
+	twoPartitions = false;
 	lsblkRuns = 0;
 	onLsblk: ((runs: number) => void) | undefined;
 	progress: string[] = [];
@@ -205,7 +213,9 @@ class World {
 		if (this.noSysfs) return null;
 		const parts = path.split("/");
 		if (parts.at(-1) === "holders")
-			return this.holders.get(parts.at(-2) ?? "") ?? [];
+			return this.noHolders
+				? null
+				: (this.holders.get(parts.at(-2) ?? "") ?? []);
 		const drive = this.lsblk.find((d) => d.kname === parts.at(-1));
 		if (!drive) return null;
 		return [
@@ -343,6 +353,17 @@ class World {
 				start: 2048,
 			}),
 		];
+		if (this.twoPartitions)
+			(d.children as N[]).push(
+				dev({
+					kname: `${d.kname}2`,
+					"maj:min": "8:201",
+					type: "part",
+					size: 2 ** 30,
+					partn: 2,
+					start: 4096,
+				}),
+			);
 	}
 
 	private childAnswer(request: ChildRequest): unknown {
@@ -385,6 +406,7 @@ class World {
 		const args = call.args.filter((a) => !a.startsWith("--no-"));
 		this.systemctl.push(args);
 		const [verb = ""] = args;
+		this.systemctlTimeouts.set(verb, call.timeoutMs);
 		this.order.push(`systemctl ${verb}`);
 		const code = this.systemctlExit.get(verb) ?? 0;
 		if (verb === "show")
@@ -398,11 +420,15 @@ class World {
 			const uuid = /by-uuid\/(\S+)/.exec(text)?.[1];
 			const where = /^Where=(.*)$/m.exec(text)?.[1];
 			const d = this.all().find((x) => x.uuid === uuid);
-			if (d && where) {
-				if (verb === "start" || verb === "enable") d.mountpoints = [where];
-				if (verb === "stop" || verb === "disable") d.mountpoints = [null];
-			}
+			if (d && where && (verb === "start" || verb === "enable"))
+				d.mountpoints = [where];
+			// A stop lets go of whatever is mounted there.
+			if (verb === "stop" || verb === "disable")
+				for (const x of this.all())
+					if ((x.mountpoints as (string | null)[]).includes(where ?? ""))
+						x.mountpoints = [null];
 		}
+		this.onSystemctl?.(verb);
 		return { code, stdout: "" };
 	};
 
@@ -470,6 +496,10 @@ const digestOf = (world: World, driveId: string): string => {
 
 /** A host of its own; `root` and `unitDir` are those of the rig made last. */
 function rig(...devices: N[]) {
+	return rigAs(UID, ...devices);
+}
+
+function rigAs(rootUid: number, ...devices: N[]) {
 	rigs += 1;
 	root = join(base, `disks-${rigs}`);
 	unitDir = join(base, `units-${rigs}`);
@@ -500,7 +530,7 @@ function rig(...devices: N[]) {
 		bins: DATA_DISK_BINS,
 		units: createDataDiskUnitStore({ dir: units, run: world.ctl }),
 		root: rootDir,
-		rootUid: UID,
+		rootUid,
 		lstat: (p) => lstat(p),
 		readdir: (p) => readdir(p),
 		hostBusy: async () => {
@@ -531,7 +561,7 @@ function rig(...devices: N[]) {
 			takeOver: false,
 			...over,
 		});
-	return { world, call, drive, attach };
+	return { world, call, drive, attach, kit };
 }
 
 const refused = async (p: Promise<unknown>, code: string, text?: RegExp) => {
@@ -1426,6 +1456,142 @@ describe("the check of a disk whose files are kept", () => {
 	});
 });
 
+describe("refusals of attach", () => {
+	const sentence = async (
+		r: ReturnType<typeof rig>,
+		attempt: Promise<unknown>,
+		message: RegExp,
+	) => {
+		await expect(attempt).rejects.toThrow(message);
+		// Refused at the first look: the disk was not even looked into.
+		expect(r.world.childCalls.filter((c) => c.action !== "status")).toEqual([]);
+		expect(r.world.wrote).toEqual([]);
+		expect(readdirSync(unitDir)).toEqual([]);
+	};
+
+	it.each([
+		["mounted somewhere", { mountpoints: ["/mnt/x"] }, /mounted|in use/i],
+		["swap", { fstype: "ext4", mountpoints: ["[SWAP]"] }, /swap|mounted/i],
+	])("refuses a drive that is %s", async (_, part, message) => {
+		const r = rig(system(), photos({}, part));
+		await sentence(r, r.attach(), message);
+	});
+
+	it("refuses the system disk", async () => {
+		const r = rig();
+		await sentence(
+			r,
+			r.drive("datadisk.attach", `Samsung_SSD_980-S6B1-${500 * GIB}`, {
+				partition: "/dev/nvme0n1p1",
+				uuid: "11111111-1111-2222-3333-444455556666",
+				slot: "disk1",
+				diskId: DISK_ID,
+				erased: false,
+				takeOver: false,
+			}),
+			/system/,
+		);
+	});
+
+	it("refuses a partition that is not on the drive", async () => {
+		const r = rig();
+		await sentence(
+			r,
+			r.attach({ partition: "/dev/nvme0n1p1" }),
+			/not on that drive/,
+		);
+	});
+
+	it("refuses while an update runs on the host", async () => {
+		const r = rig();
+		r.world.busy = true;
+		await sentence(r, r.attach(), /update/);
+		expect(r.world.cmds).toEqual([]);
+	});
+
+	it("refuses a slot folder that is not root's", async () => {
+		const r = rigAs(UID + 1);
+		await refused(r.attach(), "CONFLICT", /not a folder of neod/);
+		nothingMade();
+	});
+
+	it("writes nothing when another file system than the one of the unit got mounted", async () => {
+		const r = rig();
+		r.world.onSystemctl = (verb) => {
+			if (verb === "enable")
+				(((r.world.lsblk[1] as N).children as N[])[0] as N).uuid = U_NEW;
+		};
+		await refused(r.attach(), "UNAVAILABLE", /did not mount/);
+		expect(r.world.childCalls.map((c) => c.action)).not.toContain("prepare");
+		nothingMade();
+	});
+
+	it("gives a mount and a stop more time than the unit takes", async () => {
+		const r = rig();
+		await r.attach();
+		await r.call("datadisk.stop", { slot: "disk1" });
+		await r.call("datadisk.start", { slot: "disk1" });
+		for (const verb of ["enable", "stop", "start"])
+			expect(r.world.systemctlTimeouts.get(verb)).toBeGreaterThan(120_000);
+	});
+
+	it("says that the place is still taken when a failed attach cannot be taken back", async () => {
+		const r = rig();
+		r.world.systemctlExit.set("enable", 1);
+		r.world.systemctlExit.set("stop", 1);
+		await refused(r.attach(), "CONFLICT", /its place is still taken/);
+		expect(existsSync(unitFile())).toBe(true);
+	});
+});
+
+describe("refusals of erase after the table was written", () => {
+	const erase = (r: ReturnType<typeof rig>) =>
+		r.drive("datadisk.erase", SDB, {
+			slot: "disk1",
+			holdsFiles: true,
+			label: "",
+		});
+
+	it("needs exactly one partition", async () => {
+		const r = rig();
+		r.world.twoPartitions = true;
+		await refused(erase(r), "UNAVAILABLE", /could not be erased/);
+		expect(r.world.wrote).not.toContain(DATA_DISK_BINS.mkfs);
+	});
+
+	it("needs the same drive right before the file system", async () => {
+		const r = rig();
+		r.world.onRun = (file) => {
+			if (file === DATA_DISK_BINS.test)
+				(((r.world.lsblk[1] as N).children as N[])[0] as N).size = 10 * GIB;
+		};
+		await refused(erase(r), "CONFLICT", /changed/);
+		expect(r.world.wrote).not.toContain(DATA_DISK_BINS.mkfs);
+	});
+
+	it("asks the kernel for holders once more right before the file system", async () => {
+		const r = rig();
+		r.world.onRun = (file) => {
+			if (file !== DATA_DISK_BINS.test) return;
+			// A partition that only the kernel knows.
+			r.world.kernelOnly = ["sdb2"];
+			r.world.holders.set("sdb2", ["md0"]);
+		};
+		await refused(erase(r), "CONFLICT", /Another device uses this drive/);
+		expect(r.world.wrote).not.toContain(DATA_DISK_BINS.mkfs);
+	});
+
+	it("takes holders that cannot be read for taken", async () => {
+		const r = rig();
+		r.world.onLsblk = (runs) => {
+			// After the list was read: only the second look at the holders fails.
+			if (runs === 2) r.world.noHolders = true;
+		};
+		await refused(erase(r), "UNAVAILABLE", /could not look at that drive/);
+		expect(r.world.wrote).toEqual([]);
+	});
+});
+
 describe("datadisk.start, stop and eject", () => {
 	const attached = async (...devices: N[]) => {
 		const r = rig(...devices);
@@ -1537,6 +1703,28 @@ describe("datadisk.start, stop and eject", () => {
 		expect(existsSync(unitFile())).toBe(true);
 	});
 
+	it("does not eject a drive while another part of it is mounted", async () => {
+		const usb = await attached(system(), photos({ tran: "usb", rm: true }));
+		((usb.world.lsblk[1] as N).children as N[]).push(
+			dev({
+				kname: "sdb2",
+				"maj:min": "8:18",
+				type: "part",
+				size: GIB,
+				partn: 2,
+				start: 4096,
+				mountpoints: ["/mnt/y"],
+			}),
+		);
+		await refused(
+			usb.drive("datadisk.eject", SDB, { slot: "disk1" }),
+			"CONFLICT",
+			/Another part of this drive is in use/,
+		);
+		expect(usb.world.systemctl.map((a) => a[0])).not.toContain("stop");
+		expect(usb.world.wrote).toEqual([]);
+	});
+
 	it("does not power off a drive in use", async () => {
 		const usb = await attached(system(), photos({ tran: "usb", rm: true }));
 		usb.world.systemctlExit.set("stop", 1);
@@ -1597,6 +1785,45 @@ describe("datadisk.restore", () => {
 			...over,
 		});
 
+	it("writes nothing while two disks carry the id", async () => {
+		const r = rig();
+		r.world.byUuid = ["/dev/sdb1", "/dev/sdd1"];
+		await refused(restore(r), "CONFLICT", /same file system id/);
+		nothingMade();
+	});
+
+	it("judges the drive by the rule of every other operation", async () => {
+		const r = rig(system(), photos({ ro: true }));
+		await refused(restore(r), "CONFLICT", /protected/i);
+		const machine = rig();
+		machine.world.machineDisks = ["/dev/sdb"];
+		await refused(restore(machine), "CONFLICT", /virtual machine/);
+		nothingMade();
+	});
+
+	it("does not work on a drive that something else changes", async () => {
+		const r = rig();
+		await r.kit.exclusive(SDB, async () => {
+			await refused(restore(r), "CONFLICT", /Another change to this drive/);
+		});
+		nothingMade();
+	});
+
+	it("writes a unit for a disk that is away only where the same unit is", async () => {
+		const r = rig(system());
+		await refused(restore(r), "CONFLICT", /Connect the disk first/);
+		nothingMade();
+		const there = rig();
+		await restore(there);
+		there.world.lsblk = [system()];
+		expect(await restore(there)).toEqual({ ok: true });
+		await refused(
+			restore(there, { removable: true }),
+			"CONFLICT",
+			/Connect the disk first/,
+		);
+	});
+
 	it("writes the unit and the folder again without touching the disk", async () => {
 		const r = rig();
 		await restore(r);
@@ -1611,10 +1838,10 @@ describe("datadisk.restore", () => {
 		await refused(
 			restore(r, { uuid: "11111111-1111-2222-3333-444455556666" }),
 			"CONFLICT",
-			/in use/,
+			/Holds the system/,
 		);
 		const busy = rig(system(), photos({}, { mountpoints: ["/mnt/x"] }));
-		await refused(restore(busy), "CONFLICT", /in use/);
+		await refused(restore(busy), "CONFLICT", /is mounted at \/mnt\/x/);
 		nothingMade();
 	});
 

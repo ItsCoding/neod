@@ -280,6 +280,40 @@ describe("preparing a disk", () => {
 		expect(out).toEqual({ ok: false, refusal: "neod-taken" });
 	});
 
+	it("never reads or replaces a marker that is not root's file", async () => {
+		marker(MARKER);
+		const before = readFileSync(join(disk, ".neod-disk"), "utf8");
+		const out = await runDiskChild(
+			{
+				action: "prepare",
+				root: disk,
+				device: "8:17",
+				marker: MARKER,
+				takeOver: true,
+				ownerGid: null,
+			},
+			{ ...deps(), rootUid: UID + 1 },
+		);
+		expect(out).toEqual({ ok: false, refusal: "marker-link" });
+		expect(readFileSync(join(disk, ".neod-disk"), "utf8")).toBe(before);
+	});
+
+	it("gives the top folder through no link", async () => {
+		const link = join(outside, "link");
+		symlinkSync(disk, link);
+		await expect(
+			run({
+				action: "prepare",
+				root: link,
+				device: "8:17",
+				marker: MARKER,
+				takeOver: false,
+				ownerGid: GID,
+			}),
+		).rejects.toMatchObject({ code: "ENOTDIR" });
+		expect(owners.some((o) => o.includes("1775"))).toBe(false);
+	});
+
 	it("refuses the marker of another disk unless it is taken over", async () => {
 		marker(OTHER);
 		expect(await prepare()).toEqual({ ok: false, refusal: "marker-foreign" });

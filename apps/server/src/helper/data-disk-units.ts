@@ -19,7 +19,12 @@ export const createDataDiskUnitStore = (opts: {
 	dir: string;
 	run?: RunChild;
 }): UnitStore =>
-	createUnitStore({ ...opts, allow: [MOUNT_UNIT, TIMEOUT_DROP_IN] });
+	createUnitStore({
+		// Longer than the unit's own `TimeoutSec`: a big disk with a long journal takes a while to mount.
+		timeoutMs: 150_000,
+		...opts,
+		allow: [MOUNT_UNIT, TIMEOUT_DROP_IN],
+	});
 
 /** The device unit systemd makes for `/dev/disk/by-uuid/<uuid>` (a `-` in a path is written `\x2d`). */
 export const deviceUnit = (uuid: string): string =>

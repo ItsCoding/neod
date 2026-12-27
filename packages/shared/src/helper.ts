@@ -750,12 +750,12 @@ export const HELPER_OPS = {
 	"datadisk.start": {
 		args: DataDiskSlotArgs,
 		result: HelperOk,
-		timeoutMs: 180_000,
+		timeoutMs: 300_000,
 	},
 	"datadisk.stop": {
 		args: DataDiskSlotArgs,
 		result: HelperOk,
-		timeoutMs: 180_000,
+		timeoutMs: 300_000,
 	},
 	"datadisk.eject": {
 		args: DataDiskEjectArgs,
@@ -765,12 +765,12 @@ export const HELPER_OPS = {
 	"datadisk.detach": {
 		args: DataDiskSlotArgs,
 		result: HelperOk,
-		timeoutMs: 300_000,
+		timeoutMs: 420_000,
 	},
 	"datadisk.restore": {
 		args: DataDiskRestoreArgs,
 		result: HelperOk,
-		timeoutMs: 120_000,
+		timeoutMs: 420_000,
 	},
 	"datadisk.folder": {
 		args: DataDiskFolderArgs,
