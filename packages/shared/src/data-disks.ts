@@ -90,6 +90,8 @@ export type DataDiskPeekArgs = z.infer<typeof DataDiskPeekArgs>;
 export const DataDiskKeepProblem = z.enum([
 	"type",
 	"errors",
+	/** neod could not look: nothing is known about the files. */
+	"unchecked",
 	"folder",
 	"no-id",
 ]);

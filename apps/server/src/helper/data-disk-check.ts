@@ -19,18 +19,25 @@ export interface CheckDeps {
 	replay: () => Promise<boolean>;
 }
 
-/** `unfinished`: what was left open on the disk could not be finished. */
-export type CheckVerdict = "sound" | "errors" | "unfinished";
+/**
+ * Only `errors` speaks of damage. `unfinished`: what was left open on the disk could not be finished. `unchecked`: the check
+ * did not come to an answer (killed, out of memory, the program could not work); `unchecked-finished`: the same after the
+ * mount had finished what was open.
+ */
+export type CheckVerdict =
+	"sound" | "errors" | "unfinished" | "unchecked" | "unchecked-finished";
 
-/** What `dumpe2fs -h` says: errors recorded (or nothing to read), and something left open that a mount finishes. */
+/** What `dumpe2fs -h` says: not to be read, errors recorded, or something left open that a mount finishes. */
 export function ext4Superblock(out: { code: number | null; stdout: string }): {
+	unread: boolean;
 	errors: boolean;
 	open: boolean;
 } {
 	const line = (name: string): string =>
 		new RegExp(`^${name}:(.*)$`, "m").exec(out.stdout)?.[1] ?? "";
 	return {
-		errors: out.code !== 0 || line("Filesystem state").includes("error"),
+		unread: out.code !== 0,
+		errors: line("Filesystem state").includes("error"),
 		open:
 			/\b(needs_recovery|orphan_present)\b/.test(line("Filesystem features")) ||
 			line("First orphan inode") !== "",
@@ -44,35 +51,45 @@ async function checkExt4(
 	const superblock = async () =>
 		ext4Superblock(await deps.dumpe2fs(["-h", "--", device]));
 	const before = await superblock();
+	if (before.unread) return "unchecked";
 	if (before.errors) return "errors";
+	let unchecked: CheckVerdict = "unchecked";
 	if (before.open) {
 		if (!(await deps.replay())) return "unfinished";
+		unchecked = "unchecked-finished";
 		// The journal can carry an error that the superblock did not say yet.
 		const after = await superblock();
+		if (after.unread) return unchecked;
 		if (after.errors) return "errors";
 		if (after.open) return "unfinished";
 	}
 	// Never without `-n` on a disk that is kept: with a damaged journal it can delete the owner's file names.
 	// `-f`: without it e2fsck reads no further than a superblock that says clean.
-	return (await deps.e2fsck(["-fn", "--", device])).code === 0
-		? "sound"
-		: "errors";
+	const { code } = await deps.e2fsck(["-fn", "--", device]);
+	// 4: errors it left as they are. Any other answer is not one about the files.
+	return code === 0 ? "sound" : code === 4 ? "errors" : unchecked;
 }
 
 async function checkXfs(
 	device: string,
 	deps: CheckDeps,
 ): Promise<CheckVerdict> {
-	const repair = () => deps.xfsRepair(["-n", "--", device]);
+	const repair = async () => {
+		const out = await deps.xfsRepair(["-n", "--", device]);
+		return {
+			code: out.code,
+			log: out.stdout.includes("ignored because the -n option"),
+		};
+	};
 	const first = await repair();
 	if (first.code === 0) return "sound";
-	if (
-		first.code !== 1 ||
-		!first.stdout.includes("ignored because the -n option")
-	)
-		return "errors";
+	// 1 with no log left aside: it found something wrong with the files.
+	if (first.code !== 1) return "unchecked";
+	if (!first.log) return "errors";
 	if (!(await deps.replay())) return "unfinished";
-	return (await repair()).code === 0 ? "sound" : "errors";
+	const second = await repair();
+	if (second.code === 0) return "sound";
+	return second.code === 1 && !second.log ? "errors" : "unchecked-finished";
 }
 
 /** Whether neod may mount this file system with what is on it. */

@@ -112,10 +112,18 @@ describe.skipIf(!existsSync(DEBUGFS))("the check of an ext4 disk", () => {
 		expect(readFileSync(disk).equals(before)).toBe(true);
 	});
 
-	it("finds a wrecked file system whose superblock still says clean", async () => {
+	it("finds a damaged file system whose superblock still says clean", async () => {
+		const disk = image("damaged.img");
+		writeFileSync(join(dir, "file"), "x");
+		debugfs("damaged.img", ["write file kept", "clri kept"]);
+		expect(await checkFiles("ext4", disk, real())).toBe("errors");
+	});
+
+	it("does not take a destroyed root folder for sound", async () => {
 		const disk = image("wrecked.img");
 		debugfs("wrecked.img", ["clri <2>"]);
-		expect(await checkFiles("ext4", disk, real())).toBe("errors");
+		// e2fsck says more than "errors" here (exit 12): neod only says that it could not check.
+		expect(await checkFiles("ext4", disk, real())).toBe("unchecked");
 	});
 
 	it("has a disk mounted once that was pulled with its journal half way to its place", async () => {
@@ -205,8 +213,72 @@ describe.skipIf(!existsSync(DEBUGFS))("the check of an ext4 disk", () => {
 		const disk = image("bad.img");
 		spoil();
 		const calls: string[] = [];
-		expect(await checkFiles("ext4", disk, real(calls))).toBe("errors");
+		expect(await checkFiles("ext4", disk, real(calls))).toMatch(
+			/^(errors|unchecked)$/,
+		);
 		expect(calls).toEqual([]);
+	});
+
+	/** Superblocks and `e2fsck` exits as given, one after the other. */
+	const scripted = async (
+		superblocks: { code?: number; features?: string; state?: string }[],
+		e2fsck: number | null = 0,
+	) => {
+		let replayed = false;
+		const verdict = await checkFiles("ext4", "/dev/sdb1", {
+			dumpe2fs: async () => {
+				const next = superblocks.shift() ?? {};
+				return {
+					code: next.code ?? 0,
+					stdout: `Filesystem features:      ${next.features ?? "has_journal"}\nFilesystem state:         ${next.state ?? "clean"}\n`,
+				};
+			},
+			e2fsck: async () => ({ code: e2fsck }),
+			xfsRepair: async () => {
+				throw new Error("not an xfs disk");
+			},
+			replay: async () => {
+				replayed = true;
+				return true;
+			},
+		});
+		return { verdict, replayed };
+	};
+	const OPEN = { features: "has_journal needs_recovery" };
+
+	it.each([
+		["e2fsck says errors", [{}], 4, "errors"],
+		["e2fsck was killed", [{}], null, "unchecked"],
+		["e2fsck could not work", [{}], 8, "unchecked"],
+		["e2fsck says more than errors", [{}], 12, "unchecked"],
+		["the superblock could not be read", [{ code: 1 }], 0, "unchecked"],
+		[
+			"e2fsck was killed after a replay",
+			[OPEN, {}],
+			null,
+			"unchecked-finished",
+		],
+		[
+			"the superblock is gone after a replay",
+			[OPEN, { code: 1 }],
+			0,
+			"unchecked-finished",
+		],
+		[
+			"errors show only after the replay",
+			[OPEN, { state: "clean with errors" }],
+			0,
+			"errors",
+		],
+		["e2fsck says errors after a replay", [OPEN, {}], 4, "errors"],
+	])("when %s", async (_, superblocks, code, verdict) => {
+		expect((await scripted(superblocks, code)).verdict).toBe(verdict);
+	});
+
+	it("has a disk with entries in its orphan file mounted first", async () => {
+		expect(
+			await scripted([{ features: "has_journal orphan_present" }, {}]),
+		).toEqual({ verdict: "sound", replayed: true });
 	});
 });
 
@@ -256,25 +328,48 @@ describe("the check of an xfs disk", () => {
 	});
 
 	it.each([
-		["errors are left after the replay", [ALERT, "bad"], true, 3, "errors"],
-		["the replay fails", [ALERT], false, 2, "unfinished"],
-	])("refuses when %s", async (_, outputs, replayed, calls, verdict) => {
-		const out = await run(
-			outputs.map((stdout) => ({ code: 1, stdout })),
-			replayed,
-		);
-		expect(out.verdict).toBe(verdict);
-		expect(out.calls).toHaveLength(calls);
-	});
-
-	it("does not mount a disk with errors that are no log to replay, nor one it could not check", async () => {
-		for (const answer of [
-			{ code: 1, stdout: "bad" },
-			{ code: 2, stdout: ALERT },
-		]) {
-			const out = await run([answer]);
-			expect(out.verdict).toBe("errors");
-			expect(out.calls).toHaveLength(1);
-		}
-	});
+		[
+			"errors are left after the replay",
+			[
+				[1, ALERT],
+				[1, "bad"],
+			],
+			true,
+			3,
+			"errors",
+		],
+		["the replay fails", [[1, ALERT]], false, 2, "unfinished"],
+		["errors that are no log to replay", [[1, "bad"]], true, 1, "errors"],
+		["it could not work", [[2, ALERT]], true, 1, "unchecked"],
+		[
+			"it could not work after the replay",
+			[
+				[1, ALERT],
+				[2, ""],
+			],
+			true,
+			3,
+			"unchecked-finished",
+		],
+		[
+			"the log is still there after the replay",
+			[
+				[1, ALERT],
+				[1, ALERT],
+			],
+			true,
+			3,
+			"unchecked-finished",
+		],
+	] as [string, [number, string][], boolean, number, string][])(
+		"refuses when %s",
+		async (_, answers, replayed, calls, verdict) => {
+			const out = await run(
+				answers.map(([code, stdout]) => ({ code, stdout })),
+				replayed,
+			);
+			expect(out.verdict).toBe(verdict);
+			expect(out.calls).toHaveLength(calls);
+		},
+	);
 });

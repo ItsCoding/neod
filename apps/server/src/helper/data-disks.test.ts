@@ -682,10 +682,13 @@ describe("datadisk.peek", () => {
 		expect(r.world.childCalls).toEqual([]);
 	});
 
-	it("says that a disk it cannot mount has errors", async () => {
+	it.each([
+		["mount", DATA_DISK_BINS.node],
+		["read the superblock of", DATA_DISK_BINS.dumpe2fs],
+	])("says that it could not check a disk it cannot %s", async (_, bin) => {
 		const r = rig();
-		r.world.exit.set(DATA_DISK_BINS.node, 2);
-		expect(await peek(r)).toMatchObject({ cannotKeep: "errors" });
+		r.world.exit.set(bin, 2);
+		expect(await peek(r)).toMatchObject({ cannotKeep: "unchecked" });
 	});
 
 	it("does not mount a file system it cannot keep", async () => {
@@ -1157,15 +1160,38 @@ describe("datadisk.attach", () => {
 		expect(r.world.order.some((s) => s.startsWith("e2fsck"))).toBe(false);
 	});
 
-	it.each([
-		["the file system has errors", "e2fsck", DATA_DISK_BINS.e2fsck, 4],
-		["the check cannot run", "e2fsck", DATA_DISK_BINS.e2fsck, 8],
-	])("refuses when %s, and makes nothing", async (_, _name, bin, code) => {
+	it("refuses when the file system has errors, and makes nothing", async () => {
 		const r = rig();
-		r.world.exit.set(bin, code);
-		await refused(r.attach(), "CONFLICT", /errors/);
+		r.world.exit.set(DATA_DISK_BINS.e2fsck, 4);
+		await refused(r.attach(), "CONFLICT", /has errors/);
 		nothingMade();
 		expect(r.world.childCalls.map((c) => c.action)).not.toContain("prepare");
+	});
+
+	// A failure of neod's own is never told as damage, and never offers to erase.
+	it.each([
+		["the check cannot run", DATA_DISK_BINS.e2fsck, 8],
+		["the check is killed", DATA_DISK_BINS.e2fsck, 137],
+		["the superblock cannot be read", DATA_DISK_BINS.dumpe2fs, 1],
+		["the disk cannot be looked into", "", 0],
+	])("says only that it could not check when %s", async (_, bin, code) => {
+		const r = rig();
+		if (bin === "") r.world.child.set("peek", {});
+		else r.world.exit.set(bin, code);
+		await expect(r.attach()).rejects.toThrow(
+			/^neod could not check this disk\. Nothing was changed\.$/,
+		);
+		nothingMade();
+	});
+
+	it("says what was done when the check fails after a replay", async () => {
+		const r = rig();
+		r.world.ext4Open = true;
+		r.world.exit.set(DATA_DISK_BINS.e2fsck, 8);
+		await expect(r.attach()).rejects.toThrow(
+			/^neod could not check this disk\. Only what was left open on it has been finished\.$/,
+		);
+		nothingMade();
 	});
 
 	it("checks an xfs disk with xfs_repair and refuses its errors", async () => {
@@ -1429,7 +1455,7 @@ describe("the check of a disk whose files are kept", () => {
 		await refused(
 			r.attach(),
 			"UNAVAILABLE",
-			/could not write to this disk, so what was left open on it is not finished\. Nothing else was changed/,
+			/could not write to this disk, so what was left open on it is not finished\. Nothing else was changed\. Check it on the server, or copy your files off it\./,
 		);
 		expect(e2fsck(r)).toEqual([]);
 		nothingMade();

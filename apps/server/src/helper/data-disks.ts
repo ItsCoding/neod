@@ -215,7 +215,11 @@ const SlotLooks = z.strictObject({
 
 /** The mount that finishes it is a write: a disk that fails only then is not called damaged. */
 const UNFINISHED =
-	"neod could not write to this disk, so what was left open on it is not finished. Nothing else was changed.";
+	"neod could not write to this disk, so what was left open on it is not finished. Nothing else was changed. Check it on the server, or copy your files off it.";
+/** A failure of neod's own says nothing about the files, so these offer no erase. */
+const UNCHECKED = "neod could not check this disk. Nothing was changed.";
+const UNCHECKED_FINISHED =
+	"neod could not check this disk. Only what was left open on it has been finished.";
 const ERRORS =
 	"The file system has errors. neod does not repair disks: check it on the server, or copy your files off it and erase it.";
 const NEOD_TAKEN =
@@ -335,9 +339,13 @@ export function createDataDiskOpsModule(
 			);
 	}
 
-	/** Whether an ext4 superblock records errors (or cannot be read). */
-	async function ext4HasErrors(scope: string, device: string) {
-		return ext4Superblock(await superblock(scope, ["-h", "--", device])).errors;
+	/** Why an ext4 disk must not be looked into: its superblock records errors, or cannot be read. */
+	async function ext4Refusal(
+		scope: string,
+		device: string,
+	): Promise<"errors" | "unchecked" | null> {
+		const found = ext4Superblock(await superblock(scope, ["-h", "--", device]));
+		return found.unread ? "unchecked" : found.errors ? "errors" : null;
 	}
 
 	/** `dumpe2fs`; the device is the last argument. */
@@ -715,13 +723,12 @@ export function createDataDiskOpsModule(
 			if (!fsType.success) return { ...found, cannotKeep: "type" };
 			if (!DataFsUuid.safeParse(sig?.uuid).success)
 				return { ...found, cannotKeep: "no-id" };
-			if (
-				fsType.data === "ext4" &&
-				(await ext4HasErrors(args.driveId, partition))
-			)
-				return { ...found, cannotKeep: "errors" };
+			if (fsType.data === "ext4") {
+				const refusal = await ext4Refusal(args.driveId, partition);
+				if (refusal !== null) return { ...found, cannotKeep: refusal };
+			}
 			const look = await lookAt(args.driveId, partition, fsType.data);
-			if (look === null) return { ...found, cannotKeep: "errors" };
+			if (look === null) return { ...found, cannotKeep: "unchecked" };
 			return {
 				...found,
 				usedBytes: Math.max(0, look.totalBytes - look.freeBytes),
@@ -905,8 +912,14 @@ export function createDataDiskOpsModule(
 					})
 				)?.ok === true,
 		});
-		if (verdict === "unfinished") throw new NeoError("UNAVAILABLE", UNFINISHED);
+		if (verdict === "sound") return;
 		if (verdict === "errors") throw new NeoError("CONFLICT", ERRORS);
+		const sentences = {
+			unfinished: UNFINISHED,
+			unchecked: UNCHECKED,
+			"unchecked-finished": UNCHECKED_FINISHED,
+		};
+		throw new NeoError("UNAVAILABLE", sentences[verdict]);
 	}
 
 	async function attach(
@@ -959,14 +972,15 @@ export function createDataDiskOpsModule(
 					await requireBare(slot);
 					await requireSlotFolder(slot);
 					ctx?.progress?.({ step: "check-files" });
-					if (
-						fsType.data === "ext4" &&
-						(await ext4HasErrors(args.driveId, partition))
-					)
-						throw new NeoError("CONFLICT", ERRORS);
+					const refusal =
+						fsType.data === "ext4"
+							? await ext4Refusal(args.driveId, partition)
+							: null;
+					if (refusal === "errors") throw new NeoError("CONFLICT", ERRORS);
+					if (refusal !== null) throw new NeoError("UNAVAILABLE", UNCHECKED);
 					// Everything a disk can be refused for is looked at before anything is written to it.
 					const look = await lookAt(args.driveId, partition, fsType.data);
-					if (look === null) throw new NeoError("CONFLICT", ERRORS);
+					if (look === null) throw new NeoError("UNAVAILABLE", UNCHECKED);
 					if (look.neodTaken) throw new NeoError("CONFLICT", NEOD_TAKEN);
 					if (
 						look.marker !== null &&
