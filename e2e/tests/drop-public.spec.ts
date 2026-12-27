@@ -219,9 +219,7 @@ test("an upload-only link: a guest sends two files, one of several chunks, the o
 	// the owner makes a link to send files
 	await gotoApp(page, "/drop/links");
 	const drop = appFrame(page, "drop");
-	await drop
-		.getByRole("button", { name: "Let someone send me files" })
-		.click();
+	await drop.getByRole("button", { name: "Let someone send me files" }).click();
 	const made = page.getByRole("dialog", { name: "Let someone send me files" });
 	await made.getByLabel("Name").fill("Trip photos");
 	await made.getByRole("button", { name: "Make link" }).click();
