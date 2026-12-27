@@ -63,6 +63,7 @@ export function parseBlkid(text: string): {
 	label: string | null;
 	uuid: string | null;
 	pttype: string | null;
+	ptuuid: string | null;
 } {
 	const out: Record<string, string> = {};
 	for (const line of text.split("\n").slice(0, 64)) {
@@ -78,6 +79,7 @@ export function parseBlkid(text: string): {
 		label: out.LABEL ?? null,
 		uuid: out.UUID ?? null,
 		pttype: out.PTTYPE ?? null,
+		ptuuid: out.PTUUID ?? null,
 	};
 }
 
@@ -241,11 +243,26 @@ export function createDriveKit(
 			capture: true,
 		});
 		// 2: nothing found (a blank drive); anything else but 0 is a failure to look.
-		if (out.code === 2)
-			return { type: null, label: null, uuid: null, pttype: null };
+		if (out.code === 2) return parseBlkid("");
 		if (out.code !== 0)
 			throw new NeoError("UNAVAILABLE", "neod could not read that drive");
 		return parseBlkid(out.stdout);
+	}
+
+	/**
+	 * The id of the partition table, read from the drive: what `lsblk` shows comes from a list that may be behind. Null
+	 * where it cannot be read.
+	 */
+	async function tableIdOf(
+		scope: string,
+		path: string,
+	): Promise<string | null> {
+		try {
+			return (await probe(scope, path)).ptuuid?.toLowerCase() ?? null;
+		} catch (error) {
+			if (error instanceof NeoError) return null;
+			throw error;
+		}
 	}
 
 	/** The drive of a fingerprint in a fresh read. */
@@ -418,6 +435,7 @@ export function createDriveKit(
 		recheck,
 		sameMedium,
 		requireUnheld,
+		tableIdOf,
 		exclusive,
 	};
 }

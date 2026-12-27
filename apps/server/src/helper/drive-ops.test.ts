@@ -173,6 +173,8 @@ class World {
 	lsblk: N[];
 	mounts: string[] = [...NVME_MOUNTS];
 	blkid = new Map<string, { code: number; stdout: string }>();
+	/** The table id `blkid` reads on a drive; null: the one `lsblk` shows. */
+	tableOnDrive: string | null = null;
 	/** Exit code a program answers with (by file name); default 0. */
 	exit = new Map<string, number>();
 	nodes = new Set<string>();
@@ -252,7 +254,14 @@ class World {
 			case DRIVE_BINS.blkid: {
 				const path = args.at(-1) ?? "";
 				const answer = this.blkid.get(path);
-				return answer ?? { code: 2, stdout: "" };
+				const table =
+					this.tableOnDrive ?? this.lsblk.find((d) => d.path === path)?.ptuuid;
+				return (
+					answer ??
+					(table
+						? { code: 0, stdout: `PTUUID=${table}\n` }
+						: { code: 2, stdout: "" })
+				);
 			}
 			case DRIVE_BINS.test:
 				return { code: this.nodes.has(args.at(-1) ?? "") ? 0 : 1, stdout: "" };
@@ -471,12 +480,14 @@ describe("pure pieces", () => {
 			label: "TRA VEL",
 			uuid: "5E2A-1B7C",
 			pttype: null,
+			ptuuid: null,
 		});
-		expect(parseBlkid("")).toEqual({
+		expect(parseBlkid("PTTYPE=gpt\nPTUUID=1111-aaaa\n")).toEqual({
 			type: null,
 			label: null,
 			uuid: null,
-			pttype: null,
+			pttype: "gpt",
+			ptuuid: "1111-aaaa",
 		});
 	});
 
@@ -1894,13 +1905,24 @@ describe("drive.partition", () => {
 
 	const one = [{ sizeBytes: "rest", fs: "ext4", label: "" }];
 
-	it("refuses a drive that shows another table", async () => {
+	it("reads the new table's id from the drive itself", async () => {
+		// Where nothing updates the list of devices, `lsblk` still shows the old id.
 		const w = new World(nvme(), stick());
 		afterSfdisk(w, [{ size: 10 * GIB }]);
 		const written = w.onSfdisk;
 		w.onSfdisk = (script) => {
-			written?.(script.replace(/^label-id: .*$/m, "label-id: 3333-cccc"));
+			written?.(script.replace(/^label-id: .*$/m, "label-id: 1111-aaaa"));
+			w.tableOnDrive = /^label-id: (\S+)$/m.exec(script)?.[1] as string;
 		};
+		const { ops } = rig(w);
+		await op(ops, "drive.partition")(args(one));
+		expect(w.acts.map((c) => c.file)).toContain(DRIVE_BINS.mkfs.ext4);
+	});
+
+	it("refuses a drive that shows another table", async () => {
+		const w = new World(nvme(), stick());
+		afterSfdisk(w, [{ size: 10 * GIB }]);
+		w.tableOnDrive = "3333-cccc";
 		const { ops } = rig(w);
 		await refused(
 			op(ops, "drive.partition")(args(one)),

@@ -805,16 +805,18 @@ export function createDataDiskOpsModule(
 			const settle = () =>
 				program(args.driveId, deps.bins.udevadm, ["settle", "--timeout=15"]);
 			await settle();
-			const isNew = ({ drive: d }: { drive: Drive }) =>
-				d.partitions.length === 1 && d.tableId?.toLowerCase() === tableId;
+			const isNew = async ({ drive: d }: { drive: Drive }) =>
+				d.partitions.length === 1 &&
+				(await kit.tableIdOf(args.driveId, d.path)) === tableId;
 			let after = await kit.find(args.driveId);
-			for (let tries = 0; tries < 10; tries += 1) {
-				if (isNew(after)) break;
+			let ready = await isNew(after);
+			for (let tries = 0; tries < 10 && !ready; tries += 1) {
 				await deps.sleep(1000);
 				after = await kit.find(args.driveId);
+				ready = await isNew(after);
 			}
 			const made = after.drive.partitions[0];
-			if (!isNew(after) || made?.number !== 1)
+			if (!ready || made?.number !== 1)
 				throw new NeoError("UNAVAILABLE", failed);
 			let there = false;
 			for (let tries = 0; tries < 10 && !there; tries += 1) {

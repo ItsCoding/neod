@@ -733,20 +733,17 @@ export function createDriveOpsModule(
 				label: "udevadm",
 			});
 			// The kernel knows the new partitions; read again to find their names.
-			let fresh: Drive | undefined;
-			const isNew = (d: Drive | undefined): d is Drive =>
-				d !== undefined &&
-				d.tableId?.toLowerCase() === tableId &&
-				d.partitions.length === args.parts.length;
-			for (let attempt = 0; attempt < 10; attempt += 1) {
+			let made: DrivePartition[] | undefined;
+			for (let attempt = 0; attempt < 10 && !made; attempt += 1) {
 				const again = await readFresh(args.driveId);
-				fresh = again.list.drives.find((d) => d.id === args.driveId);
-				if (isNew(fresh)) break;
-				await deps.sleep(1000);
+				const found = again.list.drives.find((d) => d.id === args.driveId);
+				if (
+					found?.partitions.length === args.parts.length &&
+					(await kit.tableIdOf(args.driveId, found.path)) === tableId
+				)
+					made = found.partitions.slice().sort((a, b) => a.number - b.number);
+				else await deps.sleep(1000);
 			}
-			const made = isNew(fresh)
-				? fresh.partitions.slice().sort((a, b) => a.number - b.number)
-				: undefined;
 			if (!made || made.some((p, i) => p.number !== i + 1))
 				throw new NeoError(
 					"UNAVAILABLE",

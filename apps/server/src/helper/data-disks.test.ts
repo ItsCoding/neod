@@ -180,6 +180,8 @@ class World {
 	under: [string, string][] = [];
 	/** The host's mount table cannot be read. */
 	noTable = false;
+	/** The table id `blkid` reads on a drive; null: the one `lsblk` shows. */
+	tableOnDrive: string | null = null;
 
 	/** The host's table of what is mounted at the slots, bottom first. */
 	private slotMounts(): string {
@@ -337,6 +339,9 @@ class World {
 					...(d?.uuid ? [`UUID=${d.uuid}`] : []),
 					...(d?.label ? [`LABEL=${d.label}`] : []),
 					...(d?.pttype && d.type === "disk" ? [`PTTYPE=${d.pttype}`] : []),
+					...(d?.ptuuid && d.type === "disk"
+						? [`PTUUID=${this.tableOnDrive ?? d.ptuuid}`]
+						: []),
 				];
 				return lines.length === 0
 					? { code: 2, stdout: "" }
@@ -854,13 +859,23 @@ describe("datadisk.erase", () => {
 			/^label: gpt\nlabel-id: [0-9a-f-]{36}\ntype=/,
 		);
 		const other = rig();
-		// Another card of the same size in the same reader, with one partition of its own.
-		other.world.onRun = (file) => {
-			if (file === DATA_DISK_BINS.udevadm)
-				(other.world.lsblk[1] as N).ptuuid = "3333-cccc";
-		};
+		other.world.tableOnDrive = "3333-cccc";
 		await refused(erase(other), "UNAVAILABLE", /could not be erased/);
 		expect(other.world.wrote).not.toContain(DATA_DISK_BINS.mkfs);
+	});
+
+	it("reads the new table's id from the drive itself", async () => {
+		// Where nothing updates the list of devices, `lsblk` still shows the old id.
+		const r = rig();
+		r.world.onRun = (file) => {
+			if (file !== DATA_DISK_BINS.udevadm) return;
+			r.world.tableOnDrive = /^label-id: (\S+)$/m.exec(
+				r.world.sfdiskInput,
+			)?.[1] as string;
+			(r.world.lsblk[1] as N).ptuuid = "1111-aaaa";
+		};
+		await erase(r);
+		expect(r.world.wrote).toContain(DATA_DISK_BINS.mkfs);
 	});
 
 	it.each([
