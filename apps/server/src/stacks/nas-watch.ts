@@ -77,6 +77,20 @@ export class NasWanted {
 	}
 }
 
+/** A container that restarts or is paused is not running a program, and it holds its folders all the same. */
+const HOLDING: ReadonlySet<string> = new Set([
+	"running",
+	"restarting",
+	"paused",
+]);
+
+export const countContainers = (
+	containers: readonly { state: string }[],
+): { total: number; running: number } => ({
+	total: containers.length,
+	running: containers.filter((c) => HOLDING.has(c.state)).length,
+});
+
 export interface WatchHost {
 	/** The stacks that were deployed. */
 	stacks(): { id: string; name: string }[];

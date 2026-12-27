@@ -367,7 +367,7 @@ import {
 } from "./stacks/ipam.js";
 import { composeViewOf, StackMounts } from "./stacks/mounts.js";
 import { createNasGate, type NasStorage, nfsVolumeSpec } from "./stacks/nas.js";
-import { NasWanted, NasWatch } from "./stacks/nas-watch.js";
+import { countContainers, NasWanted, NasWatch } from "./stacks/nas-watch.js";
 import { policyFrom } from "./stacks/risk.js";
 import { finishedOneShot, StackService } from "./stacks/service.js";
 import { StorageGates } from "./stacks/storage-gate.js";
@@ -1348,10 +1348,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					const mine = (
 						await deps.host.docker.containers({ all: true })
 					).filter((c) => c.project === name && !finishedOneShot(c));
-					return {
-						total: mine.length,
-						running: mine.filter((c) => c.state === "running").length,
-					};
+					return countContainers(mine);
 				},
 				busy: (name) =>
 					stacks.busyByName().has(name) ||

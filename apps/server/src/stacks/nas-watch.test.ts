@@ -3,7 +3,12 @@ import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import { createNasGate } from "./nas.js";
 import { type FakeNas, fakeNas } from "./nas-test-support.js";
-import { NasWanted, NasWatch, type WatchHost } from "./nas-watch.js";
+import {
+	countContainers,
+	NasWanted,
+	NasWatch,
+	type WatchHost,
+} from "./nas-watch.js";
 import {
 	type StackStorageDep,
 	type StorageGate,
@@ -250,6 +255,16 @@ describe("StorageGates", () => {
 		});
 		expect(await gates.firstNotReady([{ kind: "block" }])).toMatchObject({
 			dep: { kind: "block" },
+		});
+	});
+});
+
+describe("the containers of a stack", () => {
+	test("one that restarts or is paused counts as running: it holds its folders", () => {
+		const states = ["running", "restarting", "paused", "exited", "created"];
+		expect(countContainers(states.map((state) => ({ state })))).toEqual({
+			total: 5,
+			running: 3,
 		});
 	});
 });
