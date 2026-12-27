@@ -20,6 +20,8 @@ export interface DropEventMap {
 		message: { from: string; to: string; data: string },
 	];
 	"room.closed": [roomId: string];
+	/** The room's password changed: what the old one opened ends. */
+	"room.rekeyed": [roomId: string];
 	"item.added": [view: DropItemView];
 	"item.changed": [view: DropItemView];
 	"item.removed": [id: string];

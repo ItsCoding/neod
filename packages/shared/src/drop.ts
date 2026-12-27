@@ -218,6 +218,20 @@ export const DropLinkCreateInput = z.discriminatedUnion("kind", [
 ]);
 export type DropLinkCreateInput = z.infer<typeof DropLinkCreateInput>;
 
+/**
+ * What can be changed of an open link; its address stays. What is left out stays as it is. `password: null` takes the
+ * password off. `expiresDays` counts from now.
+ */
+export const DropLinkUpdateInput = z.strictObject({
+	id: z.string().min(1).max(100),
+	title: z.string().trim().min(1).max(80).optional(),
+	expiresDays: LinkExpiryDays.optional(),
+	password: LinkPassword.nullable().optional(),
+	/** An upload-only link: the most bytes guests may send through it. */
+	capBytes: z.number().int().positive().optional(),
+});
+export type DropLinkUpdateInput = z.infer<typeof DropLinkUpdateInput>;
+
 export const DropLinkView = z.object({
 	id: z.string(),
 	kind: DropLinkKind,
@@ -324,6 +338,12 @@ export const DropRoomCreateInput = z.strictObject({
 	directAllowed: z.boolean().default(false),
 });
 export type DropRoomCreateInput = z.input<typeof DropRoomCreateInput>;
+
+/** What can be changed of an open room, like a link; also whether members may send straight to each other. */
+export const DropRoomUpdateInput = DropLinkUpdateInput.extend({
+	directAllowed: z.boolean().optional(),
+});
+export type DropRoomUpdateInput = z.infer<typeof DropRoomUpdateInput>;
 
 export const DropRoomView = z.object({
 	id: z.string(),

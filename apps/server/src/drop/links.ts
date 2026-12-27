@@ -4,6 +4,7 @@ import {
 	type DropFreezeStatus,
 	type DropLinkCreated,
 	type DropLinkCreateInput,
+	DropLinkUpdateInput,
 	type DropLinkView,
 	type DropOrigin,
 	type DropSettings,
@@ -55,7 +56,8 @@ export const hashToken = (token: string): string =>
 export type ResolveResult =
 	| { ok: false }
 	| { ok: "password"; wrong?: true }
-	| { ok: true; link: DropLinkView };
+	/** `password`: the stored form of the one that was checked, or null. It is what a grant is tied to; it goes nowhere. */
+	| { ok: true; link: DropLinkView; password: string | null };
 
 /** What a share from Files needs of the file service (the host's or a machine's). */
 export interface FreezeSource {
@@ -252,6 +254,43 @@ export class DropLinks {
 		return this.view(row);
 	}
 
+	/** Changes an open link. Its address stays. */
+	async update(input: DropLinkUpdateInput): Promise<DropLinkView> {
+		const parsed = DropLinkUpdateInput.safeParse(input);
+		if (!parsed.success) throw new DropError("bad-input", changeError(input));
+		const { id, title, expiresDays, password, capBytes } = parsed.data;
+		const passwordHash =
+			typeof password === "string" ? await hashPassword(password) : password;
+		// Read after the (slow) hashing: a link taken back meanwhile stays taken back.
+		const row = this.rowOf(id);
+		if (!row || !this.isOpen(row)) {
+			throw new DropError("not-found", "No such link");
+		}
+		if (capBytes !== undefined && row.kind !== "upload") {
+			throw new DropError(
+				"bad-input",
+				"Only an upload-only link has a size limit",
+			);
+		}
+		const next: LinkRow = {
+			...row,
+			...(title !== undefined ? { title } : {}),
+			...(expiresDays !== undefined
+				? { expiresAt: this.deps.clock() + expiresDays * DAY_MS }
+				: {}),
+			...(passwordHash !== undefined ? { passwordHash } : {}),
+			...(capBytes !== undefined ? { capBytes } : {}),
+		};
+		this.deps.db.update(dropLink).set(next).where(eq(dropLink.id, id)).run();
+		this.changed();
+		return this.view(next);
+	}
+
+	/** What a grant is tied to: the stored form of the password, which changes with every new one. */
+	passwordOf(id: string): string | null {
+		return this.rowOf(id)?.passwordHash ?? null;
+	}
+
 	/** The address of a link that is still open, for the owner who asks for it again. */
 	address(id: string): { url: string } {
 		const row = this.rowOf(id);
@@ -353,6 +392,7 @@ export class DropLinks {
 		return {
 			ok: true,
 			link: this.view({ ...row, uses: row.uses + 1, lastUsedAt: now }),
+			password: row.passwordHash,
 		};
 	}
 
@@ -692,6 +732,27 @@ const hostnameMissing = () =>
 	);
 
 const newId = (): string => randomBytes(9).toString("base64url");
+
+/** Why a change was refused, in the words a person can act on. */
+export function changeError(input: {
+	expiresDays?: number;
+	password?: string | null;
+	title?: string;
+}): string {
+	if (
+		input.expiresDays !== undefined &&
+		!LinkExpiryDays.safeParse(input.expiresDays).success
+	) {
+		return "A link lasts 1 to 30 days";
+	}
+	if (
+		typeof input.password === "string" &&
+		!LinkPassword.safeParse(input.password).success
+	) {
+		return "A password has 12 to 512 characters";
+	}
+	return "That change is not valid";
+}
 
 /** The options of a link, checked: 1 to 30 days, a password of 12 to 512 characters, a cap only on an upload-only link. */
 function checkedOptions(input: {

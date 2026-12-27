@@ -3,6 +3,7 @@ import {
 	type DropItemView,
 	type DropRoomCreated,
 	DropRoomCreateInput,
+	DropRoomUpdateInput,
 	type DropRoomView,
 	type DropSettings,
 	LinkExpiryDays,
@@ -31,7 +32,7 @@ import { DropError } from "./errors.js";
 import type { DropEvents } from "./events.js";
 import { limitKeyOf } from "./internal-protocol.js";
 import type { DropItems } from "./items.js";
-import { hashToken, newToken } from "./links.js";
+import { changeError, hashToken, newToken } from "./links.js";
 import type { DropUploads } from "./uploads.js";
 import { toItemView } from "./view.js";
 
@@ -68,7 +69,8 @@ type MemberRow = typeof dropRoomMember.$inferSelect;
 export type RoomResolveResult =
 	| { ok: false }
 	| { ok: "password"; wrong?: true }
-	| { ok: true; room: DropRoomView };
+	/** `password`: the stored form of the one that was checked, or null. It is what a grant is tied to; it goes nowhere. */
+	| { ok: true; room: DropRoomView; password: string | null };
 
 const neutral = { ok: false } as const;
 const newId = (): string => randomBytes(9).toString("base64url");
@@ -308,6 +310,45 @@ export class DropRooms {
 		return this.view(row);
 	}
 
+	/**
+	 * Changes an open room. Its address stays. A changed password ends the streams of the guests who are in (their grants are
+	 * tied to the old one); the owner's view stays.
+	 */
+	async update(input: DropRoomUpdateInput): Promise<DropRoomView> {
+		const parsed = DropRoomUpdateInput.safeParse(input);
+		if (!parsed.success) throw new DropError("bad-input", changeError(input));
+		const { id, title, expiresDays, password, capBytes, directAllowed } =
+			parsed.data;
+		const passwordHash =
+			typeof password === "string" ? await hashPassword(password) : password;
+		// Read after the (slow) hashing: a room closed meanwhile stays closed.
+		const row = this.rowOf(id);
+		if (!row || !this.isActive(row)) {
+			throw new DropError("not-found", "No such room");
+		}
+		const next: RoomRow = {
+			...row,
+			...(title !== undefined ? { title } : {}),
+			...(expiresDays !== undefined
+				? { expiresAt: this.deps.clock() + expiresDays * DAY_MS }
+				: {}),
+			...(passwordHash !== undefined ? { passwordHash } : {}),
+			...(capBytes !== undefined ? { capBytes } : {}),
+			...(directAllowed !== undefined ? { directAllowed } : {}),
+		};
+		this.deps.db.update(dropRoom).set(next).where(eq(dropRoom.id, id)).run();
+		if (next.passwordHash !== row.passwordHash) {
+			this.deps.events.emit("room.rekeyed", id);
+		}
+		this.changed();
+		return this.view(next);
+	}
+
+	/** What a grant is tied to: the stored form of the password, which changes with every new one. */
+	passwordOf(id: string): string | null {
+		return this.rowOf(id)?.passwordHash ?? null;
+	}
+
 	/** The address of a room that is still open, for the owner who asks for it again. */
 	address(id: string): { url: string } {
 		const row = this.rowOf(id);
@@ -384,7 +425,7 @@ export class DropRooms {
 			this.limiter.refund(who);
 			this.roomLimiter.refund(`${who}|${row.id}`);
 		}
-		return { ok: true, room: this.view(row) };
+		return { ok: true, room: this.view(row), password: row.passwordHash };
 	}
 
 	/** A guest comes in: a member with a name (a default "Guest n" when none is given). */
@@ -628,12 +669,14 @@ export class DropRooms {
 	/**
 	 * Starts telling `listener` what happens in a room: first a snapshot (the feed, who is here, the direct entries), then every
 	 * change. `self` is a member's id, or `OWNER_MEMBER` for a panel of the owner. A member who subscribes is present, and is
-	 * gone when the subscription ends. Returns the way to stop. Throws when the room cannot be used.
+	 * gone when the subscription ends. Returns the way to stop. Throws when the room cannot be used. `dropped` is called for a
+	 * guest whose way in no longer holds (the password changed): the stream must end, though the room is not closed.
 	 */
 	subscribe(
 		roomId: string,
 		self: string,
 		listener: (event: RoomEvent) => void,
+		dropped?: () => void,
 	): () => void {
 		const room = this.rowOf(roomId);
 		if (!room || !this.isActive(room)) {
@@ -688,6 +731,9 @@ export class DropRooms {
 			}),
 			events.on("room.closed", (id) => {
 				if (id === roomId) send({ type: "closed" });
+			}),
+			events.on("room.rekeyed", (id) => {
+				if (id === roomId && !isOwner) dropped?.();
 			}),
 		];
 		let stopped = false;

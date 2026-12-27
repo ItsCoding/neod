@@ -166,6 +166,8 @@ describe("drop router", () => {
 		await refused(() => c.drop.links.create({ kind: "upload", title: "x" }));
 		await refused(() => c.drop.links.revoke({ id: "x" }));
 		await refused(() => c.drop.links.address({ id: "x" }));
+		await refused(() => c.drop.links.update({ id: "x", title: "y" }));
+		await refused(() => c.drop.rooms.update({ id: "x", title: "y" }));
 		await refused(() => c.drop.rooms.address({ id: "x" }));
 		await refused(() => c.drop.links.freezeStatus({ jobId: "x" }));
 		await refused(() => c.drop.links.shareFromFiles({ path: "/home/me/a" }));
@@ -390,6 +392,37 @@ describe("drop router", () => {
 		expect(
 			JSON.stringify(await call(withAddresses).drop.links.list()),
 		).not.toContain(token);
+	});
+
+	test("a change of a link or room is audited by what changed, never the password", async () => {
+		const ctx = await signIn(MAC);
+		writeDropSettings(
+			h.db,
+			{ ...readDropSettings(h.db), publicHostname: "drop.example.test" },
+			T0,
+		);
+		const link = await call(ctx).drop.links.create({
+			kind: "upload",
+			title: "Trip",
+		});
+		await call(ctx).drop.links.update({
+			id: link.link.id,
+			password: "another long password",
+			expiresDays: 3,
+		});
+		const room = await call(ctx).drop.rooms.create({
+			title: "Party",
+			directAllowed: false,
+		});
+		await call(ctx).drop.rooms.update({ id: room.room.id, password: null });
+		const rows = h.db.select().from(audit).all();
+		expect(
+			rows.find((r) => r.action === "drop.link.update")?.detail,
+		).toMatchObject({ linkId: link.link.id, password: "set", expiresDays: 3 });
+		expect(
+			rows.find((r) => r.action === "drop.room.update")?.detail,
+		).toMatchObject({ roomId: room.room.id, password: "removed" });
+		expect(JSON.stringify(rows)).not.toContain("another long password");
 	});
 
 	describe("watch", () => {

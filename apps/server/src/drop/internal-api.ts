@@ -63,7 +63,21 @@ export interface Grant {
 	i: string;
 	/** The member of a room the grant belongs to. */
 	m?: string;
+	/** Which password opened it (a keyed mark, `passwordMark`); left out when there was none. */
+	p?: string;
 	e: number;
+}
+
+/**
+ * A mark for the password of a link or room, so that a grant ends when the password changes. Keyed: the guest who carries the
+ * grant learns nothing of the password from it.
+ */
+function passwordMark(key: Buffer, stored: string | null): string | undefined {
+	if (stored === null) return undefined;
+	return createHmac("sha256", key)
+		.update(`password:${stored}`)
+		.digest("base64url")
+		.slice(0, 22);
 }
 
 const b64 = (value: Buffer | string) =>
@@ -100,7 +114,8 @@ export function readGrant(
 			typeof grant.e !== "number" ||
 			grant.e <= now ||
 			(grant.m !== undefined &&
-				(grant.k !== "room" || typeof grant.m !== "string"))
+				(grant.k !== "room" || typeof grant.m !== "string")) ||
+			(grant.p !== undefined && typeof grant.p !== "string")
 		) {
 			return undefined;
 		}
@@ -108,6 +123,7 @@ export function readGrant(
 			k: grant.k,
 			i: grant.i,
 			...(grant.m !== undefined ? { m: grant.m } : {}),
+			...(grant.p !== undefined ? { p: grant.p } : {}),
 			e: grant.e,
 		};
 	} catch {
@@ -221,6 +237,7 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 				grant: signGrant(key, {
 					k: "room",
 					i: found.room.id,
+					p: passwordMark(key, found.password),
 					e: deps.clock() + GRANT_TTL_MS,
 				}),
 				view: roomViewOf(found.room),
@@ -247,6 +264,7 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 			grant: signGrant(key, {
 				k: "link",
 				i: result.link.id,
+				p: passwordMark(key, result.password),
 				e: deps.clock() + GRANT_TTL_MS,
 			}),
 			view,
@@ -306,6 +324,8 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 				member?: RoomMember;
 				/** When the grant ends: a member grant ends with the grant it replaces, not later. */
 				until: number;
+				/** The password mark of the grant, carried into the member grant. */
+				mark?: string;
 		  };
 	/** Who may upload and how: its owner string (the rows that hold its room), the cap check, and what its items say of their origin. */
 	interface Uploader {
@@ -335,7 +355,8 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 				if (
 					link?.state === "active" &&
 					link.expiresAt > now &&
-					link.revokedAt === null
+					link.revokedAt === null &&
+					grant.p === passwordMark(key, deps.links.passwordOf(grant.i))
 				) {
 					principal = { kind: "link", link };
 				}
@@ -346,11 +367,16 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 						? undefined
 						: deps.rooms.member(grant.i, grant.m);
 				// A grant that names a member the room no longer knows is no grant.
-				if (room && (grant.m === undefined || member)) {
+				if (
+					room &&
+					(grant.m === undefined || member) &&
+					grant.p === passwordMark(key, deps.rooms.passwordOf(grant.i))
+				) {
 					principal = {
 						kind: "room",
 						room,
 						until: grant.e,
+						mark: grant.p,
 						...(member ? { member } : {}),
 					};
 				}
@@ -624,6 +650,7 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 				room: who.room,
 				member: who.member,
 				until: who.until,
+				mark: who.mark,
 			};
 		};
 
@@ -668,6 +695,7 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 						k: "room",
 						i: found.room.id,
 						m: member.id,
+						p: found.mark,
 						e: found.until,
 					}),
 				};
@@ -798,7 +826,7 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 				}
 			};
 			try {
-				stop = rooms.subscribe(room.id, member.id, send);
+				stop = rooms.subscribe(room.id, member.id, send, end);
 			} catch {
 				send({ type: "closed" });
 				end();
