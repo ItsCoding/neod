@@ -38,6 +38,7 @@ import { auditPath } from "../files/routes.js";
 import { readDropSettings, writeDropSettings } from "../settings/drop.js";
 import {
 	authedProcedure,
+	requirePanelSession,
 	requireTerminalShell,
 	router,
 	sessionActive,
@@ -464,12 +465,14 @@ export const dropRouter = router({
 
 		/**
 		 * The address of an open link, again. A mutation, though it changes nothing: it needs full access, and the answer is
-		 * held by no query cache.
+		 * held by no query cache. Only the owner's own page: an address opens the link to whoever has it, so neither a token
+		 * nor an Assistant run is given one.
 		 */
 		address: panelOnly
 			.input(IdInput)
 			.output(DropAddress)
 			.mutation(({ ctx, input }) => {
+				requirePanelSession(ctx);
 				const address = dropOf(ctx).links.address(input.id);
 				writeAudit(ctx.deps.db, ctx.deps.clock(), {
 					...auditActor(ctx),
@@ -604,6 +607,7 @@ export const dropRouter = router({
 			.input(IdInput)
 			.output(DropAddress)
 			.mutation(({ ctx, input }) => {
+				requirePanelSession(ctx);
 				const address = dropOf(ctx).rooms.address(input.id);
 				writeAudit(ctx.deps.db, ctx.deps.clock(), {
 					...auditActor(ctx),

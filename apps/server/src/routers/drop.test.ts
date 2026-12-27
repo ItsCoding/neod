@@ -396,6 +396,50 @@ describe("drop router", () => {
 		).not.toContain(token);
 	});
 
+	test("an address is given to the owner's own page only: not an Assistant run, a token, a plugin or a box", async () => {
+		const owner = await signIn(MAC);
+		const token = (kind: "mcp" | "memory-device") => {
+			const made = tokens.create({
+				name: kind,
+				ceiling: "always",
+				allowShell: false,
+				lifetime: "90d",
+				kind,
+			});
+			return tokenContext(base, { id: made.id, name: kind });
+		};
+		const callers = {
+			// the owner's session with the Assistant's mark, as its tools call
+			assistant: { ...owner, assistant: { chatId: "c1" } } as Context,
+			token: token("mcp"),
+			// a computer's plugin signs in with a token of its own kind
+			plugin: token("memory-device"),
+		};
+		for (const [who, ctx] of Object.entries(callers)) {
+			for (const run of [
+				() => call(ctx).drop.links.address({ id: "x" }),
+				() => call(ctx).drop.rooms.address({ id: "x" }),
+			]) {
+				expect((await errorOf(run)).code, who).toBe("FORBIDDEN");
+			}
+		}
+		// a second box has no session at all here
+		const box = { ...base, session: null } as Context;
+		for (const run of [
+			() => call(box).drop.links.address({ id: "x" }),
+			() => call(box).drop.rooms.address({ id: "x" }),
+		]) {
+			expect((await errorOf(run)).code).toBe("UNAUTHORIZED");
+		}
+		expect(
+			h.db
+				.select()
+				.from(audit)
+				.all()
+				.filter((r) => r.action.endsWith(".address")),
+		).toEqual([]);
+	});
+
 	test("a change of a link or room is audited by what changed, never the password", async () => {
 		const ctx = await signIn(MAC);
 		writeDropSettings(
