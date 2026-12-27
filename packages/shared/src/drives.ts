@@ -47,6 +47,8 @@ export const DriveUse = z.enum([
 	"move-target",
 	"encrypting",
 	"data-disk",
+	"pool",
+	"machine-disk",
 ]);
 export type DriveUse = z.infer<typeof DriveUse>;
 

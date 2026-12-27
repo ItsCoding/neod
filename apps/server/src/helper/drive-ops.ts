@@ -78,6 +78,7 @@ const GPT_BASIC_DATA = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7";
 export interface DriveBins {
 	systemdRun: string;
 	blkid: string;
+	od: string;
 	mount: string;
 	umount: string;
 	wipefs: string;
@@ -100,6 +101,7 @@ export const DRIVE_BINS: DriveBins = {
 	udevadm: "/usr/bin/udevadm",
 	tee: "/usr/bin/tee",
 	test: "/usr/bin/test",
+	od: "/usr/bin/od",
 	mkfs: DRIVE_MKFS,
 };
 
@@ -650,6 +652,7 @@ export function createDriveOpsModule(
 			await requireTool(args.fs);
 			const owner = await neoOwner();
 			await recheck(args.driveId, drive, sigs);
+			await kit.requireUnheld(args.driveId, drive);
 			await mkfs(
 				args.driveId,
 				args.target,
@@ -695,6 +698,7 @@ export function createDriveOpsModule(
 				tableId,
 			);
 			await recheck(args.driveId, drive, sigs);
+			await kit.requireUnheld(args.driveId, drive);
 			await sameMedium();
 			const written = await unit(args.driveId, {
 				kind: "write",

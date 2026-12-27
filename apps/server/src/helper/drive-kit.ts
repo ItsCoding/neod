@@ -15,6 +15,7 @@ import {
 	cleanText,
 	DRIVES_FIXED,
 	type DrivesDeps,
+	POOL_FS,
 	type RawHost,
 	readHost,
 } from "./drives.js";
@@ -36,11 +37,25 @@ export interface DriveKitDeps {
 	drives: DrivesDeps;
 	/** Starts systemd-run. */
 	run: RunChild;
-	bins: { systemdRun: string; blkid: string; test: string };
+	bins: {
+		systemdRun: string;
+		blkid: string;
+		test: string;
+		od: string;
+		wipefs: string;
+	};
 }
 
-export type Signature = ReturnType<typeof parseBlkid>;
+export type Signature = ReturnType<typeof parseBlkid> & {
+	/** A member of a file system over several devices, which the signature alone does not say. */
+	pool?: boolean;
+};
 export type Signatures = Map<string, Signature>;
+
+/** A btrfs that says it spans more than one device (or does not say), in the types `withSignatures` reads. */
+const BTRFS_POOL = "btrfs-pool";
+/** Where a btrfs superblock says how many devices its file system has (8 bytes at 136 of the superblock at 64 KiB). */
+const BTRFS_DEVICES_AT = "65672";
 
 /** `KEY=VALUE` lines of `blkid -o export`: the keys of interest, each value without control characters and cut short. */
 export function parseBlkid(text: string): {
@@ -77,12 +92,16 @@ export function withSignatures(
 		const uses = new Set<DriveUse>(p.use);
 		if (type !== null && LVM_TYPES.has(type)) uses.add("lvm");
 		if (type !== null && RAID_TYPES.has(type)) uses.add("raid");
+		if (type !== null && (POOL_FS.has(type) || type === BTRFS_POOL))
+			uses.add("pool");
 		for (const u of uses) added.add(u);
 		return { ...p, use: [...uses] };
 	});
 	const whole = types.get(drive.path) ?? null;
 	if (whole !== null && LVM_TYPES.has(whole)) added.add("lvm");
 	if (whole !== null && RAID_TYPES.has(whole)) added.add("raid");
+	if (whole !== null && (POOL_FS.has(whole) || whole === BTRFS_POOL))
+		added.add("pool");
 	return {
 		...drive,
 		partitions,
@@ -91,7 +110,7 @@ export function withSignatures(
 }
 
 export const typesOf = (sigs: Signatures): Map<string, string | null> =>
-	new Map([...sigs].map(([p, s]) => [p, s.type]));
+	new Map([...sigs].map(([p, s]) => [p, s.pool ? BTRFS_POOL : s.type]));
 
 export const lockMessage = (reason: string | null): string =>
 	reason ?? "This drive cannot be changed";
@@ -254,9 +273,59 @@ export function createDriveKit(
 	async function signatures(scope: string, drive: Drive): Promise<Signatures> {
 		const paths = [drive.path, ...drive.partitions.map((p) => p.path)];
 		const all: Signatures = new Map();
-		for (const path of [...new Set(paths)])
-			all.set(path, await probe(scope, path));
+		for (const path of [...new Set(paths)]) {
+			const found = await probe(scope, path);
+			all.set(
+				path,
+				found.type === "btrfs" && !(await oneDevice(scope, path))
+					? { ...found, pool: true }
+					: found,
+			);
+		}
 		return all;
+	}
+
+	async function oneDevice(scope: string, path: string): Promise<boolean> {
+		const out = await unit(scope, {
+			kind: "read",
+			file: deps.bins.od,
+			args: [
+				"-A",
+				"n",
+				"-t",
+				"u8",
+				"-j",
+				BTRFS_DEVICES_AT,
+				"-N",
+				"8",
+				"--",
+				path,
+			],
+			timeoutMs: 20_000,
+			label: "od",
+			capture: true,
+		});
+		return out.code === 0 && out.stdout.trim() === "1";
+	}
+
+	/**
+	 * `wipefs` and `mkfs` open a device for themselves alone, which fails when anything holds any part of it (a pool that
+	 * runs, a mount). Asked of the whole drive before the first write, so that no partition is cleared before the one that is
+	 * held is found; `--no-act` writes nothing.
+	 */
+	async function requireUnheld(scope: string, drive: Drive): Promise<void> {
+		const out = await unit(scope, {
+			kind: "write",
+			file: deps.bins.wipefs,
+			args: ["--all", "--no-act", "--", drive.path],
+			timeoutMs: 60_000,
+			label: "wipefs",
+		});
+		if (out.code !== 0)
+			throw new NeoError(
+				"CONFLICT",
+				"Something is using this drive. Close it there and try again.",
+			);
 	}
 
 	/** A drive neo may change (format, partition): the rule of the page, applied to what was just read and probed. */
@@ -341,6 +410,7 @@ export function createDriveKit(
 		requireChangeable,
 		recheck,
 		sameMedium,
+		requireUnheld,
 		exclusive,
 	};
 }

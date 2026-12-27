@@ -58,6 +58,7 @@ export const DATA_DISK_BINS = {
 	systemdRun: FIXED.systemdRun,
 	blkid: "/usr/sbin/blkid",
 	test: "/usr/bin/test",
+	od: "/usr/bin/od",
 	wipefs: "/usr/sbin/wipefs",
 	sfdisk: "/usr/sbin/sfdisk",
 	udevadm: "/usr/bin/udevadm",
@@ -630,6 +631,7 @@ export function createDataDiskOpsModule(
 				);
 			await kit.recheck(args.driveId, drive, sigs);
 			await requireNothingOnTop(drive);
+			await kit.requireUnheld(args.driveId, drive);
 
 			ctx?.progress?.({ step: "erase" });
 			const old = drive.partitions

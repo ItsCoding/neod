@@ -133,7 +133,10 @@ After=media-neo.mount
 #     when LVM is installed (in this sandbox it may see no devices and say nothing: the lsblk tree shows LVM too), and reads
 #     /proc/swaps, /proc/self/mountinfo, /proc/mdstat and /sys/block/<drive>/[<partition>/]holders. Every answer is parsed with
 #     zod and bounded; a drive the helper cannot place is reported as locked. It needs no capability and no new path. A good
-#     answer writes no journal line (the page asks every 5 s while it is open).
+#     answer writes no journal line (the page asks every 5 s while it is open). It also reads the *.xml files of
+#     /etc/libvirt/qemu, /run/libvirt/qemu and /etc/libvirt/storage for the /dev paths they name, and follows links of those
+#     paths in the host's /dev (/proc/1/root): a drive a virtual machine has is locked, and if this cannot be read, every drive
+#     that is not locked for another reason.
 #   - the drive operations (drive.mount, drive.unmount, drive.eject, drive.format, drive.partition: Disk > Drives, milestone D2).
 #     They are the most destructive thing the helper does, and none of them runs a program in THIS sandbox (it has no device
 #     nodes, no CAP_SYS_ADMIN and no mount rights, and must not get them). Every operation names a drive by the id of

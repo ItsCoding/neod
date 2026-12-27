@@ -18,6 +18,8 @@ export interface DriveFacts {
 	poolDisks: readonly string[];
 	/** Drives something else holds (a device-mapper or bcache device the helper has no name for). */
 	heldDisks: readonly string[];
+	/** Libvirt's files could not be read: any drive may be a machine's. */
+	machineDisksUnknown?: boolean;
 	/** The loop-device test aid is on (the root-owned file `/etc/neo/drives-allow-loop` exists). Never set on a real install. */
 	allowLoop?: boolean;
 	/** The old system disk, kept as the way back (`/etc/neo/system-move.json`); `keptReason` is the sentence. Matched by serial and table id. */
@@ -106,6 +108,10 @@ export function eligibility(
 			"The record of the system move cannot be read (/etc/neo/system-move.json)",
 		);
 	if (uses.has("data-disk")) return locked("A data disk of neod");
+	if (uses.has("machine-disk"))
+		return locked("A virtual machine uses this disk");
+	if (facts.machineDisksUnknown)
+		return locked("neod cannot tell which disks the virtual machines use");
 	const mountpoint = firstMountpoint(drive);
 	if (mountpoint !== null)
 		return locked(`A partition is mounted at ${mountpoint}`);
@@ -114,6 +120,10 @@ export function eligibility(
 	if (uses.has("swap")) return locked("A partition is used as swap");
 	if (uses.has("lvm")) return locked("Part of an LVM volume group");
 	if (uses.has("raid")) return locked("Part of a RAID array");
+	if (uses.has("pool"))
+		return locked(
+			"Part of a pool that spans disks (ZFS, btrfs, Ceph or similar)",
+		);
 	if (uses.has("luks")) return locked("An encrypted volume of it is open");
 	if (facts.heldDisks.includes(drive.path))
 		return locked("Another device uses this drive");

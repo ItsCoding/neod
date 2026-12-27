@@ -190,6 +190,8 @@ class World {
 	gate: Promise<void> | undefined;
 	/** The kernel's count of the media of a drive. */
 	diskseq = "7";
+	/** Something holds a part of the drive: it cannot be opened for neod alone. */
+	held = false;
 	/** Called when a program starts, by its path. */
 	onRun: ((file: string) => void) | undefined;
 	passwd = `root:x:0:0::/root:/bin/sh\nneo:x:995:994::/var/lib/neo:/bin/false\n`;
@@ -234,6 +236,8 @@ class World {
 			throw new Error(`not systemd-run: ${call.file}`);
 		this.cmds.push(record);
 		if (this.gate) await this.gate;
+		if (file === DRIVE_BINS.wipefs && args.includes("--no-act"))
+			return { code: this.held ? 1 : 0, stdout: "" };
 		this.onRun?.(file);
 		const code = this.exit.get(file) ?? 0;
 		switch (file) {
@@ -290,7 +294,9 @@ class World {
 			DRIVE_BINS.blkid,
 			DRIVE_BINS.test,
 		]);
-		return this.cmds.filter((c) => !reads.has(c.file));
+		return this.cmds.filter(
+			(c) => !reads.has(c.file) && !c.args.includes("--no-act"),
+		);
 	}
 }
 
@@ -1463,6 +1469,36 @@ describe("drive.format", () => {
 			expect(c.props).toContain("PrivateNetwork=yes");
 			expect(c.props).toContain("ProtectHome=yes");
 		}
+	});
+
+	it("writes nothing to a drive it cannot open for itself", async () => {
+		const w = new World(nvme(), stick());
+		w.held = true;
+		const { ops } = rig(w);
+		await refused(
+			op(ops, "drive.format")(fmt("/dev/sdc2", "ext4", "backup")),
+			"CONFLICT",
+			/Something is using this drive/,
+		);
+		await refused(
+			op(
+				ops,
+				"drive.partition",
+			)({
+				driveId: STICK_ID,
+				table: "gpt",
+				parts: [{ sizeBytes: "rest", fs: "ext4", label: "" }],
+			} as never),
+			"CONFLICT",
+			/Something is using this drive/,
+		);
+		expect(w.acts).toEqual([]);
+		expect(w.cmds.filter((c) => c.args.includes("--no-act"))[0]?.args).toEqual([
+			"--all",
+			"--no-act",
+			"--",
+			"/dev/sdc",
+		]);
 	});
 
 	it("formats nothing once another medium is in the drive", async () => {

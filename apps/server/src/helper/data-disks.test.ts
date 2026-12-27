@@ -180,6 +180,11 @@ class World {
 	onRun: ((file: string) => void) | undefined;
 	/** What `sfdisk` was given. */
 	sfdiskInput = "";
+	/** Something holds a part of the drive: it cannot be opened for neod alone. */
+	held = false;
+	/** How many devices each btrfs file system says it spans. */
+	btrfsDevices = "1";
+	machineDisks: string[] | null = [];
 	lsblkRuns = 0;
 	onLsblk: ((runs: number) => void) | undefined;
 	progress: string[] = [];
@@ -222,7 +227,7 @@ class World {
 			.filter((a) => a.startsWith("--property="))
 			.map((a) => a.slice("--property=".length));
 		this.cmds.push({ file, args, props });
-		this.onRun?.(file);
+		if (!args.includes("--no-act")) this.onRun?.(file);
 		if (file === DATA_DISK_BINS.sfdisk)
 			this.sfdiskInput = Buffer.from(
 				props
@@ -237,6 +242,10 @@ class World {
 		if (next !== undefined) {
 			this.order.push(`${name} ${args.at(-1)}`);
 			return { code: next.code, stdout: next.stdout ?? "" };
+		}
+		if (file === DATA_DISK_BINS.wipefs && args.includes("--no-act")) {
+			this.order.push("wipefs look");
+			return { code: this.held ? 1 : 0, stdout: "" };
 		}
 		switch (file) {
 			case DRIVES_FIXED.lsblk:
@@ -287,6 +296,8 @@ class World {
 					this.ext4Open = false;
 				return { code, stdout: JSON.stringify(this.childAnswer(request)) };
 			}
+			case DATA_DISK_BINS.od:
+				return answer(`                    ${this.btrfsDevices}\n`);
 			case DATA_DISK_BINS.lsattr: {
 				const path = args.at(-1) ?? "";
 				this.order.push("lsattr");
@@ -422,7 +433,9 @@ class World {
 			DATA_DISK_BINS.mkfs,
 			DATA_DISK_BINS.tee,
 		]);
-		return this.cmds.filter((c) => writers.has(c.file)).map((c) => c.file);
+		return this.cmds
+			.filter((c) => writers.has(c.file) && !c.args.includes("--no-act"))
+			.map((c) => c.file);
 	}
 
 	/** The uuid of the file system on a partition now. */
@@ -479,6 +492,7 @@ function rig(...devices: N[]) {
 		now: () => 1_800_000_000_000,
 		exists: async () => true,
 		dataUuids: () => readDataDiskUuids(units),
+		machineDisks: async () => world.machineDisks,
 	};
 	const deps: DataDiskDeps = {
 		drives,
@@ -833,6 +847,57 @@ describe("datadisk.erase", () => {
 			expect(r.world.wrote).toEqual([]);
 		},
 	);
+
+	it("opens the whole drive for itself before the first write", async () => {
+		const r = rig();
+		await erase(r);
+		expect(r.world.cmds.find((c) => c.args.includes("--no-act"))?.args).toEqual(
+			["--all", "--no-act", "--", "/dev/sdb"],
+		);
+		expect(r.world.order.indexOf("wipefs look")).toBeLessThan(
+			r.world.order.indexOf("wipefs /dev/sdb1"),
+		);
+		const held = rig();
+		held.world.held = true;
+		await refused(erase(held), "CONFLICT", /Something is using this drive/);
+		expect(held.world.wrote).toEqual([]);
+	});
+
+	it("erases a btrfs disk on its own and not one of a pool", async () => {
+		const btrfs = () => rig(system(), photos({}, { fstype: "btrfs" }));
+		const pool = btrfs();
+		pool.world.btrfsDevices = "2";
+		await refused(erase(pool), "CONFLICT", /pool that spans disks/);
+		expect(pool.world.wrote).toEqual([]);
+		expect(
+			pool.world.cmds.find((c) => c.file === DATA_DISK_BINS.od)?.args,
+		).toEqual([
+			"-A",
+			"n",
+			"-t",
+			"u8",
+			"-j",
+			"65672",
+			"-N",
+			"8",
+			"--",
+			"/dev/sdb1",
+		]);
+		const alone = btrfs();
+		await erase(alone);
+		expect(alone.world.wrote).toContain(DATA_DISK_BINS.mkfs);
+	});
+
+	it.each([
+		["a virtual machine has", ["/dev/sdb"], /A virtual machine uses this disk/],
+		["neod cannot rule out a machine for", null, /cannot tell which disks/],
+	])("writes nothing to a disk %s", async (_, machines, sentence) => {
+		const r = rig();
+		r.world.machineDisks = machines;
+		await refused(erase(r), "CONFLICT", sentence);
+		await refused(r.attach(), "CONFLICT", sentence);
+		expect(r.world.wrote).toEqual([]);
+	});
 
 	it("refuses the system disk and a mounted disk and writes nothing", async () => {
 		const r = rig();

@@ -20,6 +20,7 @@ import { PB_REENCRYPT_FILE, PB_STATE } from "../preboot/paths.js";
 import { readDataDiskUuids } from "./data-disk-units.js";
 import { type DriveFacts, eligibility } from "./drive-eligibility.js";
 import { type RunChild, runChild } from "./limits.js";
+import { readMachineDisks } from "./machine-disks.js";
 import type { Handlers, OpsModule } from "./ops.js";
 import { readRootFile } from "./preboot.js";
 import {
@@ -105,6 +106,15 @@ const RAID_FS = new Set([
 	"linux_raid_member",
 	"ddf_raid_member",
 	"isw_raid_member",
+]);
+/** Signatures of a member of something that spans devices without the kernel showing a holder. */
+export const POOL_FS: ReadonlySet<string> = new Set([
+	"zfs_member",
+	"bcache",
+	"ceph_bluestore",
+	"drbd",
+	"bcachefs",
+	"stratis",
 ]);
 /** Kernel names of devices that are no drive: RAM disks, loop devices, network block devices, floppies, optical drives. */
 const NOT_A_DRIVE = /^(zram|ram|loop|nbd|fd|sr|md|dm-)\d*/;
@@ -294,6 +304,8 @@ export interface RawHost {
 	allowLoop?: boolean;
 	/** The file system ids the data disks of this host are mounted by (their mount units); absent: none. */
 	dataUuids?: ReadonlySet<string>;
+	/** Devices a virtual machine or a storage pool of libvirt names; null: that cannot be told; absent: not looked. */
+	machineDisks?: readonly string[] | null;
 	/** The record of a system move (`/etc/neo/system-move.json`); absent: none was looked for. */
 	move?: MoveRecordRead;
 	/** The progress of an in-place encryption of the system disk (`/run/neo-preboot/reencrypt.json`); null or absent: none. */
@@ -364,6 +376,20 @@ function mountsOf(
 	);
 }
 
+/** The devices of a btrfs file system that is on more than one of them: they carry the same id. */
+function sharedBtrfs(nodes: readonly RawNode[]): Set<string> {
+	const byUuid = new Map<string, Set<string>>();
+	for (const root of nodes)
+		for (const node of subtree(root)) {
+			if (node.fstype !== "btrfs" || !node.uuid) continue;
+			const paths = byUuid.get(node.uuid) ?? new Set<string>();
+			byUuid.set(node.uuid, paths.add(pathOf(node)));
+		}
+	return new Set(
+		[...byUuid.values()].flatMap((p) => (p.size > 1 ? [...p] : [])),
+	);
+}
+
 interface Placed {
 	uses: Set<DriveUse>;
 	mountpoints: Set<string>;
@@ -409,6 +435,7 @@ function place(
 		)
 			uses.add("raid");
 		if (type === "crypt") uses.add("luks");
+		if (POOL_FS.has(fs)) uses.add("pool");
 		for (const holder of host.holders[name] ?? []) {
 			const other = byKname.get(holder);
 			const otherType = other?.type ?? "";
@@ -438,12 +465,14 @@ const ORDER: DriveUse[] = [
 	"move-target",
 	"neo-state",
 	"data-disk",
+	"machine-disk",
 	"vm-pool",
 	"nas",
 	"mounted",
 	"swap",
 	"lvm",
 	"raid",
+	"pool",
 	"luks",
 ];
 const ordered = (uses: Iterable<DriveUse>): DriveUse[] => {
@@ -653,6 +682,16 @@ export function analyse(host: RawHost): { list: DriveList; facts: DriveFacts } {
 			.map((d) => d.path),
 		"data-disk",
 	);
+	/** The drives of which the drive itself or a partition is one of these devices. */
+	const holding = (devices: ReadonlySet<string>): string[] =>
+		drives
+			.filter(
+				(d) =>
+					devices.has(d.path) || d.partitions.some((p) => devices.has(p.path)),
+			)
+			.map((d) => d.path);
+	addUse(holding(sharedBtrfs(host.lsblk)), "pool");
+	addUse(holding(new Set(host.machineDisks ?? [])), "machine-disk");
 	addUse(move.keptDisks, "old-system");
 	addUse(move.moveTargetDisks, "move-target");
 	const encryptingFailed = host.reencrypt?.state === "failed";
@@ -675,6 +714,7 @@ export function analyse(host: RawHost): { list: DriveList; facts: DriveFacts } {
 				}
 			: {}),
 		...(move.moveRecordBroken ? { moveRecordBroken: true } : {}),
+		...(host.machineDisks === null ? { machineDisksUnknown: true } : {}),
 		...(encryptingPercent !== null ? { encryptingPercent } : {}),
 		...(encryptingFailed ? { encryptingFailed: true } : {}),
 	};
@@ -708,6 +748,8 @@ export interface DrivesDeps {
 	exists?: (path: string) => Promise<boolean>;
 	/** The file system ids the data disks of this host are mounted by. Absent: none. */
 	dataUuids?: () => Promise<ReadonlySet<string>>;
+	/** `machine-disks.ts`. Absent: none (tests that do not care). */
+	machineDisks?: () => Promise<string[] | null>;
 	/** The record of a system move. Absent: none (tests that do not care). */
 	moveRecord?: () => Promise<MoveRecordRead>;
 	/** The progress of an in-place encryption. Absent or null: none. An unreadable file counts as none (the system lock does not depend on it). */
@@ -773,6 +815,7 @@ export const defaultDrivesDeps = (): DrivesDeps => ({
 	now: Date.now,
 	moveRecord: () => readMoveRecord(),
 	dataUuids: () => readDataDiskUuids("/etc/systemd/system"),
+	machineDisks: () => readMachineDisks(),
 	reencrypt: readReencrypt,
 	allowLoop: () => loopAllowed(),
 	exists: async (path) => {
@@ -887,9 +930,13 @@ export async function readHost(deps: DrivesDeps): Promise<RawHost> {
 	const move = deps.moveRecord ? await deps.moveRecord() : undefined;
 	const reencrypt = deps.reencrypt ? await deps.reencrypt() : null;
 	const dataUuids = deps.dataUuids ? await deps.dataUuids() : undefined;
+	const machineDisks = deps.machineDisks
+		? await deps.machineDisks()
+		: undefined;
 	return {
 		lsblk,
 		...(dataUuids && dataUuids.size > 0 ? { dataUuids } : {}),
+		...(machineDisks === undefined ? {} : { machineDisks }),
 		...(move ? { move } : {}),
 		...(reencrypt ? { reencrypt } : {}),
 		swaps: swaps === null ? [] : parseSwaps(swaps),
