@@ -355,6 +355,26 @@ describe("format and partition", () => {
 		).resolves.toEqual({ ok: true });
 	});
 
+	test("a wrong phrase for a format or a partition is audited, without what was typed", async () => {
+		const helper = mock();
+		const c = caller(helper);
+		confirmations = 1;
+		const args = await format(helper);
+		await expect(
+			c.disk.drive.format({ ...args, confirm: "typed by hand" }),
+		).rejects.toBeTruthy();
+		const parts = await partition(helper);
+		await expect(
+			c.disk.drive.partition({ ...parts, confirm: "typed by hand" }),
+		).rejects.toBeTruthy();
+		expect(audits().map((a) => [a.action, a.target])).toEqual([
+			["disk.drive.format.refused", args.target],
+			["disk.drive.partition.refused", parts.driveId],
+		]);
+		expect(JSON.stringify(audits())).not.toContain("typed by hand");
+		expect(confirmations).toBe(1);
+	});
+
 	test("a drive that is gone is not found, before the confirmation is spent", async () => {
 		const helper = mock();
 		const c = caller(helper);

@@ -37,7 +37,7 @@ import type { DiskScanRow } from "../disk/store.js";
 import { checkEraseInput, erasePlan } from "../disk/system-move.js";
 import { driveKey } from "../diskuse/contract.js";
 import { authedProcedure, criticalStep, router } from "../trpc.js";
-import { audit, audited } from "./disk-audit.js";
+import { audit, audited, auditRefused } from "./disk-audit.js";
 import { dataDiskRouter } from "./disk-data.js";
 import { driveHealthRouter } from "./disk-health.js";
 
@@ -63,6 +63,21 @@ async function checkDriveWork(
 		input.confirm,
 		input.expect,
 	);
+}
+
+/** `checkDriveWork`, with an audit row when it refuses; what was typed is not written. */
+async function checkedDriveWork(
+	ctx: Context,
+	action: string,
+	target: string,
+	input: { driveId: string; confirm: string; expect: string },
+): Promise<void> {
+	try {
+		await checkDriveWork(ctx, input);
+	} catch (error) {
+		auditRefused(ctx, action, target, { drive: input.driveId }, error);
+		throw error;
+	}
 }
 
 /** A format or a partition: neod is not updated or restarted while it runs. */
@@ -234,7 +249,7 @@ export const diskRouter = router({
 		format: driveProcedure
 			.input(DriveFormatInput)
 			.use(async ({ ctx, input, next }) => {
-				await checkDriveWork(ctx, input);
+				await checkedDriveWork(ctx, "disk.drive.format", input.target, input);
 				return next();
 			})
 			.use(criticalStep)
@@ -255,7 +270,12 @@ export const diskRouter = router({
 		partition: driveProcedure
 			.input(DrivePartitionInput)
 			.use(async ({ ctx, input, next }) => {
-				await checkDriveWork(ctx, input);
+				await checkedDriveWork(
+					ctx,
+					"disk.drive.partition",
+					input.driveId,
+					input,
+				);
 				return next();
 			})
 			.use(criticalStep)

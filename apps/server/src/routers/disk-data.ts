@@ -64,16 +64,28 @@ export const dataDiskRouter = router({
 	attach: panelProcedure
 		.input(DataDiskAttachInput)
 		.use(async ({ ctx, input, next }) => {
-			await dataOf(ctx).precheck(input);
-			if (input.mode === "erase") {
-				await checkTypedName(
-					ctx.deps.host.helper,
+			try {
+				await dataOf(ctx).precheck(input);
+				if (input.mode === "erase")
+					await checkTypedName(
+						ctx.deps.host.helper,
+						input.driveId,
+						input.confirm,
+						input.expect,
+					);
+			} catch (error) {
+				auditRefused(
+					ctx,
+					"disk.data.attach",
 					input.driveId,
-					input.confirm,
-					input.expect,
+					{ mode: input.mode },
+					error,
 				);
-				consumeConfirmation(ctx);
+				throw error;
 			}
+			// Not in the block above: a missing confirmation is the page's ordinary first step, and a wrong password is on
+			// record where it is typed.
+			if (input.mode === "erase") consumeConfirmation(ctx);
 			return next();
 		})
 		.output(z.object({ jobId: JobId, slot: DataSlot }))

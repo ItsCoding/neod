@@ -207,9 +207,24 @@ describe("erase", () => {
 		expect(slot).toBe("disk1");
 		await finished(s, jobId);
 		expect(confirmations).toBe(0);
+		// the wrong phrase is on record; asking for the confirmation is the page's ordinary first step and is not
 		expect(audits()).toEqual([
+			[
+				"disk.data.attach.refused",
+				SPARE,
+				{ mode: "erase", reason: `Type erase ${device} to confirm.` },
+			],
 			["disk.data.attach", SPARE, { mode: "erase", slot: "disk1" }],
 		]);
+	});
+
+	test("what was typed is never written down", async () => {
+		const s = setup();
+		await expect(
+			s.caller().data.attach(await eraseInput(s, "typed by hand")),
+		).rejects.toMatchObject({ code: "BAD_REQUEST" });
+		expect(audits()).toHaveLength(1);
+		expect(JSON.stringify(audits())).not.toContain("typed by hand");
 	});
 
 	test("an empty drive is confirmed with its name alone", async () => {
@@ -238,6 +253,9 @@ describe("erase", () => {
 			s.caller().data.attach(await eraseInput(s, "erase sdb")),
 		).rejects.toMatchObject({ code: "CONFLICT", message: blocked });
 		expect(confirmations).toBe(1);
+		expect(audits()).toEqual([
+			["disk.data.attach.refused", SPARE, { mode: "erase", reason: blocked }],
+		]);
 	});
 });
 
