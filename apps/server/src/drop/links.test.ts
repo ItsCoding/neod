@@ -818,6 +818,39 @@ describe("shareFromFiles", () => {
 		expect(() => links.freezeStatus("nope")).toThrow(DropError);
 	});
 
+	test("the answer of a finished copy, with its address, goes with its link", async () => {
+		const { fake } = source();
+		const links = new DropLinks({
+			db: h.db,
+			items: h.items,
+			uploads: h.uploads,
+			settings: () => h.settings,
+			clock: () => h.now.value,
+			inlineBytes: 5,
+		});
+		const finished = async () => {
+			const started = await links.shareFromFiles(
+				fake,
+				"/home/me/report.pdf",
+				{},
+				origin,
+			);
+			let status = links.freezeStatus(started.jobId);
+			for (let i = 0; i < 200 && status.state === "running"; i++) {
+				await new Promise((r) => setTimeout(r, 10));
+				status = links.freezeStatus(started.jobId);
+			}
+			if (status.state !== "done") throw new Error(status.state);
+			return { jobId: started.jobId, linkId: status.created.link.id };
+		};
+		const taken = await finished();
+		await links.revoke(taken.linkId);
+		expect(() => links.freezeStatus(taken.jobId)).toThrow(/No such copy/);
+		const ran = await finished();
+		h.now.value += 8 * DAY;
+		expect(() => links.freezeStatus(ran.jobId)).toThrow(/No such copy/);
+	});
+
 	test("a big copy that fails says so in its status", async () => {
 		const { fake } = source({ failRead: true });
 		const links = new DropLinks({

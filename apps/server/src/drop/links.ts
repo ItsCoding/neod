@@ -249,6 +249,7 @@ export class DropLinks {
 				.run();
 			row.revokedAt = now;
 			this.addresses.forget("link", id);
+			this.forgetJobsOf(id);
 			if (row.itemId) await this.removeFrozenIfUnused(row.itemId);
 			this.changed();
 		}
@@ -339,6 +340,7 @@ export class DropLinks {
 
 	private remove(id: string): void {
 		this.addresses.forget("link", id);
+		this.forgetJobsOf(id);
 		this.deps.db.delete(dropLinkStat).where(eq(dropLinkStat.linkId, id)).run();
 		this.deps.db.delete(dropLink).where(eq(dropLink.id, id)).run();
 	}
@@ -630,7 +632,20 @@ export class DropLinks {
 		if (job.state === "failed") {
 			return { state: "failed", jobId, error: job.error ?? "The copy failed" };
 		}
-		return { state: "done", jobId, created: job.created as DropLinkCreated };
+		const created = job.created as DropLinkCreated;
+		// The answer holds the address: it is given only while the link is open.
+		const row = this.rowOf(created.link.id);
+		if (!row || !this.isOpen(row)) {
+			this.jobs.delete(jobId);
+			throw new DropError("not-found", "No such copy");
+		}
+		return { state: "done", jobId, created };
+	}
+
+	private forgetJobsOf(linkId: string): void {
+		for (const [id, job] of this.jobs) {
+			if (job.created?.link.id === linkId) this.jobs.delete(id);
+		}
 	}
 
 	private forgetOldJobs(): void {
