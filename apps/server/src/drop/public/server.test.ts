@@ -536,10 +536,11 @@ describe("a password link whose file is still uploading", () => {
 		expect(file.body).toBe("file bytes");
 
 		// without the grant, or with one that is not this link's, it asks
-		for (const headers of [
+		const held: Record<string, string>[] = [
 			{},
 			{ cookie: `${GRANT_COOKIE}=gL9.signature0123` },
-		]) {
+		];
+		for (const headers of held) {
 			const asked = await rig.get(`/l/${TOKEN}/again`, { headers });
 			expect(asked.body).toContain('type="password"');
 			expect(asked.body).not.toContain("photo.jpg");

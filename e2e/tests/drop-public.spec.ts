@@ -357,6 +357,8 @@ test("two files put in become one link for someone else, and Take back ends it",
 		drop.getByRole("heading", { name: "Who is it for?" }),
 	).toBeVisible();
 	await drop.getByRole("button", { name: /^Someone else/ }).click();
+	// several files get an address only after a press that says how many
+	await drop.getByRole("button", { name: "Make a link for 2 files" }).click();
 	await expect(drop.getByText("Link ready")).toBeVisible();
 	const link = await drop.getByRole("textbox", { name: "Link" }).inputValue();
 	await expect(drop.getByText("Valid for 7 days, no password.")).toBeVisible();
