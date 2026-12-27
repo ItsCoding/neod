@@ -52,6 +52,7 @@ async function checkExt4(
 		if (after.errors) return "errors";
 		if (after.open) return "unfinished";
 	}
+	// Never without `-n` on a disk that is kept: with a damaged journal it can delete the owner's file names.
 	// `-f`: without it e2fsck reads no further than a superblock that says clean.
 	return (await deps.e2fsck(["-fn", "--", device])).code === 0
 		? "sound"

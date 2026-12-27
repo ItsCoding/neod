@@ -1368,14 +1368,14 @@ describe("the check of a disk whose files are kept", () => {
 		expect(unit?.props).toContain("RuntimeMaxSec=600");
 	});
 
-	it("says that it could not finish what was left open, not that the disk is damaged", async () => {
+	it("says that it cannot write to the disk, not that the disk is damaged", async () => {
 		const r = rig();
 		r.world.ext4Open = true;
 		r.world.child.set("replay", { ok: false, refusal: "not-mounted" });
 		await refused(
 			r.attach(),
 			"UNAVAILABLE",
-			/could not finish what was left open on this disk\. Nothing else was changed/,
+			/could not write to this disk, so what was left open on it is not finished\. Nothing else was changed/,
 		);
 		expect(e2fsck(r)).toEqual([]);
 		nothingMade();
@@ -1412,6 +1412,37 @@ describe("the check of a disk whose files are kept", () => {
 		expect(e2fsck(r)).toEqual([]);
 		expect(r.world.childCalls.map((c) => c.action)).not.toContain("replay");
 		nothingMade();
+	});
+
+	// Never e2fsck without -n on a disk that is kept: it can delete names of a disk with a damaged journal.
+	it.each([
+		["a clean disk", (_: World) => {}],
+		["a disk that was pulled out", (w: World) => (w.ext4Open = true)],
+		[
+			"a disk whose mount the kernel refuses",
+			(w: World) => {
+				w.ext4Open = true;
+				w.child.set("replay", { ok: false, refusal: "not-mounted" });
+			},
+		],
+		[
+			"a disk with errors found",
+			(w: World) => w.queued.set(DATA_DISK_BINS.e2fsck, [{ code: 4 }]),
+		],
+		[
+			"a disk that does not mount afterwards",
+			(w: World) => w.systemctlExit.set("enable", 1),
+		],
+	])("runs every e2fsck with -n: %s", async (_, prepare) => {
+		const r = rig();
+		prepare(r.world);
+		await r.drive("datadisk.peek", SDB, { partition: null });
+		await r.attach().catch(() => {});
+		await r.call("datadisk.start", { slot: "disk1" }).catch(() => {});
+		for (const args of e2fsck(r)) {
+			expect(args[0]).toMatch(/^-f?n$/);
+			expect(args.filter((a) => /^-[a-z]*[pya]|^-E/.test(a))).toEqual([]);
+		}
 	});
 
 	it("refuses when the check finds errors", async () => {

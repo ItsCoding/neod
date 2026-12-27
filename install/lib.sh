@@ -50,12 +50,23 @@ data_disk_mounted() {
 	[ "$found" -ne 1 ]
 }
 
+# Whether what is mounted at a slot is neod's disk and nothing else: one mount, of the device the unit names, with nothing
+# mounted inside it. What cannot be looked at is not neod's: data_disk_ours <slot folder> <file system id>.
+data_disk_ours() {
+	local device
+	device="$(stat -Lc '%Hr:%Lr' -- "/dev/disk/by-uuid/$2" 2>/dev/null)" || return 1
+	awk -v p="$1" -v d="$device" '
+		$5 == p { there++; if ($3 != d) other = 1 }
+		index($5, p "/") == 1 { other = 1 }
+		END { exit other || there > 1 }' "${NEO_MOUNTINFO:-/proc/self/mountinfo}" 2>/dev/null
+}
+
 # Data disks (Disk > Drives), for uninstall.sh: data_disks_remove <slot root> <unit folder>. Each mount unit neod wrote is stopped,
 # and only when its disk is unmounted are the unit and its drop-in removed, then the empty slot folders
 # (tools/data-disk-folders.sh). Nothing on a disk is read, changed or removed. A disk that cannot be unmounted is left as it is,
 # with a sentence that says how to finish.
 data_disks_remove() {
-	local root="$1" units="$2" unit name dir uuid drop removed=0
+	local root="$1" units="$2" unit name dir uuid drop finish removed=0
 	if [ -n "$(systemctl list-units --no-legend --state=active,activating 'neo-drive-*' 2>/dev/null)" ]; then
 		log "drives: a drive is still being worked on (neo-drive-*); that finishes on its own"
 	fi
@@ -71,9 +82,16 @@ data_disks_remove() {
 			# systemd writes "-" in a device path as \x2d
 			drop="$units/dev-disk-by\\x2duuid-${uuid//-/\\x2d}.device.d"
 		fi
+		# Each step only after the one before it worked.
+		finish="systemctl disable --now $name && rm '$unit'${drop:+ '$drop/50-neo-timeout.conf'} && systemctl daemon-reload && chattr -i '$dir' && rmdir '$dir'"
+		# A stop would also take away what a person mounted over the disk or inside it.
+		if data_disk_mounted "$dir" && ! data_disk_ours "$dir" "$uuid"; then
+			log "data disks: $dir holds a mount neod cannot match with its own disk, so neod left it. Look with: findmnt -R '$dir'. Unmount what is yours, then: $finish"
+			continue
+		fi
 		systemctl stop "$name" >/dev/null 2>&1 || true
 		if data_disk_mounted "$dir"; then
-			log "data disks: $dir is still mounted (something is using it), so the disk was left as it is. Close what uses it, then: systemctl disable --now $name && rm '$unit'${drop:+ '$drop/50-neo-timeout.conf'} && systemctl daemon-reload && chattr -i '$dir' && rmdir '$dir'"
+			log "data disks: $dir is still mounted (something is using it), so the disk was left as it is. Close what uses it, then: $finish"
 			continue
 		fi
 		systemctl disable --quiet "$name" >/dev/null 2>&1 || true

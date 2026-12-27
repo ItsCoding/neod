@@ -197,8 +197,9 @@ const SlotLooks = z.strictObject({
 	),
 });
 
+/** The mount that finishes it is a write: a disk that fails only then is not called damaged. */
 const UNFINISHED =
-	"neod could not finish what was left open on this disk. Nothing else was changed.";
+	"neod could not write to this disk, so what was left open on it is not finished. Nothing else was changed.";
 const ERRORS =
 	"The file system has errors. neod does not repair disks: check it on the server, or copy your files off it and erase it.";
 const NEOD_TAKEN =

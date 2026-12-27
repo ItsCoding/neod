@@ -65,14 +65,23 @@ const stub = (name: string, body: string) => {
 	chmodSync(join(base, "bin", name), 0o755);
 };
 
-function remove(over: { table?: string; drives?: string } = {}) {
+function remove(
+	over: { table?: string; drives?: string; also?: string[] } = {},
+) {
 	// The "bind" of the folders script is a link to the slot root; its flags are only recorded.
 	stub("mount", 'rmdir "$4"; ln -s "$3" "$4"');
 	stub("umount", 'rm "$1"; mkdir "$1"');
+	// The device of the disk the units name, unless a test takes it away.
+	stub(
+		"stat",
+		`case "$*" in *by-uuid/${UUID}*) [ ! -e ${base}/disk-gone ] && echo 8:17 ;; *) exit 1 ;; esac`,
+	);
 	stub("chattr", `printf '%s %s\\n' "$1" "\${3##*/}" >> ${base}/chattr`);
 	const table = join(base, "mountinfo");
+	const also = join(base, "also-mounted");
+	writeFileSync(also, (over.also ?? []).map((line) => `${line}\n`).join(""));
 	// The mount table as the marks say it is now.
-	const write = `: > ${table}; for mark in ${base}/mounted-*; do [ -f "$mark" ] && echo "40 1 8:17 / ${disks}/\${mark##*/mounted-} rw - ext4 /dev/sdb1 rw" >> ${table}; done; true`;
+	const write = `: > ${table}; for mark in ${base}/mounted-*; do [ -f "$mark" ] && echo "40 1 8:17 / ${disks}/\${mark##*/mounted-} rw - ext4 /dev/sdb1 rw" >> ${table}; done; cat ${also} >> ${table}`;
 	const script = [
 		"set -euo pipefail",
 		`export PATH=${base}/bin:$PATH NEO_MOUNTINFO=${over.table ?? table}`,
@@ -168,7 +177,7 @@ describe("uninstall and data disks", () => {
 			[DROP_IN, "srv-disks-disk1.mount"].sort(),
 		);
 		expect(r.chattr).toEqual([]);
-		expect(r.log).toMatch(/still mounted/);
+		expect(r.log).toMatch(/so neod left it/);
 	});
 
 	test("says that a drive that is still being worked on finishes by itself", () => {
@@ -204,6 +213,54 @@ describe("uninstall and data disks", () => {
 		expect(r.systemctl).toEqual([]);
 		expect(existsSync(join(units, "srv-disks-disk1.mount"))).toBe(true);
 		expect(existsSync(elsewhere)).toBe(true);
+	});
+
+	const over = (at: string, device = "0:44") =>
+		`41 40 ${device} / ${at} rw - tmpfs mine rw`;
+
+	test.each([
+		[
+			"something is mounted over the disk",
+			() => [over(`${disks}/disk1`)],
+			true,
+		],
+		[
+			"something is mounted inside the disk",
+			() => [over(`${disks}/disk1/sub`)],
+			true,
+		],
+		[
+			"something else is mounted where the disk would be",
+			() => [over(`${disks}/disk1`, "8:33")],
+			false,
+		],
+	])("stops nothing when %s", (_, also, disk) => {
+		unit("disk1");
+		dropIn();
+		if (disk) mounted("disk1");
+		else mkdirSync(join(disks, "disk1"));
+		const r = remove({ also: also() });
+		expect(r.status).toBe(0);
+		expect(r.systemctl).toEqual([]);
+		expect(r.chattr).toEqual([]);
+		expect(readdirSync(units).sort()).toEqual(
+			[DROP_IN, "srv-disks-disk1.mount"].sort(),
+		);
+		expect(r.log).toContain(`${disks}/disk1 holds a mount neod cannot match`);
+		expect(r.log).toContain(`findmnt -R '${disks}/disk1'`);
+		expect(r.log).toContain("Unmount what is yours, then: systemctl disable");
+	});
+
+	test("leaves a mount whose disk it cannot see", () => {
+		unit("disk1");
+		dropIn();
+		mounted("disk1");
+		writeFileSync(join(base, "disk-gone"), "");
+		const r = remove();
+		expect(r.status).toBe(0);
+		expect(r.systemctl).toEqual([]);
+		expect(readdirSync(units)).toContain("srv-disks-disk1.mount");
+		expect(r.log).toMatch(/cannot match/);
 	});
 
 	test("removes an empty slot folder that has no unit, and follows no link", () => {
