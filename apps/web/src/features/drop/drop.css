@@ -213,6 +213,14 @@
 	gap: 4px 22px;
 	margin: -6px 0 0;
 }
+/* A choice that waits behind the card: what it holds, and the way to call it off. */
+.dr-behind {
+	align-items: center;
+}
+.dr-behind p {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
 .dr-listbox {
 	display: flex;
 	flex-direction: column;

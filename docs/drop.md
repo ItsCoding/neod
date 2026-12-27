@@ -11,8 +11,8 @@ Drop files or a folder on the page, paste, or add a text, and neod asks who it i
 answer while it runs. Choose nothing and it stays in your list, for your own devices. **Share** on a row asks the same.
 
 The card names what it holds. What you add while your choice has not been carried out goes the same way; once it is being
-carried out, something new gets its own card. A card you leave without answering is gone when you come back: the files are in
-your list.
+carried out, something new gets its own card. What you paste while a card is open goes to your list, never onto the card. A
+card you leave without answering is gone when you come back: the files are in your list.
 
 - **One of my devices.** "All my devices", or one of them: it appears there at once if neod is open there, else the next time
   you open neod on it.
@@ -23,7 +23,8 @@ your list.
   when the upload has not moved for 15 minutes.
 - **Several people.** Makes a room that starts with what you put in. A file a guest sent cannot go into a room.
 
-For several things, a link or a room is made only after a second press that says how many.
+For several things, a link or a room is made only after a second press that says how many; adding to a link or room that
+still waits asks for it again. A choice that waits behind a newer card has its own line with **Call it off**.
 
 The X on the card closes it. What is uploaded stays in your list; an upload that is not finished is stopped. **Let someone send
 me files**, under the box, makes a link that only takes files. An empty room is made with **New room**, under **Rooms** in the
@@ -43,7 +44,8 @@ What a row offers depends on what it is: **Download** or **Copy**, **Share** (wh
 **Open**, **Change**, and **Take back**. Where this network may only look at Drop, only what reads is offered.
 
 **Take back** on a file also ends its own link. A link of several files holds its own copy: the question names it and takes it
-back too, unless you untick that.
+back too, unless you untick that. If something new hands the file out by the time you press, nothing is removed and you are
+asked again. A file taken back while the copy for a link is still being made stops that link.
 
 ## What Drop does
 

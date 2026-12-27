@@ -22,10 +22,13 @@ import { useTransfers } from "./transfers";
 /** How many names of a card are shown before "and more". */
 const NAMES_SHOWN = 3;
 
-/** The names of what a card holds, when it is more than one thing: nothing goes anywhere unnamed. */
-function Names({ names }: { names: string[] }) {
-	const [all, setAll] = useState(false);
-	const shown = all ? names : names.slice(0, NAMES_SHOWN);
+/**
+ * The names of what a card holds, when it is more than one thing: nothing goes anywhere unnamed. All of them while a choice
+ * for other people is open.
+ */
+function Names({ names, open }: { names: string[]; open: boolean }) {
+	const [asked, setAll] = useState(false);
+	const shown = asked || open ? names : names.slice(0, NAMES_SHOWN);
 	return (
 		<ul className="dr-names" aria-label="What is on it">
 			{shown.map((name, i) => (
@@ -69,9 +72,12 @@ export function WhoCard({
 		settings.data !== undefined && !settings.data.publicHostname
 	);
 	const onChoose = (to: Choice) => choose(to, ctx);
+	const forOthers = draft.picked === "link" || draft.picked === "room";
 	/** The public choice that still asks: several things are not given an address by one press. */
 	const confirm =
-		(draft.picked === "link" || draft.picked === "room") && !draft.choice
+		(draft.picked === "link" || draft.picked === "room") &&
+		!draft.choice &&
+		(names.length > 1 || draft.rest)
 			? draft.picked
 			: undefined;
 	const stop = uploading ? "Stop the upload" : "Close";
@@ -127,7 +133,7 @@ export function WhoCard({
 					</>
 				)}
 			</div>
-			{names.length > 1 ? <Names names={names} /> : null}
+			{names.length > 1 ? <Names names={names} open={forOthers} /> : null}
 			{uploading ? (
 				<div className="dr-prog">
 					<Progress
@@ -174,9 +180,11 @@ export function WhoCard({
 								variant="primary"
 								onClick={() => onChoose({ who: confirm })}
 							>
-								{confirm === "link"
-									? `Make a link for ${names.length} ${noun}`
-									: `Make a room with ${names.length} ${noun}`}
+								{draft.rest
+									? "Make a link for the rest"
+									: confirm === "link"
+										? `Make a link for ${names.length} ${noun}`
+										: `Make a room with ${names.length} ${noun}`}
 							</Button>
 						</div>
 					) : null}

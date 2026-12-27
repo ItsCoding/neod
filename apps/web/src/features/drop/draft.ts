@@ -52,6 +52,8 @@ export interface Draft {
 	asking?: boolean;
 	/** The card before this one had already been answered when something new was put in. */
 	after?: boolean;
+	/** Some of it was taken back while its copy was made: the link for the rest is offered. */
+	rest?: boolean;
 	/** How far the copy for one link of several files is. */
 	copied?: { done: number; total: number };
 	result?: Result;
@@ -203,18 +205,32 @@ const fresh = (shared: boolean): Draft => ({
  * too. Once it runs or has run, a new card is started.
  */
 function open(): Draft {
-	if (draft && !draft.result && !draft.shared && !draft.busy) return draft;
+	if (draft && joins()) return draft;
 	return { ...fresh(false), after: Boolean(draft?.busy || draft?.result) };
+}
+
+/**
+ * The card something is added to. A waiting link or room is for other people: once it would cover more than it did, it is
+ * asked for again, with the number.
+ */
+function added(d: Draft): Draft {
+	const others = d.choice?.who === "link" || d.choice?.who === "room";
+	return {
+		...d,
+		...(others ? { choice: undefined } : {}),
+		rest: undefined,
+		error: undefined,
+	};
 }
 
 export function addUpload(id: number): void {
 	const d = open();
-	set({ ...d, uploads: [...d.uploads, id], error: undefined });
+	set({ ...added(d), uploads: [...d.uploads, id] });
 }
 
 export function addItem(item: DropItemView): void {
 	const d = open();
-	set({ ...d, items: [...d.items, item], error: undefined });
+	set({ ...added(d), items: [...d.items, item] });
 }
 
 /** "Share" on a row: the question about an item that is already there. Returns the draft's number. */
@@ -270,7 +286,23 @@ export function leave(): void {
 /** Presses one of the choices that ask for more. What was chosen before is undone: one choice at a time. */
 export function pick(who: Who | undefined): void {
 	if (!draft) return;
-	set({ ...draft, picked: who, choice: undefined, error: undefined });
+	set({
+		...draft,
+		picked: who,
+		choice: undefined,
+		rest: undefined,
+		error: undefined,
+	});
+}
+
+/** Whether something put in now would go onto the card on the page. */
+export const joins = (): boolean =>
+	draft !== undefined && !draft.result && !draft.shared && !draft.busy;
+
+/** Calls off a choice that waits behind the card: what it held stays in the list. */
+export function callOff(of: number): void {
+	const behind = waiting.find((d) => d.serial === of);
+	if (behind) finished(behind);
 }
 
 export function choose(choice: Choice, ctx: DraftContext): void {
@@ -280,6 +312,7 @@ export function choose(choice: Choice, ctx: DraftContext): void {
 		...draft,
 		choice,
 		picked: choice.who === "all" ? "device" : choice.who,
+		rest: undefined,
 		error: undefined,
 	});
 	void advance();
@@ -342,6 +375,10 @@ async function advanceOne(of: number): Promise<void> {
 		// said by the card or the "Share" dialog; where neither shows it, by a toast
 		const seen = draft?.serial === of && (!draft.shared || draft.asking);
 		if (message && !seen) ctx.failed(message);
+		if (error instanceof TakenBack && seen && draft) {
+			offerRest(draft, error);
+			return;
+		}
 		patch(of, {
 			busy: false,
 			copied: undefined,
@@ -350,6 +387,41 @@ async function advanceOne(of: number): Promise<void> {
 			error: message,
 		});
 	}
+}
+
+/** The server made no link: some of it was taken back while the copy was made. */
+class TakenBack extends Error {
+	constructor(
+		message: string,
+		readonly gone: string[],
+	) {
+		super(message);
+	}
+}
+
+/** Takes what is gone off the card and keeps "Someone else" pressed, so the link for the rest is one press away. */
+function offerRest(d: Draft, taken: TakenBack): void {
+	const lost = uploadsOf(d, transfersNow()).filter((t) =>
+		taken.gone.includes(t.item?.id ?? ""),
+	);
+	const uploads = d.uploads.filter((id) => !lost.some((t) => t.id === id));
+	const items = d.items.filter((item) => !taken.gone.includes(item.id));
+	for (const t of lost) letGo(t.id);
+	if (uploads.length === 0 && items.length === 0) {
+		set(undefined);
+		return;
+	}
+	set({
+		...d,
+		uploads,
+		items,
+		busy: false,
+		copied: undefined,
+		choice: undefined,
+		picked: "link",
+		rest: true,
+		error: taken.message,
+	});
 }
 
 /** What a room made of these is called: the first one's name, and how many more there are. */
@@ -443,7 +515,10 @@ async function carryOut(
 			);
 		}
 	}
-	if (copy.state === "failed") throw new Error(copy.error);
+	if (copy.state === "failed") {
+		if (copy.gone) throw new TakenBack(copy.error, copy.gone);
+		throw new Error(copy.error);
+	}
 	refreshLinks(ctx.queryClient);
 	return { type: "link", linkId: copy.created.link.id, url: copy.created.url };
 }

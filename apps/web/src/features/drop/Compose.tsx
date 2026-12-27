@@ -1,4 +1,3 @@
-import type { DropItemView } from "@neo/shared";
 import { type DragEvent, useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icons";
 import { useToast } from "@/components/ui/toast";
@@ -13,6 +12,8 @@ import {
 import {
 	addItem,
 	addUpload,
+	callOff,
+	joins,
 	leave,
 	received,
 	uploadsOf,
@@ -23,7 +24,7 @@ import {
 import type { Entry } from "./entry-model";
 import { useItemActions } from "./queries";
 import { ResultCard } from "./ResultCard";
-import { doing, summaryOf, working } from "./summary";
+import { doing, listed, summaryOf, working } from "./summary";
 import { useTransfers } from "./transfers";
 import { UploadLinkDialog } from "./UploadLinkDialog";
 import { resumeDropUpload, uploadToDrop } from "./upload-client";
@@ -31,11 +32,9 @@ import { WhoCard } from "./WhoCard";
 
 /** The top of Drop's page: put something in, say who it is for, see what happened. */
 export function Compose({
-	items,
 	entries,
 	onOpenRoom,
 }: {
-	items: DropItemView[];
 	entries: Entry[];
 	onOpenRoom: (roomId: string) => void;
 }) {
@@ -53,22 +52,24 @@ export function Compose({
 
 	const refused = (message: string) =>
 		toast(message, { kind: "error", duration: 10_000 });
+	/** A paste never joins a card by itself: where one is open, what is pasted goes to the list. */
+	const beside = () => {
+		if (!joins()) return false;
+		toast("Pasted into your list, not onto this card.", { kind: "success" });
+		return true;
+	};
 	const upload = (dropped: Dropped, pasted = false) => {
+		// where this network may only look, the server refuses it and nothing is asked
+		const card = viewOnly || (pasted && beside()) ? undefined : addUpload;
 		for (const source of sourcesOf(dropped, pasted)) {
-			// where this network may only look, the server refuses it and nothing is asked
-			void start(
-				source,
-				uploadToDrop,
-				resumeDropUpload,
-				viewOnly ? undefined : addUpload,
-			);
+			void start(source, uploadToDrop, resumeDropUpload, card);
 		}
 	};
-	const keepText = (text: string) =>
+	const keepText = (text: string, pasted = false) =>
 		addText.mutateAsync(text).then(
 			(item) => {
 				if (viewOnly) toast("Text added", { kind: "success" });
-				else addItem(item);
+				else if (!(pasted && beside())) addItem(item);
 			},
 			(error: unknown) => {
 				toast.error("Could not add the text", error);
@@ -76,7 +77,7 @@ export function Compose({
 			},
 		);
 	usePasteToDrop({
-		onText: (text) => void keepText(text),
+		onText: (text) => void keepText(text, true),
 		onFiles: (files) => upload({ files, folders: [] }, true),
 	});
 
@@ -105,7 +106,6 @@ export function Compose({
 						<ResultCard
 							key={draft.serial}
 							draft={draft}
-							items={items}
 							entries={entries}
 							onOpenRoom={onOpenRoom}
 						/>
@@ -136,15 +136,27 @@ export function Compose({
 					)}
 				</>
 			)}
-			{waiting.map((d) =>
-				d.choice ? (
-					<p key={d.serial} className="dr-under" role="status">
-						{`${summaryOf(d, uploadsOf(d, transfers)).name}: ${
-							d.busy ? working(d) : `${doing(d, d.choice)} when it is done.`
-						}`}
-					</p>
-				) : null,
-			)}
+			{waiting.map((d) => {
+				if (!d.choice) return null;
+				const { names } = summaryOf(d, uploadsOf(d, transfers));
+				const what = `${listed(names)}: ${
+					d.busy ? working(d) : `${doing(d, d.choice)} when it is done.`
+				}`;
+				return (
+					<div key={d.serial} className="dr-under dr-behind">
+						<p role="status">{what}</p>
+						{d.busy ? null : (
+							<button
+								type="button"
+								className="btn btn-link"
+								onClick={() => callOff(d.serial)}
+							>
+								Call it off
+							</button>
+						)}
+					</div>
+				);
+			})}
 			<input
 				ref={more}
 				type="file"

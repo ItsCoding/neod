@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderNative } from "@/test/render-native";
 import { resetDraft } from "./draft";
+import { summaryOf } from "./summary";
 import { resetTransfers } from "./transfers";
 import type { UploadOptions, UploadSource } from "./upload-client";
 
@@ -686,7 +687,7 @@ describe("one card, one choice", () => {
 			),
 		).toBeTruthy();
 		expect(within(card(win)).getByText("c.txt")).toBeTruthy();
-		expect(within(win).getByText("2 files: Making the link")).toBeTruthy();
+		expect(within(win).getByText("a.txt, b.txt: Making the link")).toBeTruthy();
 		await act(async () =>
 			made({
 				state: "done",
@@ -697,7 +698,7 @@ describe("one card, one choice", () => {
 		expect(
 			await screen.findByText("The link is made. It is in your list."),
 		).toBeTruthy();
-		expect(within(win).queryByText("2 files: Making the link")).toBeNull();
+		expect(within(win).queryByText("a.txt, b.txt: Making the link")).toBeNull();
 	});
 
 	it("says what still waits behind a card, and drops it with a word when its upload stops", async () => {
@@ -806,26 +807,31 @@ describe("what a card holds", () => {
 		).toContain("tax.pdf");
 	});
 
-	it("calls two texts texts, and gives a room of a dot file its whole name", async () => {
-		api.drop.items.addText.mutate
-			.mockResolvedValueOnce(
-				item({ id: "t1", kind: "text", name: "one", size: 3 }),
-			)
-			.mockResolvedValueOnce(
-				item({ id: "t2", kind: "text", name: "two", size: 3 }),
-			);
+	it("calls two texts texts, and two folders folders", () => {
+		const of = (kind: DropItemView["kind"]) =>
+			summaryOf(
+				{
+					serial: 1,
+					uploads: [],
+					items: [item({ id: "a", kind }), item({ id: "b", kind })],
+					shared: false,
+					busy: false,
+				},
+				[],
+			).name;
+		expect([of("text"), of("folder"), of("file")]).toEqual([
+			"2 texts",
+			"2 folders",
+			"2 files",
+		]);
+	});
+
+	it("gives a room of a dot file its whole name", async () => {
 		api.drop.rooms.create.mutate.mockResolvedValue({
 			room: { id: "r1", title: ".env" },
 			url: "https://drop.example.test/r/ROOM-TOKEN",
 		});
 		const { user, win } = await open();
-		for (const text of ["one", "two"]) {
-			fireEvent.paste(win, {
-				clipboardData: { getData: () => text, files: [], items: [] },
-			});
-		}
-		expect(await within(win).findByText("2 texts")).toBeTruthy();
-		await user.click(within(card(win)).getByRole("button", { name: "Close" }));
 		await put(user, win, ".env");
 		await finish(1);
 		await user.click(choice(win, "Several people"));
@@ -960,11 +966,45 @@ describe("Take back of a file that a link still copies", () => {
 			name: "Take back that link too",
 		}) as HTMLInputElement;
 		expect(tick.checked).toBe(true);
+		expect(dialog.textContent).toContain(
+			"Its other files can no longer be opened through it.",
+		);
 		await user.click(within(dialog).getByRole("button", { name: "Take back" }));
 		await waitFor(() =>
-			expect(api.drop.items.remove.mutate).toHaveBeenCalledWith({ id: "i1" }),
+			expect(api.drop.items.remove.mutate).toHaveBeenCalledWith({
+				id: "i1",
+				seen: ["l9"],
+				takeBack: ["l9"],
+			}),
 		);
-		expect(api.drop.links.revoke.mutate).toHaveBeenCalledWith({ id: "l9" });
+	});
+
+	it("shows the question again when more hands the file out by now", async () => {
+		const { user, dialog } = await ask();
+		const more = {
+			copies: [...copies.copies, { id: "l10", title: "photo.jpg and 3 more" }],
+			links: [],
+			rooms: [],
+		};
+		api.drop.items.remove.mutate.mockResolvedValueOnce({
+			ok: false,
+			handouts: more,
+		});
+		await user.click(within(dialog).getByRole("button", { name: "Take back" }));
+		expect(
+			await within(dialog).findByText(/photo\.jpg and 3 more/),
+		).toBeTruthy();
+		expect((await within(dialog).findByRole("alert")).textContent).toContain(
+			"Something new hands out this file. Look again.",
+		);
+		await user.click(within(dialog).getByRole("button", { name: "Take back" }));
+		await waitFor(() =>
+			expect(api.drop.items.remove.mutate).toHaveBeenLastCalledWith({
+				id: "i1",
+				seen: ["l9", "l10"],
+				takeBack: ["l9", "l10"],
+			}),
+		);
 	});
 
 	it("says that the link goes on when it is left", async () => {
@@ -981,9 +1021,175 @@ describe("Take back of a file that a link still copies", () => {
 		).toBeTruthy();
 		await user.click(within(dialog).getByRole("button", { name: "Take back" }));
 		await waitFor(() =>
-			expect(api.drop.items.remove.mutate).toHaveBeenCalledWith({ id: "i1" }),
+			expect(api.drop.items.remove.mutate).toHaveBeenCalledWith({
+				id: "i1",
+				seen: ["l9"],
+				takeBack: [],
+			}),
 		);
-		expect(api.drop.links.revoke.mutate).not.toHaveBeenCalled();
+	});
+});
+
+const paste = (win: HTMLElement, text: string, files: File[] = []) =>
+	fireEvent.paste(win, {
+		clipboardData: { getData: () => text, files, items: [] },
+	});
+
+describe("what joins a waiting choice for other people", () => {
+	it("asks for the room again, with the number", async () => {
+		const { user, win } = await open();
+		await put(user, win, "video.mp4");
+		await user.click(choice(win, "Several people"));
+		await more(user, win, "notes.txt");
+		expect(within(card(win)).queryByText(/The room is made/)).toBeNull();
+		await finish(1);
+		await finish(2);
+		expect(api.drop.rooms.create.mutate).not.toHaveBeenCalled();
+		expect(
+			within(card(win)).getByRole("button", {
+				name: "Make a room with 2 files",
+			}),
+		).toBeTruthy();
+	});
+
+	it("never is a paste: what is pasted goes to the list", async () => {
+		api.drop.items.addText.mutate.mockResolvedValue(
+			item({ id: "t1", kind: "text", name: "a password", size: 10 }),
+		);
+		const { user, win } = await open();
+		await put(user, win, "video.mp4");
+		await user.click(choice(win, "Several people"));
+		paste(win, "a password");
+		expect(
+			await screen.findByText("Pasted into your list, not onto this card."),
+		).toBeTruthy();
+		paste(win, "", [new File(["abc"], "shot.png", { type: "image/png" })]);
+		await waitFor(() => expect(up.list).toHaveLength(2));
+		expect(within(card(win)).queryByText("2 files")).toBeNull();
+		expect(within(win).getByRole("list", { name: "Uploads" })).toBeTruthy();
+		expect(
+			within(card(win)).getByText(/The room is made when it is done\./),
+		).toBeTruthy();
+	});
+
+	it("shows every name while the choice is open", async () => {
+		const { user, win } = await open();
+		await put(user, win, "a.jpg", "b.jpg", "c.jpg", "d.jpg");
+		await user.click(choice(win, "Someone else"));
+		expect(within(card(win)).getByText("d.jpg")).toBeTruthy();
+		expect(
+			within(card(win)).queryByRole("button", { name: "and 1 more" }),
+		).toBeNull();
+	});
+});
+
+describe("a choice that waits behind the card", () => {
+	it("can be called off", async () => {
+		items = [item({ id: "old", name: "old.pdf" })];
+		api.drop.links.create.mutate.mockResolvedValue({
+			link: linkView({ itemId: "old" }),
+			url: URL_1,
+		});
+		const user = userEvent.setup();
+		renderNative("/drop", { device: "desktop", features: ["home"] });
+		const win = await screen.findByRole("region", { name: "Drop" });
+		await within(win).findByRole("button", { name: "Share: old.pdf" });
+		await put(user, win, "a.jpg");
+		await user.click(choice(win, "One of my devices"));
+		await user.click(
+			within(card(win)).getByRole("button", { name: /^iPhone/ }),
+		);
+		await user.click(
+			within(win).getByRole("button", { name: "Share: old.pdf" }),
+		);
+		await user.click(
+			within(await screen.findByRole("dialog")).getByRole("button", {
+				name: /^Someone else/,
+			}),
+		);
+		await user.click(
+			await within(win).findByRole("button", { name: "Call it off" }),
+		);
+		expect(within(win).queryByText(/It goes to iPhone/)).toBeNull();
+		await finish(1);
+		expect(api.drop.sendTo.mutate).not.toHaveBeenCalled();
+	});
+});
+
+describe("a result for the owner's devices", () => {
+	it("says Taken back once the history does not have it any more", async () => {
+		items = [
+			item({
+				id: "g1",
+				name: "guest.jpg",
+				origin: { by: "guest", label: "Robin" },
+				createdAt: NOW - DAY,
+				expiresAt: NOW + DAY,
+			}),
+		];
+		api.drop.items.keep.mutate.mockResolvedValue({});
+		const user = userEvent.setup();
+		renderNative("/drop", { device: "desktop", features: ["home"] });
+		const win = await screen.findByRole("region", { name: "Drop" });
+		await within(win).findByRole("button", { name: "Keep: guest.jpg" });
+		await put(user, win, "photo.jpg");
+		await finish(1);
+		await user.click(choice(win, "One of my devices"));
+		await user.click(
+			within(card(win)).getByRole("button", { name: /^All my devices/ }),
+		);
+		await within(win).findByRole("heading", { name: "On all your devices" });
+		await within(win).findByRole("button", { name: "Share: photo.jpg" });
+		// taken back somewhere else: the next look at the history does not have it
+		items = items.filter((one) => one.id !== "i1");
+		await user.click(
+			within(win).getByRole("button", { name: "Keep: guest.jpg" }),
+		);
+		expect(
+			await within(win).findByRole("heading", { name: "Taken back" }),
+		).toBeTruthy();
+		expect(within(win).getByText("It is not on your devices any more."));
+	});
+});
+
+describe("a file taken back while its copy was made", () => {
+	it("is named, and the link for the rest is offered", async () => {
+		api.drop.links.bundle.mutate.mockResolvedValue({
+			state: "failed",
+			jobId: "j1",
+			error:
+				'"b.txt" was taken back while the copy was made. No link was made.',
+			gone: ["i2"],
+		});
+		api.drop.links.create.mutate.mockResolvedValue({
+			link: linkView(),
+			url: URL_1,
+		});
+		const { user, win } = await open();
+		await put(user, win, "a.txt", "b.txt");
+		await finish(1);
+		await finish(2);
+		await user.click(choice(win, "Someone else"));
+		await user.click(
+			within(card(win)).getByRole("button", {
+				name: "Make a link for 2 files",
+			}),
+		);
+		expect((await within(card(win)).findByRole("alert")).textContent).toContain(
+			'"b.txt" was taken back',
+		);
+		expect(api.drop.links.create.mutate).not.toHaveBeenCalled();
+		await user.click(
+			within(card(win)).getByRole("button", {
+				name: "Make a link for the rest",
+			}),
+		);
+		await waitFor(() =>
+			expect(api.drop.links.create.mutate).toHaveBeenCalledWith({
+				kind: "download",
+				itemId: "i1",
+			}),
+		);
 	});
 });
 

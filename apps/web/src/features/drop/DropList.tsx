@@ -475,7 +475,7 @@ function List({
 
 	return (
 		<>
-			<Compose items={items} entries={entries} onOpenRoom={onOpenRoom} />
+			<Compose entries={entries} onOpenRoom={onOpenRoom} />
 			{noHostname && (filter === "links" || filter === "rooms") ? (
 				<NoHostnameNote what={filter} link />
 			) : null}

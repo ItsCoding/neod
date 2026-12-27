@@ -13,7 +13,7 @@ import { ChangeDialog } from "./ChangeDialog";
 import { close, type Draft, uploadsOf } from "./draft";
 import type { Entry } from "./entry-model";
 import { QrCode } from "./QrCode";
-import { useDevices, useLinks, useRooms } from "./queries";
+import { useDevices, useHistory, useLinks, useRooms } from "./queries";
 import { percentOf, summaryOf } from "./summary";
 import { TakeBack } from "./TakeBack";
 import { useTransfers } from "./transfers";
@@ -41,13 +41,10 @@ function arrivedOn(items: DropItemView[], deviceId: string): boolean {
 /** What happened: the link, the room, or where it is on the owner's devices. */
 export function ResultCard({
 	draft,
-	items,
 	entries,
 	onOpenRoom,
 }: {
 	draft: Draft;
-	/** The history as the list has it (it knows what arrived). */
-	items: DropItemView[];
 	entries: Entry[];
 	onOpenRoom: (roomId: string) => void;
 }) {
@@ -65,6 +62,10 @@ export function ResultCard({
 	const [takingBack, setTakingBack] = useState(false);
 	// whether the link or room was in its list: one that is gone from it since was removed
 	const listed = useRef(false);
+	// the whole history, never a search's: it says what arrived and what is still there
+	const history = useHistory("");
+	// when the oldest thing of this card was put in, once the history has shown it
+	const since = useRef<number>(undefined);
 
 	const { result } = draft;
 	if (!result) return null;
@@ -74,7 +75,11 @@ export function ResultCard({
 		...uploads.flatMap((t) => (t.item ? [t.item.id] : [])),
 		...draft.items.map((item) => item.id),
 	];
+	const items = history.data?.pages.flatMap((page) => page.items) ?? [];
 	const made = items.filter((item) => ids.includes(item.id));
+	if (made.length > 0) {
+		since.current = Math.min(...made.map((item) => item.createdAt));
+	}
 	const link =
 		result.type === "link" || result.type === "receive"
 			? links.data?.find((one) => one.id === result.linkId)
@@ -99,8 +104,17 @@ export function ResultCard({
 
 	// the card follows its link or room: one that is over is not shown with an address that no longer works
 	if (link || room) listed.current = true;
+	// what went to the owner's devices was taken back elsewhere: it is not in the history, and no later page could hold it
+	const vanished =
+		!open &&
+		made.length === 0 &&
+		since.current !== undefined &&
+		history.data !== undefined &&
+		(!history.hasNextPage ||
+			items.some((item) => item.createdAt < (since.current as number)));
 	const gone =
-		result.type === "room"
+		vanished ||
+		(result.type === "room"
 			? room
 				? room.state !== "open"
 				: listed.current && rooms.data !== undefined
@@ -108,7 +122,7 @@ export function ResultCard({
 				? link
 					? link.state !== "active"
 					: listed.current && links.data !== undefined
-				: false;
+				: false);
 	if (gone) {
 		const stopped = link?.stopped === true;
 		const title = stopped
@@ -130,11 +144,13 @@ export function ResultCard({
 				<div className="dr-result-b">
 					<div className="dr-result-t">
 						<p>
-							{result.type === "room"
-								? "Nobody can open it any more."
-								: stopped
-									? "The link does not work. Put the file in again to make a new one."
-									: "The link does not work any more."}
+							{vanished
+								? "It is not on your devices any more."
+								: result.type === "room"
+									? "Nobody can open it any more."
+									: stopped
+										? "The link does not work. Put the file in again to make a new one."
+										: "The link does not work any more."}
 						</p>
 					</div>
 				</div>

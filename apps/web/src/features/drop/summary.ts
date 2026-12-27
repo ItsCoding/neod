@@ -52,6 +52,12 @@ export function summaryOf(draft: Draft, uploads: readonly Transfer[]) {
 	};
 }
 
+/** Names in one line: the first three, and how many more there are. */
+export const listed = (names: readonly string[]): string =>
+	names.length > 3
+		? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more`
+		: names.join(", ");
+
 export const percentOf = (uploads: readonly Transfer[]): number => {
 	const total = uploads.reduce((sum, t) => sum + t.total, 0);
 	const sent = uploads.reduce((sum, t) => sum + t.sent, 0);
