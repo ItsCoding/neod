@@ -14,6 +14,7 @@ export type DataDiskPatch = Partial<
 	Pick<
 		DataDiskRow,
 		| "name"
+		| "origin"
 		| "ejected"
 		| "driveId"
 		| "lastMountedAt"

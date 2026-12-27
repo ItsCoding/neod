@@ -64,7 +64,7 @@ export const dataDiskRouter = router({
 	attach: panelProcedure
 		.input(DataDiskAttachInput)
 		.use(async ({ ctx, input, next }) => {
-			dataOf(ctx).precheck(input);
+			await dataOf(ctx).precheck(input);
 			if (input.mode === "erase") {
 				await checkTypedName(
 					ctx.deps.host.helper,

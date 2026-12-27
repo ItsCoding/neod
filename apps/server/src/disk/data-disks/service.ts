@@ -14,6 +14,7 @@ import {
 	type DataDiskView,
 	type DataSlot,
 	DRIVE_CHANGED_MESSAGE,
+	type Drive,
 	DriveEjectResult,
 	dataDiskPath,
 	driveLayoutDigest,
@@ -34,6 +35,17 @@ export interface DiskUse {
 	/** The names of what uses the disk at `slot` now, as the owner knows them. */
 	usedBy(slot: DataSlot): Promise<string[]>;
 }
+
+/** Whether the id of a drive is its own for good: not made of the kernel's name, and no other drive answers to it. */
+const lasting = (drive: Drive, drives: Drive[]): boolean =>
+	(drive.id.startsWith("wwn-") || drive.serial !== null) &&
+	!drives.some(
+		(d) =>
+			d.id !== drive.id &&
+			((drive.serial !== null && d.serial === drive.serial) ||
+				d.id.startsWith(`${drive.id}-`) ||
+				drive.id.startsWith(`${d.id}-`)),
+	);
 
 export const DISK_WORK_MESSAGE =
 	"A disk is being set up or formatted. Wait until that is done.";
@@ -177,9 +189,10 @@ export class DataDisks {
 		const state = this.stateOf(row, at);
 		const fsType = DataDiskFs.safeParse(row.fsType);
 		const connected = state === "ready" || state === "read-only";
+		const under = this.preparing().find((p) => p.slot === row.slot);
 		return {
 			slot: row.slot,
-			name: row.name,
+			name: under?.name ?? row.name,
 			path: dataDiskPath(row.slot),
 			state,
 			fsType: fsType.success ? fsType.data : null,
@@ -272,14 +285,24 @@ export class DataDisks {
 		return row;
 	}
 
-	/** The rows of an earlier set up of this drive that was not finished: a new one takes their place. */
-	private unfinishedOn(driveId: string): DataDiskRow[] {
+	/**
+	 * The row of an earlier set up of this drive that was not finished: a new one carries it on, with its place and its id.
+	 * The drive is told by its id only where the id is its own for good (`lasting`), else by the file system on it.
+	 */
+	private earlierOn(drive: Drive, drives: Drive[]): DataDiskRow | null {
 		const running = new Set(this.preparing().map((p) => p.slot));
-		return this.deps.store
-			.list()
-			.filter(
-				(r) => !r.finished && r.driveId === driveId && !running.has(r.slot),
-			);
+		const sure = lasting(drive, drives);
+		return (
+			this.deps.store
+				.list()
+				.find(
+					(r) =>
+						!r.finished &&
+						!running.has(r.slot) &&
+						((sure && r.driveId === drive.id) ||
+							drive.partitions.some((p) => p.uuid === r.fsUuid && p.uuid)),
+				) ?? null
+		);
 	}
 
 	private freeName(name: string, but: readonly DataDiskRow[] = []): void {
@@ -303,18 +326,20 @@ export class DataDisks {
 	}
 
 	/** What can be refused before the password is asked. */
-	precheck(input: DataDiskAttachInput): void {
+	async precheck(input: DataDiskAttachInput): Promise<void> {
 		this.requireIdle();
-		this.freeName(input.name, this.unfinishedOn(input.driveId));
+		const { drives } = await listDrives(this.deps.helper);
+		const drive = drives.find((d) => d.id === input.driveId);
+		const earlier = drive ? this.earlierOn(drive, drives) : null;
+		this.freeName(input.name, earlier ? [earlier] : []);
 	}
 
 	async attach(
 		input: DataDiskAttachInput,
 	): Promise<{ jobId: string; slot: DataSlot }> {
-		this.precheck(input);
-		const drive = (await listDrives(this.deps.helper)).drives.find(
-			(d) => d.id === input.driveId,
-		);
+		this.requireIdle();
+		const { drives } = await listDrives(this.deps.helper);
+		const drive = drives.find((d) => d.id === input.driveId);
 		if (!drive)
 			throw new NeoError(
 				"NOT_FOUND",
@@ -323,6 +348,8 @@ export class DataDisks {
 		if (driveLayoutDigest(drive) !== input.expect)
 			throw new NeoError("CONFLICT", DRIVE_CHANGED_MESSAGE);
 		const holdsFiles = !isBlankDrive(drive);
+		const earlier = this.earlierOn(drive, drives);
+		this.freeName(input.name, earlier ? [earlier] : []);
 		let partition: string | null = null;
 		let uuid: string | null = null;
 		if (input.mode === "keep") {
@@ -339,12 +366,9 @@ export class DataDisks {
 					"INVALID",
 					"neod cannot tell this disk from others, so it cannot keep it",
 				);
-			const old = this.unfinishedOn(input.driveId);
 			const known = this.deps.store
 				.list()
-				.find(
-					(r) => r.fsUuid === found.uuid && !old.some((o) => o.slot === r.slot),
-				);
+				.find((r) => r.fsUuid === found.uuid && r.slot !== earlier?.slot);
 			if (known)
 				throw new NeoError(
 					"CONFLICT",
@@ -354,24 +378,21 @@ export class DataDisks {
 			uuid = found.uuid;
 		}
 		const { slots } = await this.status();
-		const old = this.unfinishedOn(input.driveId);
-		const freed = new Set(old.map((r) => r.slot));
+		// a unit at its place that names another file system is not of that set up: the row and the unit stay as they are
+		const unit = slots.find((s) => s.slot === earlier?.slot);
+		const reused =
+			earlier && (!unit || unit.uuid === earlier.fsUuid) ? earlier : null;
 		const taken = new Set<DataSlot>(
 			[
 				...slots.map((s) => s.slot),
 				...this.deps.store.list().map((r) => r.slot),
-			].filter((s) => !freed.has(s)),
+			].filter((s) => s !== reused?.slot),
 		);
-		const slot = DATA_SLOTS.find((s) => !taken.has(s));
+		const slot = reused?.slot ?? DATA_SLOTS.find((s) => !taken.has(s));
 		if (!slot) throw new NeoError("CONFLICT", "All places for disks are taken");
-		// What an earlier set up of this drive left: its unit goes first, or the helper holds the drive for a data disk.
-		for (const row of old)
-			if (slots.some((s) => s.slot === row.slot))
-				await this.deps.helper.call("datadisk.detach", { slot: row.slot });
 		// Nothing is awaited from here to the job's row, so two requests cannot both pass.
 		this.requireIdle();
-		this.freeName(input.name, old);
-		for (const row of old) this.deps.store.remove(row.slot);
+		this.freeName(input.name, reused ? [reused] : []);
 		const params: DiskAttachParams = {
 			mode: input.mode,
 			driveId: input.driveId,
@@ -380,26 +401,30 @@ export class DataDisks {
 			uuid,
 			holdsFiles,
 			slot,
-			diskId: randomBytes(16).toString("hex"),
+			// the marker an earlier try wrote carries this id: it is then this disk's own, with nothing to take over
+			diskId: reused?.diskId ?? randomBytes(16).toString("hex"),
 			name: input.name,
 			takeOver: input.mode === "keep" && input.takeOver,
+			earlier: reused ? { fsUuid: reused.fsUuid } : null,
 		};
-		this.deps.store.add({
-			slot,
-			diskId: params.diskId,
-			name: input.name,
-			fsType: null,
-			fsUuid: uuid,
-			driveId: input.driveId,
-			removable: drive.removable,
-			origin: input.mode === "erase" ? "erased" : "kept",
-			createdAt: this.deps.clock(),
-		});
+		// An earlier row stays as it was until the set up has changed something.
+		if (!reused)
+			this.deps.store.add({
+				slot,
+				diskId: params.diskId,
+				name: input.name,
+				fsType: null,
+				fsUuid: uuid,
+				driveId: input.driveId,
+				removable: drive.removable,
+				origin: input.mode === "erase" ? "erased" : "kept",
+				createdAt: this.deps.clock(),
+			});
 		try {
 			const job = await this.deps.jobs.start("disk.attach", params);
 			return { jobId: job.id, slot };
 		} catch (error) {
-			this.deps.store.remove(slot);
+			if (!reused) this.deps.store.remove(slot);
 			throw error;
 		}
 	}
@@ -479,10 +504,25 @@ export class DataDisks {
 		const row = this.deps.store.get(slot);
 		if (row?.finished)
 			throw new NeoError("CONFLICT", "neod remembers a disk there");
+		// Asked again after each answer of the helper: a set up may have taken the row up meanwhile.
+		const unchanged = () => {
+			const now = this.deps.store.get(slot);
+			if (
+				this.preparing().some((p) => p.slot === slot) ||
+				now?.finished ||
+				now?.diskId !== row?.diskId
+			)
+				throw new NeoError(
+					"CONFLICT",
+					"That changed meanwhile. Look at the list again.",
+				);
+		};
 		const { slots } = await this.status();
+		unchanged();
 		// without a row and without a unit the helper says so itself
 		if (!row || slots.some((s) => s.slot === slot))
 			await this.deps.helper.call("datadisk.detach", { slot });
+		unchanged();
 		this.deps.store.remove(slot);
 	}
 

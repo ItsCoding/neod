@@ -4,6 +4,7 @@ import {
 	DataDiskEraseResult,
 	DataDiskId,
 	DataDiskName,
+	DataDiskStatus,
 	DataFsUuid,
 	DataSlot,
 	DriveDevicePath,
@@ -32,6 +33,11 @@ export const DiskAttachParams = z.strictObject({
 	diskId: DataDiskId,
 	name: DataDiskName,
 	takeOver: z.boolean(),
+	/**
+	 * Set when this carries an earlier set up on that was not finished: its row is in the table already, with the file system
+	 * id its unit would name (null when an erase was cut before it had one).
+	 */
+	earlier: z.strictObject({ fsUuid: DataFsUuid.nullable() }).nullable(),
 });
 export type DiskAttachParams = z.infer<typeof DiskAttachParams>;
 
@@ -96,7 +102,17 @@ export function createDiskAttachJob(
 			let erasing = false;
 			const onProgress = (progress: unknown) => {
 				const step = (progress as { step?: unknown } | null)?.step;
-				if (step === "erase") erasing = true;
+				if (step === "erase" && !erasing) {
+					erasing = true;
+					// from here the drive is not what the row says: it is this set up's now
+					deps.store.update(p.slot, {
+						name: p.name,
+						origin: "erased",
+						driveId: p.driveId,
+						fsType: null,
+						fsUuid: null,
+					});
+				}
 				const label = typeof step === "string" ? HELPER_STEPS[step] : undefined;
 				if (label) move(label);
 			};
@@ -121,6 +137,16 @@ export function createDiskAttachJob(
 					partition: p.partition,
 					uuid: p.uuid,
 				};
+				// The unit an earlier try left goes first, or the helper holds the drive for a data disk. Nothing on the drive is
+				// touched by that.
+				if (p.earlier) {
+					const { slots } = DataDiskStatus.parse(
+						await deps.helper.call("datadisk.status", {}),
+					);
+					const unit = slots.find((s) => s.slot === p.slot);
+					if (unit && unit.uuid === p.earlier.fsUuid)
+						await deps.helper.call("datadisk.detach", { slot: p.slot });
+				}
 				if (p.mode === "erase") {
 					target = await call(
 						"datadisk.erase",
@@ -137,6 +163,8 @@ export function createDiskAttachJob(
 				}
 				const partition = DriveDevicePath.parse(target.partition);
 				const uuid = DataFsUuid.parse(target.uuid);
+				// the unit is about to name this file system
+				deps.store.update(p.slot, { fsUuid: uuid, driveId: target.driveId });
 				const result = await call(
 					"datadisk.attach",
 					{
@@ -151,6 +179,8 @@ export function createDiskAttachJob(
 					DataDiskAttachResult,
 				);
 				deps.store.update(p.slot, {
+					name: p.name,
+					origin: p.mode === "erase" ? "erased" : "kept",
 					fsType: result.fsType,
 					fsUuid: uuid,
 					driveId: target.driveId,
@@ -162,7 +192,13 @@ export function createDiskAttachJob(
 				// A set up that ended by itself and changed nothing leaves no row. One that was cut off, or that had begun to
 				// erase, stays as "not finished". The signal is read last: neod may be told to stop while the helper is asked.
 				const helperThere = await answers(deps.helper);
-				if (!erasing && !erased && helperThere && !ctx.signal.aborted)
+				if (
+					!p.earlier &&
+					!erasing &&
+					!erased &&
+					helperThere &&
+					!ctx.signal.aborted
+				)
 					deps.store.remove(p.slot);
 				ctx.step(at, "failed");
 				if (erased)

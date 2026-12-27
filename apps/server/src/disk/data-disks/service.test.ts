@@ -10,6 +10,7 @@ import {
 	type DataDiskAttachInput,
 	type DataDiskStatus,
 	DRIVE_CHANGED_MESSAGE,
+	type DriveList,
 	driveLayoutDigest,
 	NeoError,
 } from "@neo/shared";
@@ -414,11 +415,8 @@ describe("a set up that was cut off", () => {
 			disks: notFinished,
 			leftovers: [],
 		});
-		const input = await keep(s, SPARE, "Archive");
-		const { job } = await done(s, {
-			...input,
-			takeOver: true,
-		} as DataDiskAttachInput);
+		// the marker on the disk is the one of this very set up: nothing has to be taken over
+		const { job } = await done(s, await keep(s, SPARE, "Archive"));
 		expect(job?.state).toBe("succeeded");
 		expect(s.calls.indexOf("datadisk.detach")).toBeLessThan(
 			s.calls.indexOf("datadisk.attach"),
@@ -494,6 +492,98 @@ describe("a set up that was cut off", () => {
 		const { job } = await done(s, await erase(s, SPARE, "Archive"));
 		expect(job?.state).toBe("succeeded");
 		expect(asked).toMatchObject({ holdsFiles: true });
+	});
+
+	/** Makes the next call of `op` answer that the drive is busy, without the helper doing anything. */
+	const refuseOnce = (s: Setup, op: string) => {
+		const call = s.helper.call.bind(s.helper);
+		let left = 1;
+		s.helper.call = (async (asked: never, args: never, opts: never) => {
+			if (asked === op && left-- > 0)
+				throw new NeoError(
+					"CONFLICT",
+					"Another change to this drive is running",
+				);
+			return call(asked, args, opts);
+		}) as HelperClient["call"];
+	};
+
+	test("set up again and refused before anything changed: the earlier entry stays as it was", async () => {
+		const s = await cutAt("datadisk.erase", (b) => erase(b, SPARE, "Archive"));
+		refuseOnce(s, "datadisk.erase");
+		const { job } = await done(s, await erase(s, SPARE, "Another name"));
+		expect(job?.state).toBe("failed");
+		expect((await s.disks.list()).disks).toEqual(notFinished);
+	});
+
+	test("set up again and not started at all: the entry and its unit stay", async () => {
+		const s = await cutAt(
+			"datadisk.attach",
+			(b) => keep(b, SPARE, "Archive"),
+			true,
+		);
+		s.jobs.addStartGuard(() => "not now");
+		await expect(
+			s.disks.attach(await keep(s, SPARE, "Archive")),
+		).rejects.toThrow("not now");
+		expect((await s.disks.list()).disks).toEqual(notFinished);
+		expect((await s.mock.call("datadisk.status", {})).slots).toHaveLength(1);
+		expect(s.calls).not.toContain("datadisk.detach");
+	});
+
+	test("a drive whose id another drive answers to as well does not take the entry over", async () => {
+		const before = await cutAt("datadisk.erase", (b) =>
+			erase(b, SPARE, "Archive"),
+		);
+		const serial = (await driveOf(before, SPARE)).serial;
+		const s = setup({}, () => null, before.mock);
+		const call = s.helper.call.bind(s.helper);
+		s.helper.call = (async (op: never, args: never, opts: never) => {
+			const answer = await call(op, args, opts);
+			if (op !== "disk.drives") return answer;
+			const list = answer as DriveList;
+			return {
+				...list,
+				drives: list.drives.map((d) => (d.id === STICK ? { ...d, serial } : d)),
+			};
+		}) as HelperClient["call"];
+		const { slot } = await done(s, await erase(s, SPARE, "Second"));
+		expect(slot).toBe("disk2");
+		expect((await s.disks.list()).disks).toMatchObject([
+			{ slot: "disk1", name: "Archive", state: "not-finished" },
+			{ slot: "disk2", name: "Second", state: "ready" },
+		]);
+	});
+
+	test("taking it off does not take away a set up that finished while the helper was asked", async () => {
+		let hold: Promise<void> | null = null;
+		let release = () => {};
+		const before = await cutAt("datadisk.erase", (b) =>
+			erase(b, SPARE, "Archive"),
+		);
+		const s = setup(
+			{
+				call: (op, args) => {
+					if (op !== "datadisk.status" || !hold) return undefined;
+					const wait = hold;
+					hold = null;
+					const answer = before.mock.call(op as never, args as never);
+					return wait.then(() => answer);
+				},
+			},
+			() => null,
+			before.mock,
+		);
+		hold = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const taking = s.disks.clear("disk1");
+		await done(s, await erase(s, SPARE, "Archive"));
+		release();
+		await expect(taking).rejects.toThrow("That changed meanwhile");
+		expect((await s.disks.list()).disks).toMatchObject([
+			{ slot: "disk1", state: "ready" },
+		]);
 	});
 
 	test.each([
