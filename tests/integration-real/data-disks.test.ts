@@ -853,7 +853,7 @@ debugfs -w -f journal ${own(disk)}`,
 			},
 		);
 
-		it("refuses a damaged disk that says it is clean, ext4 and xfs, and changes nothing", async () => {
+		it("refuses a damaged disk that says it is clean, ext4 and xfs, and neither repairs it nor puts anything on it", async () => {
 			const disk = loop("damaged-ext4", 128);
 			sh(`mkfs.ext4 -q -F ${own(disk)}`);
 			inside(disk, "head -c 65536 /dev/urandom > big");
@@ -870,7 +870,17 @@ debugfs -w -f journal ${own(disk)}`,
 			sh(`mkfs.xfs -q -f ${own(xfs)}`);
 			sh(`xfs_db -x -c "sb 0" -c "write fdblocks 5" ${own(xfs)}`);
 			udev(xfs);
-			await refusesUnchanged(xfs, "disk4", /file system has errors/);
+			// xfs_repair answers the same for damage and for a log it left aside, so an xfs disk is mounted once before it is
+			// called damaged: its bytes change, the damage stays and nothing of neod's is put on it.
+			await expect(attach(xfs, "disk4")).rejects.toMatchObject({
+				message: expect.stringMatching(/file system has errors/),
+			});
+			expect(exists(unitFile("disk4"))).toBe(false);
+			expect(mountedAt("disk4")).toBe("");
+			expect(
+				sh(`xfs_repair -n ${own(xfs)} >/dev/null 2>&1 || echo $?`).trim(),
+			).toBe("1");
+			inside(xfs, "test ! -e neod; test ! -e .neod-disk");
 			detachLoop(xfs);
 		});
 
