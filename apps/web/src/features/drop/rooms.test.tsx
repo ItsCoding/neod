@@ -40,6 +40,7 @@ const api = vi.hoisted(() => ({
 			close: { mutate: vi.fn() },
 			update: { mutate: vi.fn() },
 			forget: { mutate: vi.fn() },
+			address: { mutate: vi.fn() },
 			post: { mutate: vi.fn() },
 			watch: { subscribe: vi.fn() },
 			signal: { mutate: vi.fn() },
@@ -643,14 +644,11 @@ describe("a room, live", () => {
 		const { user, win } = await open();
 		api.drop.rooms.post.mutate.mockResolvedValue(roomItem());
 		await send(snapshot());
-		await user.click(
-			await within(win).findByRole("button", { name: "Add text" }),
-		);
 		await user.type(
-			within(win).getByLabelText("Text to add"),
+			await within(win).findByLabelText("Text or a link"),
 			"from the owner",
 		);
-		await user.click(within(win).getByRole("button", { name: "Add" }));
+		await user.click(within(win).getByRole("button", { name: "Send" }));
 		await waitFor(() =>
 			expect(api.drop.rooms.post.mutate).toHaveBeenCalledWith({
 				roomId: "r1",
@@ -664,17 +662,15 @@ describe("a room, live", () => {
 		const { user, win } = await open();
 		api.drop.rooms.post.mutate.mockRejectedValueOnce(new Error("too long"));
 		await send(snapshot());
-		await user.click(
-			await within(win).findByRole("button", { name: "Add text" }),
-		);
 		await user.type(
-			within(win).getByLabelText("Text to add"),
+			await within(win).findByLabelText("Text or a link"),
 			"from the owner",
 		);
-		await user.click(within(win).getByRole("button", { name: "Add" }));
+		await user.click(within(win).getByRole("button", { name: "Send" }));
 		expect(await screen.findByText("Could not send the text")).toBeTruthy();
 		expect(
-			(within(win).getByLabelText("Text to add") as HTMLTextAreaElement).value,
+			(within(win).getByLabelText("Text or a link") as HTMLTextAreaElement)
+				.value,
 		).toBe("from the owner");
 	});
 
@@ -713,8 +709,36 @@ describe("a room, live", () => {
 			within(win).queryByRole("button", { name: /Close room/ }),
 		).toBeNull();
 		expect(
-			within(win).queryByRole("region", { name: "Add to Drop" }),
+			within(win).queryByRole("region", { name: "Add to the room" }),
 		).toBeNull();
+		for (const name of ["Copy link", "Change"]) {
+			expect(within(win).queryByRole("button", { name })).toBeNull();
+		}
+	});
+
+	it("says who is here and until when, and copies and changes the room from its head", async () => {
+		const { user, win } = await open();
+		await send(snapshot());
+		expect(
+			await within(win).findByRole("heading", { name: "Holiday photos" }),
+		).toBeTruthy();
+		const here = within(win).getByLabelText("Who is here");
+		expect(here.textContent).toMatch(/^Nobody else is here/);
+		await send({
+			type: "presence",
+			members: [
+				{ id: "owner", label: "Owner" },
+				{ id: "m1", label: "Robin" },
+				{ id: "m2", label: "Sam" },
+			],
+		});
+		expect(here.textContent).toMatch(/Robin and Sam are here/);
+		expect(win.textContent).toMatch(/Open until /);
+		expect(within(win).getByRole("button", { name: "Copy link" })).toBeTruthy();
+		await user.click(within(win).getByRole("button", { name: "Change" }));
+		expect(
+			await screen.findByRole("dialog", { name: "Change the room" }),
+		).toBeTruthy();
 	});
 
 	it("has no direct panel in a room that does not allow it", async () => {

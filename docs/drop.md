@@ -57,7 +57,8 @@ back too, unless you untick that.
 - **Upload links** ("Let someone send me files"). A link for guests to send files to you. The guest sees nothing else, not even
   what others sent. Each upload link has a size cap. What guests send lands in your list, marked as a guest item.
 - **Rooms.** A live room behind a link. You and everyone who opens the link see everything that anybody posts, in real time. A room
-  has a title, an expiry (1 to 30 days), an optional password and a size cap. You can close it at any time.
+  has a title, an expiry (1 to 30 days), an optional password and a size cap. **Open** on its row shows it from your side:
+  who is here, what was sent, a box to send more, and **Copy link**, **Change** and **Close room** at the top.
 - **Direct mode** (per room, off by default). When you turn it on, members may send a file straight from one browser to another,
   without neod in between. See "Direct mode" below.
 

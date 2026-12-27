@@ -115,7 +115,15 @@ test("a room: two guests join, post text and a file, everyone sees it, the owner
 	// the owner opens the room: it is live there
 	const drop = appFrame(page, "drop");
 	await drop.getByRole("button", { name: "Open: Holiday photos" }).click();
-	await expect(drop.getByLabel("Who is here")).toContainText("no guests");
+	// (a phone has the room's name in its title bar)
+	if (!testInfo.project.use.isMobile) {
+		await expect(
+			drop.getByRole("heading", { name: "Holiday photos" }),
+		).toBeVisible();
+	}
+	await expect(drop.getByLabel("Who is here")).toHaveText(
+		"Nobody else is here",
+	);
 
 	const anna = await guest(browser, testInfo);
 	const ben = await guest(browser, testInfo);
@@ -154,13 +162,11 @@ test("a room: two guests join, post text and a file, everyone sees it, the owner
 		);
 	}
 	await expect(
-		drop.locator(".drp-item-text", { hasText: "hello from Anna" }),
+		drop.locator(".dr-row", { hasText: "hello from Anna" }),
 	).toBeVisible();
+	await expect(drop.locator(".dr-row", { hasText: "beach.bin" })).toBeVisible();
 	await expect(
-		drop.locator(".drp-item", { hasText: "beach.bin" }),
-	).toBeVisible();
-	await expect(
-		drop.locator(".drp-item-text", { hasText: "hi Anna, it is Ben" }),
+		drop.locator(".dr-row", { hasText: "hi Anna, it is Ben" }),
 	).toBeVisible();
 
 	// the file arrives whole: Ben downloads it from the room
@@ -174,9 +180,8 @@ test("a room: two guests join, post text and a file, everyone sees it, the owner
 	expect(Buffer.compare(await readFile(path), big)).toBe(0);
 
 	// the owner sends text too; the guests see it
-	await drop.getByRole("button", { name: "Add text" }).click();
-	await drop.getByLabel("Text to add").fill("welcome, both");
-	await drop.getByRole("button", { name: "Add", exact: true }).click();
+	await drop.getByLabel("Text or a link").fill("welcome, both");
+	await drop.getByRole("button", { name: "Send", exact: true }).click();
 	await expect(anna.locator("#room-feed")).toContainText("welcome, both");
 
 	// the owner keeps Anna's file: it loses its "goes in" badge and stays kept
@@ -211,6 +216,49 @@ test("a room: two guests join, post text and a file, everyone sees it, the owner
 	const gone = await anna.goto(url);
 	expect(gone?.status()).toBe(404);
 	await expect(anna.getByText(NEUTRAL)).toBeVisible();
+});
+
+test("a file put in for several people is what the guests of its room see", async ({
+	page,
+	browser,
+	server,
+}, testInfo) => {
+	await firstRunSetup(page, server);
+	publish(server);
+	await gotoApp(page, "/drop");
+	const drop = appFrame(page, "drop");
+	await drop.getByLabel("Choose files").setInputFiles({
+		name: "kept-apart.txt",
+		mimeType: "text/plain",
+		buffer: Buffer.from("not for the room"),
+	});
+	await drop.getByRole("button", { name: "Close", exact: true }).click();
+	await drop.getByLabel("Choose files").setInputFiles({
+		name: "plan.txt",
+		mimeType: "text/plain",
+		buffer: Buffer.from("for the room"),
+	});
+	await drop.getByRole("button", { name: /^Several people/ }).click();
+	await expect(drop.getByRole("heading", { name: "Room ready" })).toBeVisible();
+	const link = await drop.getByRole("textbox", { name: "Link" }).inputValue();
+	await waitForPublic(server);
+
+	const anna = await guest(browser, testInfo);
+	await enter(anna, roomUrl(server, link), "Anna");
+	await expect(anna.locator("#room-feed")).toContainText("plan.txt");
+	await expect(anna.locator("#room-feed")).not.toContainText("kept-apart");
+
+	// the room's own page: its head copies the link and changes it
+	await drop.getByRole("button", { name: "Open the room" }).click();
+	if (!testInfo.project.use.isMobile) {
+		await expect(drop.getByRole("heading", { name: "plan" })).toBeVisible();
+	}
+	await expect(drop.getByLabel("Who is here")).toContainText("Anna");
+	await expect(drop.getByRole("button", { name: "Copy link" })).toBeVisible();
+	await drop.getByRole("button", { name: "Change" }).click();
+	await expect(
+		page.getByRole("dialog", { name: "Change the room" }),
+	).toBeVisible();
 });
 
 test("a room with a password: a wrong one is refused, the right one opens it", async ({

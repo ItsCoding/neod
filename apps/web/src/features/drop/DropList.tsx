@@ -575,18 +575,17 @@ function ListOrRoom({ initial }: { initial: Filter }) {
 	const [openRoom, setOpenRoom] = useState<string>();
 	const rooms = useRooms();
 	const room = rooms.data?.find((r) => r.id === openRoom);
+	// an open room has its own head in place of Drop's
 	if (room)
 		return <RoomView room={room} onBack={() => setOpenRoom(undefined)} />;
 	return (
-		<List filter={filter} setFilter={setFilter} onOpenRoom={setOpenRoom} />
+		<DropPage current="list">
+			<List filter={filter} setFilter={setFilter} onOpenRoom={setOpenRoom} />
+		</DropPage>
 	);
 }
 
 /** `/drop`, and `/drop/links` and `/drop/rooms` with their chip already pressed. */
 export function DropListPage({ filter = "all" }: { filter?: Filter }) {
-	return (
-		<DropPage current="list">
-			<ListOrRoom key={filter} initial={filter} />
-		</DropPage>
-	);
+	return <ListOrRoom key={filter} initial={filter} />;
 }

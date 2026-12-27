@@ -139,7 +139,7 @@ export function WhoCard({
 				</div>
 			) : null}
 			{draft.after ? (
-				<p className="dr-help">
+				<p className="dr-help dr-after">
 					This is a new card. The one before{" "}
 					{waiting.length > 0 ? "is still being made." : "is done."}
 				</p>

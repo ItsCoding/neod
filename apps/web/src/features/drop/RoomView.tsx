@@ -1,35 +1,34 @@
 import type { DropRoomView, RoomDirect, RoomItem } from "@neo/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
-import { Icon, type IconName } from "@/components/icons";
-import { Badge } from "@/components/ui/badge";
+import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/ui/dialog";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { useToast } from "@/components/ui/toast";
+import { useViewLevel } from "@/features/access/FullAccessOnly";
+import { useAppHost } from "@/features/native/app-host";
+import { useScreen } from "@/features/native/ScreenChrome";
 import { timeAgo } from "@/features/settings/format";
-import { formatBytes } from "@/lib/format";
+import { formatBytes, formatWeekdayDate } from "@/lib/format";
 import { copyText } from "@/lib/hooks";
 import { trpcClient } from "@/lib/trpc";
+import { ChangeDialog } from "./ChangeDialog";
+import { useCopyLink } from "./copy-link";
 import { DirectPanel, useDirectEngine } from "./DirectPanel";
 import { type Dropped, DropZone, sourcesOf, usePasteToDrop } from "./DropZone";
 import type { DirectEngine } from "./direct";
-import { ROOMS_KEY, refreshHistory, useItemActions } from "./queries";
+import { type Entry, iconFor } from "./entry-model";
+import { refreshHistory, useItemActions } from "./queries";
 import { useRoomFeed } from "./room-feed";
+import { TakeBack } from "./TakeBack";
 import { Transfers } from "./TransferList";
 import { useTransfers } from "./transfers";
 import { resumeDropUpload, uploadToDrop } from "./upload-client";
+import "./drop.css";
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
-
-const KIND_ICON: Record<RoomItem["kind"], IconName> = {
-	file: "file-text",
-	folder: "folder",
-	text: "clipboard",
-	image: "camera",
-};
 
 /** "Goes in 5 days" for a guest item that was not kept; null for the owner's items and kept ones. */
 export function roomExpiryText(
@@ -47,39 +46,46 @@ export function roomExpiryText(
 	return `Goes in ${days} ${days === 1 ? "day" : "days"}`;
 }
 
+/** Who else is in the room, for the line under its name. */
+export function whoIsHere(names: readonly string[]): string {
+	const [first, second] = names;
+	if (first === undefined) return "Nobody else is here";
+	if (second === undefined) return `${first} is here`;
+	if (names.length === 2) return `${first} and ${second} are here`;
+	return `${first}, ${second} and ${names.length - 2} more are here`;
+}
+
 function FeedItem({ item }: { item: RoomItem }) {
 	const toast = useToast();
 	const { keep } = useItemActions();
 	const expiry = roomExpiryText(item);
 	const href = `/api/drop/item/${encodeURIComponent(item.id)}/${item.kind === "folder" ? "zip" : "content"}`;
 	const detail = [
-		item.by === "owner" ? "You" : item.label,
-		timeAgo(item.createdAt),
+		`${item.by === "owner" ? "You" : item.label}, ${timeAgo(item.createdAt)}`,
 		item.kind === "text" ? null : formatBytes(item.size),
 		item.kind === "folder" && item.fileCount !== undefined
 			? `${item.fileCount} ${item.fileCount === 1 ? "file" : "files"}`
 			: null,
 	].filter(Boolean);
 	return (
-		<li className="drp-item" data-kind={item.kind} data-by={item.by}>
+		<li className="dr-row is-feed" data-kind={item.kind} data-by={item.by}>
 			<span className="drp-item-ic">
-				<Icon name={KIND_ICON[item.kind]} />
+				<Icon name={iconFor(item.kind, item.name)} />
 			</span>
-			<div className="drp-item-main">
-				<div className="drp-item-name">
-					<b>{item.name}</b>
-					{expiry ? (
-						<Badge kind="warn" sq>
-							{expiry}
-						</Badge>
-					) : null}
-				</div>
-				{item.kind === "text" && item.text !== undefined ? (
+			<div className="dr-main">
+				<b title={item.name}>{item.name}</b>
+				<span className="dr-meta">
+					{detail.join(" · ")}
+					{expiry ? <span className="dr-soon"> · {expiry}</span> : null}
+				</span>
+				{/* a short text is its own name: it is not written twice */}
+				{item.kind === "text" &&
+				item.text !== undefined &&
+				item.text.trim() !== item.name ? (
 					<p className="drp-item-text">{item.text.slice(0, 300)}</p>
 				) : null}
-				<div className="drp-item-meta muted">{detail.join(" · ")}</div>
 			</div>
-			<div className="drp-item-acts">
+			<div className="dr-acts">
 				{item.kind === "text" ? (
 					<Button
 						size="sm"
@@ -114,31 +120,27 @@ function FeedItem({ item }: { item: RoomItem }) {
 	);
 }
 
-function DirectEntry({ entry }: { entry: RoomDirect }) {
+function DirectRow({ entry }: { entry: RoomDirect }) {
 	return (
-		<li className="drp-item drp-item-direct" data-kind="direct">
+		<li className="dr-row is-feed drp-item-direct" data-kind="direct">
 			<span className="drp-item-ic">
 				<Icon name="send" />
 			</span>
-			<div className="drp-item-main">
-				<div className="drp-item-name">
-					<b>{entry.name}</b>
-					<Badge kind="neutral" sq>
-						Sent directly
-					</Badge>
-				</div>
-				<div className="drp-item-meta muted">
-					{entry.from} to {entry.to} · {formatBytes(entry.size)} ·{" "}
-					{timeAgo(entry.at)} · not stored on neod
-				</div>
+			<div className="dr-main">
+				<b title={entry.name}>{entry.name}</b>
+				<span className="dr-meta">
+					Sent directly · {entry.from} to {entry.to} · {formatBytes(entry.size)}{" "}
+					· {timeAgo(entry.at)} · not stored on neod
+				</span>
 			</div>
 		</li>
 	);
 }
 
 /**
- * One room, live: who is here, everything that was sent in it (guests' and yours), a place to send things as the owner, "Keep" on
- * what guests sent, and "Close room". The owner is in the room, and shown to guests as present, while this is open.
+ * One room, live: its name, who is here, everything that was sent in it (guests' and yours) and a place to send things as
+ * the owner. Its head copies the link, changes the room and closes it. The owner is in the room, and shown to guests as
+ * present, while this is open.
  */
 export function RoomView({
 	room,
@@ -149,23 +151,25 @@ export function RoomView({
 }) {
 	const toast = useToast();
 	const queryClient = useQueryClient();
+	const viewOnly = useViewLevel("drop");
+	const host = useAppHost();
+	const phone = host?.kind === "phone";
 	const engineRef = useRef<DirectEngine | null>(null);
 	const feed = useRoomFeed(room.id, (from, data) =>
 		engineRef.current?.handleSignal(from, data),
 	);
 	const { start } = useTransfers();
-	const [confirming, setConfirming] = useState(false);
+	const copyLink = useCopyLink();
+	const [changing, setChanging] = useState(false);
+	const [closing, setClosing] = useState(false);
+	useScreen(
+		host ? { title: host.kind === "window" ? "Drop" : room.title } : null,
+	);
 
 	const post = useMutation({
 		mutationFn: (text: string) =>
 			trpcClient.drop.rooms.post.mutate({ roomId: room.id, text }),
 		onSettled: () => refreshHistory(queryClient),
-	});
-	const close = useMutation({
-		mutationFn: () => trpcClient.drop.rooms.close.mutate({ id: room.id }),
-		onSettled: () => {
-			void queryClient.invalidateQueries({ queryKey: ROOMS_KEY });
-		},
 	});
 
 	const closed = feed.status === "closed" || room.state !== "open";
@@ -215,96 +219,128 @@ export function RoomView({
 		...feed.directs.map((entry) => ({
 			at: entry.at,
 			id: entry.id,
-			node: <DirectEntry key={entry.id} entry={entry} />,
+			node: <DirectRow key={entry.id} entry={entry} />,
 		})),
 	].sort((a, b) => a.at - b.at);
-	const guests = feed.members.filter((m) => m.id !== "owner");
+	const guests = feed.members
+		.filter((m) => m.id !== "owner")
+		.map((m) => m.label);
+
+	const line = (
+		<>
+			{closed ? "Closed" : `Open until ${formatWeekdayDate(room.expiresAt)}`}
+			{closed ? null : (
+				<>
+					{" · "}
+					<span
+						aria-label="Who is here"
+						role="status"
+						title={guests.join(", ")}
+					>
+						{whoIsHere(guests)}
+					</span>
+				</>
+			)}
+		</>
+	);
+	const actions =
+		closed || viewOnly ? null : (
+			<>
+				<Button
+					size="sm"
+					icon="copy"
+					loading={copyLink.asking(room.id)}
+					onClick={() => void copyLink.copy("room", room.id, room.title)}
+				>
+					Copy link
+				</Button>
+				<Button size="sm" icon="edit" onClick={() => setChanging(true)}>
+					Change
+				</Button>
+				<Button size="sm" variant="danger" onClick={() => setClosing(true)}>
+					Close room
+				</Button>
+			</>
+		);
+	const back = (
+		<button type="button" className="ph-back btn btn-link" onClick={onBack}>
+			<Icon name="arrow-left" size="sm" />
+			Drop
+		</button>
+	);
+	const entry: Extract<Entry, { kind: "room" }> = {
+		kind: "room",
+		id: room.id,
+		createdAt: room.createdAt,
+		room,
+	};
 
 	return (
-		<>
-			<div className="drp-room-head">
-				<Button size="sm" variant="ghost" icon="arrow-left" onClick={onBack}>
-					Drop
-				</Button>
-				<div className="drp-room-title">
-					<b>{room.title}</b>
-					<Badge kind={closed ? "neutral" : "success"} sq>
-						{closed ? "Closed" : "Open"}
-					</Badge>
-				</div>
-				{closed ? null : (
-					<Button
-						size="sm"
-						variant="danger"
-						onClick={() => setConfirming(true)}
-						loading={close.isPending}
-					>
-						Close room…
-					</Button>
-				)}
-			</div>
-			{feed.status === "lost" ? (
-				<Banner kind="warn" title="Connection to the room lost">
-					Trying again. What is sent while you are away shows up when it is
-					back.
-				</Banner>
-			) : null}
-			{closed ? (
-				<Banner kind="info" title="This room is closed">
-					Guests are out. What they sent stays in your list for 7 days unless
-					you keep it.
-				</Banner>
-			) : null}
-			<section className="drp-room-here" aria-label="Who is here">
-				<span className="muted">Here now:</span>
-				{guests.length === 0 ? (
-					<span className="muted">no guests</span>
+		<div className="drp" data-section="room">
+			<div className="drp-body">
+				{phone ? (
+					<div className="dr-room-head">
+						{back}
+						<p className="dr-meta">{line}</p>
+						{actions ? <div className="dr-room-acts">{actions}</div> : null}
+					</div>
 				) : (
-					<ul className="drp-room-members">
-						{guests.map((m) => (
-							<li key={m.id}>
-								<Badge kind="neutral" sq>
-									{m.label}
-								</Badge>
-							</li>
-						))}
+					<header className="ph">
+						<div className="ph-main">
+							{back}
+							<h1 className="ph-title">{room.title}</h1>
+							<p className="ph-sub">{line}</p>
+						</div>
+						{actions ? (
+							<div className="ph-actions dr-room-acts">{actions}</div>
+						) : null}
+					</header>
+				)}
+				{feed.status === "lost" ? (
+					<Banner kind="warn" title="Connection to the room lost">
+						Trying again. What is sent while you are away shows up when it is
+						back.
+					</Banner>
+				) : null}
+				{closed ? (
+					<Banner kind="info" title="This room is closed">
+						Guests are out. What they sent stays in your list for 7 days unless
+						you keep it.
+					</Banner>
+				) : null}
+				{feed.status === "connecting" ? (
+					<Skeleton kind="rows" lines={2} />
+				) : entries.length === 0 ? (
+					<Empty
+						icon="send"
+						title="Nothing sent yet"
+						text="What you and your guests send here shows up for everyone, as it happens."
+					/>
+				) : (
+					<ul className="dr-list" aria-label="Sent in this room">
+						{entries.map((e) => e.node)}
 					</ul>
 				)}
-			</section>
-			{closed ? null : (
-				<DropZone
-					onDropped={(dropped) => upload(dropped)}
-					onError={(message) =>
-						toast(message, { kind: "error", duration: 10_000 })
-					}
-					onText={sendText}
-					busy={post.isPending}
-				/>
-			)}
-			{engine ? <DirectPanel engine={engine} members={feed.members} /> : null}
-			<Transfers />
-			{feed.status === "connecting" ? (
-				<Skeleton kind="rows" lines={2} />
-			) : entries.length === 0 ? (
-				<Empty
-					icon="send"
-					title="Nothing sent yet"
-					text="What you and your guests send here shows up for everyone, as it happens."
-				/>
-			) : (
-				<ul className="drp-list" aria-label="Sent in this room">
-					{entries.map((e) => e.node)}
-				</ul>
-			)}
-			<ConfirmDialog
-				open={confirming}
-				onOpenChange={setConfirming}
-				title="Close the room?"
-				message="Nobody can open it any more. What guests sent stays in your list for 7 days unless you keep it."
-				confirmLabel="Close room"
-				danger
-				onConfirm={() => close.mutateAsync()}
-			/>
-		</>
+				<Transfers />
+				{closed ? null : (
+					<DropZone
+						room
+						onDropped={(dropped) => upload(dropped)}
+						onError={(message) =>
+							toast(message, { kind: "error", duration: 10_000 })
+						}
+						onText={sendText}
+						busy={post.isPending}
+					/>
+				)}
+				{engine ? <DirectPanel engine={engine} members={feed.members} /> : null}
+				{changing ? (
+					<ChangeDialog target={entry} onClose={() => setChanging(false)} />
+				) : null}
+				{closing ? (
+					<TakeBack entry={entry} onClose={() => setClosing(false)} />
+				) : null}
+			</div>
+		</div>
 	);
 }
