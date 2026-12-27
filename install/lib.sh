@@ -41,42 +41,55 @@ power_button_remove() {
 	return 0
 }
 
+# Whether something is mounted at a slot folder, read from the mount table (field 5 of /proc/self/mountinfo) and not from the
+# folder: a disk that was pulled out answers every question about its folder with an error. A table that cannot be read counts as
+# mounted. NEO_MOUNTINFO is for tests.
+data_disk_mounted() {
+	local found=0
+	awk -v p="$1" '$5 == p { found = 1 } END { exit !found }' "${NEO_MOUNTINFO:-/proc/self/mountinfo}" 2>/dev/null || found=$?
+	[ "$found" -ne 1 ]
+}
+
 # Data disks (Disk > Drives), for uninstall.sh: data_disks_remove <slot root> <unit folder>. Each mount unit neod wrote is stopped,
-# and only when its disk is unmounted are the unit, its drop-in and the empty slot folder removed. Nothing on a disk is read,
-# changed or removed. A disk that cannot be unmounted is left as it is, with a sentence that says how to finish.
+# and only when its disk is unmounted are the unit and its drop-in removed, then the empty slot folders
+# (tools/data-disk-folders.sh). Nothing on a disk is read, changed or removed. A disk that cannot be unmounted is left as it is,
+# with a sentence that says how to finish.
 data_disks_remove() {
 	local root="$1" units="$2" unit name dir uuid drop removed=0
+	if [ -n "$(systemctl list-units --no-legend --state=active,activating 'neo-drive-*' 2>/dev/null)" ]; then
+		log "drives: a drive is still being worked on (neo-drive-*); that finishes on its own"
+	fi
 	for unit in "$units"/srv-disks-disk[1-8].mount; do
 		[ -f "$unit" ] && [ ! -L "$unit" ] || continue
 		[ "$(head -n 1 "$unit")" = "# written by neo-helper" ] || continue
 		name="${unit##*/}"
 		dir="${name#srv-disks-}"
 		dir="$root/${dir%.mount}"
-		systemctl stop "$name" >/dev/null 2>&1 || true
-		if mountpoint -q "$dir"; then
-			log "data disks: $dir is still mounted (something is using it), so the disk was left as it is. Close what uses it, then: systemctl disable --now $name; rm $unit; chattr -i $dir; rmdir $dir"
-			continue
-		fi
-		systemctl disable --quiet "$name" >/dev/null 2>&1 || true
+		drop=""
 		uuid="$(sed -n 's|^What=/dev/disk/by-uuid/||p' "$unit")"
 		if [[ "$uuid" =~ ^[0-9a-f-]{36}$ ]]; then
 			# systemd writes "-" in a device path as \x2d
 			drop="$units/dev-disk-by\\x2duuid-${uuid//-/\\x2d}.device.d"
+		fi
+		systemctl stop "$name" >/dev/null 2>&1 || true
+		if data_disk_mounted "$dir"; then
+			log "data disks: $dir is still mounted (something is using it), so the disk was left as it is. Close what uses it, then: systemctl disable --now $name && rm '$unit'${drop:+ '$drop/50-neo-timeout.conf'} && systemctl daemon-reload && chattr -i '$dir' && rmdir '$dir'"
+			continue
+		fi
+		systemctl disable --quiet "$name" >/dev/null 2>&1 || true
+		if [ -n "$drop" ]; then
 			rm -f -- "$drop/50-neo-timeout.conf"
 			rmdir -- "$drop" 2>/dev/null || true
 		fi
 		rm -f -- "$unit"
 		removed=1
 	done
-	# The slot folders: only one with nothing mounted and no unit left, and `rmdir` only, so what holds something stays.
-	for dir in "$root"/disk[1-8]; do
-		[ -d "$dir" ] && [ ! -L "$dir" ] || continue
-		[ -e "$units/srv-disks-${dir##*/}.mount" ] && continue
-		mountpoint -q "$dir" && continue
-		chattr -i "$dir" 2>/dev/null || true
-		rmdir -- "$dir" 2>/dev/null || log "data disks: $dir is not empty and stays"
-	done
-	rmdir -- "$root" 2>/dev/null || true
+	if [ -d "$root" ] && [ ! -L "$root" ]; then
+		{ unshare --mount --propagation private -- bash "${BASH_SOURCE[0]%/*}/tools/data-disk-folders.sh" remove "$root" "$units" 2>&1 ||
+			echo "the folders below $root could not all be removed"; } |
+			while read -r name; do log "data disks: $name"; done
+		rmdir -- "$root" 2>/dev/null || true
+	fi
 	if [ "$removed" -eq 1 ]; then
 		systemctl daemon-reload
 		log "data disks: neod's mounts are removed; the files on the disks stay"

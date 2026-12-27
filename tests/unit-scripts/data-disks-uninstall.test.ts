@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -15,8 +16,8 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { TEST_BASH } from "./test-bash";
 
 // `data_disks_remove` of install/lib.sh, as uninstall.sh calls it: it takes the mounts of the data disks off the host and never
-// touches what is on a disk. systemctl, mountpoint and chattr are stand-ins that record what they were asked; a "mounted disk"
-// is a folder with files in it and a mark beside it.
+// touches what is on a disk. systemctl, unshare, mount and chattr are stand-ins; a "mounted disk" is a folder with files in it, a
+// mark beside it and a line in a mount table of the test.
 
 const INSTALL = join(import.meta.dirname, "../../install");
 const UUID = "0f0e0d0c-1111-2222-3333-444455556666";
@@ -58,28 +59,48 @@ const mounted = (slot: string, busy = false) => {
 	writeFileSync(join(base, `mounted-${slot}`), busy ? "busy" : "");
 };
 
-function remove() {
+const stub = (name: string, body: string) => {
+	mkdirSync(join(base, "bin"), { recursive: true });
+	writeFileSync(join(base, "bin", name), `#!/bin/sh\n${body}\n`);
+	chmodSync(join(base, "bin", name), 0o755);
+};
+
+function remove(over: { table?: string; drives?: string } = {}) {
+	// The "bind" of the folders script is a link to the slot root; its flags are only recorded.
+	stub("mount", 'rmdir "$4"; ln -s "$3" "$4"');
+	stub("umount", 'rm "$1"; mkdir "$1"');
+	stub("chattr", `printf '%s %s\\n' "$1" "\${3##*/}" >> ${base}/chattr`);
+	const table = join(base, "mountinfo");
+	// The mount table as the marks say it is now.
+	const write = `: > ${table}; for mark in ${base}/mounted-*; do [ -f "$mark" ] && echo "40 1 8:17 / ${disks}/\${mark##*/mounted-} rw - ext4 /dev/sdb1 rw" >> ${table}; done; true`;
 	const script = [
 		"set -euo pipefail",
+		`export PATH=${base}/bin:$PATH NEO_MOUNTINFO=${over.table ?? table}`,
 		`. ${INSTALL}/lib.sh`,
 		`log() { printf '%s\\n' "$*" >> ${base}/log; }`,
 		// A stop unmounts unless the disk is busy: the files leave the folder, as with a real unmount, but are kept aside.
 		`systemctl() {
 			printf '%s\\n' "$*" >> ${base}/systemctl
+			if [ "$1" = list-units ]; then printf '%s' "${over.drives ?? ""}"; fi
 			if [ "$1" = stop ]; then
 				slot="\${2#srv-disks-}"; slot="\${slot%.mount}"
 				if [ -f ${base}/mounted-$slot ] && [ "$(cat ${base}/mounted-$slot)" != busy ]; then
 					rm ${base}/mounted-$slot
 					mv ${disks}/$slot ${base}/unmounted-$slot
 					mkdir ${disks}/$slot
+					${write}
 				fi
 			fi
 		}`,
-		`mountpoint() { [ -f "${base}/mounted-\${2##*/}" ]; }`,
-		`chattr() { printf '%s\\n' "$*" >> ${base}/chattr; }`,
+		// The namespace is not made: what comes after "--" runs as it is.
+		'unshare() { while [ "$1" != -- ]; do shift; done; shift; "$@"; }',
+		write,
 		`data_disks_remove ${disks} ${units}`,
 	].join("\n");
-	const r = spawnSync(TEST_BASH, ["-c", script], { encoding: "utf8" });
+	const r = spawnSync(TEST_BASH, ["-c", script], {
+		encoding: "utf8",
+		env: { PATH: process.env.PATH, TMPDIR: base },
+	});
 	const lines = (name: string) =>
 		existsSync(join(base, name))
 			? readFileSync(join(base, name), "utf8").split("\n").filter(Boolean)
@@ -88,7 +109,7 @@ function remove() {
 		status: r.status,
 		stderr: r.stderr,
 		log: lines("log").join("\n"),
-		systemctl: lines("systemctl"),
+		systemctl: lines("systemctl").filter((l) => !l.startsWith("list-units")),
 		chattr: lines("chattr"),
 	};
 }
@@ -106,7 +127,7 @@ describe("uninstall and data disks", () => {
 			"disable --quiet srv-disks-disk1.mount",
 			"daemon-reload",
 		]);
-		expect(r.chattr).toEqual([`-i ${disks}/disk1`]);
+		expect(r.chattr).toEqual(["-i disk1"]);
 		expect(readdirSync(units)).toEqual([]);
 		expect(existsSync(disks)).toBe(false);
 		expect(
@@ -131,7 +152,31 @@ describe("uninstall and data disks", () => {
 			"kept",
 		);
 		expect(r.log).toMatch(/still mounted/);
-		expect(r.log).toContain("systemctl disable --now srv-disks-disk1.mount");
+		// Each step only after the one before it worked, the drop-in among them.
+		expect(r.log).toContain(
+			`systemctl disable --now srv-disks-disk1.mount && rm '${units}/srv-disks-disk1.mount' '${units}/${DROP_IN}/50-neo-timeout.conf' && systemctl daemon-reload && chattr -i '${disks}/disk1' && rmdir '${disks}/disk1'`,
+		);
+	});
+
+	test("takes a disk whose state cannot be read for mounted", () => {
+		unit("disk1");
+		dropIn();
+		mkdirSync(join(disks, "disk1"));
+		const r = remove({ table: join(base, "no-such-table") });
+		expect(r.status).toBe(0);
+		expect(readdirSync(units).sort()).toEqual(
+			[DROP_IN, "srv-disks-disk1.mount"].sort(),
+		);
+		expect(r.chattr).toEqual([]);
+		expect(r.log).toMatch(/still mounted/);
+	});
+
+	test("says that a drive that is still being worked on finishes by itself", () => {
+		const r = remove({
+			drives: "neo-drive-abc-1.service loaded active running x",
+		});
+		expect(r.status).toBe(0);
+		expect(r.log).toMatch(/a drive is still being worked on/);
 	});
 
 	test("never removes a folder that holds something, and leaves a unit that is not neod's", () => {
@@ -159,7 +204,7 @@ describe("uninstall and data disks", () => {
 		expect(r.status).toBe(0);
 		expect(existsSync(join(disks, "disk4"))).toBe(false);
 		expect(existsSync(elsewhere)).toBe(true);
-		expect(r.chattr).toEqual([`-i ${disks}/disk4`]);
+		expect(r.chattr).toEqual(["-i disk4"]);
 	});
 
 	test("does nothing on a host that never had a data disk", () => {

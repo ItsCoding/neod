@@ -190,13 +190,18 @@ export function createMockDataDisks(
 			};
 		},
 
-		async erase({ driveId, expect, holdsFiles, label }, progress) {
-			const drive = table.find(driveId, expect);
-			requireChangeable(drive);
-			if (!holdsFiles && drive.partitions.some((p) => p.fsType !== null))
+		async erase({ driveId, expect, slot, holdsFiles, label }, progress) {
+			if (slots.has(slot))
 				throw new NeoError(
 					"CONFLICT",
-					"There are files on this drive. Look at it again.",
+					"That place is taken by another data disk",
+				);
+			const drive = table.find(driveId, expect);
+			requireChangeable(drive);
+			if (!holdsFiles && (drive.partitions.length > 0 || drive.table !== null))
+				throw new NeoError(
+					"CONFLICT",
+					"This drive is not empty. Look at it again.",
 				);
 			progress?.({ step: "erase" });
 			await wait();

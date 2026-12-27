@@ -1,4 +1,4 @@
-import { lstat, mkdir, readdir, rmdir } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -47,8 +47,8 @@ import type { UnitStore } from "./units.js";
  *
  *  - Nothing in this process reads or writes inside a disk. `disk-child.ts` does, in a unit whose only writable path is that
  *    disk (or, to look at a disk before the owner decides, in a unit with a mount namespace of its own and a read only mount).
- *  - A mount folder is immutable (`chattr +i`) while nothing is on it, so nothing is written to the system disk in the place of
- *    a disk that is missing. The flag is set only on a folder with nothing mounted: on a mounted one it would set the disk's.
+ *  - The installer makes the eight mount folders once, immutable, so nothing is written to the system disk in the place of a
+ *    disk that is missing. Nothing here changes them: a folder that is missing or not protected is refused.
  *
  * None of these is in `AGENT_HELPER_OPS`: a second box has no data disks.
  */
@@ -64,7 +64,7 @@ export const DATA_DISK_BINS = {
 	tee: "/usr/bin/tee",
 	umount: "/usr/bin/umount",
 	mkfs: DRIVE_MKFS.ext4,
-	chattr: "/usr/bin/chattr",
+	lsattr: "/usr/bin/lsattr",
 	dumpe2fs: "/usr/sbin/dumpe2fs",
 	e2fsck: "/usr/sbin/e2fsck",
 	xfsRepair: "/usr/sbin/xfs_repair",
@@ -99,8 +99,6 @@ export interface DataDiskDeps {
 		isDirectory(): boolean;
 		uid: number;
 	}>;
-	mkdir: (path: string) => Promise<void>;
-	rmdir: (path: string) => Promise<void>;
 	readdir: (path: string) => Promise<string[]>;
 	/** Refuses while an update, a package run or a restore runs on the host. */
 	hostBusy: () => Promise<void>;
@@ -117,10 +115,6 @@ export const defaultDataDiskDeps = (): DataDiskDeps => ({
 	root: DATA_DISKS_ROOT,
 	rootUid: 0,
 	lstat: (p) => lstat(p),
-	mkdir: async (p) => {
-		await mkdir(p, { mode: 0o755 });
-	},
-	rmdir: (p) => rmdir(p),
 	readdir: (p) => readdir(p),
 	hostBusy: () => refuseWhileHostBusy(runChild),
 	canPowerOff: async (kname) => {
@@ -191,6 +185,10 @@ const REFUSALS: Record<DiskChildRefusal, string> = {
 	"not-empty": "The disk is not empty",
 	link: "Something else is where neod keeps that folder on the disk. Rename it there first.",
 };
+const NO_FOLDER =
+	"The folder for this disk is missing or not protected. Run the neod installer again.";
+const NO_FLAGS =
+	"The system disk cannot protect the folder for a data disk, so neod does not use data disks on this server.";
 const BUSY_DISK =
 	"Something is still using this disk. Close it there and try again.";
 const TAKEN = "That place is taken by another data disk";
@@ -355,18 +353,18 @@ export function createDataDiskOpsModule(
 		return unit;
 	}
 
-	/** The mount folder, made when it is not there; refused when it is anything but an empty folder of neod's. */
-	async function emptyFolder(slot: DataSlot): Promise<string> {
+	/**
+	 * The slot's folder as the installer made it: root's, empty and immutable. Only call after `requireBare`: on a mounted
+	 * folder the flag read here would be the disk's.
+	 */
+	async function requireSlotFolder(slot: DataSlot): Promise<void> {
 		const path = pathOf(slot);
-		let info: Awaited<ReturnType<DataDiskDeps["lstat"]>> | null = null;
+		let info: Awaited<ReturnType<DataDiskDeps["lstat"]>>;
 		try {
 			info = await deps.lstat(path);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-		}
-		if (info === null) {
-			await deps.mkdir(path);
-			return path;
+			throw new NeoError("UNAVAILABLE", NO_FOLDER);
 		}
 		if (!info.isDirectory() || info.uid !== deps.rootUid)
 			throw new NeoError("CONFLICT", `${path} is not a folder of neod`);
@@ -375,7 +373,14 @@ export function createDataDiskOpsModule(
 				"CONFLICT",
 				`${path} is not empty. Move what is in it away first.`,
 			);
-		return path;
+		const out = await program(slot, deps.bins.lsattr, ["-d", "--", path], {
+			kind: "read",
+			capture: true,
+		});
+		const flags = out.stdout.split(/\s/)[0] ?? "";
+		if (out.code !== 0 || flags === "")
+			throw new NeoError("UNAVAILABLE", NO_FLAGS);
+		if (!flags.includes("i")) throw new NeoError("UNAVAILABLE", NO_FOLDER);
 	}
 
 	/** What is mounted at a slot, asked in the host's own view. */
@@ -393,22 +398,12 @@ export function createDataDiskOpsModule(
 		return { mounted: look.mounted, stale: look.stale };
 	}
 
-	/** Refused unless nothing at all is mounted at the slot: the folder's flag would else be set on what is mounted. */
+	/** Refused unless nothing at all is mounted at the slot. */
 	async function requireBare(slot: DataSlot): Promise<void> {
 		if ((await stateAt(slot)).mounted)
 			throw new NeoError(
 				"CONFLICT",
 				`Something else is mounted at ${pathOf(slot)}. Unmount it first.`,
-			);
-	}
-
-	/** Makes the empty folder immutable. Only call after `requireBare`. */
-	async function guard(slot: DataSlot, path: string): Promise<void> {
-		const out = await program(slot, deps.bins.chattr, ["+i", "--", path]);
-		if (out.code !== 0)
-			throw new NeoError(
-				"UNAVAILABLE",
-				"The folder for the disk could not be protected",
 			);
 	}
 
@@ -465,19 +460,15 @@ export function createDataDiskOpsModule(
 		}
 	}
 
-	/** Takes a slot away: unit stopped and removed, folder removed when empty. The disk itself is never touched. */
+	/** Takes a slot away: its unit stopped and removed. Neither the disk nor the slot folder is touched. */
 	async function release(slot: DataSlot, unit: DataUnit): Promise<void> {
-		const path = pathOf(slot);
 		await dropStale(slot);
 		await stopUnit(slot);
 		await deps.units.disableNow(dataDiskUnit(slot));
 		if ((await stateAt(slot)).mounted)
 			throw new NeoError("CONFLICT", BUSY_DISK);
-		await program(slot, deps.bins.chattr, ["-i", "--", path]);
 		await deps.units.removeOwnedUnit(dataDiskUnit(slot));
 		await deps.units.removeOwnedUnit(dropInName(unit.uuid));
-		// `rmdir` only, never more: a folder that holds something stays with what it holds.
-		await deps.rmdir(path).catch(() => {});
 	}
 
 	async function writeUnits(slot: DataSlot, unit: DataUnit): Promise<void> {
@@ -522,6 +513,25 @@ export function createDataDiskOpsModule(
 
 	// ---- the operations -----------------------------------------------------------------------------------------------------
 
+	/** A drive with nothing on it: no partition table, no partition, no signature. */
+	const isBlank = (
+		drive: Drive,
+		sigs: Awaited<ReturnType<DriveKit["signatures"]>>,
+	): boolean =>
+		drive.partitions.length === 0 &&
+		drive.table === null &&
+		[...sigs.values()].every(
+			(s) => s.type === null && (s.pttype ?? null) === null,
+		);
+
+	/** One operation at a time on a slot and on a drive, always taken in that order. */
+	const exclusiveFor = <T>(
+		slot: DataSlot,
+		driveId: string,
+		fn: () => Promise<T>,
+	): Promise<T> =>
+		kit.exclusive(slotKey(slot), () => kit.exclusive(driveId, fn));
+
 	async function peek(args: {
 		driveId: string;
 		expect: string;
@@ -537,11 +547,7 @@ export function createDataDiskOpsModule(
 					? drive.partitions.map((p) => p.path)
 					: [drive.path];
 			const withFs = paths.filter((p) => (sigs.get(p)?.type ?? null) !== null);
-			const blank =
-				withFs.length === 0 &&
-				drive.partitions.length === 0 &&
-				drive.table === null &&
-				(sigs.get(drive.path)?.pttype ?? null) === null;
+			const blank = isBlank(drive, sigs);
 			const partition =
 				args.partition ?? (withFs.length === 1 ? (withFs[0] ?? null) : null);
 			const nothingRead: DataDiskPeekResult = {
@@ -598,22 +604,27 @@ export function createDataDiskOpsModule(
 		args: {
 			driveId: string;
 			expect: string;
+			slot: DataSlot;
 			holdsFiles: boolean;
 			label: string;
 		},
 		ctx?: OpContext,
 	) {
 		await deps.hostBusy();
-		return kit.exclusive(args.driveId, async () => {
+		const { slot } = args;
+		return exclusiveFor(slot, args.driveId, async () => {
+			if ((await unitAt(slot)) !== null) throw new NeoError("CONFLICT", TAKEN);
+			await requireBare(slot);
+			await requireSlotFolder(slot);
 			const { drive, facts } = await kit.findPinned(args.driveId, args.expect);
 			const sigs = await kit.signatures(args.driveId, drive);
 			kit.requireChangeable(drive, facts, sigs);
 			await requireTool(deps.bins.mkfs, "mkfs.ext4");
 			await requireTool(deps.bins.sfdisk, "sfdisk");
-			if (!args.holdsFiles && [...sigs.values()].some((s) => s.type !== null))
+			if (!args.holdsFiles && !isBlank(drive, sigs))
 				throw new NeoError(
 					"CONFLICT",
-					"There are files on this drive. Look at it again.",
+					"This drive is not empty. Look at it again.",
 				);
 			await kit.recheck(args.driveId, drive, sigs);
 			await requireNothingOnTop(drive);
@@ -795,6 +806,9 @@ export function createDataDiskOpsModule(
 					await requireNothingOnTop(drive);
 				};
 				if (!args.erased) {
+					// Everything attach can refuse the slot for is asked before the disk is written to, and again later.
+					await requireBare(slot);
+					await requireSlotFolder(slot);
 					ctx?.progress?.({ step: "check-files" });
 					if (
 						fsType.data === "ext4" &&
@@ -822,8 +836,8 @@ export function createDataDiskOpsModule(
 				await requireOneDevice(args.driveId, uuid, partition);
 				ctx?.progress?.({ step: "protect" });
 				await requireBare(slot);
-				const path = await emptyFolder(slot);
-				await guard(slot, path);
+				await requireSlotFolder(slot);
+				const path = pathOf(slot);
 				const unit: DataUnit = {
 					uuid,
 					fsType: fsType.data,
@@ -889,7 +903,7 @@ export function createDataDiskOpsModule(
 				bare = true;
 			}
 			await requireOneDevice(slot, unit.uuid);
-			if (bare) await guard(slot, await emptyFolder(slot));
+			if (bare) await requireSlotFolder(slot);
 			try {
 				await deps.units.start(dataDiskUnit(slot));
 			} catch {
@@ -990,8 +1004,7 @@ export function createDataDiskOpsModule(
 					throw new NeoError("CONFLICT", CHANGED);
 				await requireDataPlace(slot, device, path);
 			}
-			if (!(await stateAt(slot)).mounted)
-				await guard(slot, await emptyFolder(slot));
+			if (!(await stateAt(slot)).mounted) await requireSlotFolder(slot);
 			await writeUnits(slot, { uuid, fsType, removable });
 			// A disk that is not there makes this fail; the unit is written and the status says the rest.
 			await deps.units.enableNow(dataDiskUnit(slot)).catch(() => {});

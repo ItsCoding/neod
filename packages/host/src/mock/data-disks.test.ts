@@ -81,12 +81,14 @@ describe("data disks of the mock host", () => {
 		await expect(
 			helper.call("datadisk.erase", {
 				...usb.pin,
+				slot: "disk1",
 				holdsFiles: false,
 				label: "",
 			}),
 		).rejects.toMatchObject({ code: "CONFLICT" });
 		const made = await helper.call("datadisk.erase", {
 			...usb.pin,
+			slot: "disk1",
 			holdsFiles: true,
 			label: "travel",
 		});
@@ -107,6 +109,7 @@ describe("data disks of the mock host", () => {
 		const usb = await drive("/dev/sdc");
 		const made = await helper.call("datadisk.erase", {
 			...usb.pin,
+			slot: "disk1",
 			holdsFiles: true,
 			label: "",
 		});

@@ -122,6 +122,8 @@ export type DataDiskPeekResult = z.infer<typeof DataDiskPeekResult>;
 export const DataDiskEraseArgs = z.strictObject({
 	driveId: DriveId,
 	expect: DriveDigest,
+	/** Where the disk goes afterwards: nothing is erased for a place that could not take it. */
+	slot: DataSlot,
 	/** What the owner was told when they confirmed. A drive with a file system is refused unless this is true. */
 	holdsFiles: z.boolean(),
 	label: DriveLabel,

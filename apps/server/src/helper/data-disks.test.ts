@@ -7,10 +7,10 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { lstat, mkdir, readdir, rmdir } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { driveLayoutDigest, NeoError } from "@neo/shared";
+import { DATA_SLOTS, driveLayoutDigest, NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseMountinfo } from "../mountinfo.js";
 import {
@@ -170,6 +170,10 @@ class World {
 	staleAt = new Set<string>();
 	/** Something else mounted at a slot (no drive of it): a memory file system, a bind. */
 	foreignAt = new Set<string>();
+	/** Slot folders without the immutable flag. */
+	unprotected = new Set<string>();
+	/** The system disk's file system has no flags to read. */
+	noFlags = false;
 	lsblkRuns = 0;
 	onLsblk: ((runs: number) => void) | undefined;
 	progress: string[] = [];
@@ -269,10 +273,15 @@ class World {
 					this.ext4Open = false;
 				return { code, stdout: JSON.stringify(this.childAnswer(request)) };
 			}
+			case DATA_DISK_BINS.lsattr: {
+				const path = args.at(-1) ?? "";
+				this.order.push("lsattr");
+				if (this.noFlags) return { code: 1, stdout: "" };
+				const flag = this.unprotected.has(path) ? "-" : "i";
+				return answer(`----${flag}---------e------- ${path}\n`);
+			}
 			default:
-				this.order.push(
-					name === "chattr" ? `chattr ${args[0]}` : `${name} ${args.at(-1)}`,
-				);
+				this.order.push(`${name} ${args.at(-1)}`);
 				if (code === 0 && file === DATA_DISK_BINS.sfdisk)
 					this.partitioned(args.at(-1) ?? "");
 				if (code === 0 && file === DATA_DISK_BINS.mkfs)
@@ -437,6 +446,8 @@ function rig(...devices: N[]) {
 	unitDir = join(base, `units-${rigs}`);
 	mkdirSync(root);
 	mkdirSync(unitDir);
+	// The installer makes them.
+	for (const slot of DATA_SLOTS) mkdirSync(join(root, slot));
 	const [rootDir, units] = [root, unitDir];
 	const world = new World(
 		rootDir,
@@ -461,10 +472,6 @@ function rig(...devices: N[]) {
 		root: rootDir,
 		rootUid: UID,
 		lstat: (p) => lstat(p),
-		mkdir: async (p) => {
-			await mkdir(p, { mode: 0o755 });
-		},
-		rmdir: (p) => rmdir(p),
 		readdir: (p) => readdir(p),
 		hostBusy: async () => {
 			if (world.busy)
@@ -510,7 +517,9 @@ const refused = async (p: Promise<unknown>, code: string, text?: RegExp) => {
 const unitFile = (slot = "disk1") => join(unitDir, `srv-disks-${slot}.mount`);
 const nothingMade = () => {
 	expect(readdirSync(unitDir)).toEqual([]);
-	expect(readdirSync(root)).toEqual([]);
+	expect(readdirSync(root)).toEqual([...DATA_SLOTS]);
+	for (const slot of DATA_SLOTS)
+		expect(readdirSync(join(root, slot))).toEqual([]);
 };
 
 const sdbId = (world: World) => digestOf(world, SDB);
@@ -668,6 +677,7 @@ describe("datadisk.peek", () => {
 describe("datadisk.erase", () => {
 	const erase = (r: ReturnType<typeof rig>, id = SDB, over: object = {}) =>
 		r.drive("datadisk.erase", id, {
+			slot: "disk1",
 			holdsFiles: true,
 			label: "photos",
 			...over,
@@ -710,10 +720,64 @@ describe("datadisk.erase", () => {
 		await refused(
 			erase(r, SDB, { holdsFiles: false }),
 			"CONFLICT",
-			/files on this drive/,
+			/not empty/,
 		);
 		expect(r.world.wrote).toEqual([]);
 	});
+
+	it.each([
+		[
+			"a partition neod cannot read",
+			{
+				pttype: "gpt",
+				children: [
+					dev({
+						kname: "sdc1",
+						"maj:min": "8:33",
+						type: "part",
+						size: 10 * GIB,
+						partn: 1,
+						start: 2048,
+					}),
+				],
+			},
+		],
+		["a partition table with nothing in it", { pttype: "dos" }],
+	])("does not take a drive with %s for an empty one", async (_, over) => {
+		const r = rig(system(), { ...blank(), ...over });
+		await refused(
+			erase(r, `Elements-WX12-${1000 * GIB}`, { holdsFiles: false }),
+			"CONFLICT",
+			/not empty/,
+		);
+		expect(r.world.wrote).toEqual([]);
+	});
+
+	it.each([
+		[
+			"is taken",
+			(_: World) => writeFileSync(unitFile(), "# written by neo-helper\n"),
+			/changed by hand|taken/,
+		],
+		[
+			"has no protected folder",
+			(world: World) => world.unprotected.add(join(root, "disk1")),
+			/not protected/,
+		],
+		[
+			"has something mounted on it",
+			(world: World) => world.foreignAt.add(join(root, "disk1")),
+			/Something else is mounted/,
+		],
+	])(
+		"erases nothing when the place the disk would get %s",
+		async (_, spoil, sentence) => {
+			const r = rig();
+			spoil(r.world);
+			await expect(erase(r)).rejects.toThrow(sentence);
+			expect(r.world.wrote).toEqual([]);
+		},
+	);
 
 	it("refuses the system disk and a mounted disk and writes nothing", async () => {
 		const r = rig();
@@ -737,6 +801,7 @@ describe("datadisk.erase", () => {
 			r.call("datadisk.erase", {
 				driveId: SDB,
 				expect: expect1,
+				slot: "disk1",
 				holdsFiles: true,
 				label: "",
 			}),
@@ -803,9 +868,10 @@ describe("datadisk.attach", () => {
 		const r = rig();
 		expect(await r.attach()).toEqual({ fsType: "ext4", removable: false });
 		expect(r.world.order.filter((s) => s !== "child status")).toEqual([
+			"lsattr",
 			"child peek",
 			"e2fsck /dev/sdb1",
-			"chattr +i",
+			"lsattr",
 			"systemctl daemon-reload",
 			"systemctl daemon-reload",
 			"systemctl enable",
@@ -872,7 +938,11 @@ describe("datadisk.attach", () => {
 		const r = rig();
 		await refused(r.attach({ erased: true }), "CONFLICT", /erased/);
 		nothingMade();
-		await r.drive("datadisk.erase", SDB, { holdsFiles: true, label: "" });
+		await r.drive("datadisk.erase", SDB, {
+			slot: "disk1",
+			holdsFiles: true,
+			label: "",
+		});
 		await r.attach({ erased: true, uuid: U_NEW });
 		expect(r.world.childCalls.at(-1)).toMatchObject({
 			action: "prepare",
@@ -987,7 +1057,7 @@ describe("datadisk.attach", () => {
 		writeFileSync(unitFile(), "[Mount]\nWhat=/dev/sdz1\n");
 		await refused(r.attach(), "CONFLICT");
 		expect(readFileSync(unitFile(), "utf8")).toBe("[Mount]\nWhat=/dev/sdz1\n");
-		expect(r.world.order.filter((s) => s.startsWith("chattr"))).toEqual([]);
+		expect(r.world.order).toEqual([]);
 		const second = rig(
 			system(),
 			photos(),
@@ -1008,13 +1078,61 @@ describe("datadisk.attach", () => {
 		);
 	});
 
-	it("refuses a folder that holds something or is a file", async () => {
+	it.each([
+		[
+			"holds something",
+			(_: World) => writeFileSync(join(root, "disk1", "x"), ""),
+			/not empty/,
+		],
+		[
+			"is missing",
+			(_: World) => rmSync(join(root, "disk1"), { recursive: true }),
+			/missing or not protected\. Run the neod installer again/,
+		],
+		[
+			"is a file",
+			(_: World) => {
+				rmSync(join(root, "disk1"), { recursive: true });
+				writeFileSync(join(root, "disk1"), "");
+			},
+			/not a folder of neod/,
+		],
+		[
+			"is not immutable",
+			(world: World) => world.unprotected.add(join(root, "disk1")),
+			/missing or not protected\. Run the neod installer again/,
+		],
+		[
+			"is on a file system that cannot protect it",
+			(world: World) => {
+				world.noFlags = true;
+			},
+			/The system disk cannot protect the folder for a data disk/,
+		],
+		[
+			"has something else mounted on it",
+			(world: World) => world.foreignAt.add(join(root, "disk1")),
+			/Something else is mounted/,
+		],
+	])(
+		"refuses before anything is written to the disk when the slot folder %s",
+		async (_, spoil, sentence) => {
+			const r = rig();
+			r.world.ext4Open = true;
+			spoil(r.world);
+			await expect(r.attach()).rejects.toThrow(sentence);
+			expect(r.world.childCalls.map((c) => c.action)).not.toContain("replay");
+			expect(readdirSync(unitDir)).toEqual([]);
+		},
+	);
+
+	it("looks at the slot folder again right before the unit is written", async () => {
 		const r = rig();
-		mkdirSync(join(root, "disk1"));
-		writeFileSync(join(root, "disk1", "x"), "");
-		await refused(r.attach(), "CONFLICT", /not empty/);
-		expect(readdirSync(unitDir)).toEqual([]);
-		expect(existsSync(join(root, "disk1", "x"))).toBe(true);
+		r.world.onLsblk = (runs) => {
+			if (runs === 3) r.world.unprotected.add(join(root, "disk1"));
+		};
+		await refused(r.attach(), "UNAVAILABLE", /not protected/);
+		nothingMade();
 	});
 
 	it("reads the drive once more after the checks and writes nothing when it changed", async () => {
@@ -1049,7 +1167,6 @@ describe("datadisk.attach", () => {
 		r.world.systemctlExit.set("enable", 1);
 		await refused(r.attach(), "UNAVAILABLE", /did not mount/);
 		nothingMade();
-		expect(r.world.order).toContain("chattr -i");
 		expect(r.world.childCalls.map((c) => c.action)).not.toContain("prepare");
 	});
 
@@ -1211,20 +1328,21 @@ describe("datadisk.start, stop and eject", () => {
 		expect(r.world.order).not.toContain("systemctl start");
 	});
 
-	it("guards the empty folder again before it mounts", async () => {
+	it("looks at the folder's protection again before it mounts", async () => {
 		const r = await attached();
 		await r.call("datadisk.stop", { slot: "disk1" });
 		r.world.order = [];
 		await r.call("datadisk.start", { slot: "disk1" });
-		expect(r.world.order.indexOf("chattr +i")).toBeLessThan(
+		expect(r.world.order).toContain("lsattr");
+		expect(r.world.order.indexOf("lsattr")).toBeLessThan(
 			r.world.order.indexOf("systemctl start"),
 		);
 	});
 
-	it("does not touch the folder's flag while the disk is mounted there", async () => {
+	it("leaves the folder alone while the disk is mounted there", async () => {
 		const r = await attached();
 		await r.call("datadisk.start", { slot: "disk1" });
-		expect(r.world.order).not.toContain("chattr +i");
+		expect(r.world.order).not.toContain("lsattr");
 		expect(r.world.order.some((s) => s.startsWith("umount"))).toBe(false);
 	});
 
@@ -1239,7 +1357,7 @@ describe("datadisk.start, stop and eject", () => {
 		).toEqual(["-l", "--", join(root, "disk1")]);
 	});
 
-	it("never sets or clears the flag on something else that is mounted at the slot", async () => {
+	it("does not mount over something else, nor take it away", async () => {
 		const r = await attached();
 		await r.call("datadisk.stop", { slot: "disk1" });
 		r.world.order = [];
@@ -1250,7 +1368,6 @@ describe("datadisk.start, stop and eject", () => {
 			/Something else is mounted/,
 		);
 		await refused(r.call("datadisk.detach", { slot: "disk1" }), "CONFLICT");
-		expect(r.world.order.filter((s) => s.startsWith("chattr"))).toEqual([]);
 		// Nothing of it was unmounted by force either.
 		expect(r.world.order.some((s) => s.startsWith("umount"))).toBe(false);
 		expect(existsSync(unitFile())).toBe(true);
@@ -1313,13 +1430,12 @@ describe("datadisk.start, stop and eject", () => {
 });
 
 describe("datadisk.detach", () => {
-	it("stops, removes the units and the empty folder, and never touches the disk", async () => {
+	it("stops and removes the units, and never touches the disk or the slot folder", async () => {
 		const r = rig();
 		await r.attach();
 		r.world.order = [];
 		r.world.childCalls = [];
 		await r.call("datadisk.detach", { slot: "disk1" });
-		expect(r.world.order).toContain("chattr -i");
 		nothingMade();
 		expect(r.world.childCalls.filter((c) => c.action !== "status")).toEqual([]);
 		expect(r.world.wrote).toEqual([]);
@@ -1333,7 +1449,7 @@ describe("datadisk.detach", () => {
 		expect(existsSync(unitFile())).toBe(true);
 	});
 
-	it("never removes a folder that holds something", async () => {
+	it("leaves what a slot folder holds", async () => {
 		const r = rig();
 		await r.attach();
 		writeFileSync(join(root, "disk1", "x"), "");

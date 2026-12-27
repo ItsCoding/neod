@@ -12,7 +12,7 @@
 #   efibootmgr                                 deletes the "neod old disk" firmware entry after that erase; only on a host that boots
 #                                              by UEFI (there is no /sys/firmware/efi on a BIOS host, where there is no entry to delete)
 #   xfs_repair (xfsprogs)                      the read only check of an xfs disk before it becomes a data disk with its files
-# Then /srv/disks, where neo-helper makes the mount folders of data disks (disk1 to disk8).
+# Then /srv/disks with the mount folders of data disks (disk1 to disk8), immutable while nothing is mounted on them.
 # All of them are OPTIONAL parts: when one cannot be installed (no network, a mirror that is down) this stage logs it and goes on, and
 # Disk > Drives offers only what is there (the helper refuses a format or a partition whose program is missing, and says which
 # package gives it). Nothing here mounts or formats anything: the helper does that when the owner asks (a format and a partition
@@ -86,10 +86,20 @@ else
 	rm -f "$drives_marker"
 fi
 
-# Data disks: one folder per slot below it, made by neo-helper. Root's, so that nobody else can make or swap one.
+# Data disks: the root of the slot folders disk1 to disk8. Root's, so that nobody else can make or swap one.
 NEO_DATA_DISKS_ROOT=/srv/disks
 if [ ! -d "$NEO_DATA_DISKS_ROOT" ] || [ "$(stat -c '%a %U:%G' "$NEO_DATA_DISKS_ROOT")" != "755 root:root" ]; then
 	install -d -m 0755 -o root -g root "$NEO_DATA_DISKS_ROOT"
+	drives_changed=1
+fi
+# The eight folders are made here, once, and protected (immutable): neo-helper never changes them. In a mount namespace of its
+# own, so that the folder under a mounted disk is what gets protected (tools/data-disk-folders.sh).
+data_disks_said=""
+if ! data_disks_said="$(unshare --mount --propagation private -- bash "$HERE/tools/data-disk-folders.sh" make "$NEO_DATA_DISKS_ROOT" 2>&1)"; then
+	log "drives: the folders for data disks could not be protected on this system disk, so Disk > Drives will not add a data disk"
+fi
+if [ -n "$data_disks_said" ]; then
+	while read -r drives_line; do log "drives: $drives_line"; done <<<"$data_disks_said"
 	drives_changed=1
 fi
 
@@ -124,7 +134,7 @@ fi
 if [ "$drives_changed" -eq 0 ]; then
 	log "drives: no change"
 else
-	# A helper that is running was started before the tmpfs (or without /media/neo or /srv/disks in its sandbox: the unit names
+	# A helper that is running was started before the tmpfs (or without /media/neo in its sandbox: the unit names
 	# them with a leading "-" so that it starts without them): the next request must start a fresh one.
 	systemctl stop neo-helper.service 2>/dev/null || true
 fi
