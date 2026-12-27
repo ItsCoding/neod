@@ -42,6 +42,12 @@ export const LinkViewSchema = z.discriminatedUnion("kind", [
 			moreFiles: z.number().int().nonnegative(),
 		}),
 	}),
+	/** A download link whose file is still being uploaded: nothing to take yet. */
+	z.object({
+		kind: z.literal("pending"),
+		title: z.string(),
+		expiresAt: z.number(),
+	}),
 	z.object({
 		kind: z.literal("upload"),
 		title: z.string(),

@@ -239,6 +239,14 @@ export const DropLinkBundleInput = z.strictObject({
 });
 export type DropLinkBundleInput = z.infer<typeof DropLinkBundleInput>;
 
+/** A download link for a file the owner is still uploading; it hands the file out when the upload is done. */
+export const DropLinkAheadInput = z.strictObject({
+	uploadId: z.string().min(1).max(100),
+	expiresDays: LinkExpiryDays.optional(),
+	password: LinkPassword.optional(),
+});
+export type DropLinkAheadInput = z.infer<typeof DropLinkAheadInput>;
+
 /**
  * What can be changed of an open link; its address stays. What is left out stays as it is. `password: null` takes the
  * password off. `expiresDays` counts from now.
@@ -280,6 +288,8 @@ export const DropLinkView = z.object({
 	state: z.enum(["active", "expired", "revoked"]),
 	/** Whether neod can show its address again (`links.address`). */
 	canCopy: z.boolean().optional(),
+	/** The file of this download link is still being uploaded. */
+	uploading: z.boolean().optional(),
 });
 export type DropLinkView = z.infer<typeof DropLinkView>;
 

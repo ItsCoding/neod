@@ -152,6 +152,30 @@ describe("config and resolve", () => {
 		expect(off.json()).toEqual({ hostname: null });
 	});
 
+	test("a link whose file is still uploading says only that, and hands out nothing yet", async () => {
+		const { id } = await h.uploads.begin(
+			"owner",
+			{ name: "film.mp4", size: 4, kind: "file" },
+			"owner",
+		);
+		const { url } = await h.links.ahead({ uploadId: id });
+		const reply = ResolveReply.parse((await resolve(tokenOf(url))).json());
+		expect(reply).toMatchObject({
+			state: "ok",
+			view: { kind: "pending", title: "film.mp4" },
+		});
+		if (reply.state !== "ok") return;
+		expect(JSON.stringify(reply.view)).not.toContain(id);
+		for (const itemId of [id, `upload:${id}`, "null"]) {
+			const res = await app.inject({
+				method: "GET",
+				url: `/item/${encodeURIComponent(itemId)}/content`,
+				headers: withGrant(reply.grant),
+			});
+			expect(res.statusCode).toBe(404);
+		}
+	});
+
 	test("a download link resolves to a grant and the item, a folder with its files", async () => {
 		const { reply, item } = await downloadLink("photo.jpg", "abc");
 		expect(reply.state).toBe("ok");

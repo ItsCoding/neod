@@ -25,6 +25,8 @@ export interface DropEventMap {
 	"room.directOn": [roomId: string];
 	/** The room's password changed: what the old one opened ends. */
 	"room.rekeyed": [roomId: string];
+	/** An upload became the item `itemId`. */
+	"upload.committed": [uploadId: string, itemId: string];
 	"item.added": [view: DropItemView];
 	"item.changed": [view: DropItemView];
 	/** Only what the panel is told of an item changed (a send, its date): the rooms are not told. */

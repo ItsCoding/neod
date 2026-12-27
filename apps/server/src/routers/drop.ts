@@ -5,6 +5,7 @@ import {
 	type DropEvent,
 	DropFreezeStatus,
 	DropItemView,
+	DropLinkAheadInput,
 	DropLinkBundleInput,
 	DropLinkCreated,
 	DropLinkCreateInput,
@@ -413,6 +414,17 @@ export const dropRouter = router({
 					input.kind === "download" ? "download" : "upload",
 					input,
 				);
+				return created;
+			}),
+
+		/** A link for a file that is still being uploaded; it is the file's link when the upload is done. */
+		ahead: panelOnly
+			.input(DropLinkAheadInput)
+			.output(DropLinkCreated)
+			.mutation(async ({ ctx, input }) => {
+				requirePanelSession(ctx);
+				const created = await dropOf(ctx).links.ahead(input);
+				auditLinkCreated(ctx, created, "download", input);
 				return created;
 			}),
 

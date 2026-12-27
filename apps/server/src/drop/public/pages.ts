@@ -86,6 +86,14 @@ export function linkPage(
 	view: Exclude<LinkView, { kind: "room" }>,
 	chunkBytes?: number,
 ): string {
+	if (view.kind === "pending") {
+		return layout(
+			view.title,
+			`<h1>${esc(view.title)}</h1>
+<p class="muted">This file is still being uploaded. Look again in a moment. Available until ${until(view.expiresAt)}.</p>
+<a class="button" href="${esc(base)}">Try again</a>`,
+		);
+	}
 	if (view.kind === "download") {
 		const item = view.item;
 		const files =

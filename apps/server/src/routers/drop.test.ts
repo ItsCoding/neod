@@ -167,6 +167,7 @@ describe("drop router", () => {
 		await refused(() => c.drop.links.revoke({ id: "x" }));
 		await refused(() => c.drop.links.address({ id: "x" }));
 		await refused(() => c.drop.links.bundle({ itemIds: ["x", "y"] }));
+		await refused(() => c.drop.links.ahead({ uploadId: "x" }));
 		await refused(() => c.drop.links.forget({ id: "x" }));
 		await refused(() => c.drop.rooms.forget({ id: "x" }));
 		await refused(() => c.drop.links.update({ id: "x", title: "y" }));
@@ -454,6 +455,7 @@ describe("drop router", () => {
 		} as Context;
 		for (const run of [
 			() => call(assistant).drop.links.bundle({ itemIds: ["x", "y"] }),
+			() => call(assistant).drop.links.ahead({ uploadId: "x" }),
 			() =>
 				call(assistant).drop.rooms.create({
 					title: "Party",

@@ -40,6 +40,8 @@ interface Slot {
  * goes on in the background like a NAS copy does.
  */
 const INLINE_COMMIT_BYTES = 64 * 1024 * 1024;
+/** The owner of every upload the panel makes. (Links and rooms have their own: `link:<id>`, `room:<id>`.) */
+export const OWNER_UPLOADS = "owner";
 /** The size of the chunks `ingestFiles` cuts the bytes into. */
 const INGEST_CHUNK_BYTES = 8 * 1024 * 1024;
 
@@ -831,6 +833,7 @@ export class DropUploads {
 		await this.deps.storage.removeStaging(row.stagingDir).catch(() => {});
 		const view = toItemView(inserted);
 		// `DropEvents` guards every listener: one that throws cannot make this commit look failed.
+		this.deps.events.emit("upload.committed", id, view.id);
 		if (!inserted.hidden) this.deps.events.emit("item.added", view);
 		return view;
 	}

@@ -282,6 +282,13 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 				remainingBytes: Math.max(0, cap - link.usedBytes),
 			};
 		}
+		if (link.uploading) {
+			return {
+				kind: "pending",
+				title: link.title,
+				expiresAt: link.expiresAt,
+			};
+		}
 		const row = link.itemId ? liveItem(deps.db, link.itemId) : undefined;
 		if (!row || row.kind === "text" || row.relPath === null) return undefined;
 		const listed =

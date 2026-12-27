@@ -4,6 +4,7 @@ import {
 	DROP_ENDED_KEEP_DAYS,
 	type DropFreezeStatus,
 	type DropItemKind,
+	type DropLinkAheadInput,
 	type DropLinkBundleInput,
 	type DropLinkCreated,
 	type DropLinkCreateInput,
@@ -28,7 +29,7 @@ import type { DropEvents } from "./events.js";
 import { limitKeyOf } from "./internal-protocol.js";
 import { type DropItems, heldAfter, type ItemFile } from "./items.js";
 import { normaliseName, sanitiseName } from "./names.js";
-import type { DropUploads } from "./uploads.js";
+import { type DropUploads, OWNER_UPLOADS } from "./uploads.js";
 import { liveItem } from "./view.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -44,6 +45,10 @@ const TELL_EVERY_MS = 3000;
 const FREEZE_KEEP_MS = 15 * 60 * 1000;
 /** Copies from Files that may run at once. */
 const FREEZE_MAX_RUNNING = 2;
+/** A link whose `itemId` begins with this waits for the upload named after it (no item's id has a colon). */
+const AHEAD = "upload:";
+const aheadOf = (itemId: string | null): string | undefined =>
+	itemId?.startsWith(AHEAD) ? itemId.slice(AHEAD.length) : undefined;
 const TOO_MANY_COPIES =
 	"Two copies for links are still running; wait for one to finish";
 /** The uploads of a frozen copy are these owner's, apart from the panel's own open uploads. */
@@ -132,6 +137,79 @@ export class DropLinks {
 		this.limiter = deps.limiter ?? new RateLimiter(5, 15 * 60 * 1000);
 		this.linkLimiter = deps.linkLimiter ?? new RateLimiter(5, 15 * 60 * 1000);
 		this.addresses = deps.addresses ?? new DropAddresses(undefined);
+		deps.events?.on("upload.committed", (uploadId, itemId) =>
+			this.arrived(uploadId, itemId),
+		);
+	}
+
+	/** The links that waited for an upload hand out its item from now on. */
+	private arrived(uploadId: string, itemId: string): void {
+		const { changes } = this.deps.db
+			.update(dropLink)
+			.set({ itemId })
+			.where(eq(dropLink.itemId, `${AHEAD}${uploadId}`))
+			.run();
+		if (changes > 0) this.changed();
+	}
+
+	/**
+	 * A link that waits for an upload, brought up to date: the item when the upload is done, ended when the upload was given
+	 * up. Any other link is as it is.
+	 */
+	private settle(row: LinkRow): LinkRow {
+		const uploadId = aheadOf(row.itemId);
+		if (uploadId === undefined || row.revokedAt !== null) return row;
+		const upload = this.deps.db
+			.select()
+			.from(dropUpload)
+			.where(eq(dropUpload.id, uploadId))
+			.get();
+		if (upload && upload.committedAt === null) return row;
+		const itemId = upload?.itemId ?? null;
+		const next =
+			itemId !== null && liveItem(this.deps.db, itemId)
+				? { itemId }
+				: { revokedAt: this.deps.clock() };
+		this.deps.db
+			.update(dropLink)
+			.set(next)
+			.where(eq(dropLink.id, row.id))
+			.run();
+		if ("revokedAt" in next) this.addresses.forget("link", row.id);
+		return { ...row, ...next };
+	}
+
+	/**
+	 * A download link for a file the owner is still uploading. It can be copied at once, says to whoever opens it that the
+	 * file is not there yet, and is the file's link when the upload is done. Only the owner's own uploads have one.
+	 */
+	async ahead(input: DropLinkAheadInput): Promise<DropLinkCreated> {
+		const { uploadId, ...rest } = input;
+		const options = checkedOptions({ kind: "download", ...rest });
+		const passwordHash =
+			options.password === undefined
+				? null
+				: await hashPassword(options.password);
+		const upload = this.deps.db
+			.select()
+			.from(dropUpload)
+			.where(eq(dropUpload.id, uploadId))
+			.get();
+		if (!upload || upload.owner !== OWNER_UPLOADS) {
+			throw new DropError("not-found", "No such upload");
+		}
+		if (upload.committedAt !== null && upload.itemId !== null) {
+			return this.insert(
+				{ kind: "download", itemId: upload.itemId },
+				options,
+				passwordHash,
+			);
+		}
+		return this.insert(
+			{ kind: "ahead", uploadId, title: upload.name },
+			options,
+			passwordHash,
+		);
 	}
 
 	/**
@@ -184,7 +262,9 @@ export class DropLinks {
 	}
 
 	private insert(
-		input: DropLinkCreateInput,
+		input:
+			| DropLinkCreateInput
+			| { kind: "ahead"; uploadId: string; title: string },
 		options: { expiresDays?: number; capBytes?: number },
 		passwordHash: string | null,
 	): DropLinkCreated {
@@ -203,6 +283,9 @@ export class DropLinks {
 			}
 			itemId = item.id;
 			title = item.name;
+		} else if (input.kind === "ahead") {
+			itemId = `${AHEAD}${input.uploadId}`;
+			title = input.title;
 		} else {
 			title = input.title;
 		}
@@ -211,7 +294,7 @@ export class DropLinks {
 		const row: LinkRow = {
 			id: newId(),
 			tokenHash: hash,
-			kind: input.kind,
+			kind: input.kind === "upload" ? "upload" : "download",
 			itemId,
 			title,
 			passwordHash,
@@ -241,7 +324,7 @@ export class DropLinks {
 			.from(dropLink)
 			.orderBy(desc(dropLink.createdAt), desc(dropLink.id))
 			.all()
-			.map((row) => this.view(row));
+			.map((row) => this.view(this.settle(row)));
 	}
 
 	get(id: string): DropLinkView | undefined {
@@ -436,7 +519,7 @@ export class DropLinks {
 		password: string | undefined,
 		ip: string,
 	): Promise<ResolveResult> {
-		const row =
+		const found =
 			typeof token === "string" && token.length > 0 && token.length <= 200
 				? this.deps.db
 						.select()
@@ -444,9 +527,10 @@ export class DropLinks {
 						.where(eq(dropLink.tokenHash, hashToken(token)))
 						.get()
 				: undefined;
+		const row = found && this.settle(found);
 		const now = this.deps.clock();
 		if (!row || row.revokedAt !== null || row.expiresAt <= now) return neutral;
-		if (row.kind === "download") {
+		if (row.kind === "download" && aheadOf(row.itemId) === undefined) {
 			const item = row.itemId ? liveItem(this.deps.db, row.itemId) : undefined;
 			if (!item) return neutral;
 		}
@@ -897,15 +981,17 @@ export class DropLinks {
 	// ---------------------------------------------------------------------------------------------------------------------
 
 	private rowOf(id: string): LinkRow | undefined {
-		return this.deps.db
+		const row = this.deps.db
 			.select()
 			.from(dropLink)
 			.where(eq(dropLink.id, id))
 			.get();
+		return row && this.settle(row);
 	}
 
 	private view(row: LinkRow): DropLinkView {
 		const now = this.deps.clock();
+		const uploading = aheadOf(row.itemId) !== undefined;
 		const item = row.itemId
 			? this.deps.db
 					.select({
@@ -940,8 +1026,9 @@ export class DropLinks {
 			id: row.id,
 			kind: row.kind as DropLinkView["kind"],
 			title: row.title,
-			itemId: row.itemId,
+			itemId: uploading ? null : row.itemId,
 			itemName: item?.name ?? null,
+			...(uploading ? { uploading } : {}),
 			...(item
 				? { itemKind: item.kind as DropItemKind, itemSize: item.size }
 				: {}),

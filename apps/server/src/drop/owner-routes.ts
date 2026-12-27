@@ -18,7 +18,7 @@ import type { DropDevices } from "./devices.js";
 import { DropError } from "./errors.js";
 import type { DropRooms } from "./rooms.js";
 import type { DropStorage } from "./storage.js";
-import type { DropUploads } from "./uploads.js";
+import { type DropUploads, OWNER_UPLOADS } from "./uploads.js";
 import { liveItem } from "./view.js";
 
 export const DROP_ROUTES = {
@@ -31,8 +31,7 @@ export const DROP_ROUTES = {
 	ZIP: "/api/drop/item/:id/zip",
 } as const;
 
-/** The owner of every upload the panel makes. (Links and rooms have their own: `link:<id>`, `room:<id>`.) */
-export const OWNER_UPLOADS = "owner";
+export { OWNER_UPLOADS };
 
 export interface DropRoutesDeps {
 	networkOf: NetworkOfRequest;
