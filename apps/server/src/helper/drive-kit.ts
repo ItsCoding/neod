@@ -147,6 +147,8 @@ export interface UnitCall {
 	label: string;
 	/** The program's standard output comes back (a read); else it goes to the journal. */
 	capture?: boolean;
+	/** With `capture`: also this many bytes of its standard error. No property of the unit can put it anywhere else. */
+	stderrBytes?: number;
 	/** Further properties of the unit. */
 	properties?: string[];
 }
@@ -163,7 +165,7 @@ export function createDriveKit(
 	async function unit(
 		scope: string,
 		call: UnitCall,
-	): Promise<{ code: number | null; stdout: string }> {
+	): Promise<{ code: number | null; stdout: string; stderr?: string }> {
 		seq += 1;
 		const hash = createHash("sha256").update(scope).digest("hex").slice(0, 10);
 		const name = `neo-drive-${hash}-${epoch}-${seq}`;
@@ -203,6 +205,7 @@ export function createDriveKit(
 			],
 			timeoutMs: call.timeoutMs + 10_000,
 			maxOutputBytes: call.maxOutputBytes ?? 4096,
+			...(call.stderrBytes ? { stderrBytes: call.stderrBytes } : {}),
 			label: call.label,
 		});
 		return out;

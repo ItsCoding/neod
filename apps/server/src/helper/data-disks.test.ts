@@ -157,7 +157,10 @@ class World {
 	/** A journal is left: a mount clears it. */
 	ext4Open = false;
 	/** Answers of a program, one per run, before `exit` counts. */
-	queued = new Map<string, { code: number; stdout?: string }[]>();
+	queued = new Map<
+		string,
+		{ code: number; stdout?: string; stderr?: string }[]
+	>();
 	/** Holders by the kernel name of a drive or partition, as `/sys/block` lists them. */
 	holders = new Map<string, string[]>();
 	/** Partitions the kernel knows and lsblk does not list. */
@@ -308,7 +311,13 @@ class World {
 		const next = this.queued.get(file)?.shift();
 		if (next !== undefined) {
 			this.order.push(`${name} ${args.at(-1)}`);
-			return { code: next.code, stdout: next.stdout ?? "" };
+			// What a program warns about comes back only where it was asked for: `systemd-run` hands it to its caller's
+			// stderr, whatever the unit's own setting says.
+			return {
+				code: next.code,
+				stdout: next.stdout ?? "",
+				...(call.stderrBytes ? { stderr: next.stderr ?? "" } : {}),
+			};
 		}
 		if (file === DATA_DISK_BINS.wipefs && args.includes("--no-act")) {
 			this.order.push("wipefs look");
@@ -1552,7 +1561,7 @@ describe("the check of a disk whose files are kept", () => {
 	it("mounts an xfs disk once where nobody sees it to replay its log, and checks again", async () => {
 		const r = xfs();
 		r.world.queued.set(DATA_DISK_BINS.xfsRepair, [
-			{ code: 1, stdout: ALERT },
+			{ code: 1, stderr: ALERT },
 			{ code: 0 },
 		]);
 		await r.attach();
@@ -1561,16 +1570,13 @@ describe("the check of a disk whose files are kept", () => {
 			device: "/dev/sdb1",
 			fsType: "xfs",
 		});
-		expect(
-			r.world.cmds.find((c) => c.file === DATA_DISK_BINS.xfsRepair)?.props,
-		).toContain("StandardError=inherit");
 	});
 
 	it("refuses an xfs disk with errors left after the replay", async () => {
 		const r = xfs();
 		r.world.queued.set(DATA_DISK_BINS.xfsRepair, [
-			{ code: 1, stdout: ALERT },
-			{ code: 1, stdout: "bad" },
+			{ code: 1, stderr: ALERT },
+			{ code: 1, stderr: "bad" },
 		]);
 		await refused(r.attach(), "CONFLICT", /errors/);
 		nothingMade();
@@ -1578,7 +1584,7 @@ describe("the check of a disk whose files are kept", () => {
 
 	it("does not mount an xfs disk with errors that are not a log to replay", async () => {
 		const r = xfs();
-		r.world.queued.set(DATA_DISK_BINS.xfsRepair, [{ code: 1, stdout: "bad" }]);
+		r.world.queued.set(DATA_DISK_BINS.xfsRepair, [{ code: 1, stderr: "bad" }]);
 		await refused(r.attach(), "CONFLICT", /errors/);
 		expect(r.world.childCalls.map((c) => c.action)).not.toContain("replay");
 		nothingMade();

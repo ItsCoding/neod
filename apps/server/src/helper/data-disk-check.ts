@@ -11,10 +11,10 @@ export interface CheckDeps {
 		args: string[],
 	) => Promise<{ code: number | null; stdout: string }>;
 	e2fsck: (args: string[]) => Promise<{ code: number | null }>;
-	/** With what it printed: one of its warnings says that there is a log it did not look at. */
+	/** With everything it printed: one of its warnings says that there is a log it did not look at. */
 	xfsRepair: (
 		args: string[],
-	) => Promise<{ code: number | null; stdout: string }>;
+	) => Promise<{ code: number | null; warnings: string }>;
 	/** Mounts the disk once where nobody sees it and lets it go; false when that did not work. */
 	replay: () => Promise<boolean>;
 }
@@ -78,7 +78,7 @@ async function checkXfs(
 		const out = await deps.xfsRepair(["-n", "--", device]);
 		return {
 			code: out.code,
-			log: out.stdout.includes("ignored because the -n option"),
+			log: out.warnings.includes("ignored because the -n option"),
 		};
 	};
 	const first = await repair();

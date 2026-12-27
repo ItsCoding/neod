@@ -263,6 +263,7 @@ export function createDataDiskOpsModule(
 			timeoutMs?: number;
 			kind?: "read" | "write" | "mount";
 			maxOutputBytes?: number;
+			stderrBytes?: number;
 			properties?: string[];
 		} = {},
 	) {
@@ -275,6 +276,7 @@ export function createDataDiskOpsModule(
 			timeoutMs: over.timeoutMs ?? MINUTE,
 			maxOutputBytes: over.maxOutputBytes ?? 64 * 1024,
 			properties: over.properties,
+			stderrBytes: over.stderrBytes,
 			label: file.slice(file.lastIndexOf("/") + 1),
 		});
 	}
@@ -901,13 +903,18 @@ export function createDataDiskOpsModule(
 					],
 				}),
 			// Its warnings go to stderr, and one of them says that there is a log to replay.
-			xfsRepair: (args) =>
-				program(scope, deps.bins.xfsRepair, args, {
+			xfsRepair: async (args) => {
+				const out = await program(scope, deps.bins.xfsRepair, args, {
 					...long,
 					capture: true,
 					maxOutputBytes: 4 * 1024 * 1024,
-					properties: [...readerSandbox(device), "StandardError=inherit"],
-				}),
+					// That warning comes early: what is cut off behind this is not needed.
+					stderrBytes: 1024 * 1024,
+					properties: readerSandbox(device),
+				});
+				// What it prints names files of the disk: it is searched and goes nowhere.
+				return { code: out.code, warnings: `${out.stdout}${out.stderr ?? ""}` };
+			},
 			replay: async () =>
 				(
 					await child(scope, { action: "replay", device, fsType }, Done, {

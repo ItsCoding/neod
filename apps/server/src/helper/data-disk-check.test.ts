@@ -286,7 +286,7 @@ describe("the check of an xfs disk", () => {
 	const ALERT =
 		"ALERT: The filesystem has valuable metadata changes in a log which is being\nignored because the -n option was used.";
 	const run = async (
-		answers: { code: number; stdout?: string }[],
+		answers: { code: number; warnings?: string }[],
 		replayed = true,
 	) => {
 		const calls: string[] = [];
@@ -300,7 +300,7 @@ describe("the check of an xfs disk", () => {
 			xfsRepair: async (args) => {
 				calls.push(`repair ${args.join(" ")}`);
 				const next = answers.shift();
-				return { code: next?.code ?? 0, stdout: next?.stdout ?? "" };
+				return { code: next?.code ?? 0, warnings: next?.warnings ?? "" };
 			},
 			replay: async () => {
 				calls.push("replay");
@@ -318,7 +318,7 @@ describe("the check of an xfs disk", () => {
 	});
 
 	it("replays a log that was not replayed, and checks again", async () => {
-		const out = await run([{ code: 1, stdout: ALERT }, { code: 0 }]);
+		const out = await run([{ code: 1, warnings: ALERT }, { code: 0 }]);
 		expect(out.verdict).toBe("sound");
 		expect(out.calls).toEqual([
 			"repair -n -- /dev/sdb1",
@@ -365,7 +365,7 @@ describe("the check of an xfs disk", () => {
 		"refuses when %s",
 		async (_, answers, replayed, calls, verdict) => {
 			const out = await run(
-				answers.map(([code, stdout]) => ({ code, stdout })),
+				answers.map(([code, warnings]) => ({ code, warnings })),
 				replayed,
 			);
 			expect(out.verdict).toBe(verdict);
