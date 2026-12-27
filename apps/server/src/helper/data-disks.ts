@@ -182,7 +182,6 @@ const Refusal = z.strictObject({
 		"neod-taken",
 		"marker-foreign",
 		"marker-link",
-		"not-empty",
 		"link",
 	]),
 });
@@ -231,7 +230,6 @@ const REFUSALS: Record<DiskChildRefusal, string> = {
 		"This disk was a data disk of another neod. Look at it again.",
 	"marker-link":
 		"There is something on the disk where neod puts its marker. Rename .neod-disk on the disk first.",
-	"not-empty": "The disk is not empty",
 	link: "Something else is where neod keeps that folder on the disk. Rename it there first.",
 };
 const NO_FOLDER =
@@ -252,8 +250,6 @@ export function createDataDiskOpsModule(
 	deps: DataDiskDeps,
 	kit: DriveKit = createDriveKit(deps),
 ): OpsModule & { ops: Pick<Handlers, DataDiskOp> } {
-	/** File systems this process made: only those get an owner on their top folder. Gone with the process, on purpose. */
-	const erasedHere = new Set<string>();
 	const pathOf = (slot: DataSlot): string => join(deps.root, slot);
 	const slotKey = (slot: DataSlot): string => `slot:${slot}`;
 
@@ -763,6 +759,7 @@ export function createDataDiskOpsModule(
 			kit.requireChangeable(drive, facts, sigs);
 			await requireTool(deps.bins.mkfs, "mkfs.ext4");
 			await requireTool(deps.bins.sfdisk, "sfdisk");
+			const ownerGid = await loginGid();
 			if (!args.holdsFiles && !isBlank(drive, sigs))
 				throw new NeoError(
 					"CONFLICT",
@@ -852,7 +849,13 @@ export function createDataDiskOpsModule(
 					"-L",
 					args.label === "" ? "neod-data" : args.label,
 					"-E",
-					"lazy_itable_init=1,lazy_journal_init=1",
+					[
+						"lazy_itable_init=1,lazy_journal_init=1",
+						// The owner's group may put things on the disk; the sticky bit keeps what is root's from being removed.
+						...(ownerGid === null
+							? []
+							: [`root_owner=0:${ownerGid}`, "root_perms=01775"]),
+					].join(","),
 					"--",
 					made.path,
 				],
@@ -864,7 +867,6 @@ export function createDataDiskOpsModule(
 				(await kit.probe(args.driveId, made.path)).uuid,
 			);
 			if (!uuid.success) throw new NeoError("UNAVAILABLE", failed);
-			erasedHere.add(uuid.data);
 			const done = await kit.find(args.driveId);
 			return {
 				partition: made.path,
@@ -930,7 +932,6 @@ export function createDataDiskOpsModule(
 			uuid: string;
 			slot: DataSlot;
 			diskId: string;
-			erased: boolean;
 			takeOver: boolean;
 		},
 		ctx?: OpContext,
@@ -957,41 +958,33 @@ export function createDataDiskOpsModule(
 					);
 				if (sig?.uuid !== uuid) throw new NeoError("CONFLICT", CHANGED);
 				await requireOneDevice(args.driveId, uuid, partition);
-				if (args.erased && !erasedHere.has(uuid))
-					throw new NeoError(
-						"CONFLICT",
-						"neod has not erased this disk. Look at it again.",
-					);
 				/** Right before a write: the same drive, still free, and nothing on top of it. */
 				const stillFree = async () => {
 					await kit.recheck(args.driveId, drive, sigs);
 					await requireNothingOnTop(drive);
 				};
-				if (!args.erased) {
-					// Everything attach can refuse the slot for is asked before the disk is written to, and again later.
-					await requireBare(slot);
-					await requireSlotFolder(slot);
-					ctx?.progress?.({ step: "check-files" });
-					const refusal =
-						fsType.data === "ext4"
-							? await ext4Refusal(args.driveId, partition)
-							: null;
-					if (refusal === "errors") throw new NeoError("CONFLICT", ERRORS);
-					if (refusal !== null) throw new NeoError("UNAVAILABLE", UNCHECKED);
-					// Everything a disk can be refused for is looked at before anything is written to it.
-					const look = await lookAt(args.driveId, partition, fsType.data);
-					if (look === null) throw new NeoError("UNAVAILABLE", UNCHECKED);
-					if (look.neodTaken) throw new NeoError("CONFLICT", NEOD_TAKEN);
-					if (
-						look.marker !== null &&
-						look.marker.diskId !== args.diskId &&
-						!args.takeOver
-					)
-						throw new NeoError("CONFLICT", REFUSALS["marker-foreign"]);
-					await stillFree();
-					await check(args.driveId, partition, fsType.data);
-				}
-				const ownerGid = args.erased ? await loginGid() : null;
+				// Everything attach can refuse the slot for is asked before the disk is written to, and again later.
+				await requireBare(slot);
+				await requireSlotFolder(slot);
+				ctx?.progress?.({ step: "check-files" });
+				const refusal =
+					fsType.data === "ext4"
+						? await ext4Refusal(args.driveId, partition)
+						: null;
+				if (refusal === "errors") throw new NeoError("CONFLICT", ERRORS);
+				if (refusal !== null) throw new NeoError("UNAVAILABLE", UNCHECKED);
+				// Everything a disk can be refused for is looked at before anything is written to it.
+				const look = await lookAt(args.driveId, partition, fsType.data);
+				if (look === null) throw new NeoError("UNAVAILABLE", UNCHECKED);
+				if (look.neodTaken) throw new NeoError("CONFLICT", NEOD_TAKEN);
+				if (
+					look.marker !== null &&
+					look.marker.diskId !== args.diskId &&
+					!args.takeOver
+				)
+					throw new NeoError("CONFLICT", REFUSALS["marker-foreign"]);
+				await stillFree();
+				await check(args.driveId, partition, fsType.data);
 
 				// The checks can take long on a large disk: the drive once more.
 				await stillFree();
@@ -1038,7 +1031,6 @@ export function createDataDiskOpsModule(
 								createdAt: deps.now(),
 							},
 							takeOver: args.takeOver,
-							ownerGid,
 						},
 						path,
 					);

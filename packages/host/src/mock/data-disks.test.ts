@@ -23,7 +23,6 @@ const rig = () => {
 			uuid: d.partitions[0]?.uuid ?? "",
 			slot: "disk1",
 			diskId: DISK_ID,
-			erased: false,
 			takeOver: false,
 			...over,
 		});
@@ -52,7 +51,6 @@ describe("data disks of the mock host", () => {
 				uuid: before.partitions[0]?.uuid ?? "",
 				slot: "disk1",
 				diskId: DISK_ID,
-				erased: false,
 				takeOver: false,
 			},
 			{ onProgress: (p: { step: string }) => steps.push(p.step) },
@@ -92,7 +90,7 @@ describe("data disks of the mock host", () => {
 			holdsFiles: true,
 			label: "travel",
 		});
-		await attach("/dev/sdc", { erased: true, uuid: made.uuid });
+		await attach("/dev/sdc", { uuid: made.uuid });
 		expect((await drive("/dev/sdc")).use).toContain("data-disk");
 		await expect(
 			helper.call("drive.format", {
@@ -113,7 +111,7 @@ describe("data disks of the mock host", () => {
 			holdsFiles: true,
 			label: "",
 		});
-		await attach("/dev/sdc", { erased: true, uuid: made.uuid });
+		await attach("/dev/sdc", { uuid: made.uuid });
 		await helper.call("datadisk.stop", { slot: "disk1" });
 		expect((await helper.call("datadisk.status", {})).slots[0]?.mounted).toBe(
 			false,

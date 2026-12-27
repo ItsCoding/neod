@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
 	existsSync,
 	mkdirSync,
@@ -6,6 +7,7 @@ import {
 	readFileSync,
 	rmSync,
 	symlinkSync,
+	truncateSync,
 	writeFileSync,
 } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
@@ -238,6 +240,8 @@ class World {
 	/** How many devices each btrfs file system says it spans. */
 	btrfsDevices = "1";
 	machineDisks: string[] | null = [];
+	/** The installer names no login user. */
+	noLoginUser = false;
 	/** How long each `systemctl` call may take, by verb. */
 	systemctlTimeouts = new Map<string, number>();
 	/** Called after `systemctl` did its work, with the verb. */
@@ -500,7 +504,8 @@ class World {
 		if (path === "/etc/passwd")
 			return "neo:x:995:994::/var/lib/neo:/bin/false\nuser:x:1000:1001::/home/user:/bin/bash\n";
 		if (path === "/etc/group") return "neo-stacks:x:990:neo\n";
-		if (path === "/etc/neo/neo.env") return "NEO_LOGIN_USER=user\n";
+		if (path === "/etc/neo/neo.env")
+			return this.noLoginUser ? "" : "NEO_LOGIN_USER=user\n";
 		return null;
 	};
 
@@ -612,7 +617,6 @@ function rigAs(rootUid: number, ...devices: N[]) {
 			uuid: U_PHOTOS,
 			slot: "disk1",
 			diskId: DISK_ID,
-			erased: false,
 			takeOver: false,
 			...over,
 		});
@@ -826,7 +830,7 @@ describe("datadisk.erase", () => {
 			"-L",
 			"photos",
 			"-E",
-			"lazy_itable_init=1,lazy_journal_init=1",
+			"lazy_itable_init=1,lazy_journal_init=1,root_owner=0:1001,root_perms=01775",
 			"--",
 			"/dev/sdb1",
 		]);
@@ -1119,7 +1123,6 @@ describe("datadisk.attach", () => {
 				createdAt: 1_800_000_000_000,
 			},
 			takeOver: false,
-			ownerGid: null,
 		});
 		const child = r.world.cmds.filter((c) => c.file === DATA_DISK_BINS.node);
 		expect(child.at(-1)?.props).toContain(
@@ -1142,22 +1145,18 @@ describe("datadisk.attach", () => {
 		);
 	});
 
-	it("gives the top folder to the owner only after an erase this helper made", async () => {
+	// The owner's group gets the top folder while the file system is made: an attach, also after a restart of the helper,
+	// changes nothing on it.
+	it("keeps an erased disk like any other one", async () => {
 		const r = rig();
-		await refused(r.attach({ erased: true }), "CONFLICT", /erased/);
-		nothingMade();
 		await r.drive("datadisk.erase", SDB, {
 			slot: "disk1",
 			holdsFiles: true,
 			label: "",
 		});
-		await r.attach({ erased: true, uuid: U_NEW });
-		expect(r.world.childCalls.at(-1)).toMatchObject({
-			action: "prepare",
-			ownerGid: 1001,
-		});
-		// A file system made a moment ago needs no check.
-		expect(r.world.order.some((s) => s.startsWith("e2fsck"))).toBe(false);
+		await r.attach({ uuid: U_NEW });
+		expect(r.world.order.some((s) => s.startsWith("e2fsck"))).toBe(true);
+		expect(r.world.childCalls.at(-1)).not.toHaveProperty("ownerGid");
 	});
 
 	it("refuses when the file system has errors, and makes nothing", async () => {
@@ -1301,7 +1300,6 @@ describe("datadisk.attach", () => {
 				uuid: U_NEW,
 				slot: "disk1",
 				diskId: DISK_ID,
-				erased: false,
 				takeOver: false,
 			}),
 			"CONFLICT",
@@ -1690,7 +1688,6 @@ describe("refusals of attach", () => {
 				uuid: "11111111-1111-2222-3333-444455556666",
 				slot: "disk1",
 				diskId: DISK_ID,
-				erased: false,
 				takeOver: false,
 			}),
 			/system/,
@@ -1787,6 +1784,47 @@ describe("refusals of attach", () => {
 		await refused(r.attach(), "CONFLICT", /its place is still taken/);
 		expect(existsSync(unitFile())).toBe(true);
 	});
+});
+
+describe("the top folder of an erased disk", () => {
+	const made = async (r: ReturnType<typeof rig>) => {
+		await r.drive("datadisk.erase", SDB, {
+			slot: "disk1",
+			holdsFiles: true,
+			label: "",
+		});
+		return r.world.cmds.find((c) => c.file === DATA_DISK_BINS.mkfs)?.args ?? [];
+	};
+
+	it("is made for the owner's group, with nothing in it removable by them", async () => {
+		expect(await made(rig())).toContain(
+			"lazy_itable_init=1,lazy_journal_init=1,root_owner=0:1001,root_perms=01775",
+		);
+	});
+
+	it("stays root's where the installer names no login user", async () => {
+		const r = rig();
+		r.world.noLoginUser = true;
+		expect(await made(r)).toContain("lazy_itable_init=1,lazy_journal_init=1");
+	});
+
+	it.skipIf(!existsSync("/usr/sbin/debugfs"))(
+		"comes out that way from the real mkfs.ext4",
+		async () => {
+			const args = await made(rig());
+			const image = join(base, "made.img");
+			writeFileSync(image, "");
+			truncateSync(image, 64 * 1024 * 1024);
+			const run = (file: string, over: string[]) =>
+				spawnSync(file, over, { encoding: "utf8" });
+			expect(
+				run("/usr/sbin/mkfs.ext4", [...args.slice(0, -1), image]).status,
+			).toBe(0);
+			const top = run("/usr/sbin/debugfs", ["-R", "stat <2>", image]).stdout;
+			expect(top).toMatch(/Mode:\s+01775/);
+			expect(top).toMatch(/User:\s+0\s+Group:\s+1001/);
+		},
+	);
 });
 
 describe("what is left behind", () => {

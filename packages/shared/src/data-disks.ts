@@ -154,7 +154,6 @@ export const DataDiskAttachArgs = z.strictObject({
 	slot: DataSlot,
 	diskId: DataDiskId,
 	/** This attach follows an erase the helper just did: only then does the top folder get an owner. */
-	erased: z.boolean(),
 	/** The disk carries the marker of another data disk and the owner wants this neod to take it. */
 	takeOver: z.boolean(),
 });

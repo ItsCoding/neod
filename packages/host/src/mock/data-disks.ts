@@ -84,7 +84,6 @@ export function createMockDataDisks(
 	opts: { stepMs: number },
 ): MockDataDisks {
 	const slots = new Map<DataSlot, Slot>();
-	const erasedHere = new Set<string>();
 	let made = 0;
 	const wait = () =>
 		new Promise<void>((resolve) => setTimeout(resolve, opts.stepMs));
@@ -227,7 +226,6 @@ export function createMockDataDisks(
 				},
 			];
 			drive.use = [];
-			erasedHere.add(uuid);
 			table.refresh(drive);
 			return {
 				partition: path,
@@ -256,14 +254,9 @@ export function createMockDataDisks(
 					"CONFLICT",
 					"The disk changed since you looked at it. Look at it again.",
 				);
-			if (args.erased && !erasedHere.has(args.uuid))
-				throw new NeoError(
-					"CONFLICT",
-					"neod has not erased this disk. Look at it again.",
-				);
 			const fsType = part.fsType;
 			for (const step of [
-				...(args.erased ? [] : (["check-files"] as const)),
+				"check-files",
 				"protect",
 				"connect",
 				"folder",

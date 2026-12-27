@@ -19,6 +19,7 @@ import {
 	type DiskChildRequest,
 	deviceNumber,
 	mountStateAt,
+	openFolder,
 	realDiskChildDeps,
 	runDiskChild,
 } from "./disk-child.js";
@@ -111,7 +112,6 @@ const prepare = (
 		device: "8:17",
 		marker: MARKER,
 		takeOver: false,
-		ownerGid: null,
 		...over,
 	});
 
@@ -236,34 +236,6 @@ describe("preparing a disk", () => {
 		expect(owners).toEqual([`/neod ${UID}:${UID} 755`]);
 	});
 
-	it("gives the top folder of an erased disk to the owner's group, so that only neod's things cannot be removed", async () => {
-		mkdirSync(join(disk, "lost+found"));
-		expect(await prepare({ ownerGid: GID })).toEqual({ ok: true });
-		expect(owners).toContain(`/ ${UID}:${GID} 1775`);
-	});
-
-	it("leaves a disk alone that is not empty when it was said to be erased", async () => {
-		writeFileSync(join(disk, "mine.txt"), "keep");
-		expect(await prepare({ ownerGid: GID })).toEqual({
-			ok: false,
-			refusal: "not-empty",
-		});
-		expect(existsSync(join(disk, ".neod-disk"))).toBe(false);
-		expect(existsSync(join(disk, "neod"))).toBe(false);
-		expect(owners).toEqual([]);
-	});
-
-	it.each([
-		["a file", () => writeFileSync(join(disk, "neod"), "mine")],
-		["a link", () => symlinkSync(outside, join(disk, "neod"))],
-	])("refuses when neod is %s, and writes nothing", async (_, make) => {
-		make();
-		expect(await prepare()).toEqual({ ok: false, refusal: "neod-taken" });
-		expect(existsSync(join(disk, ".neod-disk"))).toBe(false);
-		expect(existsSync(join(outside, "apps"))).toBe(false);
-		expect(owners).toEqual([]);
-	});
-
 	it("refuses when neod is somebody's folder", async () => {
 		mkdirSync(join(disk, "neod"));
 		const out = await runDiskChild(
@@ -273,7 +245,6 @@ describe("preparing a disk", () => {
 				device: "8:17",
 				marker: MARKER,
 				takeOver: false,
-				ownerGid: null,
 			},
 			{ ...deps(), rootUid: UID + 1 },
 		);
@@ -290,7 +261,6 @@ describe("preparing a disk", () => {
 				device: "8:17",
 				marker: MARKER,
 				takeOver: true,
-				ownerGid: null,
 			},
 			{ ...deps(), rootUid: UID + 1 },
 		);
@@ -298,20 +268,11 @@ describe("preparing a disk", () => {
 		expect(readFileSync(join(disk, ".neod-disk"), "utf8")).toBe(before);
 	});
 
-	it("gives the top folder through no link", async () => {
+	it("opens no folder through a link", async () => {
 		const link = join(outside, "link");
 		symlinkSync(disk, link);
-		await expect(
-			run({
-				action: "prepare",
-				root: link,
-				device: "8:17",
-				marker: MARKER,
-				takeOver: false,
-				ownerGid: GID,
-			}),
-		).rejects.toMatchObject({ code: "ENOTDIR" });
-		expect(owners.some((o) => o.includes("1775"))).toBe(false);
+		await expect(openFolder(link)).rejects.toMatchObject({ code: "ENOTDIR" });
+		await (await openFolder(disk)).close();
 	});
 
 	it("refuses the marker of another disk unless it is taken over", async () => {

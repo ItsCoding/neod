@@ -71,8 +71,6 @@ export const DiskChildRequest = z.discriminatedUnion("action", [
 		device: DeviceNumber,
 		marker: DataDiskMarker,
 		takeOver: z.boolean(),
-		/** The group the top folder of an erased disk goes to; null for a disk whose files are kept (nothing is changed there). */
-		ownerGid: Id.nullable(),
 	}),
 	z.strictObject({
 		action: z.literal("folder"),
@@ -90,12 +88,7 @@ export const DiskChildRequest = z.discriminatedUnion("action", [
 export type DiskChildRequest = z.infer<typeof DiskChildRequest>;
 
 export type DiskChildRefusal =
-	| "not-mounted"
-	| "neod-taken"
-	| "marker-foreign"
-	| "marker-link"
-	| "not-empty"
-	| "link";
+	"not-mounted" | "neod-taken" | "marker-foreign" | "marker-link" | "link";
 
 export interface DiskLook {
 	ok: true;
@@ -282,7 +275,7 @@ async function replay(
 }
 
 /** A folder opened so that no link is followed; the caller owns the handle. */
-const openFolder = (path: string): Promise<FileHandle> =>
+export const openFolder = (path: string): Promise<FileHandle> =>
 	open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
 
 /** Makes the folder unless it is there, and gives it its owner and mode through the opened folder. */
@@ -341,12 +334,6 @@ async function prepare(
 	)
 		return refuse("marker-foreign");
 	if (await folderTaken(root, rootUid)) return refuse("neod-taken");
-	if (
-		request.ownerGid !== null &&
-		(await names(root)).some((n) => n !== "lost+found")
-	)
-		return refuse("not-empty");
-
 	const path = join(root, DATA_DISK_MARKER);
 	if (marker.kind === "file") await unlink(path);
 	const handle = await open(
@@ -366,15 +353,6 @@ async function prepare(
 	}
 	const folder = join(root, DATA_DISK_FOLDER);
 	await ownFolder(folder, folder, rootUid, rootUid, 0o755, deps);
-	if (request.ownerGid !== null) {
-		// Only a disk neod just erased. The sticky bit keeps the owner from removing or renaming what is root's in it.
-		const top = await openFolder(root);
-		try {
-			await deps.setOwner(top, root, rootUid, request.ownerGid, 0o1775);
-		} finally {
-			await top.close();
-		}
-	}
 	return { ok: true };
 }
 
