@@ -40,6 +40,49 @@ power_button_remove() {
 	systemctl kill -s HUP systemd-logind 2>/dev/null || true
 	return 0
 }
+
+# Data disks (Disk > Drives), for uninstall.sh: data_disks_remove <slot root> <unit folder>. Each mount unit neod wrote is stopped,
+# and only when its disk is unmounted are the unit, its drop-in and the empty slot folder removed. Nothing on a disk is read,
+# changed or removed. A disk that cannot be unmounted is left as it is, with a sentence that says how to finish.
+data_disks_remove() {
+	local root="$1" units="$2" unit name dir uuid drop removed=0
+	for unit in "$units"/srv-disks-disk[1-8].mount; do
+		[ -f "$unit" ] && [ ! -L "$unit" ] || continue
+		[ "$(head -n 1 "$unit")" = "# written by neo-helper" ] || continue
+		name="${unit##*/}"
+		dir="${name#srv-disks-}"
+		dir="$root/${dir%.mount}"
+		systemctl stop "$name" >/dev/null 2>&1 || true
+		if mountpoint -q "$dir"; then
+			log "data disks: $dir is still mounted (something is using it), so the disk was left as it is. Close what uses it, then: systemctl disable --now $name; rm $unit; chattr -i $dir; rmdir $dir"
+			continue
+		fi
+		systemctl disable --quiet "$name" >/dev/null 2>&1 || true
+		uuid="$(sed -n 's|^What=/dev/disk/by-uuid/||p' "$unit")"
+		if [[ "$uuid" =~ ^[0-9a-f-]{36}$ ]]; then
+			# systemd writes "-" in a device path as \x2d
+			drop="$units/dev-disk-by\\x2duuid-${uuid//-/\\x2d}.device.d"
+			rm -f -- "$drop/50-neo-timeout.conf"
+			rmdir -- "$drop" 2>/dev/null || true
+		fi
+		rm -f -- "$unit"
+		removed=1
+	done
+	# The slot folders: only one with nothing mounted and no unit left, and `rmdir` only, so what holds something stays.
+	for dir in "$root"/disk[1-8]; do
+		[ -d "$dir" ] && [ ! -L "$dir" ] || continue
+		[ -e "$units/srv-disks-${dir##*/}.mount" ] && continue
+		mountpoint -q "$dir" && continue
+		chattr -i "$dir" 2>/dev/null || true
+		rmdir -- "$dir" 2>/dev/null || log "data disks: $dir is not empty and stays"
+	done
+	rmdir -- "$root" 2>/dev/null || true
+	if [ "$removed" -eq 1 ]; then
+		systemctl daemon-reload
+		log "data disks: neod's mounts are removed; the files on the disks stay"
+	fi
+}
+
 # The file browser (stage 73): the sockets of the two file services, and the drop-in that names the login user.
 NEO_FILES_RUN=/run/neo-files
 # neo Drop (stage 74): the group that may open the internal socket, the runtime folder, the local Drop folders, and the mount points

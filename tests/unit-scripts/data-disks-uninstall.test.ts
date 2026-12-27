@@ -1,0 +1,182 @@
+import { spawnSync } from "node:child_process";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { TEST_BASH } from "./test-bash";
+
+// `data_disks_remove` of install/lib.sh, as uninstall.sh calls it: it takes the mounts of the data disks off the host and never
+// touches what is on a disk. systemctl, mountpoint and chattr are stand-ins that record what they were asked; a "mounted disk"
+// is a folder with files in it and a mark beside it.
+
+const INSTALL = join(import.meta.dirname, "../../install");
+const UUID = "0f0e0d0c-1111-2222-3333-444455556666";
+const DROP_IN = `dev-disk-by\\x2duuid-${UUID.replaceAll("-", "\\x2d")}.device.d`;
+
+let base = "";
+let units = "";
+let disks = "";
+beforeEach(() => {
+	base = mkdtempSync(join(tmpdir(), "neo-uninstall-disks-"));
+	units = join(base, "units");
+	disks = join(base, "disks");
+	mkdirSync(units);
+	mkdirSync(disks);
+});
+afterEach(() => {
+	rmSync(base, { recursive: true, force: true });
+});
+
+const unit = (slot: string, marker = "# written by neo-helper") =>
+	writeFileSync(
+		join(units, `srv-disks-${slot}.mount`),
+		`${marker}\n[Mount]\nWhat=/dev/disk/by-uuid/${UUID}\nWhere=${disks}/${slot}\n`,
+	);
+
+const dropIn = () => {
+	mkdirSync(join(units, DROP_IN));
+	writeFileSync(
+		join(units, DROP_IN, "50-neo-timeout.conf"),
+		"# written by neo-helper\n",
+	);
+};
+
+/** A slot folder with a disk on it: its files, and whether it can be unmounted. */
+const mounted = (slot: string, busy = false) => {
+	mkdirSync(join(disks, slot, "neod"), { recursive: true });
+	writeFileSync(join(disks, slot, ".neod-disk"), "{}");
+	writeFileSync(join(disks, slot, "neod", "kept.txt"), "kept");
+	writeFileSync(join(base, `mounted-${slot}`), busy ? "busy" : "");
+};
+
+function remove() {
+	const script = [
+		"set -euo pipefail",
+		`. ${INSTALL}/lib.sh`,
+		`log() { printf '%s\\n' "$*" >> ${base}/log; }`,
+		// A stop unmounts unless the disk is busy: the files leave the folder, as with a real unmount, but are kept aside.
+		`systemctl() {
+			printf '%s\\n' "$*" >> ${base}/systemctl
+			if [ "$1" = stop ]; then
+				slot="\${2#srv-disks-}"; slot="\${slot%.mount}"
+				if [ -f ${base}/mounted-$slot ] && [ "$(cat ${base}/mounted-$slot)" != busy ]; then
+					rm ${base}/mounted-$slot
+					mv ${disks}/$slot ${base}/unmounted-$slot
+					mkdir ${disks}/$slot
+				fi
+			fi
+		}`,
+		`mountpoint() { [ -f "${base}/mounted-\${2##*/}" ]; }`,
+		`chattr() { printf '%s\\n' "$*" >> ${base}/chattr; }`,
+		`data_disks_remove ${disks} ${units}`,
+	].join("\n");
+	const r = spawnSync(TEST_BASH, ["-c", script], { encoding: "utf8" });
+	const lines = (name: string) =>
+		existsSync(join(base, name))
+			? readFileSync(join(base, name), "utf8").split("\n").filter(Boolean)
+			: [];
+	return {
+		status: r.status,
+		stderr: r.stderr,
+		log: lines("log").join("\n"),
+		systemctl: lines("systemctl"),
+		chattr: lines("chattr"),
+	};
+}
+
+describe("uninstall and data disks", () => {
+	test("unmounts, then removes the unit, the drop-in and the empty slot folder, and nothing on the disk", () => {
+		unit("disk1");
+		dropIn();
+		mounted("disk1");
+		const r = remove();
+		expect(r.stderr).toBe("");
+		expect(r.status).toBe(0);
+		expect(r.systemctl).toEqual([
+			"stop srv-disks-disk1.mount",
+			"disable --quiet srv-disks-disk1.mount",
+			"daemon-reload",
+		]);
+		expect(r.chattr).toEqual([`-i ${disks}/disk1`]);
+		expect(readdirSync(units)).toEqual([]);
+		expect(existsSync(disks)).toBe(false);
+		expect(
+			readFileSync(join(base, "unmounted-disk1", "neod", "kept.txt"), "utf8"),
+		).toBe("kept");
+		expect(existsSync(join(base, "unmounted-disk1", ".neod-disk"))).toBe(true);
+		expect(r.log).toMatch(/files on the disks stay/);
+	});
+
+	test("leaves a disk that cannot be unmounted, with its unit, and says how to finish", () => {
+		unit("disk1");
+		dropIn();
+		mounted("disk1", true);
+		const r = remove();
+		expect(r.status).toBe(0);
+		expect(r.systemctl).toEqual(["stop srv-disks-disk1.mount"]);
+		expect(r.chattr).toEqual([]);
+		expect(readdirSync(units).sort()).toEqual(
+			[DROP_IN, "srv-disks-disk1.mount"].sort(),
+		);
+		expect(
+			readFileSync(join(disks, "disk1", "neod", "kept.txt"), "utf8"),
+		).toBe("kept");
+		expect(r.log).toMatch(/still mounted/);
+		expect(r.log).toContain("systemctl disable --now srv-disks-disk1.mount");
+	});
+
+	test("never removes a folder that holds something, and leaves a unit that is not neod's", () => {
+		unit("disk2", "[Unit]");
+		mkdirSync(join(disks, "disk2"));
+		mkdirSync(join(disks, "disk3"));
+		writeFileSync(join(disks, "disk3", "stray.txt"), "mine");
+		const r = remove();
+		expect(r.status).toBe(0);
+		expect(existsSync(join(units, "srv-disks-disk2.mount"))).toBe(true);
+		expect(existsSync(join(disks, "disk2"))).toBe(true);
+		expect(readFileSync(join(disks, "disk3", "stray.txt"), "utf8")).toBe(
+			"mine",
+		);
+		expect(r.log).toMatch(/disk3 is not empty/);
+		expect(r.systemctl).toEqual([]);
+	});
+
+	test("removes an empty slot folder that has no unit, and follows no link", () => {
+		mkdirSync(join(disks, "disk4"));
+		const elsewhere = join(base, "elsewhere");
+		mkdirSync(elsewhere);
+		symlinkSync(elsewhere, join(disks, "disk5"));
+		const r = remove();
+		expect(r.status).toBe(0);
+		expect(existsSync(join(disks, "disk4"))).toBe(false);
+		expect(existsSync(elsewhere)).toBe(true);
+		expect(r.chattr).toEqual([`-i ${disks}/disk4`]);
+	});
+
+	test("does nothing on a host that never had a data disk", () => {
+		rmSync(disks, { recursive: true });
+		const r = remove();
+		expect(r.status).toBe(0);
+		expect(r.systemctl).toEqual([]);
+		expect(r.log).toBe("");
+	});
+
+	test("uninstall.sh calls it after the helper is gone, so nothing mounts a disk again", () => {
+		const script = readFileSync(join(INSTALL, "uninstall.sh"), "utf8");
+		const call = script.indexOf(
+			'data_disks_remove /srv/disks "$NEO_SYSTEMD_DIR"',
+		);
+		expect(call).toBeGreaterThan(
+			script.indexOf("stopping and removing neo-helper"),
+		);
+	});
+});
