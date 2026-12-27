@@ -1,4 +1,9 @@
-import { decideApproval, NeoError, type ToolRisk } from "@neo/shared";
+import {
+	decideApproval,
+	NeoError,
+	type ToolResultView,
+	type ToolRisk,
+} from "@neo/shared";
 import { TRPCError } from "@trpc/server";
 import { asSchema } from "ai";
 import { beforeEach, describe, expect, test } from "vitest";
@@ -8,6 +13,7 @@ import {
 	type ToolCtx,
 	ToolFailure,
 } from "../registry.js";
+import { buildView } from "../views/index.js";
 import { imageTools } from "./images.js";
 
 // The image project tools over a fake caller: what they ask `imageProjects.*` for, and what they tell the model.
@@ -204,7 +210,17 @@ describe("image_build", () => {
 	test("a build that waits for another one has no job yet and says so", async () => {
 		answers["imageProjects.build"] = () =>
 			build({ state: "queued", jobId: null });
-		const out = await run("image_build", { name: "hello" });
+		const def = defOf("image_build");
+		const { text: out, facts } = await def.execute(
+			def.input.parse({ name: "hello" }),
+			toolCtx(),
+		);
+		expect(facts).toEqual({
+			job: {
+				state: "waiting",
+				said: ["It starts when the build before it is done."],
+			},
+		});
 		expect(out).toContain("queued");
 		expect(out).not.toContain("job_get abcdefghijkl");
 		expect(out).toContain("another build");
@@ -303,5 +319,24 @@ describe("the image tools as a whole", () => {
 		] as const) {
 			expect(decide(name, raw), name).toEqual(["ask", "run", "run"]);
 		}
+	});
+});
+
+describe("the table of image_projects_list", () => {
+	test("takes a name and what the list says about it from the project", async () => {
+		answers["imageProjects.list"] = () => [
+			project({ name: "hello", staleStacks: ["shop", "blog"] }),
+		];
+		const def = registry.tool("image_projects_list");
+		const result = await def?.execute({}, toolCtx());
+		const view = buildView(
+			"list",
+			"image_projects_list",
+			result?.text ?? "",
+			result?.facts,
+		) as Extract<ToolResultView, { kind: "list" }>;
+		expect(view.rows).toHaveLength(1);
+		expect(view.rows[0]?.[0]).toBe("hello");
+		expect(view.rows[0]?.[1]).toContain("stacks on an older build: shop, blog");
 	});
 });

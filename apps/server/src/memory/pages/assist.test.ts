@@ -1,4 +1,4 @@
-import { MEMORY_PARAGRAPH_MAX } from "@neo/shared";
+import { MEMORY_PARAGRAPH_MAX, memoryProjectsOf } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { memoryProject } from "../../db/schema.js";
@@ -73,6 +73,23 @@ function page() {
 /** Planned as for the card, then written as after the click. */
 const write = (input: PageWrite) =>
 	assist.write(input, assist.planWrite(input));
+
+describe("what a write compared", () => {
+	test("names the facts and projects of the lines, those taken off too", () => {
+		const { row, fact, paragraph } = page();
+		const done = write({
+			page: row.id,
+			paragraphs: [],
+			remove: [paragraph],
+		});
+		expect(done.compared.facts).toEqual([fact.id]);
+		expect(done.compared.projects).toEqual(["p1"]);
+		// the text names what the page rests on now; what was taken off is in `compared` alone
+		expect(memoryProjectsOf(done.text)).toEqual([]);
+		expect(done.compared.before).toContain("The shed is green.");
+		expect(done.compared.after).not.toContain("The shed is green.");
+	});
+});
 
 describe("reading", () => {
 	test("lists the pages and gives one with its ids, neod's words and the owner's apart", () => {

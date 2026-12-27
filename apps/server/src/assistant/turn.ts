@@ -15,6 +15,7 @@ import {
 	TOO_MANY_SCREENSHOTS,
 	type ToModelDeps,
 	toModelMessages,
+	withHidden,
 } from "./messages.js";
 import { standsTyped } from "./pasted.js";
 import {
@@ -32,6 +33,7 @@ import type { Runner, RunReason } from "./runner.js";
 import type { Shots } from "./shots.js";
 import { modelRows, type Store, type StoredMessage } from "./store.js";
 import type { Usage } from "./usage.js";
+import { withView } from "./views/index.js";
 import {
 	WEB_DENIED,
 	WEB_LIMITS,
@@ -413,11 +415,14 @@ export async function startTurn(
 							throw error;
 						}
 					}
-					return def.execute(parsed, {
+					// how long the tool itself ran: the wait for the owner and the gate are not in it
+					const began = performance.now();
+					const result = await def.execute(parsed, {
 						chatId,
 						runId: run.id,
 						callId: callOptions.toolCallId,
 						ownersRun: deps.ownersRun === true,
+						keepsView: true,
 						signal,
 						caller: deps.caller({ chatId, signal }),
 						access: (apps, kind) => deps.access(chatId, apps, kind),
@@ -453,6 +458,18 @@ export async function startTurn(
 							},
 						},
 					});
+					// The view is part of this call's result: it is stored and dropped with it, and the model is given the text alone.
+					return withView(
+						def.shows ?? "none",
+						def.name,
+						withHidden(result),
+						performance.now() - began,
+						(error) =>
+							log("the view of a result could not be made", {
+								tool: def.name,
+								...errorDetail(error),
+							}),
+					);
 				},
 				// What the model reads of the result: the text fenced as data, and the screenshots as pictures.
 				toModelOutput: ({ output }) =>
@@ -661,6 +678,7 @@ export async function startTurn(
 						chatId,
 						costMicros: cost.chatMicros,
 						monthMicros: cost.monthMicros,
+						contextTokens: cost.contextTokens,
 					},
 				});
 			},

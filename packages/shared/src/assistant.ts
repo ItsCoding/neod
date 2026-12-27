@@ -11,6 +11,16 @@ export const AssistantModel = z.enum([
 ]);
 export type AssistantModel = z.infer<typeof AssistantModel>;
 
+/**
+ * How many tokens one request of a model can hold, from the provider's documentation. The one place for it: a model that
+ * is not here has a limit neod does not know.
+ */
+export const MODEL_CONTEXT_TOKENS: Partial<Record<AssistantModel, number>> = {
+	"claude-sonnet-5-6": 1_000_000,
+	"claude-opus-5-6": 1_000_000,
+	"claude-haiku-5-5": 1_000_000,
+};
+
 /** neod's Sonnet: what the Assistant and the drawing of Memory's facts use until the owner picks another. */
 export const ASSISTANT_DEFAULT_MODEL: AssistantModel = "claude-sonnet-5-6";
 
@@ -201,6 +211,8 @@ export type AssistantUsage = z.infer<typeof AssistantUsage>;
 const costFields = {
 	costMicros: z.number().int().nonnegative(),
 	monthMicros: z.number().int().nonnegative(),
+	/** What the chat's last request held: its input, cached and new, and its answer. */
+	contextTokens: z.number().int().nonnegative().optional(),
 };
 const coordinate = z.number().int().nonnegative();
 
@@ -259,6 +271,19 @@ export const AssistantDataPart = z.discriminatedUnion("type", [
 			chatId: z.string().min(1),
 			approvalId: z.string().min(1),
 			state: z.enum(["pending", "allowed", "denied", "ended"]),
+		}),
+	}),
+	z.object({
+		/**
+		 * A call that waits for a job says which one, as the wait begins, so the page can follow it. Ids only: what the job
+		 * says is read from the job itself. It is not part of the message (`transient`).
+		 */
+		type: z.literal("data-job"),
+		id: z.string().optional(),
+		transient: z.literal(true),
+		data: z.object({
+			toolCallId: z.string().min(1),
+			jobId: z.string().min(1),
 		}),
 	}),
 ]);

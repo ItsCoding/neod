@@ -6,6 +6,7 @@ import {
 	type Filesystem,
 	NeoError,
 	NormalisedAbsolutePath,
+	type ResultPair,
 } from "@neo/shared";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
@@ -16,6 +17,7 @@ import {
 	type ToolRegistry,
 	type ToolResult,
 } from "../registry.js";
+import { type TableRow, tabled, tableRow } from "../views/list.js";
 import { failureOf } from "./docker.js";
 
 // The Assistant's view of the Disk app (docs/superpowers/specs/2026-11-26-disk-app-design.md, 4): one read tool that answers "what
@@ -103,27 +105,46 @@ type DiskCaller = {
 	}): Promise<DiskDelta[]>;
 };
 
-async function overview(disk: DiskCaller): Promise<string> {
+/** The text of the overview, and the same as names and values for the card. */
+async function overview(
+	disk: DiskCaller,
+): Promise<{ text: string; pairs?: ResultPair[] }> {
 	const filesystems = await disk.filesystems();
-	if (filesystems.length === 0) return "The Disk app knows no file systems.";
+	if (filesystems.length === 0)
+		return { text: "The Disk app knows no file systems." };
 	const lines: string[] = [];
+	const pairs: ResultPair[] = [];
 	for (const f of filesystems) {
 		const last = await disk.latest({ root: f.mount });
+		const kind = `${f.fsType}${f.kind === "nas" ? ", NAS" : ""}`;
+		const used = `${size(f.usedBytes)} of ${size(f.sizeBytes)}`;
+		const scanned = last
+			? `${when(last.finishedAt ?? last.startedAt)}${last.state === "incomplete" ? " (not finished)" : ""}`
+			: undefined;
 		lines.push(
-			`- ${f.mount} (${f.fsType}${f.kind === "nas" ? ", NAS" : ""}): ${size(f.usedBytes)} of ${size(f.sizeBytes)} used (${Math.round(f.usedPercent)} %), ${size(f.freeBytes)} free; ${
-				last
-					? `last scanned ${when(last.finishedAt ?? last.startedAt)}${last.state === "incomplete" ? " (not finished)" : ""}`
-					: "not scanned yet"
-			}`,
+			`- ${f.mount} (${kind}): ${used} used (${Math.round(f.usedPercent)} %), ${size(f.freeBytes)} free; ${scanned ? `last scanned ${scanned}` : "not scanned yet"}`,
 		);
+		pairs.push({
+			name: f.mount,
+			pairs: [
+				{ name: "Used", value: used },
+				{ name: "Free", value: size(f.freeBytes) },
+				{ name: "Kind", value: kind },
+				{ name: "Last scan", value: scanned ?? "not scanned yet" },
+			],
+		});
 	}
-	return `File systems:\n${lines.join("\n")}\n\nGive a path to see what uses the space under it (the biggest folders, who uses them, what grew).`;
+	return {
+		text: `File systems:\n${lines.join("\n")}\n\nGive a path to see what uses the space under it (the biggest folders, who uses them, what grew).`,
+		pairs,
+	};
 }
 
 async function underPath(
 	disk: DiskCaller,
 	path: string,
 	limit: number,
+	hand: (rows: TableRow[]) => string[],
 ): Promise<string> {
 	const filesystems = await disk.filesystems();
 	const fs = holding(filesystems, path);
@@ -169,9 +190,9 @@ async function underPath(
 		lines.push("Biggest:");
 		for (const c of shown) {
 			const p = joinPath(path, c.name);
-			lines.push(
-				`- ${p}${c.dir ? "/" : ""}: ${size(c.disk)}${ownersText(owners[p])}`,
-			);
+			const at = `${p}${c.dir ? "/" : ""}`;
+			const used = `${size(c.disk)}${ownersText(owners[p])}`;
+			lines.push(...hand([tableRow(`- ${at}: ${used}`, at, used)]));
 		}
 	}
 	if (real.length > shown.length)
@@ -199,10 +220,12 @@ async function underPath(
 			.slice(0, GROWTH_LINES);
 		if (grew.length > 0) {
 			lines.push("Growth since the scan before:");
-			for (const d of grew)
+			for (const d of grew) {
+				const growth = `+${size(d.delta)} (${size(d.before)} to ${size(d.after)})${d.status === "added" ? ", new" : ""}`;
 				lines.push(
-					`- ${d.path}: +${size(d.delta)} (${size(d.before)} to ${size(d.after)})${d.status === "added" ? ", new" : ""}`,
+					...hand([tableRow(`- ${d.path}: ${growth}`, d.path, growth)]),
 				);
+			}
 		}
 	}
 	return lines.join("\n");
@@ -211,6 +234,7 @@ async function underPath(
 export const diskTools: ToolModule = (registry: ToolRegistry) => {
 	registry.registerTool({
 		name: "disk_usage",
+		shows: "list",
 		description:
 			"What uses the disk space, from the Disk app's stored scans (nothing is scanned or changed by this tool). Without `path`: the file systems and NAS shares with their space and when each was last scanned. With an absolute `path`: the biggest folders and files under it (at most `limit`, default 10), who uses them (a container, a stack, a machine, neod itself), and what grew since the scan before. The sizes are as of the last scan, which the answer dates; a path that was never scanned says so. Starting a scan is done by the owner in the Disk app.",
 		risk: "read",
@@ -219,11 +243,22 @@ export const diskTools: ToolModule = (registry: ToolRegistry) => {
 			limit: z.number().int().min(1).max(30).optional(),
 		}),
 		execute: (input, ctx) =>
-			respond(async () => {
-				const disk = ctx.caller.disk as unknown as DiskCaller;
-				return input.path === undefined
-					? overview(disk)
-					: underPath(disk, input.path, input.limit ?? DEFAULT_LIMIT);
+			tabled(async (hand) => {
+				let pairs: ResultPair[] | undefined;
+				const result = await respond(async () => {
+					const disk = ctx.caller.disk as unknown as DiskCaller;
+					if (input.path !== undefined)
+						return underPath(
+							disk,
+							input.path,
+							input.limit ?? DEFAULT_LIMIT,
+							hand,
+						);
+					const found = await overview(disk);
+					pairs = found.pairs;
+					return found.text;
+				});
+				return pairs ? { ...result, facts: { pairs } } : result;
 			}),
 	});
 };

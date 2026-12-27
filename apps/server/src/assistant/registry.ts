@@ -1,4 +1,10 @@
-import { type AssistantDataPart, NeoError, type ToolRisk } from "@neo/shared";
+import {
+	type AssistantDataPart,
+	NeoError,
+	type ResultKind,
+	type ToolResultView,
+	type ToolRisk,
+} from "@neo/shared";
 import type { Tool } from "ai";
 import type { ZodType } from "zod";
 import type { AppId, Kind } from "../access/policy.js";
@@ -11,6 +17,7 @@ import {
 } from "./prompt.js";
 import type { StoredMessage } from "./store.js";
 import { toolModules } from "./tools/index.js";
+import type { ViewFacts } from "./views/index.js";
 
 // The Assistant's tool registry (spec 4 and 5). The types at the top are lane A0's (other lanes build on these names); the registry
 // body, `createRegistry`, is below them (lane A1).
@@ -18,8 +25,22 @@ import { toolModules } from "./tools/index.js";
 /** What a tool returns: the text the model reads (the harness fences it as data) and the screenshots it shows. */
 export interface ToolResult {
 	text: string;
+	/**
+	 * Something in the text was hidden behind neod's mark, so a line that says what the mark is follows it. Stored with the
+	 * result: a chat read again sends the model the same words, and one stored before is sent as it was.
+	 */
+	hid?: boolean;
 	/** Ids from `ToolCtx.shots.save`. The model reads about the last 5 of them (the API clears older results, `screenshotClearing`); the page keeps all of them. */
 	shotIds?: string[];
+	/** The readable form of the text for the page. The turn builds it (`views/`); the model never reads it. */
+	view?: ToolResultView;
+	/** What the view needs that the text does not say. The turn takes it off the result again. */
+	facts?: ViewFacts;
+	/**
+	 * The Memory projects the view holds words of. Stored beside it, for a deletion to find the call by (`scrub-memory.ts`);
+	 * the model never reads it.
+	 */
+	projects?: string[];
 }
 
 /** The context of one tool call (spec 4). */
@@ -33,6 +54,11 @@ export interface ToolCtx {
 	 * reads: a token's call and a guest's run hear nothing Memory knows.
 	 */
 	ownersRun?: boolean;
+	/**
+	 * True in a turn of the Assistant, which stores the call with its view. Where it is not (a token's call over MCP), a
+	 * tool reads nothing that only the view would show.
+	 */
+	keepsView?: boolean;
 	/** Fires when the run stops; a tool must end when it does. */
 	signal: AbortSignal;
 	/** The owner's session, through the existing routers: every guard (session, transport rule) applies. */
@@ -123,6 +149,8 @@ export interface ToolDef<I> {
 	 */
 	policy?: ToolPolicy | ((input: I) => ToolPolicy);
 	description: string;
+	/** The kind of card its result has in the chat. A built-in tool must say one (`BuiltinTool`); absent: `none`. */
+	shows?: ResultKind;
 	/** The class of the call (spec 2.3). A function when the class depends on the input. */
 	risk: ToolRisk | ((input: I) => ToolRisk);
 	input: ZodType<I>;
@@ -174,9 +202,12 @@ export interface ToolDef<I> {
 	providerTool?(hooks: ProviderToolHooks): Tool;
 }
 
+/** A tool of neod's own: it says what its result looks like, so that a new one cannot be added without saying it. */
+export type BuiltinTool<I> = ToolDef<I> & { shows: ResultKind };
+
 /** Takes tools (spec 4: tools are registered through the registry). */
 export interface ToolRegistry {
-	registerTool<I>(tool: ToolDef<I>): void;
+	registerTool<I>(tool: BuiltinTool<I>): void;
 }
 
 /** The services a tool module may use. Each lane adds the ones it needs. */
@@ -231,6 +262,8 @@ export type ContextProvider = (
 
 /** The registry with the parts a tool module does not need: the extension points and the read side the harness uses. */
 export interface Registry extends ToolRegistry {
+	/** Takes any tool (the tests' too); `ToolRegistry`, which the modules get, asks for `shows`. */
+	registerTool<I>(tool: ToolDef<I>): void;
 	/** A part of the system prompt. Only for text that never changes from turn to turn; anything else is a context provider. */
 	registerPromptSection(section: PromptSection): void;
 	/** Runs before or after every turn. A failing hook is logged and never breaks the turn. */

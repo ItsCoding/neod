@@ -62,6 +62,23 @@ describe("modelOutputOf", () => {
 		});
 	});
 
+	test("the line about neod's mark stands after the fence, only where the result was stored with it", async () => {
+		const value = async (hid?: boolean) =>
+			(
+				(await modelOutputOf(
+					"host_shell",
+					{ text: "K=[redacted]", ...(hid && { hid }) },
+					readShot,
+				)) as { value: string }
+			).value;
+		expect(await value()).toBe(
+			'<tool-output name="host_shell">\nK=[redacted]\n</tool-output>',
+		);
+		expect(await value(true)).toContain(
+			"</tool-output>\nneod hid a value above",
+		);
+	});
+
 	test("screenshots follow the text as PNG pictures, every one of them; a missing file says so", async () => {
 		const out = await modelOutputOf(
 			"computer",
@@ -86,6 +103,58 @@ describe("modelOutputOf", () => {
 					data: { type: "data", data: png(2).toString("base64") },
 				},
 				{ type: "text", text: "[screenshot not available]" },
+			],
+		});
+	});
+});
+
+describe("the view of a web call", () => {
+	const serverCall = (toolName: string, output: unknown) =>
+		partsOfStep([
+			{
+				type: "tool-call",
+				toolCallId: "w1",
+				toolName,
+				input: {},
+				providerExecuted: true,
+			},
+			{
+				type: "tool-result",
+				toolCallId: "w1",
+				toolName,
+				input: {},
+				output,
+				providerExecuted: true,
+			},
+		] as never)[0]?.output as { view?: unknown };
+
+	test("a search's is its titles and sites", () => {
+		expect(
+			serverCall("web_search", [
+				{ url: "https://docs.example.com/env?q=1", title: "Variables" },
+				{ url: "not an address", title: "<img src=x>" },
+			]).view,
+		).toEqual({
+			kind: "web",
+			hits: [
+				{ title: "Variables", site: "docs.example.com" },
+				{ title: "<img src=x>", site: "" },
+			],
+		});
+	});
+
+	test("a fetched page's is its title and address, a secret in the address hidden", () => {
+		expect(
+			serverCall("web_fetch", {
+				type: "web_fetch_result",
+				url: "https://example.com/a?token=abcdef123456",
+				content: { title: "A page" },
+			}).view,
+		).toEqual({
+			kind: "pairs",
+			pairs: [
+				{ name: "Title", value: "A page" },
+				{ name: "Address", value: "https://example.com/a?token=[redacted]" },
 			],
 		});
 	});

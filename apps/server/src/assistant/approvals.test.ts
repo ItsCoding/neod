@@ -141,3 +141,31 @@ describe("approvals", () => {
 		expect(summaryOf(request({ input: cyclic }))).toBe("poke on vm1");
 	});
 });
+
+describe("the line of a card", () => {
+	test("says a command with its passwords hidden, and leaves the input as it is", () => {
+		const input = {
+			command:
+				'curl -u user:s3cretpw https://x && login --password "s3 cret" && x',
+		};
+		const line = summaryOf(
+			request({ tool: "host_shell", machine: null, input }),
+		);
+		expect(line).not.toContain("s3cretpw");
+		expect(line).not.toContain("s3 cret");
+		expect(line).toContain("curl -u user:[redacted]");
+		expect(input.command).toContain("s3cretpw");
+	});
+
+	test("hides them in the lines of a card neod composed", () => {
+		const line = summaryOf(
+			request({
+				card: {
+					title: "Run on vm1",
+					lines: [{ label: "Command", text: "mysql -ps3cretpw" }],
+				},
+			}),
+		);
+		expect(line).toBe("Run on vm1 · Command: mysql -p[redacted]");
+	});
+});

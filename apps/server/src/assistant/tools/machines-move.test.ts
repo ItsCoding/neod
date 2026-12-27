@@ -299,6 +299,21 @@ describe("machine_move", () => {
 		expect(text).toContain("The processor there lacks avx512.");
 	});
 
+	test("says to a person where the original stays, and the remarks of the checks", async () => {
+		const move = def("machine_move");
+		const result = await move.execute(
+			move.input.parse({ name: NAME, to: "box-2" }),
+			toolCtx(),
+		);
+		expect(result.facts?.job).toMatchObject({
+			said: [
+				"The original is kept on this server until you delete it.",
+				"Go back or delete it on the machine's page.",
+			],
+			warnings: ["The processor there lacks avx512."],
+		});
+	});
+
 	test("says that a move failed, with the job's words", async () => {
 		jobView = {
 			id: "job-move-1",
@@ -325,6 +340,27 @@ describe("machine_move", () => {
 		expect(text).toContain("from this server to box-2");
 		expect(text).toContain("job-move-1");
 		expect(text).toContain("job_get");
+	});
+
+	test("says to a person that the move goes on when they stopped waiting", async () => {
+		jobView = {
+			id: "job-move-1",
+			state: "running",
+			progress: 30,
+			message: "",
+		};
+		const stop = new AbortController();
+		stop.abort();
+		const move = def("machine_move");
+		const result = await move.execute(
+			move.input.parse({ name: NAME, to: "box-2" }),
+			{ ...toolCtx(), signal: stop.signal },
+		);
+		expect(result.facts?.job).toMatchObject({
+			state: "running",
+			id: "job-move-1",
+			said: ["You stopped waiting. The move goes on."],
+		});
 	});
 });
 

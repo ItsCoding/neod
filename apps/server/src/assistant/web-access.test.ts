@@ -946,6 +946,8 @@ describe("pause_turn", () => {
 		expect(stored).toContain("output-available");
 		expect(stored).toContain("Looking.");
 		expect(stored).toContain("here it is");
+		// the view is made where the call and its result are joined, not from the answer that brought the result
+		expect(stored).toContain('"view":{"kind":"web"');
 		// and the chat goes on
 		h.fake.script([say("more")]);
 		const next = await h.send("and then?");
@@ -962,6 +964,8 @@ describe("pause_turn", () => {
 			const stored = JSON.stringify(h.stored());
 			expect(stored).toContain("Looking.");
 			expect(stored).toContain("No result came back.");
+			// the discarded answer leaves no view behind
+			expect(stored).not.toContain('"view"');
 		},
 	);
 

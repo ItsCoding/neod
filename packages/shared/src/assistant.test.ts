@@ -396,6 +396,11 @@ describe("stream data parts", () => {
 				label: "Wait",
 			},
 		},
+		{
+			type: "data-job",
+			transient: true,
+			data: { toolCallId: "call-1", jobId: "abcdefghijkl" },
+		},
 	])("accepts $type", (part) => {
 		expect(AssistantDataPart.parse(part)).toEqual(part);
 	});

@@ -204,6 +204,8 @@ export interface ChatDetail {
 	approvals: AssistantApproval[];
 	/** The machine this chat's running run drives; null when it is not running or has chosen none. */
 	machine: string | null;
+	/** The tokens of the chat's last request with its answer; null before the first. */
+	context: number | null;
 }
 
 /** The run that holds the slot, with what the service keeps about it. */
@@ -521,6 +523,7 @@ export function createService(deps: AssistantDeps) {
 					chatId,
 					costMicros: part.data.costMicros,
 					monthMicros: part.data.monthMicros,
+					contextTokens: part.data.contextTokens,
 				});
 				publishChat(chatId);
 			}
@@ -796,6 +799,7 @@ export function createService(deps: AssistantDeps) {
 				.filter((pending) => pending.chatId === chatId)
 				.map(approvalInfo),
 			machine: run?.machine ?? null,
+			context: usage.contextTokens(chatId),
 		};
 	};
 

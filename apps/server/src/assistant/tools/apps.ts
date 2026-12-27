@@ -11,6 +11,7 @@ import {
 	type ToolResult,
 } from "../registry.js";
 import { failureOf } from "./docker.js";
+import { assertNoMark, hidden } from "./hidden.js";
 import { boxIdOf, namesOtherBox } from "./machines.js";
 
 // The Assistant's app tools (docs/superpowers/specs/2026-12-12-assistant-app-builder-design.md, section 3): `app_create`,
@@ -85,7 +86,7 @@ type ExecInput = z.infer<typeof ExecInput>;
 
 const stream = (label: string, text: string, cut: boolean): string =>
 	text.length > 0
-		? `${label}${cut ? ` (cut at ${EXEC_MAX_BYTES / 1024} KiB)` : ""}:\n${redact(text)}`
+		? `${label}${cut ? ` (cut at ${EXEC_MAX_BYTES / 1024} KiB)` : ""}:\n${hidden(text)}`
 		: `${label}: (empty)`;
 
 /** What a failed call becomes: a refusal the model may read, or the error as it is (the turn says "The tool failed."). */
@@ -109,12 +110,15 @@ export const appTools: ToolModule = (registry: ToolRegistry, deps) => {
 
 	registry.registerTool({
 		name: "app_create",
+		shows: "job",
 		description: `Create a small web app from a template: an image project \`name\` with the template's files, and a dev stack \`<name>-dev\` that runs the dev server with a live preview behind the neod sign-in. Templates: static (Vite + React + TypeScript, nginx in production), fullstack (React frontend, Hono API, SQLite in /data), api (Hono API + SQLite), blank (only package.json and a Dockerfile skeleton: scaffold the rest yourself). Change the files with files_* (scope { imageProject: name }), run commands with container_exec in the dev container (\`<name>-dev-dev-1\`), and put it live with app_release. ${TEMPLATE_RULES}`,
 		risk: "control",
 		input: z.object({ name: AppName, template: z.enum(TEMPLATE_IDS) }),
-		execute: (input, ctx) =>
-			respond(async () => {
+		execute: async (input, ctx) => {
+			let preview: string | undefined;
+			const result = await respond(async () => {
 				const made = await ctx.caller.apps.create(input);
+				preview = made.preview;
 				return [
 					`Created the app ${input.name} from the template ${input.template}.`,
 					`Preview (dev server with live reload, behind the neod sign-in): ${made.preview}`,
@@ -122,26 +126,58 @@ export const appTools: ToolModule = (registry: ToolRegistry, deps) => {
 					`Files: files_* with the scope ${scopeOf(input.name)}.`,
 					`Rules of the template: ${made.rules}`,
 				].join("\n");
-			}),
+			});
+			return {
+				...result,
+				facts: {
+					job: {
+						state: "done",
+						said: [
+							"The preview takes a minute to start, behind the neod sign-in.",
+						],
+						address: preview,
+					},
+				},
+			};
+		},
 	});
 
 	registry.registerTool({
 		name: "app_release",
+		shows: "job",
 		description: `Put the app \`name\` live: save a snapshot of its files (\`message\`, else "release <n>"), build the image, create or update the prod stack \`<name>\`, deploy it and wait until it is healthy. Answers the address and the build number, or why the build or the health check failed with the end of its log. ${TEMPLATE_RULES}`,
 		risk: "control",
 		input: z.object({
 			name: AppName,
 			message: z.string().max(200).optional(),
 		}),
-		execute: (input, ctx) =>
-			respond(async () => {
+		execute: async (input, ctx) => {
+			let address: string | undefined;
+			let remark: string | undefined;
+			const result = await respond(async () => {
 				const done = await ctx.caller.apps.release(input);
+				address = done.address;
+				remark = done.loadedBack ?? undefined;
 				return `Released ${input.name}: build #${done.build} is live and healthy at ${done.address} (behind the neod sign-in).${loaded(done.loadedBack)}`;
-			}),
+			});
+			// it answers only when the app is live and healthy
+			return {
+				...result,
+				facts: {
+					job: {
+						state: "done",
+						said: ["It is live, behind the neod sign-in."],
+						address,
+						...(remark && { warnings: [remark] }),
+					},
+				},
+			};
+		},
 	});
 
 	registry.registerTool({
 		name: "app_undo",
+		shows: "pairs",
 		description:
 			"Go back in the history of the app's files. Without `snapshot` it lists the snapshots (newest first) and restores nothing. With `snapshot` (a number from that list) the files are restored to it, after the current files were saved as a snapshot of their own, so an undo can be undone. Snapshots are taken when the app is created, at each app_release and by every undo.",
 		risk: SAFE,
@@ -171,6 +207,7 @@ export const appTools: ToolModule = (registry: ToolRegistry, deps) => {
 
 	registry.registerTool<ExecInput>({
 		name: "container_exec",
+		shows: "command",
 		description: `Run a command in a running container (docker exec, no terminal). Give \`command\` (a shell line, /bin/sh -c) or \`argv\`. Output is cut at ${EXEC_MAX_BYTES / 1024} KiB per stream; a command that does not finish within timeoutSec (default ${EXEC_DEFAULT_SECONDS}, at most ${EXEC_MAX_SECONDS}) is killed. In the dev container of an app (\`<name>-dev-dev-1\`, working directory /app) it needs no approval, and a stopped dev stack is started first; in any other container the owner is asked, and the host-terminal access level is needed. Use it for npm install, npm test, npm run build and the like. ${TEMPLATE_RULES}`,
 		// Both functions of the input see the same fact (the name of an app's dev container); the proof is in `execute`.
 		risk: (input) => (devClass(input) ? SAFE : "control"),
@@ -179,8 +216,15 @@ export const appTools: ToolModule = (registry: ToolRegistry, deps) => {
 				? { app: "docker", kind: "change" }
 				: { app: "hostTerminal", kind: "change" },
 		input: ExecInput,
-		execute: (input, ctx) =>
-			respond(async () => {
+		execute: async (input, ctx) => ({
+			facts: {
+				command: {
+					command: input.command ?? (input.argv ?? []).join(" "),
+					on: input.container,
+				},
+			},
+			...(await respond(async () => {
+				assertNoMark(input.command, ...(input.argv ?? []));
 				const timeout = input.timeoutSec ?? EXEC_DEFAULT_SECONDS;
 				const argv =
 					input.command !== undefined
@@ -229,6 +273,7 @@ export const appTools: ToolModule = (registry: ToolRegistry, deps) => {
 					stream("stderr", result.stderr, result.truncated.stderr),
 				);
 				return lines.join("\n");
-			}),
+			})),
+		}),
 	});
 };

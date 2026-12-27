@@ -18,6 +18,8 @@ import {
 	NormalisedAbsolutePath,
 	Port,
 	RestartPolicy,
+	RISK_TEXT,
+	type RiskCode,
 	SECRET_KEY_RE,
 	ServiceName,
 	type StackDetail,
@@ -38,6 +40,10 @@ import {
 	type ToolRegistry,
 	type ToolResult,
 } from "../registry.js";
+import { jobFacts, type Spoken, type ViewFacts } from "../views/index.js";
+import { type TableRow, tabled, tableRow } from "../views/list.js";
+import { GOES_ON } from "../views/spoken.js";
+import { announceJob } from "./job-part.js";
 import { boxIdOf, boxNames, namesOtherBox } from "./machines.js";
 
 // The Assistant's Docker tools (spec 5, "Docker, full", milestone A3b). Every call goes through the owner's session
@@ -57,7 +63,7 @@ import { boxIdOf, boxNames, namesOtherBox } from "./machines.js";
 // where they are. A call that changes or runs something names the box whenever the target is not on this server, so that the
 // approval shows it: without one it is answered with which box the thing is on. Reading a log finds the box itself and says it.
 
-const MASK = "[redacted]";
+export const MASK = "[redacted]";
 /** A secret shorter than this is only found by its name (`KEY=value`), not by its value, which would shred other text. */
 const MIN_VALUE_LENGTH = 4;
 const MAX_LEARNED = 500;
@@ -418,7 +424,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 		}
 	};
 
-	const scrubberFor = (stack?: string): Scrub => {
+	const scrubberFor = (stack?: string, max = MAX_TEXT): Scrub => {
 		let supplied: string[] = [];
 		try {
 			supplied = (stack && options.secretValues?.(stack)) || [];
@@ -429,8 +435,8 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 			let out = redact(text);
 			for (const value of [...learned, ...supplied])
 				if (value.length >= MIN_VALUE_LENGTH) out = out.split(value).join(MASK);
-			return out.length > MAX_TEXT
-				? `${out.slice(0, MAX_TEXT)}\n... (cut: the result was too long)`
+			return out.length > max
+				? `${out.slice(0, max)}\n... (cut: the result was too long)`
 				: out;
 		};
 	};
@@ -454,6 +460,8 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 		state: JobState | "waiting" | "stopped";
 		message: string;
 		log: string[];
+		/** The job as the view of the call names it. */
+		facts: NonNullable<ViewFacts["job"]>;
 	}
 
 	async function jobLog(ctx: ToolCtx, id: string): Promise<string[]> {
@@ -489,24 +497,38 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 		jobId: string,
 		waitMs: number,
 	): Promise<JobEnd> {
+		announceJob(ctx, jobId);
 		const deadline = Date.now() + waitMs;
 		for (;;) {
-			if (ctx.signal.aborted) return { state: "stopped", message: "", log: [] };
+			// only the wait has stopped: the job goes on, and the card follows it
+			const stopped: JobEnd = {
+				state: "stopped",
+				message: "",
+				log: [],
+				facts: { state: "running", id: jobId },
+			};
+			if (ctx.signal.aborted) return stopped;
 			const view = await untilStopped(
 				ctx.signal,
 				ctx.caller.jobs.get({ id: jobId }),
 			);
-			if (view === STOPPED) return { state: "stopped", message: "", log: [] };
+			if (view === STOPPED) return stopped;
 			if (view.state !== "queued" && view.state !== "running") {
 				const bad = view.state !== "succeeded";
 				return {
 					state: view.state,
 					message: view.message,
 					log: bad ? await jobLog(ctx, jobId) : [],
+					facts: jobFacts(view),
 				};
 			}
 			if (Date.now() >= deadline)
-				return { state: "waiting", message: view.message, log: [] };
+				return {
+					state: "waiting",
+					message: view.message,
+					log: [],
+					facts: jobFacts(view),
+				};
 			await sleep(pollMs, ctx.signal);
 		}
 	}
@@ -651,6 +673,37 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 		}
 	}
 
+	// what the card of a job says to a person under its steps (`Spoken`)
+	const WAITS_FOR_OWNER =
+		"It is waiting for your approval. Open the stack, look at the revision and approve it there.";
+
+	const needsApproval = (codes: readonly string[]): string[] =>
+		codes.length > 0
+			? [
+					`Needs your approval: ${codes.map((code) => RISK_TEXT[code as RiskCode]?.title ?? code).join(", ")}.`,
+				]
+			: [];
+
+	const parked = (name: string, risks: readonly string[]) => ({
+		state: "approval" as const,
+		said: [WAITS_FOR_OWNER, ...needsApproval(risks)],
+		stack: name,
+	});
+
+	/** What a person is told of a job that was not seen to succeed. */
+	function endSpoken(end: JobEnd, job: string): Spoken {
+		switch (end.state) {
+			case "succeeded":
+				return {};
+			case "stopped":
+				return { said: [`You stopped waiting. The ${job} goes on.`] };
+			case "waiting":
+				return { said: [GOES_ON] };
+			default:
+				return { said: ["It did not finish."], warnings: [end.message] };
+		}
+	}
+
 	/** What the owner has to do in the panel, in words the model repeats. */
 	function waitingForOwner(name: string, risks: string[]): string {
 		const about =
@@ -662,9 +715,14 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 		ctx: ToolCtx,
 		name: string,
 		message: string | undefined,
+		/** Told the job that ran, where one did. */
+		seen: (job: NonNullable<ViewFacts["job"]>) => void = () => undefined,
 	): Promise<string> {
 		const detail = await ctx.caller.stacks.get({ name });
-		if (detail.approval) return waitingForOwner(name, detail.approval.risks);
+		if (detail.approval) {
+			seen(parked(name, detail.approval.risks));
+			return waitingForOwner(name, detail.approval.risks);
+		}
 		if (detail.busy)
 			throw new ToolFailure(
 				`The stack ${name} is busy (${detail.busy.op}); try again when it is done.`,
@@ -677,17 +735,29 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 				name,
 				text: compose.text,
 			});
-			const errors = check.issues.filter((i) => i.severity === "error");
-			if (errors.length > 0)
+			const errors = check.issues
+				.filter((i) => i.severity === "error")
+				.slice(0, 5)
+				.map((i) => `${i.service ? `${i.service}: ` : ""}${i.message}`);
+			if (errors.length > 0) {
+				seen({
+					state: "failed",
+					said: ["Not deployed. The compose file has errors."],
+					warnings: errors,
+					stack: name,
+				});
 				return `Not deployed: the compose file has errors.\n${errors
-					.slice(0, 5)
-					.map((i) => `- ${i.service ? `${i.service}: ` : ""}${i.message}`)
+					.map((error) => `- ${error}`)
 					.join("\n")}`;
+			}
 			// `published_ports` is information; every other flag needs the owner to acknowledge it.
 			const flags = [...new Set(check.risks)].filter(
 				(code) => code !== "published_ports",
 			);
-			if (flags.length > 0) return waitingForOwner(name, flags);
+			if (flags.length > 0) {
+				seen(parked(name, flags));
+				return waitingForOwner(name, flags);
+			}
 		}
 		const started = await ctx.caller.stacks.deploy({
 			name,
@@ -701,9 +771,25 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 			started.jobId,
 			end,
 		);
+		seen({ ...end.facts, ...endSpoken(end, "deploy"), stack: name });
 		if (end.state === "stopped") return sentence;
 		const after = await untilIdle(ctx, name);
+		const standing = `Stack ${name} is ${after.state}, ${after.containers.up} of ${after.containers.total} containers up.`;
+		if (end.state === "succeeded")
+			seen({
+				...end.facts,
+				// a job that ran through with less than the whole stack up is no good news
+				...(after.state === "running"
+					? {
+							said: [
+								`Running, ${after.containers.up} of ${after.containers.total} containers up.`,
+							],
+						}
+					: { warnings: [standing] }),
+				stack: name,
+			});
 		if (after.approval) {
+			seen({ ...end.facts, ...parked(name, after.approval.risks) });
 			// a deploy that parked for the owner ends its job well, but nothing was deployed: do not say it succeeded
 			const head =
 				end.state === "succeeded"
@@ -711,7 +797,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 					: sentence;
 			return `${head}\n${waitingForOwner(name, after.approval.risks)}`;
 		}
-		return `${sentence}\nStack ${name} is ${after.state}, ${after.containers.up} of ${after.containers.total} containers up.`;
+		return `${sentence}\n${standing}`;
 	}
 
 	// ---- env ----
@@ -735,6 +821,35 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 	const secretValuesOf = (items: EnvItem[] | undefined): string[] =>
 		(items ?? []).filter((i) => kindOf(i) === "secret").map((i) => i.value);
 
+	/**
+	 * A stack's compose file before and after `stack_update`, masked as `stack_get` masks it: the secrets by their names in the
+	 * stack and in this call, and every secret value this module or the server knows.
+	 */
+	async function composeChange(
+		ctx: ToolCtx,
+		input: { name: string; compose?: string; env?: EnvItem[] },
+		before: string,
+	): Promise<ViewFacts["change"]> {
+		const env = await ctx.caller.stacks.env
+			.list({ name: input.name })
+			.catch(() => undefined);
+		// without the names of the secrets nothing is compared
+		if (!env || input.compose === undefined) return undefined;
+		const keys = new Set([
+			...env.vars.filter((v) => v.kind === "secret").map((v) => v.key),
+			...(input.env ?? [])
+				.filter((item) => kindOf(item) === "secret")
+				.map((item) => item.key),
+		]);
+		const scrub = scrubberFor(input.name, Number.POSITIVE_INFINITY);
+		return {
+			path: "compose.yaml",
+			before,
+			after: input.compose,
+			hide: (text: string) => scrub(maskAssignments(text, keys)),
+		};
+	}
+
 	// ---- the tools ----
 
 	return (registry: ToolRegistry) => {
@@ -742,30 +857,22 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 
 		registry.registerTool({
 			name: "stacks_list",
+			shows: "list",
 			description:
 				"List the Docker stacks (compose projects) with their state, containers, last deploy and whether a revision waits for the owner's approval.",
 			risk: "read",
 			input: z.object({}),
 			execute: (_input, ctx) =>
-				respond(undefined, async () => {
-					const stacks = await ctx.caller.stacks.list();
-					const label = await boxLabels(ctx);
-					return rows(
-						stacks.map(
-							(s) =>
-								`${s.name}: ${s.state}${s.busy ? ` (busy: ${s.busy.op})` : ""}, ${s.containers.up}/${s.containers.total} containers up, source ${s.source}, last deploy ${
-									s.lastDeploy
-										? `r${s.lastDeploy.rev} ${s.lastDeploy.result} ${when(s.lastDeploy.at)}`
-										: "never"
-								}${s.box ? `, on ${label(s.box)} (not backed up)` : ""}${s.offlineSince ? ` (the box is away since ${when(s.offlineSince)})` : ""}${s.pendingApproval ? ", WAITING FOR THE OWNER'S APPROVAL" : ""}${
-									s.publicHostnames.length > 0
-										? `, public ${s.publicHostnames.join(" ")}`
-										: ""
-								}${s.internalUrl ? `, internal ${s.internalUrl}` : ""}`,
-						),
-						"There are no stacks.",
-					);
-				}),
+				tabled((hand) =>
+					respond(undefined, async () => {
+						const stacks = await ctx.caller.stacks.list();
+						const label = await boxLabels(ctx);
+						return rows(
+							hand(stacks.map((s) => stackRow(s, label))),
+							"There are no stacks.",
+						);
+					}),
+				),
 		});
 
 		const Section = z.enum([
@@ -777,6 +884,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 		]);
 		registry.registerTool({
 			name: "stack_get",
+			shows: "pairs",
 			description:
 				"Show one stack: state, services, the compose file, environment (secret values are always hidden), storage, publishing and the latest revisions. `include` limits it to some parts.",
 			risk: "read",
@@ -914,6 +1022,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 			.default(LOG_DEFAULT_LINES);
 		registry.registerTool({
 			name: "stack_logs",
+			shows: "log",
 			description: `The newest log lines of a stack's containers (at most ${LOG_MAX_LINES} lines and about ${LOG_MAX_CHARS / 1000} KB). Secrets are hidden.`,
 			risk: "read",
 			input: z.object({
@@ -949,6 +1058,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 
 		registry.registerTool({
 			name: "containers_list",
+			shows: "list",
 			description:
 				"List Docker containers with state, stack, image, ports and resource use. By default includes stopped ones.",
 			risk: "read",
@@ -957,28 +1067,29 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 				stack: StackName.optional(),
 			}),
 			execute: (input, ctx) =>
-				respond(undefined, async () => {
-					const list = await ctx.caller.docker.containers.list({
-						all: input.all,
-						boxes: true,
-					});
-					const label = await boxLabels(ctx);
-					return (
-						rows(
-							list
-								.filter((c) => !input.stack || c.stack === input.stack)
-								.map(
-									(c) =>
-										`${c.name} [${c.id.slice(0, 12)}] ${c.state}${c.health ? ` (${c.health})` : ""}${c.exitCode !== null && c.state !== "running" ? ` exit ${c.exitCode}` : ""}, ${c.stack ? `stack ${c.stack}` : "no stack"}, image ${c.image}${c.restartCount > 0 ? `, restarts ${c.restartCount}` : ""}${c.ports.length > 0 ? `, ports ${c.ports.join(" ")}` : ""}${c.memoryBytes !== null ? `, memory ${size(c.memoryBytes)}` : ""}${onBox(c, label)}`,
-								),
-							"There are no containers.",
-						) + (await missingRows(ctx, "containers"))
-					);
-				}),
+				tabled((hand) =>
+					respond(undefined, async () => {
+						const list = await ctx.caller.docker.containers.list({
+							all: input.all,
+							boxes: true,
+						});
+						const label = await boxLabels(ctx);
+						const shown = list.filter(
+							(c) => !input.stack || c.stack === input.stack,
+						);
+						return (
+							rows(
+								hand(shown.map((c) => containerRow(c, label))),
+								"There are no containers.",
+							) + (await missingRows(ctx, "containers"))
+						);
+					}),
+				),
 		});
 
 		registry.registerTool({
 			name: "container_logs",
+			shows: "log",
 			description: `The newest log lines of one container, named by its name or id (at most ${LOG_MAX_LINES} lines and about ${LOG_MAX_CHARS / 1000} KB). Secrets are hidden.`,
 			risk: "read",
 			input: z.object({
@@ -1031,67 +1142,72 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 
 		registry.registerTool({
 			name: "images_list",
+			shows: "list",
 			description:
 				"List Docker images with size, which stacks use them and whether an update is available.",
 			risk: "read",
 			input: z.object({}),
 			execute: (_input, ctx) =>
-				respond(undefined, async () => {
-					const images = await ctx.caller.docker.images.list({ boxes: true });
-					const label = await boxLabels(ctx);
-					return (
-						rows(
-							images.map(
-								(i) =>
-									`${i.repo ? `${i.repo}:${i.tag ?? "<none>"}` : "<untagged>"} [${i.id.replace(/^sha256:/, "").slice(0, 12)}] ${size(i.sizeBytes)}, ${i.containers} containers${i.usedBy.length > 0 ? ` (${i.usedBy.join(", ")})` : ""}${i.update?.available ? ", UPDATE AVAILABLE" : ""}${onBox(i, label)}`,
-							),
-							"There are no images.",
-						) + (await missingRows(ctx, "images"))
-					);
-				}),
+				tabled((hand) =>
+					respond(undefined, async () => {
+						const images = await ctx.caller.docker.images.list({ boxes: true });
+						const label = await boxLabels(ctx);
+						return (
+							rows(
+								hand(images.map((i) => imageRow(i, label))),
+								"There are no images.",
+							) + (await missingRows(ctx, "images"))
+						);
+					}),
+				),
 		});
 
 		registry.registerTool({
 			name: "volumes_list",
+			shows: "list",
 			description:
 				"List Docker volumes with size, driver, owner stack, whether a container uses them and their backup state.",
 			risk: "read",
 			input: z.object({}),
 			execute: (_input, ctx) =>
-				respond(undefined, async () => {
-					const volumes = await ctx.caller.docker.volumes.list({ boxes: true });
-					const label = await boxLabels(ctx);
-					return (
-						rows(
-							volumes.map((v) => `${describeVolume(v)}${onBox(v, label)}`),
-							"There are no volumes.",
-						) + (await missingRows(ctx, "volumes"))
-					);
-				}),
+				tabled((hand) =>
+					respond(undefined, async () => {
+						const volumes = await ctx.caller.docker.volumes.list({
+							boxes: true,
+						});
+						const label = await boxLabels(ctx);
+						return (
+							rows(
+								hand(volumes.map((v) => volumeRow(v, label))),
+								"There are no volumes.",
+							) + (await missingRows(ctx, "volumes"))
+						);
+					}),
+				),
 		});
 
 		registry.registerTool({
 			name: "networks_list",
+			shows: "list",
 			description:
 				"List Docker networks with driver, subnet, owner stack and how many containers are attached.",
 			risk: "read",
 			input: z.object({}),
 			execute: (_input, ctx) =>
-				respond(undefined, async () => {
-					const networks = await ctx.caller.docker.networks.list({
-						boxes: true,
-					});
-					const label = await boxLabels(ctx);
-					return (
-						rows(
-							networks.map(
-								(n) =>
-									`${n.name} ${n.driver}${n.subnet ? ` ${n.subnet}` : ""}${n.internal ? " internal" : ""}${n.stack ? `, stack ${n.stack}` : ""}, ${n.containers} containers${n.system ? ", system" : ""}${n.neoManaged ? ", managed by neod" : ""}${onBox(n, label)}`,
-							),
-							"There are no networks.",
-						) + (await missingRows(ctx, "networks"))
-					);
-				}),
+				tabled((hand) =>
+					respond(undefined, async () => {
+						const networks = await ctx.caller.docker.networks.list({
+							boxes: true,
+						});
+						const label = await boxLabels(ctx);
+						return (
+							rows(
+								hand(networks.map((n) => networkRow(n, label))),
+								"There are no networks.",
+							) + (await missingRows(ctx, "networks"))
+						);
+					}),
+				),
 		});
 
 		// ---- change: stacks ----
@@ -1139,6 +1255,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 
 		registry.registerTool({
 			name: "stack_create",
+			shows: "pairs",
 			description:
 				"Create a Docker stack from an inline compose file, a host directory or a git repository. It is only created, and deployed when `deploy` is true and the revision needs no approval. An `internal` name publishes it on the private network; a `publicHostname` publishes it over Cloudflare and always needs the owner's approval. Mark passwords and tokens `secret: true`.",
 			risk: (input) =>
@@ -1251,6 +1368,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 		});
 		registry.registerTool({
 			name: "stack_update",
+			shows: "change",
 			description:
 				"Change a stack's draft: replace its compose file (inline stacks), set environment variables, change settings (tags, description, auto deploy, restart policy, limits, git branch and compose path) or add a private internal name or a public hostname. Nothing runs until stack_deploy. Hooks and LAN access are not changed here. A public hostname always needs the owner's approval.",
 			risk: (input) =>
@@ -1291,9 +1409,14 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 						v.publishing?.publicHostname !== undefined,
 					{ message: "nothing to change" },
 				),
-			execute: (input, ctx) => {
+			execute: async (input, ctx) => {
 				remember(secretValuesOf(input.env));
-				return respond(input.name, async () => {
+				let compared: ViewFacts["change"];
+				const spoken: Required<Pick<Spoken, "said" | "warnings">> = {
+					said: [],
+					warnings: [],
+				};
+				const result = await respond(input.name, async () => {
 					const name = input.name;
 					await assertStackBox(ctx, name, input.box);
 					const done: string[] = [];
@@ -1325,15 +1448,17 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 								baseSha256: current.sha256,
 							});
 							done.push("compose: saved as the draft");
+							compared = await composeChange(ctx, input, current.text);
 						}
 						const check = await ctx.caller.stacks.compose.validate({
 							name,
 							text: input.compose,
 						});
-						for (const issue of check.issues.slice(0, 8))
-							notes.push(
-								`${issue.severity} ${issue.service ? `${issue.service}: ` : ""}${issue.message}`,
-							);
+						for (const issue of check.issues.slice(0, 8)) {
+							const said = `${issue.service ? `${issue.service}: ` : ""}${issue.message}`;
+							notes.push(`${issue.severity} ${said}`);
+							spoken.warnings.push(said);
+						}
 						const flags = [...new Set(check.risks)].filter(
 							(code) => code !== "published_ports",
 						);
@@ -1341,6 +1466,15 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 							notes.push(
 								`risk flags: ${flags.join(", ")}. The owner has to approve a revision with these in the panel before it can run.`,
 							);
+						const broken = check.issues.some((i) => i.severity === "error");
+						spoken.said = [
+							broken
+								? "Saved as a draft. It has errors and will not deploy."
+								: flags.length > 0
+									? "Saved as a draft. It needs your approval before it can run."
+									: "Saved as a draft. It runs when you deploy it.",
+							...needsApproval(flags),
+						];
 					}
 					for (const item of input.env ?? []) {
 						await ctx.caller.stacks.env.set({
@@ -1350,10 +1484,11 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 							value: item.value,
 						});
 						done.push(`variable ${item.key} set (${kindOf(item)})`);
-						if (item.secret === false && kindOf(item) === "secret")
-							notes.push(
-								`${item.key} looks like a secret, so it was stored as one`,
-							);
+						if (item.secret === false && kindOf(item) === "secret") {
+							const stored = `${item.key} looks like a secret, so it was stored as one`;
+							notes.push(stored);
+							spoken.warnings.push(stored);
+						}
 					}
 					if (input.settings !== undefined) {
 						const patch = Object.fromEntries(
@@ -1408,11 +1543,20 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 							: ""
 					}\nThe changes are a draft; stack_deploy runs them. Link: ${stackLink(name)}`;
 				});
+				return compared
+					? {
+							...result,
+							facts: {
+								change: { ...compared, ...spoken, stack: input.name },
+							},
+						}
+					: result;
 			},
 		});
 
 		registry.registerTool({
 			name: "stack_deploy",
+			shows: "job",
 			description:
 				"Deploy a stack's current draft (compose file and variables) and wait for the result. If the revision carries risk flags or waits for approval, it is NOT deployed: the owner approves it in the panel. This tool cannot acknowledge risks.",
 			risk: askedElsewhere,
@@ -1426,19 +1570,28 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 					.optional()
 					.describe("Not allowed: only the owner acknowledges risks."),
 			}),
-			execute: (input, ctx) =>
-				respond(input.name, async () => {
+			execute: async (input, ctx) => {
+				let job: ViewFacts["job"];
+				const result = await respond(input.name, async () => {
 					if ((input.acknowledge?.length ?? 0) > 0)
 						throw new ToolFailure(
 							`I cannot acknowledge risks. The owner approves the revision in the panel (${stackLink(input.name)}).`,
 						);
 					await assertStackBox(ctx, input.name, input.box);
-					return deployStack(ctx, input.name, input.message);
-				}),
+					return deployStack(
+						ctx,
+						input.name,
+						input.message,
+						(seen) => (job = seen),
+					);
+				});
+				return job ? { ...result, facts: { job } } : result;
+			},
 		});
 
 		registry.registerTool({
 			name: "stack_rollback",
+			shows: "pairs",
 			description:
 				"Deploy an earlier revision that was deployed successfully (see stack_get, Revisions) and wait for the result. For an inline stack it also puts the stack's files back as they were in that revision: files made since are deleted, changed ones replaced. Such a rollback is refused with the list of files unless the call sets `restoreFiles: true`, which always asks the owner.",
 			// final review I-2: restoring the files deletes and replaces them, which the file tools never do without asking
@@ -1502,6 +1655,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 
 		registry.registerTool({
 			name: "stack_power",
+			shows: "job",
 			description:
 				"Start, stop or restart a stack (or one of its services) and wait for the result.",
 			risk: askedElsewhere,
@@ -1511,8 +1665,9 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 				action: z.enum(["start", "stop", "restart"]),
 				service: ServiceName.optional(),
 			}),
-			execute: (input, ctx) =>
-				respond(input.name, async () => {
+			execute: async (input, ctx) => {
+				let job: ViewFacts["job"];
+				const result = await respond(input.name, async () => {
 					await assertStackBox(ctx, input.name, input.box);
 					const started = await ctx.caller.stacks.action({
 						name: input.name,
@@ -1521,17 +1676,25 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 						opId: randomUUID(),
 					});
 					const end = await waitForJob(ctx, started.jobId, deployWaitMs);
+					job = {
+						...end.facts,
+						...endSpoken(end, input.action),
+						stack: input.name,
+					};
 					if (end.state !== "stopped") await untilIdle(ctx, input.name);
 					return jobSentence(
 						`${input.action} of ${input.name}${input.service ? ` (${input.service})` : ""}`,
 						started.jobId,
 						end,
 					);
-				}),
+				});
+				return job ? { ...result, facts: { job } } : result;
+			},
 		});
 
 		registry.registerTool({
 			name: "container_power",
+			shows: "pairs",
 			description: "Start, stop or restart one container (by name or id).",
 			risk: askedElsewhere,
 			input: z.object({
@@ -1559,13 +1722,15 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 
 		registry.registerTool({
 			name: "image_pull",
+			shows: "job",
 			description:
 				"Pull an image (for example `nginx:1.27`) and wait for the pull to finish.",
 			// on another box the pull also sends the registry's login there
 			risk: askedElsewhere,
 			input: z.object({ ref: z.string().min(1).max(255), box: BoxByName }),
-			execute: (input, ctx) =>
-				respond(undefined, async () => {
+			execute: async (input, ctx) => {
+				let job: ViewFacts["job"];
+				const result = await respond(undefined, async () => {
 					const box = await namedBox(ctx, input.box);
 					const started = await ctx.caller.docker.images.pull({
 						ref: input.ref,
@@ -1573,6 +1738,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 						...(box ? { box } : {}),
 					});
 					const end = await waitForJob(ctx, started.jobId, pullWaitMs);
+					job = { ...end.facts, ...endSpoken(end, "pull") };
 					const where =
 						box && box !== "local" ? onBox({ box }, await boxLabels(ctx)) : "";
 					return jobSentence(
@@ -1580,11 +1746,14 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 						started.jobId,
 						end,
 					);
-				}),
+				});
+				return job ? { ...result, facts: { job } } : result;
+			},
 		});
 
 		registry.registerTool({
 			name: "volume_create",
+			shows: "pairs",
 			description:
 				"Create a Docker volume: `local` (inside Docker's own folder) or `nfs` (a subfolder of a NAS share set up in neod).",
 			risk: "safe",
@@ -1617,6 +1786,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 
 		registry.registerTool({
 			name: "stack_delete",
+			shows: "pairs",
 			description:
 				"Delete a stack: its containers, its record and its secrets. `removeVolumes` also deletes its data volumes; `removeProjectDir` also deletes the project folder when neod owns it. The owner always has to approve this.",
 			risk: "always",
@@ -1643,6 +1813,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 
 		registry.registerTool({
 			name: "volume_delete",
+			shows: "pairs",
 			description:
 				"Delete one Docker volume and the data in it. Docker refuses a volume a container uses. The owner always has to approve this.",
 			risk: "always",
@@ -1675,6 +1846,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 
 		registry.registerTool({
 			name: "image_prune",
+			shows: "pairs",
 			description:
 				"Remove unused images: only dangling ones, or with `all` every image no container uses. Without `box` on this server. The owner always has to approve this.",
 			risk: "always",
@@ -1700,6 +1872,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 
 		registry.registerTool({
 			name: "volume_prune",
+			shows: "pairs",
 			description:
 				"Delete unused volumes and the data in them: volumes that belong to no stack, are not NAS volumes, have no backup and no container uses. Pass `names` (from volumes_list) so the owner sees exactly what goes; without names every such volume goes. Without `box` only this server's volumes. The owner always has to approve this.",
 			risk: "always",
@@ -1779,12 +1952,139 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 	};
 }
 
+// ---- the rows of the lists: a line for the model and its cells for the card, both from the same data ----
+
+type Docker = ToolCtx["caller"]["docker"];
+type Item<List extends (...args: never[]) => Promise<readonly unknown[]>> =
+	Awaited<ReturnType<List>>[number];
+
+/** What a line says after its columns, each part behind a comma, and the same as one cell. */
+const notes = (...parts: string[]) => {
+	const said = parts.filter((part) => part !== "");
+	return {
+		line: said.map((part) => `, ${part}`).join(""),
+		cell: said.join(", "),
+	};
+};
+
+function stackRow(
+	s: Item<ToolCtx["caller"]["stacks"]["list"]>,
+	label: BoxLabel,
+): TableRow {
+	const state = `${s.state}${s.busy ? ` (busy: ${s.busy.op})` : ""}`;
+	const containers = `${s.containers.up}/${s.containers.total}`;
+	const deploy = s.lastDeploy
+		? `r${s.lastDeploy.rev} ${s.lastDeploy.result} ${when(s.lastDeploy.at)}`
+		: "never";
+	const away = s.offlineSince
+		? ` (the box is away since ${when(s.offlineSince)})`
+		: "";
+	const after = notes(
+		s.box ? `on ${label(s.box)} (not backed up)${away}` : "",
+		s.pendingApproval ? "WAITING FOR THE OWNER'S APPROVAL" : "",
+		s.publicHostnames.length > 0 ? `public ${s.publicHostnames.join(" ")}` : "",
+		s.internalUrl ? `internal ${s.internalUrl}` : "",
+	);
+	return tableRow(
+		`${s.name}: ${state}, ${containers} containers up, source ${s.source}, last deploy ${deploy}${after.line}`,
+		s.name,
+		state,
+		containers,
+		deploy,
+		after.cell,
+	);
+}
+
+/** `, on <box>` without its comma. */
+const boxNote = (entry: Parameters<typeof onBox>[0], label: BoxLabel) =>
+	onBox(entry, label).replace(/^, /, "");
+
+function containerRow(
+	c: Item<Docker["containers"]["list"]>,
+	label: BoxLabel,
+): TableRow {
+	const state = `${c.state}${c.health ? ` (${c.health})` : ""}${c.exitCode !== null && c.state !== "running" ? ` exit ${c.exitCode}` : ""}`;
+	const memory = c.memoryBytes !== null ? size(c.memoryBytes) : "";
+	const restarts = c.restartCount > 0 ? `restarts ${c.restartCount}` : "";
+	const ports = c.ports.length > 0 ? `ports ${c.ports.join(" ")}` : "";
+	const box = boxNote(c, label);
+	return tableRow(
+		`${c.name} [${c.id.slice(0, 12)}] ${state}, ${c.stack ? `stack ${c.stack}` : "no stack"}, image ${c.image}${notes(restarts, ports, memory && `memory ${memory}`, box).line}`,
+		c.name,
+		state,
+		c.stack ?? "",
+		c.image,
+		memory,
+		notes(restarts, ports, box).cell,
+	);
+}
+
+function imageRow(
+	i: Item<Docker["images"]["list"]>,
+	label: BoxLabel,
+): TableRow {
+	const name = i.repo ? `${i.repo}:${i.tag ?? "<none>"}` : "<untagged>";
+	const bytes = size(i.sizeBytes);
+	const users = i.usedBy.join(", ");
+	const after = notes(
+		i.update?.available ? "UPDATE AVAILABLE" : "",
+		boxNote(i, label),
+	);
+	return tableRow(
+		`${name} [${i.id.replace(/^sha256:/, "").slice(0, 12)}] ${bytes}, ${i.containers} containers${users ? ` (${users})` : ""}${after.line}`,
+		name,
+		bytes,
+		users,
+		after.cell,
+	);
+}
+
+function volumeRow(
+	v: Item<Docker["volumes"]["list"]>,
+	label: BoxLabel,
+): TableRow {
+	const driver = `${v.driver}${v.nfs ? ` (NAS ${v.nfs.mount}/${v.nfs.subdir})` : ""}`;
+	const bytes = size(v.sizeBytes);
+	const use = v.inUse ? "in use" : "unused";
+	const after = notes(backupNote(v), boxNote(v, label));
+	return tableRow(
+		`${describeVolume(v)}${onBox(v, label)}`,
+		v.name,
+		driver,
+		bytes,
+		v.stack ?? "",
+		use,
+		after.cell,
+	);
+}
+
+function networkRow(
+	n: Item<Docker["networks"]["list"]>,
+	label: BoxLabel,
+): TableRow {
+	const after = notes(
+		n.system ? "system" : "",
+		n.neoManaged ? "managed by neod" : "",
+		boxNote(n, label),
+	);
+	return tableRow(
+		`${n.name} ${n.driver}${n.subnet ? ` ${n.subnet}` : ""}${n.internal ? " internal" : ""}${n.stack ? `, stack ${n.stack}` : ""}, ${n.containers} containers${after.line}`,
+		n.name,
+		n.driver,
+		n.subnet ?? "",
+		n.stack ?? "",
+		`${n.containers}`,
+		notes(n.internal ? "internal" : "", after.cell).cell,
+	);
+}
+
+const backupNote = (v: DockerVolume) =>
+	v.backup
+		? `backup ${v.backup.enabled ? "on" : "off"}${v.backup.lastResult ? ` (last ${v.backup.lastResult} ${when(v.backup.lastAt)})` : ""}`
+		: "";
+
 function describeVolume(v: DockerVolume): string {
-	return `${v.name} ${v.driver}${v.nfs ? ` (NAS ${v.nfs.mount}/${v.nfs.subdir})` : ""}, ${size(v.sizeBytes)}, ${v.stack ? `stack ${v.stack}` : "no stack"}, ${v.inUse ? "in use" : "unused"}${
-		v.backup
-			? `, backup ${v.backup.enabled ? "on" : "off"}${v.backup.lastResult ? ` (last ${v.backup.lastResult} ${when(v.backup.lastAt)})` : ""}`
-			: ""
-	}`;
+	return `${v.name} ${v.driver}${v.nfs ? ` (NAS ${v.nfs.mount}/${v.nfs.subdir})` : ""}, ${size(v.sizeBytes)}, ${v.stack ? `stack ${v.stack}` : "no stack"}, ${v.inUse ? "in use" : "unused"}${notes(backupNote(v)).line}`;
 }
 
 function deployKeyLine(key: NonNullable<StackDetail["deployKey"]>): string {

@@ -388,6 +388,7 @@ describe("createUsage, web search", () => {
 			costMicros: 2_000 + 3 * WEB_SEARCH_PRICE_MICROS,
 			chatMicros: 2_000 + 3 * WEB_SEARCH_PRICE_MICROS,
 			monthMicros: 2_000 + 3 * WEB_SEARCH_PRICE_MICROS,
+			contextTokens: 1_000,
 		});
 		expect(db.select().from(assistantChat).get()?.costMicros).toBe(32_000);
 		expect(WEB_SEARCH_PRICE_MICROS).toBe(10_000);
@@ -427,6 +428,7 @@ describe("createUsage", () => {
 			costMicros: 2_000 + 5_000,
 			chatMicros: 7_000,
 			monthMicros: 7_000,
+			contextTokens: 1_500,
 		});
 		usage.record("c1", "claude-opus-5-5", { ...none, outputTokens: 100 });
 		expect(usage.chatMicros("c1")).toBe(7_000 + 2_000);
@@ -650,5 +652,24 @@ describe("createUsage, Maintenance calls", () => {
 		expect(usage.sourceMonthMicros("maintenance")).toBe(10_000);
 		state.now += 40 * 86_400_000;
 		expect(usage.sourceMonthMicros("maintenance")).toBe(0);
+	});
+});
+
+describe("the size of a chat's context", () => {
+	test("is the last request's input, cached and new, and its answer", () => {
+		const { usage, chat } = setup();
+		chat("c1");
+		expect(usage.contextTokens("c1")).toBeNull();
+		usage.record("c1", "claude-sonnet-5-6", { ...none, inputTokens: 5_000 });
+		// two requests of one moment: the later row counts
+		usage.record("c1", "claude-sonnet-5-6", {
+			inputTokens: 10,
+			outputTokens: 20,
+			cacheWriteTokens: 30,
+			cacheWrite1hTokens: 40,
+			cacheReadTokens: 50,
+		});
+		expect(usage.contextTokens("c1")).toBe(150);
+		expect(usage.contextTokens("other")).toBeNull();
 	});
 });

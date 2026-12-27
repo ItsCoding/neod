@@ -107,7 +107,12 @@ describe("a text answer", () => {
 		expect(harness.hooks).toEqual(["before", "after"]);
 		expect(harness.emitted).toContainEqual({
 			type: "data-cost",
-			data: { chatId: harness.chat.id, costMicros: 4_000, monthMicros: 4_000 },
+			data: {
+				chatId: harness.chat.id,
+				costMicros: 4_000,
+				monthMicros: 4_000,
+				contextTokens: 1_200,
+			},
 		});
 		expect(harness.steps).toHaveLength(1);
 		expect(harness.fake.violations()).toEqual([]);

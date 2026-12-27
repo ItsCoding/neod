@@ -24,6 +24,9 @@ import {
 	type ToolRegistry,
 	type ToolResult,
 } from "../registry.js";
+import { assertNothingMasked, MASK } from "./docker.js";
+import { changeFacts } from "./files.js";
+import { assertNoMark, hidden } from "./hidden.js";
 
 // The VM tools (spec 5 and 6, milestone A5): `machine_use` names the machine the run acts on, `computer` is the Anthropic
 // computer toolset on it (screenshots, pointer, keyboard), `machine_exec` and the two file tools go through the guest agent,
@@ -52,8 +55,27 @@ const EXEC_MAX_SECONDS = 600;
 const EXEC_MAX_OUTPUT_BYTES = 16 * 1024;
 /** Guest files: what a read returns by default and at most, and the most a write takes (bytes). */
 const READ_DEFAULT_BYTES = 64 * 1024;
+
+/** Bytes as text, or undefined where they are not UTF-8. */
+function textOf(bytes: Uint8Array): string | undefined {
+	try {
+		return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+	} catch {
+		return undefined;
+	}
+}
 const READ_MAX_BYTES = 256 * 1024;
 const WRITE_MAX_BYTES = 1024 * 1024;
+/**
+ * The look before a compare: the real path of a regular file, "new" where nothing is, and nothing for anything else (a
+ * link, a pipe, a device, a folder). The path is `$1`, never part of the script.
+ */
+const LOOK =
+	'if [ -f "$1" ] && [ ! -L "$1" ]; then readlink -f -- "$1"; elif [ ! -e "$1" ] && [ ! -L "$1" ]; then echo new; fi';
+/** How long the look and the read before a write may take together. */
+const LOOK_MS = 5_000;
+/** The folders whose "files" are the kernel: never read. */
+const KERNEL = /^\/(?:dev|proc|sys)(?:\/|$)/;
 /** `machine_wait`: the longest wait (spec 5: 15 minutes) and how often each kind of state is looked at. */
 const WAIT_DEFAULT_SECONDS = 120;
 const WAIT_MAX_SECONDS = 15 * 60;
@@ -196,6 +218,16 @@ type UseInput = z.infer<typeof UseInput>;
 const target = DomainName.optional().describe(
 	"The machine; the active machine (machine_use) when left out",
 );
+
+function machineChange(path: string, before: string, after: string) {
+	const { change } = changeFacts(path, before, after);
+	return {
+		change: {
+			...change,
+			hide: (text: string) => hidden(change.hide(text), path),
+		},
+	};
+}
 
 const ExecInput = z
 	.object({
@@ -466,6 +498,7 @@ export function registerVmTools(
 
 	registry.registerTool<UseInput>({
 		name: "machine_use",
+		shows: "pairs",
 		// Not a router call: the policy is judged here (`ToolDef.policy`). Shells are a change even to look at (the console screenshot is).
 		policy: { app: "shells", kind: "view" },
 		description:
@@ -863,6 +896,7 @@ export function registerVmTools(
 
 	registry.registerTool<ComputerInput>({
 		name: "computer",
+		shows: "none",
 		policy: { app: "shells", kind: "change" },
 		description:
 			"Look at and control the active machine's screen: screenshot, zoom, clicks, drag, mouse_move, scroll, type, key, wait.",
@@ -891,11 +925,54 @@ export function registerVmTools(
 
 	// ---- machine_exec and the files ----
 
+	/**
+	 * What the guest's file held before a write, for the view: "" for a new file, undefined with nothing to compare. Only a
+	 * regular file is read, under its own name: the guest's shell looks first (`LOOK`), since opening a pipe waits for a
+	 * writer and reading a device may take what it holds. The folders of the kernel are never read, also where a folder
+	 * that is a link leads there. A guest without `/bin/sh` (Windows) has no view. The look and the read have their own
+	 * short limit; the write that follows has its own. The path is given to the guest as it was asked for: the write takes
+	 * it so too, and where a folder before ".." is a link, only the guest knows where it leads.
+	 */
+	const guestText = async (
+		name: string,
+		path: string,
+		signal: AbortSignal,
+	): Promise<string | undefined> => {
+		if (!path.startsWith("/") || KERNEL.test(path)) return undefined;
+		const limit = AbortSignal.any([signal, AbortSignal.timeout(LOOK_MS)]);
+		try {
+			const looked = await driver.guestExec(
+				name,
+				{
+					path: "/bin/sh",
+					args: ["-c", LOOK, "sh", path],
+					timeoutMs: LOOK_MS,
+					maxOutputBytes: 4096,
+				},
+				{ signal: limit },
+			);
+			if (looked.exitCode !== 0) return undefined;
+			const real = looked.stdout.replace(/\n$/, "");
+			if (real === "new") return "";
+			if (!real.startsWith("/") || KERNEL.test(real)) return undefined;
+			return textOf(
+				await driver.guestFileRead(name, real, READ_DEFAULT_BYTES, {
+					signal: limit,
+				}),
+			);
+		} catch {
+			// a stop still stops the call; anything else only leaves it without a view
+			signal.throwIfAborted();
+			return undefined;
+		}
+	};
+
 	const stream = (label: string, text: string): string =>
-		text.length > 0 ? `${label}:\n${text}` : `${label}: (empty)`;
+		text.length > 0 ? `${label}:\n${hidden(text)}` : `${label}: (empty)`;
 
 	registry.registerTool<ExecInput>({
 		name: "machine_exec",
+		shows: "command",
 		policy: { app: "shells", kind: "change" },
 		description:
 			"Run a command in a machine through its guest agent (qemu-guest-agent). Give command (a shell line, /bin/sh -c) or path and args. Output is cut at 16 KiB per stream. A command that does not finish within timeoutSec keeps running; it is not stopped. If the agent is not running, use the screen instead.",
@@ -904,6 +981,7 @@ export function registerVmTools(
 		machine: (input, run) => input.machine ?? run.active,
 		execute: (input, ctx) =>
 			guarded(async () => {
+				assertNoMark(input.command, input.stdin, ...(input.args ?? []));
 				const name = machineOf(ctx, input.machine);
 				await beforeActing(ctx, name);
 				const request =
@@ -929,9 +1007,17 @@ export function registerVmTools(
 					null,
 					nextStep(ctx),
 				);
+				const facts = {
+					command: {
+						command:
+							input.command ?? [input.path, ...(input.args ?? [])].join(" "),
+						on: name,
+					},
+				};
 				if (result.exitCode === -1)
 					return {
-						text: `The command did not finish within ${timeout} seconds and is still running in the machine (it was not stopped). ${result.stderr}`.trim(),
+						text: `The command did not finish within ${timeout} seconds and is still running in the machine (it was not stopped). ${hidden(result.stderr)}`.trim(),
+						facts,
 					};
 				const lines = [
 					`Exit code: ${result.exitCode}`,
@@ -942,12 +1028,13 @@ export function registerVmTools(
 					lines.push(
 						`The output was cut at ${EXEC_MAX_OUTPUT_BYTES} bytes per stream.`,
 					);
-				return { text: lines.join("\n") };
+				return { text: lines.join("\n"), facts };
 			}),
 	});
 
 	registry.registerTool<FileReadInput>({
 		name: "machine_file_read",
+		shows: "read",
 		policy: { app: "shells", kind: "change" },
 		description:
 			"Read a text file in a machine through its guest agent. A file above maxBytes (default 64 KiB, at most 256 KiB) is refused: read part of it with machine_exec instead. Binary files are not returned.",
@@ -973,12 +1060,16 @@ export function registerVmTools(
 						`The file is not text (${bytes.length} bytes). Look at it with machine_exec, for example with hexdump or base64.`,
 					);
 				}
-				return { text: text.length > 0 ? text : "(the file is empty)" };
+				return {
+					text:
+						text.length > 0 ? hidden(text, input.path) : "(the file is empty)",
+				};
 			}),
 	});
 
 	registry.registerTool<FileWriteInput>({
 		name: "machine_file_write",
+		shows: "change",
 		policy: { app: "shells", kind: "change" },
 		description:
 			"Write a file in a machine through its guest agent (creates it or replaces it). content is UTF-8 text, or base64 when encoding is base64. At most 1 MiB. mode is octal permissions such as 0644 (Linux guests).",
@@ -997,6 +1088,19 @@ export function registerVmTools(
 					throw new ToolFailure(
 						`A file written in one call is at most ${WRITE_MAX_BYTES} bytes.`,
 					);
+				const after = textOf(data);
+				// a call whose view is not kept (over MCP) reads nothing, unless the text holds neod's mark
+				const marked = after?.includes(MASK) ?? false;
+				const before =
+					ctx.keepsView || marked
+						? await guestText(name, input.path, ctx.signal)
+						: undefined;
+				if (marked)
+					assertNothingMasked(
+						before ?? "",
+						after as string,
+						"Leave the hidden value alone; change only the other lines.",
+					);
 				await driver.guestFileWrite(
 					name,
 					input.path,
@@ -1014,6 +1118,12 @@ export function registerVmTools(
 				);
 				return {
 					text: `Wrote ${data.length} bytes to ${oneLine(input.path, 200)}.`,
+					...(ctx.keepsView &&
+						before !== undefined &&
+						after !== undefined && {
+							// masked as the file tools mask it, and as a read of it in the machine does
+							facts: machineChange(input.path, before, after),
+						}),
 				};
 			}),
 	});
@@ -1090,6 +1200,7 @@ export function registerVmTools(
 
 	registry.registerTool<WaitInput>({
 		name: "machine_wait",
+		shows: "none",
 		// Waiting for the screen shows it (a screenshot); waiting for the machine's state only looks at the machine.
 		policy: (input) =>
 			input.until === "screen_stable"

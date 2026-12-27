@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type AssistantSettings, NeoError } from "@neo/shared";
-import { and, eq, gte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { assistantChat, assistantUsage } from "../db/schema.js";
 
@@ -317,7 +317,12 @@ export interface Usage {
 		model: string,
 		usage: TokenUsage,
 		runId?: string | null,
-	): { costMicros: number; chatMicros: number; monthMicros: number };
+	): {
+		costMicros: number;
+		chatMicros: number;
+		monthMicros: number;
+		contextTokens: number;
+	};
 	/**
 	 * Stores the usage row of one Maintenance changelog call (`source` `maintenance`, no chat) and returns its cost: the tokens at the
 	 * model's prices plus `webSearches` at `WEB_SEARCH_PRICE_MICROS`. The month total counts it like any other row.
@@ -350,6 +355,8 @@ export interface Usage {
 	sourceMonthMicros(source: UsageSource): number;
 	/** What one chat has cost; 0 for an unknown chat. */
 	chatMicros(chatId: string): number;
+	/** The tokens of the chat's last request with its answer; null before the first. */
+	contextTokens(chatId: string): number | null;
 	/** The limits that are reached, for the chat (when given) and the month. Advice only: nothing is ever blocked. */
 	warnings(
 		settings: Pick<AssistantSettings, "warnChatUsd" | "warnMonthUsd">,
@@ -387,6 +394,26 @@ export function createUsage(db: Db, clock: () => number = Date.now): Usage {
 				),
 			)
 			.get()?.total ?? 0;
+	const contextTokens = (chatId: string): number | null => {
+		const last = db
+			.select()
+			.from(assistantUsage)
+			.where(
+				and(
+					eq(assistantUsage.chatId, chatId),
+					eq(assistantUsage.source, "chat"),
+				),
+			)
+			.orderBy(desc(assistantUsage.createdAt), desc(sql`rowid`))
+			.limit(1)
+			.get();
+		return last
+			? last.inputTokens +
+					last.outputTokens +
+					last.cacheWriteTokens +
+					last.cacheReadTokens
+			: null;
+	};
 	/** The row of a call that belongs to no chat. */
 	const alone = (
 		source: Exclude<UsageSource, "chat">,
@@ -486,10 +513,12 @@ export function createUsage(db: Db, clock: () => number = Date.now): Usage {
 				costMicros: cost,
 				chatMicros: chatMicros(chatId),
 				monthMicros: monthMicros(),
+				contextTokens: contextTokens(chatId) ?? 0,
 			};
 		},
 		monthMicros,
 		chatMicros,
+		contextTokens,
 		warnings(settings, chatId) {
 			const out: UsageWarning[] = [];
 			if (chatId !== undefined) {

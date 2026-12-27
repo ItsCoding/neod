@@ -1,10 +1,12 @@
 import type { StoredToolOutcome } from "@neo/shared";
+import { SECRET_HIDDEN } from "@neo/shared";
 import type { ModelMessage, StepResult, ToolResultPart, ToolSet } from "ai";
 import { messageOf } from "../message-of.js";
 import { fence } from "./prompt.js";
 import type { ToolResult } from "./registry.js";
 import { isRemovedMemory } from "./scrub-memory.js";
 import type { StoredMessage } from "./store.js";
+import { sealView } from "./views/index.js";
 
 // How a stored message and what the model reads are converted into each other. A message is stored the way the page shows it
 // (UI message parts: text, reasoning, and one `tool-<name>` part per call holding the input and the result); the model reads
@@ -446,6 +448,13 @@ function settleServerCall(call: StoredPart, output: unknown, errored: boolean) {
 			output: {
 				text: `${results.length} result${results.length === 1 ? "" : "s"}`,
 				results,
+				view: sealView({
+					kind: "web",
+					hits: results.map(({ title, url }) => ({
+						title,
+						site: URL.parse(url)?.hostname ?? "",
+					})),
+				}),
 			},
 			outcome: "ran",
 		});
@@ -461,6 +470,13 @@ function settleServerCall(call: StoredPart, output: unknown, errored: boolean) {
 			url,
 			title: title ?? "",
 			retrievedAt: str(record?.retrievedAt) ?? null,
+			view: sealView({
+				kind: "pairs",
+				pairs: [
+					...(title ? [{ name: "Title", value: title }] : []),
+					{ name: "Address", value: url },
+				],
+			}),
 		},
 		outcome: "ran",
 	});
@@ -477,6 +493,17 @@ type UserPart = Exclude<
 >[number];
 type Reader = (id: string) => Promise<Buffer | undefined>;
 
+/** One line for the model, after a result in which something was hidden. */
+const HIDDEN_NOTE = `neod hid a value above and put ${SECRET_HIDDEN} in its place; the real value is unchanged. Never write ${SECRET_HIDDEN} back.`;
+
+/** A result that holds neod's mark, so marked that the model is told what it is. */
+export const withHidden = <T extends { text: string; failed?: boolean }>(
+	result: T,
+): T & { hid?: boolean } =>
+	result.failed !== true && result.text.includes(SECRET_HIDDEN)
+		? { ...result, hid: true }
+		: result;
+
 /**
  * What the model reads for a tool's result: the text fenced as data, and the screenshots as pictures. Every screenshot is
  * sent, however old: the history must stay as it was sent (see `screenshotClearing`), and the API clears the old ones. One
@@ -489,7 +516,8 @@ export async function modelOutputOf(
 ): Promise<ModelOutput> {
 	// A failed call is an error result with its own sentence, which the runner chose: not fenced, and exactly as given.
 	if (result.failed === true) return { type: "error-text", value: result.text };
-	const text = fence(tool, result.text);
+	const note = result.hid === true ? `\n${HIDDEN_NOTE}` : "";
+	const text = fence(tool, result.text) + note;
 	const ids = result.shotIds ?? [];
 	if (ids.length === 0) return { type: "text", value: text };
 	const value: Extract<ModelOutput, { type: "content" }>["value"] = [
