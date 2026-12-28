@@ -65,7 +65,6 @@ beforeEach(async () => {
 			{
 				...disk,
 				target: "vdb",
-				bootOrder: null,
 				pool: "neo-disk1",
 				volume: "vm-1-vdb.qcow2",
 			},
@@ -152,13 +151,13 @@ describe("a machine with a disk on a data disk", () => {
 	});
 
 	test("the backup is refused with the disk's name while the data disk is away", async () => {
-		disks.disk1.state = "away";
+		disks.disk1.state = "missing";
 		await expect(backup()).rejects.toThrow("The disk Films is not connected");
 	});
 
 	test("goes to the system disk when the data disk is not there at the restore", async () => {
 		const made = await backup();
-		disks.disk1.state = "away";
+		disks.disk1.state = "missing";
 		expect((await asNew(made.id, "vm-2")).state).toBe("succeeded");
 		expect(await poolsNow("vm-2")).toEqual({ vda: "neo-vms", vdb: "neo-vms" });
 		await same("vm-2");
@@ -178,7 +177,7 @@ describe("a machine with a disk on a data disk", () => {
 			vdb: "neo-vms",
 		});
 		await same("vm-2");
-		disks.disk2.state = "away";
+		disks.disk2.state = "missing";
 		await expect(
 			asNew(made.id, "vm-3", { diskPool: { vda: "neo-disk2" } }),
 		).rejects.toThrow("The disk Games is not connected");

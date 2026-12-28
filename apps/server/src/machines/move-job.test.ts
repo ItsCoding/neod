@@ -106,7 +106,6 @@ describe("a machine whose disk lies on a data disk of box 1", () => {
 					pool,
 					volume: `${MV}-disk0.qcow2`,
 					target: i === 0 ? d.target : "vdb",
-					bootOrder: i === 0 ? d.bootOrder : null,
 				})),
 			),
 		});

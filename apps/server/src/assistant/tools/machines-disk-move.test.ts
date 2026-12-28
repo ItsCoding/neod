@@ -98,7 +98,7 @@ test("moves the disk to the place with that name, and the machine runs again", a
 });
 
 test("an unknown place is answered with the places there are", async () => {
-	rig.disks.disk2.state = "away";
+	rig.disks.disk2.state = "missing";
 	await expect(move({ to: "/mnt/ssd" })).rejects.toThrow(
 		/There is no place with the name \/mnt\/ssd\. The places are: system \(System disk, .* free\), disk1 \(Films, .*\), disk2 \(Games, not connected\)\./,
 	);

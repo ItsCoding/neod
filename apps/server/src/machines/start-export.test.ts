@@ -213,7 +213,7 @@ describe("machines.export", () => {
 		expect((await caller().machines.exports.list()).map((e) => e.file)).toEqual(
 			["vm-1-vda-20261030-1432.vmdk"],
 		);
-		disks.disk1.state = "away";
+		disks.disk1.state = "missing";
 		await expect(
 			caller().machines.export(
 				input({

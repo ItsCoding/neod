@@ -115,7 +115,7 @@ describe("a new machine", () => {
 	});
 
 	test("is refused with the disk's name while that disk is away, and the name is free again", async () => {
-		rig.disks.disk1.state = "away";
+		rig.disks.disk1.state = "missing";
 		await expect(create({ place: "disk1" })).rejects.toThrow(
 			"The disk Films is not connected",
 		);
@@ -167,7 +167,7 @@ describe("a new machine", () => {
 		await rig.places.ready("disk1");
 		await rig.addMachine("vm-5", "neo-disk1");
 		await rig.machines.refresh();
-		rig.disks.disk1.state = "away";
+		rig.disks.disk1.state = "missing";
 		await expect(
 			create({ source: { kind: "clone", from: "vm-5" } }),
 		).rejects.toThrow("The disk Films is not connected");
@@ -301,7 +301,7 @@ describe("moving a disk", () => {
 });
 
 test("the places are listed with their room, the system disk first", async () => {
-	rig.disks.disk2.state = "away";
+	rig.disks.disk2.state = "missing";
 	expect(await caller().machines.places()).toMatchObject([
 		{ place: "system", name: "System disk", ready: true },
 		{ place: "disk1", name: "Films", ready: true, freeBytes: 600 },
