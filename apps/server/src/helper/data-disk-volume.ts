@@ -55,7 +55,7 @@ export interface OpenVolume {
 
 export interface VolumeDeps {
 	drives: Pick<DrivesDeps, "readText" | "listDir">;
-	bins: { cryptsetup: string; node: string };
+	bins: { cryptsetup: string; node: string; flock: string };
 	units: Pick<UnitStore, "readOwnedUnit" | "stop">;
 }
 
@@ -85,6 +85,22 @@ const KEY_REFUSALS: Record<
 	],
 	failed: ["UNAVAILABLE", KEYS_FAILED],
 };
+
+/**
+ * What only reads the key folder. Everything else holds the lock of the folder (`flock`): the child is in a unit of its own and goes
+ * on when the helper is killed, and a second one that changed keyslots or key files beside it could take away what the first put there.
+ */
+const ONLY_READS = new Set<DiskKeyRequest["action"]>([
+	"volume",
+	"known",
+	"copy-header",
+	"clear",
+]);
+/** The folder itself, which is always there: a lock on it needs no file and nothing to write. */
+const KEY_LOCK = "/etc/neo";
+const LOCK_WAIT_S = 30;
+/** `flock` answers with this when it waited in vain, the child never does. */
+const LOCKED = 75;
 
 /** `CRYPT-LUKS2-<32 hex characters>-<name>`, as cryptsetup names its volumes to the kernel. */
 function volumeId(dmUuid: string): string | null {
@@ -204,10 +220,22 @@ export function createVolumes(deps: VolumeDeps, kit: DriveKit) {
 		const onDisk = "device" in request;
 		// The share is written as neod's user, which root has to become for it.
 		const onShare = request.action === "copy-header";
+		const child = [KEY_CHILD, JSON.stringify(request)];
+		const alone = !ONLY_READS.has(request.action);
 		const out = await kit.unit(scope, {
 			kind: "write",
-			file: deps.bins.node,
-			args: [KEY_CHILD, JSON.stringify(request)],
+			file: alone ? deps.bins.flock : deps.bins.node,
+			args: alone
+				? [
+						"--wait",
+						String(LOCK_WAIT_S),
+						"--conflict-exit-code",
+						String(LOCKED),
+						KEY_LOCK,
+						deps.bins.node,
+						...child,
+					]
+				: child,
 			capture: true,
 			properties: [
 				"UMask=0077",
@@ -222,10 +250,15 @@ export function createVolumes(deps: VolumeDeps, kit: DriveKit) {
 						]),
 			],
 			// Longer than what it waits for itself, so that it is not cut off between two of its steps.
-			timeoutMs: onDisk ? 15 * MINUTE : onShare ? 3 * MINUTE : MINUTE,
+			timeoutMs: onDisk ? 15 * MINUTE : onShare ? 3 * MINUTE : 2 * MINUTE,
 			maxOutputBytes: 4096,
 			label: "disk keys",
 		});
+		if (alone && out.code === LOCKED)
+			throw new NeoError(
+				"CONFLICT",
+				"neod is still working on the encryption of a data disk. Wait a minute and try again.",
+			);
 		let answer: DiskKeyAnswer | null = null;
 		try {
 			if (out.code === 0) answer = DiskKeyAnswer.parse(JSON.parse(out.stdout));

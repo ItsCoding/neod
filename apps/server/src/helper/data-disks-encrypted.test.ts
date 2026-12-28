@@ -710,6 +710,15 @@ describe("writing the units again", () => {
 	});
 });
 
+describe("the key folder", () => {
+	it("is changed by one child at a time, also when an earlier helper left one running", async () => {
+		const r = encrypted();
+		r.world.keysLocked = true;
+		await refused(erase(r), "CONFLICT", /still working on the encryption/);
+		expect(r.world.wrote).toEqual([]);
+	});
+});
+
 describe("a disk of an earlier system", () => {
 	/** An encrypted disk as another system left it. */
 	const earlier = async (marker: object | null = {}) => {

@@ -318,6 +318,8 @@ export class World {
 	recoveryLeft = false;
 	/** Volumes whose keyslot 0 holds the key of another system. */
 	foreignKey = new Set<string>();
+	/** Another child has the lock of the key folder. */
+	keysLocked = false;
 	/** What the child with the keys was asked. */
 	keyCalls: ChildRequest[] = [];
 	/** Actions of that child that fail. */
@@ -506,7 +508,13 @@ export class World {
 
 	run: DataDiskDeps["run"] = async (call) => {
 		const dash = call.args.indexOf("--");
-		const [file = "", ...args] = call.args.slice(dash + 1);
+		const [program = "", ...rest] = call.args.slice(dash + 1);
+		// `flock` runs what is behind the file it locks
+		const at =
+			program === DATA_DISK_BINS.flock ? rest.indexOf("/etc/neo") + 1 : 0;
+		const [file, args] =
+			at > 0 ? [rest[at] ?? "", rest.slice(at + 1)] : [program, rest];
+		if (at > 0 && this.keysLocked) return { code: 75, stdout: "" };
 		const props = call.args
 			.filter((a) => a.startsWith("--property="))
 			.map((a) => a.slice("--property=".length));

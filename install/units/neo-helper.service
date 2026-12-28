@@ -157,7 +157,8 @@ After=media-neo.mount
 #     that reads or writes a key (/etc/neo/disk-keys, which this sandbox cannot write). The helper itself never holds a key: it
 #     names one by its path, and no key is in an argument, an answer or a journal line. datadisk.unlock takes no key either:
 #     the recovery key is left by root's own command in /run/neo-disk-unlock. datadisk.header has that child put an encrypted copy of
-#     the disk's header on the backup share, written as neo's user.
+#     the disk's header on the backup share, written as neo's user. A child that changes a key or a keyslot runs under flock on
+#     /etc/neo: it outlives a helper that is killed, and the next one must not work beside it.
 #   - a second box (box.release, system.poweroff; the worker role of the installer, stage 59): on a host whose neo.env says
 #     NEO_ROLE=worker, box.release deletes the two key files /etc/neo/ssh/agent.keys and /etc/neo/ssh/terminal.keys (the only way in
 #     for box 1) and nothing else; the folder is root's and the helper checks that before it deletes. That folder is the one new

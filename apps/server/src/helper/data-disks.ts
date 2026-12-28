@@ -83,6 +83,7 @@ export const DATA_DISK_BINS = {
 	xfsRepair: "/usr/sbin/xfs_repair",
 	cryptsetup: "/usr/sbin/cryptsetup",
 	node: process.execPath,
+	flock: "/usr/bin/flock",
 } as const;
 
 /** What the child may do, per action: the capabilities it keeps and the devices it may open. */

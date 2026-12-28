@@ -1,3 +1,5 @@
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -60,7 +62,7 @@ function rig() {
 	const volumes = createVolumes(
 		{
 			drives: { readText: async () => null, listDir: async () => [] },
-			bins: { cryptsetup: "cryptsetup", node: "node" },
+			bins: { cryptsetup: "cryptsetup", node: "node", flock: "/usr/bin/flock" },
 			units: {} as VolumeDeps["units"],
 		},
 		{ unit } as unknown as DriveKit,
@@ -81,6 +83,50 @@ function rig() {
 		state: () => JSON.parse(readFileSync(state, "utf8")) as StandinState,
 	};
 }
+
+describe("the lock of the key folder", () => {
+	it("is held by the real flock for as long as a child that changes something runs", async () => {
+		const r = rig();
+		await r.volumes.keys("x", {
+			action: "make",
+			slot: "disk1",
+			volume: VOLUME,
+		});
+		await r.volumes.keys("x", { action: "volume", slot: "disk1" });
+		const [change, look] = r.ran;
+		expect(change?.file).toBe("/usr/bin/flock");
+		expect(look?.file).toBe("node");
+		// the same command line, with another folder, a short wait and a program that ends at once
+		const args = (change?.args ?? []).slice(0, 5);
+		expect(args).toEqual([
+			"--wait",
+			"30",
+			"--conflict-exit-code",
+			"75",
+			"/etc/neo",
+		]);
+		const locked = (command: string[]) => [
+			"--wait",
+			"0.2",
+			...args.slice(2, 4),
+			base,
+			...command,
+		];
+		const first = spawn(
+			"/usr/bin/flock",
+			locked(["sh", "-c", "echo up; cat"]),
+			{
+				stdio: ["pipe", "pipe", "ignore"],
+			},
+		);
+		await once(first.stdout, "data");
+		const second = () => spawnSync("/usr/bin/flock", locked(["true"])).status;
+		expect(second()).toBe(75);
+		first.stdin.end();
+		await once(first, "close");
+		expect(second()).toBe(0);
+	});
+});
 
 describe("making an encrypted volume", () => {
 	it("leaves one that both keys open, with a copy of its header, and shows neither key", async () => {
