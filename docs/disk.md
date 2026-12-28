@@ -242,7 +242,8 @@ key of its own at every start. On a system that is not encrypted, also one with 
 on a disk anyone can read would protect nothing. A disk you keep with its files stays as it is.
 
 - **The keys** are in `/etc/neo/disk-keys`, for root alone, on the encrypted system disk: `disk1.key` opens the disk at the place
-  `disk1`, `recovery/disk1` is its recovery key. neod's backup does not hold them.
+  `disk1`, `recovery/disk1` is its recovery key. neod's backup does not hold them, nor does the copy of `/etc` an update of the system makes:
+  when `/etc` is lost, the disk needs its recovery key.
 - **The recovery key** is what opens the disk when this system is gone. Look at it with `sudo neo disks recovery-key disk1` (it asks for
   the password of the system disk) and keep it away from the server.
 - **On a new system**: `sudo neo disks use-again disk1 /dev/sdb1` asks for the recovery key, gives the disk a key of the new system in
