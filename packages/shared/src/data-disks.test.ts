@@ -69,9 +69,13 @@ describe("an encrypted data disk", () => {
 			);
 	});
 
-	it("is unlocked without a key in the request", () => {
-		const args = { ...at, partition: "/dev/sdb1" };
+	it("is unlocked without a key in the request, and with which file system may be in it", () => {
+		const args = { ...at, partition: "/dev/sdb1", fits: { not: [] } };
 		expect(DataDiskUnlockArgs.safeParse(args).success).toBe(true);
+		for (const fits of [undefined, {}, { only: null }, { only: "x" }])
+			expect(DataDiskUnlockArgs.safeParse({ ...args, fits }).success).toBe(
+				false,
+			);
 		for (const more of [{ key: "x" }, { recoveryKey: "x" }])
 			expect(DataDiskUnlockArgs.safeParse({ ...args, ...more }).success).toBe(
 				false,
