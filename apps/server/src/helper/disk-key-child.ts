@@ -55,8 +55,9 @@ export const DISK_KEY_HANDOFF = "/run/neo-disk-unlock";
 const KEY_BYTES = 64;
 const MAX_TEXT_BYTES = 256;
 const CRYPTSETUP = "/usr/sbin/cryptsetup";
-/** What cryptsetup says for a key that opens nothing. */
+/** What cryptsetup says for a key that opens nothing, and (among other things) for a keyslot that is empty. */
 const WRONG_KEY = 2;
+const NO_KEYSLOT = 1;
 
 /** For the recovery key, which is typed: the parameters of the system's own volume (install/tools/state-lock/common.sh). */
 const RECOVERY_PBKDF = [
@@ -645,7 +646,12 @@ async function tryRecovery(
 	);
 	if (opened === 0) return { ok: true };
 	await removeFile(join(deps.handoff, slot));
-	return { ok: false, refusal: opened === WRONG_KEY ? "wrong-key" : "failed" };
+	// An encrypted disk that is not neod's may have no keyslot 1 at all: the recovery key does not open that one either.
+	return {
+		ok: false,
+		refusal:
+			opened === WRONG_KEY || opened === NO_KEYSLOT ? "wrong-key" : "failed",
+	};
 }
 
 /** Keyslots neod does not use otherwise: the new key is in one of them while keyslot 0 changes hands. */

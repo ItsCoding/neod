@@ -561,6 +561,23 @@ describe("a disk of an earlier system", () => {
 		expect(await look()).toEqual({ ok: false, refusal: "no-key" });
 	});
 
+	it("that is somebody else's and has no keyslot 1 is not opened by the recovery key either", async () => {
+		const v = await theirs();
+		const state = v.state();
+		delete state.slots[1];
+		writeFileSync(join(base, "volume.json"), JSON.stringify(state));
+		await leave(v.typed);
+		expect(
+			await run({
+				action: "try",
+				slot: "disk1",
+				volume: VOLUME,
+				device: DEVICE,
+			}),
+		).toEqual({ ok: false, refusal: "wrong-key" });
+		expect(v.state().open).toEqual([]);
+	});
+
 	/** What happens to the n-th call of cryptsetup, and whether it did its work first. */
 	const mishaps = [
 		{ how: "cut", worked: false },
