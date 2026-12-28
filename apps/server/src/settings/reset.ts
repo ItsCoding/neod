@@ -23,6 +23,8 @@ import {
 	defaultDesktopPrefs,
 	NOTIFICATION_EVENT_LABEL,
 	NOTIFICATION_EVENTS,
+	NOTIFICATION_OFF_AT_FIRST,
+	type NotificationEvent,
 	policyChanges,
 	type Regional,
 	type ResetAreaId,
@@ -476,13 +478,22 @@ function networkChecks(ctx: Context): Plan | null {
 function notifications(ctx: Context): Plan {
 	const store = new NotifyStore(ctx.deps.db, ctx.deps.clock);
 	const events = store.events();
-	const off = NOTIFICATION_EVENTS.filter((event) => !events[event]);
+	const atFirst = (event: NotificationEvent) =>
+		!NOTIFICATION_OFF_AT_FIRST.includes(event);
+	const other = NOTIFICATION_EVENTS.filter(
+		(event) => events[event] !== atFirst(event),
+	);
+	const word = (on: boolean) => (on ? "on" : "off");
 	return {
-		lines: off.flatMap((event) =>
-			changed(NOTIFICATION_EVENT_LABEL[event].title, "off", "on"),
+		lines: other.flatMap((event) =>
+			changed(
+				NOTIFICATION_EVENT_LABEL[event].title,
+				word(events[event]),
+				word(atFirst(event)),
+			),
 		),
 		write: () => {
-			for (const event of off) store.setEvent(event, true);
+			for (const event of other) store.setEvent(event, atFirst(event));
 		},
 	};
 }

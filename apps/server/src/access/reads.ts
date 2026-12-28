@@ -216,6 +216,7 @@ export const LOOKING: ReadonlySet<string> = new Set([
 	// a receipt: it answers nothing but `ok` (`map.ts`)
 	"drop.arrived",
 	"drop.devices.list",
+	"drop.items.handouts",
 	"drop.items.list",
 	"drop.links.list",
 	"drop.publishing.status",

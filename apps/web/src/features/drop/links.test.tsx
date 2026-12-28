@@ -440,7 +440,9 @@ describe("links in the list", () => {
 		);
 		// the dialog closes, and the page shows the address
 		expect(
-			await within(win).findByDisplayValue(/drop.example.org\/d\/SECRET-TOKEN/),
+			await within(win).findByDisplayValue(
+				/drop\.example\.org\/d\/SECRET-TOKEN/,
+			),
 		).toBeTruthy();
 		expect(within(win).getByText("Ready to receive files")).toBeTruthy();
 		expect(screen.queryByRole("dialog")).toBeNull();
