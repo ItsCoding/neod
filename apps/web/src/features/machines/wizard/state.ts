@@ -7,6 +7,7 @@ import {
 	isNasPool,
 	type Machine,
 	MachineName,
+	type MachinePlace,
 	type Preset,
 } from "@neo/shared";
 import { boxOfImage, isWhole } from "@/features/machines/library/image-boxes";
@@ -25,6 +26,8 @@ export type WizardState = {
 	memoryMiB: number;
 	diskGiB: number;
 	diskBus: DiskBus;
+	/** Where the disk lies on this server; a machine of another box has one place only. */
+	place: MachinePlace;
 	network: "bridge" | "nat";
 	mac: string;
 	startAfter: boolean;
@@ -191,6 +194,7 @@ export function initialState(input: {
 		memoryMiB: from?.memoryMiB ?? defaults.memoryMiB,
 		diskGiB: defaults.diskGiB,
 		diskBus: "virtio",
+		place: "system",
 		// Bridged LAN is the default when the host has it; NAT otherwise.
 		network: input.bridged || !input.natAvailable ? "bridge" : "nat",
 		mac: "",
@@ -235,6 +239,9 @@ export function toCreateInput(
 		...(state.mac ? { mac: state.mac.toLowerCase() } : {}),
 		// only a machine for another box names it: this box is what the server takes when none is said
 		...(state.box !== "local" ? { box: state.box } : {}),
+		...(state.box === "local" && state.place !== "system"
+			? { place: state.place }
+			: {}),
 	};
 	if (state.source === "clone") {
 		return { ...base, source: { kind: "clone", from: state.cloneOf ?? "" } };

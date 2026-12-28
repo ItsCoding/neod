@@ -34,6 +34,7 @@ import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { useWindowCloseGuard } from "@/lib/window";
 import "@/features/machines/machines.css";
+import { capacityOn, placeText, usePlaces } from "@/features/machines/places";
 import {
 	type MachineBoxes,
 	useMachineBoxes,
@@ -269,9 +270,11 @@ function WizardForm({
 				twoBoxes
 				? state.box
 				: "local";
+	const places = usePlaces().data;
+	const hereCapacity = capacityOn(localCapacity, places, state.place);
 	const rooms = useRooms({
 		boxes: boxList,
-		capacity: localCapacity,
+		capacity: hereCapacity,
 		image:
 			(state.source === "iso" || state.source === "import") && state.image
 				? { name: state.image, kind: state.source }
@@ -279,7 +282,7 @@ function WizardForm({
 		isos,
 		enabled: twoBoxes,
 	});
-	const capacity = rooms.get(boxId)?.capacity ?? localCapacity;
+	const capacity = rooms.get(boxId)?.capacity ?? hereCapacity;
 	const steps = stepsFor(state.source, twoBoxes);
 	const checkFit = !(twoBoxes && state.source !== "clone");
 	const chosenBox = boxList.find((b) => b.id === boxId);
@@ -404,6 +407,8 @@ function WizardForm({
 		setState((s) => ({
 			...s,
 			box: id,
+			// a data disk is one of this server
+			...(id === "local" ? {} : { place: "system" as const }),
 			// the networks are the box's own: the LAN bridge when it has one, else NAT
 			...(room
 				? {
@@ -555,7 +560,13 @@ function WizardForm({
 						/>
 					) : null}
 					{current === "disk" ? (
-						<StepDisk state={state} capacity={capacity} onChange={patch} />
+						<StepDisk
+							state={state}
+							capacity={capacity}
+							places={boxId === "local" ? places : undefined}
+							boxLater={twoBoxes && state.source !== "clone"}
+							onChange={patch}
+						/>
 					) : null}
 					{current === "where" ? (
 						<StepWhere
@@ -577,6 +588,11 @@ function WizardForm({
 						<StepReview
 							state={state}
 							capacity={capacity}
+							placeName={
+								boxId === "local" && state.place !== "system"
+									? placeText(state.place, places)
+									: undefined
+							}
 							boxName={twoBoxes ? chosenBox?.name : undefined}
 							fit={
 								twoBoxes && whereVerdictOfPick

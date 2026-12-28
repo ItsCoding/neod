@@ -9,6 +9,7 @@ import { Field, Slider } from "@/components/ui/fields";
 import { Segmented } from "@/components/ui/segmented";
 import { detailKey, messageOf } from "@/features/machines/detail/queries";
 import { formatBytes, formatGiB } from "@/features/machines/format";
+import { capacityOn, placeOfDisk, usePlaces } from "@/features/machines/places";
 import { refreshCapacity, useCapacity } from "@/features/machines/queries";
 import { trpcClient } from "@/lib/trpc";
 
@@ -51,7 +52,12 @@ export function ExpandDiskDialog({
 }) {
 	const queryClient = useQueryClient();
 	const capacity = useCapacity();
-	const free = capacity.data?.pool.availableBytes ?? 0;
+	// a disk on a data disk grows into the room of that disk
+	const place = placeOfDisk(disk) ?? "system";
+	const places = usePlaces(place !== "system").data;
+	const free = capacity.data
+		? capacityOn(capacity.data, places, place).pool.availableBytes
+		: 0;
 	const range = expandRange(disk, free);
 	// The pool size arrives after the dialog opens, so the slider follows `range.start` until the owner moves it.
 	const [picked, setPicked] = useState<number | null>(null);

@@ -1,4 +1,9 @@
-import type { DiskBus, MachineDetail } from "@neo/shared";
+import type {
+	DiskBus,
+	MachineDetail,
+	MachinePlace,
+	MachinePlaceView,
+} from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Banner } from "@/components/ui/banner";
@@ -8,6 +13,7 @@ import { Field, Select, Slider } from "@/components/ui/fields";
 import { useToast } from "@/components/ui/toast";
 import { detailKey, messageOf } from "@/features/machines/detail/queries";
 import { formatGiB } from "@/features/machines/format";
+import { hasChoice, placeOptions } from "@/features/machines/places";
 import { refreshCapacity } from "@/features/machines/queries";
 import { trpcClient } from "@/lib/trpc";
 
@@ -20,15 +26,19 @@ const BUS_OPTIONS: { value: DiskBus; label: string }[] = [
 /** Adds an empty thin disk (`machines.disks.add`); the guest sees a new, unformatted device. */
 export function AddDiskDialog({
 	machine,
+	places,
 	onClose,
 }: {
 	machine: MachineDetail;
+	/** The places of this server; the choice is shown when there is a data disk. */
+	places?: MachinePlaceView[];
 	onClose: () => void;
 }) {
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const [sizeGiB, setSizeGiB] = useState(50);
 	const [bus, setBus] = useState<DiskBus>("virtio");
+	const [place, setPlace] = useState<MachinePlace>("system");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
@@ -40,6 +50,7 @@ export function AddDiskDialog({
 				name: machine.name,
 				sizeGiB,
 				bus,
+				...(place === "system" ? {} : { place }),
 				opId: crypto.randomUUID(),
 			});
 			void refreshCapacity(queryClient);
@@ -88,6 +99,16 @@ export function AddDiskDialog({
 						onValueChange={setSizeGiB}
 					/>
 				</Field>
+				{places && hasChoice(places) ? (
+					<Field label="Place" htmlFor="add-disk-place">
+						<Select
+							id="add-disk-place"
+							value={place}
+							onChange={(event) => setPlace(event.target.value as MachinePlace)}
+							options={placeOptions(places)}
+						/>
+					</Field>
+				) : null}
 				<Field label="Bus" htmlFor="add-disk-bus">
 					<Select
 						id="add-disk-bus"
