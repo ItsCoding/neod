@@ -4141,3 +4141,22 @@ div > .dkr-diffcap + .dkr-diff {
 	height: 13px;
 	color: var(--fg-3);
 }
+
+/* Move data: single volumes and folders, and what stays where it is */
+.data-more summary {
+	padding: 8px 0;
+	cursor: pointer;
+	font-weight: 600;
+}
+.data-fixed {
+	display: grid;
+	gap: 8px;
+	margin: 8px 0 0;
+	padding: 0;
+	list-style: none;
+}
+.data-fixed li {
+	display: grid;
+	gap: 2px;
+	overflow-wrap: anywhere;
+}

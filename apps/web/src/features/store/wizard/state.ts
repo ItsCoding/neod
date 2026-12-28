@@ -6,6 +6,7 @@ import type {
 	FolderChoice,
 	InstallInput,
 	RiskCode,
+	StackDataPlace,
 } from "@neo/shared";
 import { exposesDesktop, NewStackName } from "@neo/shared";
 import type { trpcClient } from "@/lib/trpc";
@@ -44,6 +45,8 @@ export interface WizardState {
 	confirmedEmpty: string[];
 	/** Only the folders the owner changed: `path: null` keeps the docker volume. */
 	folders: FolderChoice[];
+	/** The disk of what stays in volumes. */
+	dataPlace: StackDataPlace;
 	addresses: AddressDraft[];
 	/** Which address is the app's own URL. */
 	primary: number | null;
@@ -84,6 +87,7 @@ export function initialState(
 		),
 		confirmedEmpty: [],
 		folders: [],
+		dataPlace: "system",
 		addresses: [],
 		primary: null,
 		backup: true,
@@ -291,6 +295,7 @@ export function toInstallInput(
 		name: state.name,
 		...valueChoices(state, ctx.app),
 		folders: folderChoices(state, ctx.app, ctx.locations),
+		...(state.dataPlace === "system" ? {} : { dataPlace: state.dataPlace }),
 		addresses: state.addresses.map(toAddress),
 		primary: state.primary,
 		acknowledge: state.acknowledged,

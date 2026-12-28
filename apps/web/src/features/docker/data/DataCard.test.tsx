@@ -1,0 +1,305 @@
+import type {
+	JobView,
+	MachinePlaceView,
+	StackDataItem,
+	StackDataView,
+	StackDetail,
+} from "@neo/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ToastProvider } from "@/components/ui/toast";
+import { trpcError } from "@/test/errors";
+import { DataCard } from "./DataCard";
+import { MOVE_HASH } from "./queries";
+
+const mocks = vi.hoisted(() => ({
+	get: vi.fn(),
+	move: vi.fn(),
+	deleteCopy: vi.fn(),
+	cancel: vi.fn(),
+	watch: vi.fn(),
+	navigate: vi.fn(),
+	hash: { value: "" },
+}));
+
+vi.mock("@/lib/trpc", () => ({
+	trpcClient: {
+		stacks: {
+			data: {
+				get: { query: mocks.get },
+				move: { mutate: mocks.move },
+				deleteCopy: { mutate: mocks.deleteCopy },
+			},
+		},
+		jobs: {
+			cancel: { mutate: mocks.cancel },
+			watch: { subscribe: mocks.watch },
+		},
+		host: { info: { query: vi.fn().mockResolvedValue({ timeZone: "UTC" }) } },
+	},
+}));
+vi.mock("@tanstack/react-router", async (original) => ({
+	...(await original<typeof import("@tanstack/react-router")>()),
+	useNavigate: () => mocks.navigate,
+	useRouterState: ({
+		select,
+	}: {
+		select: (s: { location: { hash: string } }) => unknown;
+	}) => select({ location: { hash: mocks.hash.value } }),
+}));
+
+const GB = 1000 ** 3;
+const JOB = "abcdefghijkl";
+const place = (over: Partial<MachinePlaceView>): MachinePlaceView => ({
+	place: "system",
+	name: "System disk",
+	ready: true,
+	totalBytes: 900 * GB,
+	freeBytes: 500 * GB,
+	...over,
+});
+const FILMS = place({ place: "disk1", name: "Films", freeBytes: 600 * GB });
+const DATA: StackDataItem = {
+	id: "vol-db-00000001",
+	kind: "volume",
+	name: "db",
+	place: "system",
+	uses: [{ service: "web", target: "/db" }],
+	home: true,
+	bytes: 40 * GB,
+};
+const FILES: StackDataItem = {
+	...DATA,
+	id: "dir-files-00000002",
+	kind: "folder",
+	name: "./files",
+	bytes: null,
+};
+const view = (over: Partial<StackDataView> = {}): StackDataView => ({
+	place: "system",
+	places: [place({}), FILMS],
+	items: [DATA, FILES],
+	fixed: [
+		{ kind: "folder", name: "/srv/films", reason: "You keep this folder." },
+	],
+	old: [],
+	running: true,
+	jobId: null,
+	blocked: null,
+	...over,
+});
+const OLD: StackDataView["old"][number] = {
+	id: "aaaaaaaaaaaa",
+	name: "db",
+	place: "system",
+	placeName: "System disk",
+	bytes: 40 * GB,
+	at: 1_800_000_000_000,
+	why: "moved",
+};
+const job = (over: Partial<JobView> = {}): JobView => ({
+	id: JOB,
+	kind: "stack.data-move",
+	state: "running",
+	progress: 40,
+	message: "Copying: 4 GB of 10 GB",
+	steps: [{ label: "Copy the data to Films", state: "running" }],
+	target: "shop",
+	createdAt: 1,
+	updatedAt: 2,
+	result: null,
+	...over,
+});
+let onData: ((view: JobView) => void) | undefined;
+
+const show = () =>
+	render(
+		<QueryClientProvider
+			client={
+				new QueryClient({
+					defaultOptions: {
+						queries: { retry: false },
+						mutations: { retry: false },
+					},
+				})
+			}
+		>
+			<ToastProvider>
+				<DataCard stack={{ name: "shop" } as StackDetail} />
+			</ToastProvider>
+		</QueryClientProvider>,
+	);
+async function open() {
+	const user = userEvent.setup();
+	show();
+	await user.click(await screen.findByRole("button", { name: "Move data…" }));
+	return { user, dialog: await screen.findByRole("dialog") };
+}
+const go = (dialog: HTMLElement) =>
+	within(dialog).getByRole("button", { name: "Move data" });
+const reason = (button: HTMLElement) =>
+	document.getElementById(button.getAttribute("aria-describedby") ?? "")
+		?.textContent;
+
+beforeEach(() => {
+	onData = undefined;
+	mocks.hash.value = "";
+	mocks.get.mockReset().mockResolvedValue(view());
+	mocks.move.mockReset().mockResolvedValue({ jobId: JOB });
+	mocks.deleteCopy.mockReset().mockResolvedValue({ jobId: JOB });
+	mocks.cancel.mockReset().mockResolvedValue({ ok: true });
+	mocks.navigate.mockReset();
+	mocks.watch.mockReset().mockImplementation((_input, handlers) => {
+		onData = handlers.onData;
+		return { unsubscribe: () => {} };
+	});
+});
+
+describe("the card", () => {
+	it("is not there without a data disk", async () => {
+		mocks.get.mockResolvedValue(view({ places: [place({})] }));
+		const { container } = show();
+		await waitFor(() => expect(mocks.get).toHaveBeenCalled());
+		expect(container.querySelector(".card")).toBeNull();
+	});
+
+	it("says where the data lies, and where later data goes when that is another disk", async () => {
+		mocks.get.mockResolvedValue(
+			view({ items: [{ ...DATA, place: "disk1" }, FILES] }),
+		);
+		show();
+		expect(await screen.findByText("Films and System disk")).toBeTruthy();
+		expect(screen.getByText("New data goes to System disk")).toBeTruthy();
+	});
+
+	it("deletes an old copy after asking, and says what the app keeps", async () => {
+		mocks.get.mockResolvedValue(view({ old: [OLD] }));
+		const user = userEvent.setup();
+		show();
+		expect(await screen.findByText("Old copy of db")).toBeTruthy();
+		expect(screen.getByText(/^System disk · .*40.* GB · moved /)).toBeTruthy();
+		await user.click(
+			screen.getByRole("button", { name: "Delete the old copy of db" }),
+		);
+		expect(mocks.deleteCopy).not.toHaveBeenCalled();
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain("the data it uses now stays");
+		await user.click(
+			within(dialog).getByRole("button", { name: "Delete the old copy" }),
+		);
+		expect(mocks.deleteCopy).toHaveBeenCalledWith({ id: OLD.id });
+		expect(await screen.findByText("Deleting…")).toBeTruthy();
+	});
+
+	it("opens the dialog when a container's menu led here, once", async () => {
+		mocks.hash.value = MOVE_HASH;
+		show();
+		expect((await screen.findByRole("dialog")).textContent).toContain(
+			"This moves the data of the whole app, for all of its containers",
+		);
+		expect(mocks.navigate).toHaveBeenCalledWith(
+			expect.objectContaining({ hash: "", replace: true }),
+		);
+	});
+});
+
+describe("Move data", () => {
+	it("asks for the word to stop an app that runs, then moves all of it", async () => {
+		const { user, dialog } = await open();
+		expect(reason(go(dialog))).toContain("shop has to stop for this");
+		await user.click(within(dialog).getByText("Stop shop for this"));
+		await user.click(go(dialog));
+		expect(mocks.move).toHaveBeenCalledWith({
+			name: "shop",
+			to: "disk1",
+			stop: true,
+			opId: expect.any(String),
+		});
+		await waitFor(() => expect(onData).toBeDefined());
+		act(() => onData?.(job()));
+		expect(within(dialog).getByText("Copy the data to Films")).toBeTruthy();
+		act(() =>
+			onData?.(job({ state: "succeeded", message: "Done. It stays." })),
+		);
+		expect(await within(dialog).findByText("The data was moved")).toBeTruthy();
+	});
+
+	it("moves single pieces, and says why the rest stays", async () => {
+		mocks.get.mockResolvedValue(view({ running: false }));
+		const { user, dialog } = await open();
+		await user.click(within(dialog).getByText("More"));
+		expect(within(dialog).getByText("You keep this folder.")).toBeTruthy();
+		await user.click(within(dialog).getByLabelText(/^db/));
+		await user.click(go(dialog));
+		expect(mocks.move).toHaveBeenCalledWith(
+			expect.objectContaining({ items: [FILES.id], stop: false }),
+		);
+	});
+
+	it("offers no disk that is away, and none that is too small", async () => {
+		mocks.get.mockResolvedValue(
+			view({ places: [place({}), { ...FILMS, ready: false }] }),
+		);
+		const { dialog } = await open();
+		expect(reason(go(dialog))).toContain("no other disk that is connected");
+	});
+
+	it("says it when there is not enough room", async () => {
+		mocks.get.mockResolvedValue(
+			view({ places: [place({}), { ...FILMS, freeBytes: GB }] }),
+		);
+		const { dialog } = await open();
+		expect(reason(go(dialog))).toContain("Films has not enough room");
+	});
+
+	it("shows a refusal and a failure in words, and can be tried again", async () => {
+		mocks.get.mockResolvedValue(view({ running: false }));
+		mocks.move.mockRejectedValueOnce(
+			trpcError("The container x uses this data too", "CONFLICT"),
+		);
+		// a job of its own: the watch of one is shared, also with the test before
+		mocks.move.mockResolvedValue({ jobId: "bbbbbbbbbbbb" });
+		const { user, dialog } = await open();
+		await user.click(go(dialog));
+		expect(
+			await within(dialog).findByText("The container x uses this data too"),
+		).toBeTruthy();
+		await user.click(go(dialog));
+		await waitFor(() => expect(onData).toBeDefined());
+		act(() =>
+			onData?.(job({ state: "failed", message: "There is not enough room" })),
+		);
+		expect(
+			await within(dialog).findByText("The data was not moved"),
+		).toBeTruthy();
+		expect(
+			within(dialog).getByRole("button", { name: "Try again" }),
+		).toBeTruthy();
+	});
+
+	it("shows a move that runs already, and can stop it", async () => {
+		mocks.get.mockResolvedValue(view({ jobId: JOB }));
+		const user = userEvent.setup();
+		show();
+		await user.click(
+			await screen.findByRole("button", { name: "Show the move" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		await user.click(
+			within(dialog).getByRole("button", { name: "Stop the move" }),
+		);
+		expect(mocks.cancel).toHaveBeenCalledWith({ id: JOB });
+	});
+
+	it("an app without data yet: only the disk for later is set", async () => {
+		mocks.get.mockResolvedValue(view({ items: [], fixed: [] }));
+		mocks.move.mockResolvedValue({ jobId: null });
+		const { user, dialog } = await open();
+		await user.click(go(dialog));
+		expect(
+			await within(dialog).findByText("New data of shop goes to Films."),
+		).toBeTruthy();
+	});
+});

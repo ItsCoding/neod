@@ -10,6 +10,7 @@ import {
 	CONTAINER_PENDING_TEXT,
 	useContainerActions,
 } from "@/features/docker/container-actions";
+import { moveDataHref, useDataPlaces } from "@/features/docker/data/queries";
 import {
 	containerBadge,
 	containerLogsHref,
@@ -52,6 +53,7 @@ export function ContainersTable({ stack }: { stack: StackDetail }) {
 	const boxes = useMachineBoxes(stack.box !== undefined);
 	/** Why a container of another box takes nothing now. */
 	const awayOf = (c: Container) => awayReason(c, boxes);
+	const canMove = useDataPlaces(!stack.box || stack.box === "local").length > 0;
 	const busy = (c: Container) => pending.has(keyOf(c)) || Boolean(awayOf(c));
 	const act = (c: Container, action: "start" | "stop" | "restart") =>
 		run([c], action, { stack: stack.name });
@@ -95,6 +97,16 @@ export function ContainersTable({ stack }: { stack: StackDetail }) {
 					disabled: busy(c),
 					onSelect: () => void act(c, "start"),
 				},
+		// the data belongs to the app, not to one container: the dialog says that all of it moves
+		...(canMove
+			? [
+					{
+						label: "Move the app's data…",
+						icon: "hard-drive" as const,
+						href: moveDataHref(stack.name),
+					},
+				]
+			: []),
 	];
 	const rows = stack.containerList;
 
