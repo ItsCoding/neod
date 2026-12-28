@@ -71,6 +71,7 @@ const COMMANDS = [
 	"resize2fs",
 	"tune2fs",
 	"e2fsck",
+	"chattr",
 ];
 
 export const OLD = "/dev/sda";

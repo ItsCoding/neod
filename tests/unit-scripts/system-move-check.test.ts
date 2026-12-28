@@ -688,6 +688,42 @@ describe("15: other local file systems below / (I6)", () => {
 		expect(m.writes().filter((c) => WRITING.test(c))).toEqual([]);
 	});
 
+	test("a data disk of neod that is connected is named, with what to do", () => {
+		m = moveHost();
+		const units = join(m.h.root, "etc/systemd/system");
+		mkdirSync(units, { recursive: true });
+		for (const n of [1, 2])
+			writeFileSync(join(units, `srv-disks-disk${n}.mount`), "");
+		const disks = [
+			"/srv/disks/disk1 /dev/mapper/neo-disk1 ext4",
+			"/srv/disks/disk2 /dev/sdb1 ext4",
+		];
+		m.h.set("findmnt-all", `${[...MOUNTS, ...disks].join("\n")}\n`);
+		const r = check();
+		expect(r.status).toBe(1);
+		const p = problems(r.stdout);
+		expect(p).toContain(
+			"these data disks of neod are connected: /srv/disks/disk1, /srv/disks/disk2",
+		);
+		expect(p).toContain("Stop each one in neod");
+		expect(p).not.toContain("single root file system");
+		// without neod's unit it is any other mount
+		m.h.set(
+			"findmnt-all",
+			`${[...MOUNTS, "/srv/disks/disk3 /dev/sdc1 ext4"].join("\n")}\n`,
+		);
+		expect(problems(check().stdout)).toContain("/srv/disks/disk3 (/dev/sdc1)");
+	});
+
+	test("a data disk that is stopped is no problem", () => {
+		m = moveHost();
+		const units = join(m.h.root, "etc/systemd/system");
+		mkdirSync(units, { recursive: true });
+		writeFileSync(join(units, "srv-disks-disk1.mount"), "");
+		m.h.set("findmnt-all", `${MOUNTS.join("\n")}\n`);
+		expect(check().status).toBe(0);
+	});
+
 	test("copy and cutover refuse it too, before anything is written or stopped", () => {
 		m = moveHost();
 		m.prepare("plain");

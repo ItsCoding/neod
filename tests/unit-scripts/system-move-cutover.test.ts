@@ -1,4 +1,11 @@
-import { chmodSync, existsSync, readFileSync, rmSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { neoDb } from "./conversion-visit.js";
@@ -103,6 +110,36 @@ describe("cutover, the happy path", () => {
 		const st = m.run(["status"]);
 		expect(st.stdout).toContain("move.sh boot-new");
 		expect(r.stdout).toContain("next: reboot");
+	});
+
+	test("protects the empty mount folders of data disks on the new disk, after the last copy was verified", () => {
+		ready();
+		for (const n of [1, 2, 3])
+			mkdirSync(join(m.h.root, "srv/disks", `disk${n}`), { recursive: true });
+		writeFileSync(join(m.h.root, "srv/disks/disk3/stray.txt"), "mine");
+		const before = m.h.calls().length;
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		const calls = callsAfter(before);
+		const flags = calls.filter((c) => c.startsWith("chattr"));
+		expect(flags).toEqual([
+			`chattr +i -- ${newRoot("srv/disks/disk1")}`,
+			`chattr +i -- ${newRoot("srv/disks/disk2")}`,
+		]);
+		expect(calls.indexOf(flags[0] ?? "")).toBeGreaterThan(
+			calls.findLastIndex((c) => c.startsWith("rsync")),
+		);
+	});
+
+	test("goes on, with a warning, where the folders cannot be protected", () => {
+		ready();
+		mkdirSync(join(m.h.root, "srv/disks/disk1"), { recursive: true });
+		m.h.set("chattr-rc", "1");
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(r.stdout + r.stderr).toContain(
+			"/srv/disks/disk1 on the new disk could not be protected",
+		);
 	});
 
 	test("the typed phrase lists the VMs and the units, and names both disks", () => {

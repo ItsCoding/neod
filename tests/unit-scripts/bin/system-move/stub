@@ -804,6 +804,7 @@ getent)
 	case "$1" in passwd) echo "$2:x:1000:1000::$R/home/$2:/bin/bash" ;; esac
 	;;
 tune2fs | e2fsck) exit 0 ;;
+chattr) exit "$(rc_of chattr-rc 0)" ;;
 *)
 	echo "stub: no handler for $name" >&2
 	exit 98
