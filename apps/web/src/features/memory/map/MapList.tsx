@@ -10,6 +10,7 @@ import {
 	type MapIndex,
 	nameOf,
 	type Section,
+	sectionKey,
 	sectionsOf,
 } from "./model";
 import { type MapViewState, setMapView } from "./store";
@@ -60,7 +61,7 @@ export function MapList({
 
 	const follow = (node: MapNode) => {
 		if (node.kind === "group") return actions.openBubble(node.id);
-		const key = node.project ?? "none";
+		const key = sectionKey(node);
 		setMapView({ shut: { ...view.shut, [key]: false } });
 		actions.select(node.id);
 		setGoTo(node.id);
@@ -83,10 +84,9 @@ export function MapList({
 		/>
 	);
 
+	const selected = view.selected ? index.byId.get(view.selected) : undefined;
 	const holds = (s: Section) =>
-		view.selected !== null &&
-		index.byId.has(view.selected) &&
-		(index.byId.get(view.selected)?.project ?? "none") === s.key;
+		selected !== undefined && sectionKey(selected) === s.key;
 
 	const body = (s: Section) => (
 		<>
@@ -178,7 +178,11 @@ export function MapList({
 				const opened = view.open.includes(bubble);
 				const shut = s.group
 					? true
-					: (view.shut[s.key] ?? (!opened && sections.length > 2 && !holds(s)));
+					: (view.shut[s.key] ??
+						(!opened &&
+							s.key !== "shared" &&
+							sections.length > 2 &&
+							!holds(s)));
 				const toggle = () => {
 					if (s.group) {
 						setMapView({ shut: { ...view.shut, [s.key]: false } });
@@ -196,7 +200,7 @@ export function MapList({
 								onClick={toggle}
 							>
 								<Icon name="chevron-right" size="sm" />
-								<Glyph kind="project" />
+								<Glyph kind={s.key === "shared" ? "topic" : "project"} />
 								<span dir="auto">{s.name}</span>
 								<em>{plural(s.total, "item")}</em>
 							</button>

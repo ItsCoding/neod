@@ -6,9 +6,20 @@ import type { Found } from "./model";
 // The map as it stands, kept while the app's pages change (a fact and back). Ids and choices only, never a name or a text.
 // One choice outlives the tab: whether the graph beside a search is hidden.
 
-export type KindFilter = "page" | "fact" | "conversation";
+export type KindFilter = "page" | "topic" | "fact" | "conversation";
+/** What the map shows: projects and their topics, or everything. */
+export type MapTab = "topics" | "all";
+
+export const EVERY_KIND: Readonly<Record<KindFilter, boolean>> = {
+	page: true,
+	topic: true,
+	fact: true,
+	conversation: true,
+};
 
 export interface MapViewState {
+	/** Null: topics once there are any, else everything. */
+	shows: MapTab | null;
 	kinds: Readonly<Record<KindFilter, boolean>>;
 	project: string;
 	days: TimeFilter;
@@ -44,7 +55,8 @@ function storedHidden(): boolean {
 }
 
 const start = (): MapViewState => ({
-	kinds: { page: true, fact: true, conversation: true },
+	shows: null,
+	kinds: EVERY_KIND,
 	project: "",
 	days: "",
 	now: 0,
@@ -97,15 +109,22 @@ const subscribe = (listener: () => void) => {
 
 export const useMapView = () => useSyncExternalStore(subscribe, current);
 
-export function filterOf(view: MapViewState): MemoryMapFilter {
+export function filterOf(
+	view: MapViewState,
+	shows: MapTab = "all",
+): MemoryMapFilter {
 	const since = sinceFor(view.days, view.now);
+	const topics = shows === "topics";
 	return {
-		kinds: (Object.keys(view.kinds) as KindFilter[]).filter(
-			(kind) => view.kinds[kind],
-		),
+		...(topics ? { topics } : {}),
+		kinds: topics
+			? ["topic"]
+			: (Object.keys(view.kinds) as KindFilter[]).filter(
+					(kind) => view.kinds[kind],
+				),
 		...(view.project ? { project: view.project } : {}),
 		...(since === undefined ? {} : { since }),
-		old: view.old,
+		old: !topics && view.old,
 		...(view.open.length ? { open: view.open } : {}),
 	};
 }

@@ -1026,7 +1026,6 @@ const INPUT: Record<string, () => unknown> = {
 	"memory.pages.history": () => ({ page: "any" }),
 	"memory.map": () => ({ kinds: [], old: false }),
 	"memory.topics.get": () => ({ id: ids.topic }),
-	"memory.topics.map": () => ({}),
 	"memory.topics.ofFact": () => ({ id: ids.fact }),
 	"memory.topics.ofProject": project,
 	"memory.conversations.get": () => ({ session: "any" }),

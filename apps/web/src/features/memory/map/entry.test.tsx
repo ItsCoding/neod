@@ -47,7 +47,7 @@ describe("with the map served", () => {
 		await waitFor(() =>
 			expect(api.memory.map.query).toHaveBeenCalledWith(
 				expect.objectContaining({
-					kinds: ["page", "fact", "conversation"],
+					kinds: ["page", "topic", "fact", "conversation"],
 					old: true,
 				}),
 			),

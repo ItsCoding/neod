@@ -52,6 +52,8 @@ export interface Topics {
 	names(project: string | null, sight: TopicSight, limit?: number): string[];
 	/** Every topic in use, for the owner. */
 	list(): TopicEntry[];
+	/** Every current fact on a topic, with the topic as it is after every joining. */
+	links(): { fact: string; topic: string }[];
 	/** The current facts on a topic, with those of the names joined into it. */
 	factsOf(id: string): string[];
 	/** The owner takes a fact off a topic: it is never put there again by neod. */
@@ -594,6 +596,8 @@ export function createTopics(deps: TopicsDeps): Topics {
 				? []
 				: [...new Set(onTopics(all, under).map((link) => link.fact))];
 		},
+
+		links: () => onTopics(rows()),
 
 		list() {
 			const all = rows();

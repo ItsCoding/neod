@@ -88,7 +88,7 @@ export type Api = {
 				| "split",
 				M
 			>;
-		topics: Record<"list" | "get" | "map" | "ofProject" | "ofFact", Q> &
+		topics: Record<"list" | "get" | "ofProject" | "ofFact", Q> &
 			Record<"add" | "remove" | "rename" | "merge" | "unmerge" | "hide", M>;
 		sort: Record<"view" | "estimate", Q> &
 			Record<"start" | "goOn" | "stop" | "undo", M>;
@@ -110,7 +110,6 @@ export const makeApi = (): Api => ({
 		topics: {
 			list: refused(),
 			get: refused(),
-			map: refused(),
 			ofProject: refused(),
 			ofFact: refused(),
 			add: mutate(),

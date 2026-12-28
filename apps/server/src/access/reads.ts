@@ -347,7 +347,6 @@ export const LOOKING: ReadonlySet<string> = new Set([
 	"memory.timeline.settings",
 	"memory.topics.get",
 	"memory.topics.list",
-	"memory.topics.map",
 	"memory.topics.ofFact",
 	"memory.topics.ofProject",
 	"memory.usage.countNo",

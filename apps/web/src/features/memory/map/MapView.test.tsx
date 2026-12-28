@@ -1,3 +1,4 @@
+import type { MapNode, MemoryMapFilter } from "@neo/shared";
 import {
 	act,
 	fireEvent,
@@ -433,6 +434,81 @@ describe("what a name may hold", () => {
 		for (const spy of said)
 			for (const call of spy.mock.calls)
 				expect(String(call)).not.toContain("onerror");
+	});
+});
+
+describe("projects and topics", () => {
+	const topic: MapNode = {
+		id: "t1",
+		kind: "topic",
+		label: "Watering",
+		project: null,
+		x: 40,
+		y: 40,
+	};
+	const asked: MemoryMapFilter[] = [];
+	beforeEach(() => {
+		asked.length = 0;
+		const everything = fixtureServer(fixtureDots(SMALL))(ALL);
+		const maps = {
+			all: {
+				...everything,
+				nodes: [...everything.nodes, topic],
+				lines: [
+					...everything.lines,
+					["t1", "p0", 2] as [string, string, number],
+				],
+			},
+			topics: {
+				nodes: [...everything.nodes.filter((n) => n.kind === "project"), topic],
+				lines: [["t1", "p0", 2] as [string, string, number]],
+				grouped: false,
+				total: 3,
+			},
+		};
+		holder.use = (filter: MemoryMapFilter) => {
+			asked.push(filter);
+			return { map: filter.topics ? maps.topics : maps.all, error: null };
+		};
+		api.memory.topics.list.query.mockResolvedValue({
+			topics: [
+				{ id: "t1", name: "Watering", hidden: false, facts: 2, projects: [] },
+			],
+			alike: [],
+		});
+	});
+
+	test("are drawn on the same map as everything, with other data", async () => {
+		const user = userEvent.setup();
+		renderMemory("/memory/map");
+		expect(await canvas()).toBeTruthy();
+		expect(asked.at(-1)).toMatchObject({ topics: true, kinds: ["topic"] });
+		expect(screen.getByRole("button", { name: "List" })).toBeTruthy();
+		// what is not on this map has no switch
+		expect(screen.queryByRole("button", { name: "Facts" })).toBeNull();
+
+		await user.click(await button("Everything"));
+		expect(await canvas()).toBeTruthy();
+		expect(asked.at(-1)?.topics).toBeUndefined();
+		expect(asked.at(-1)?.kinds).toContain("topic");
+		expect(await button("Topics")).toBeTruthy();
+	});
+
+	test("a topic is in the list of both, and opens its page", async () => {
+		const user = userEvent.setup();
+		renderMemory("/memory/map");
+		await list(user);
+		for (const tab of ["Projects and topics", "Everything"]) {
+			await user.click(await button(tab));
+			await openAll(user);
+			if (row("t1").getAttribute("aria-expanded") !== "true")
+				await user.click(row("t1"));
+			expect(
+				screen
+					.getByRole("link", { name: "Open the topic" })
+					.getAttribute("href"),
+			).toBe("/memory/topics/t1");
+		}
 	});
 });
 

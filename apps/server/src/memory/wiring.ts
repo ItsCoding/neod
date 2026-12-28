@@ -1130,6 +1130,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		map: createMemoryMap({
 			db,
 			facts,
+			topics,
 			pages: pages
 				? { rows: pages.pages.rows, paragraphs: pages.section.shown }
 				: { rows: () => [], paragraphs: () => [] },

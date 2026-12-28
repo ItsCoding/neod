@@ -14,14 +14,12 @@ export type TopicPageData = Omit<
 	RouterOutputs["memory"]["topics"]["get"],
 	"facts"
 > & { facts: FactRow[] };
-export type TopicMapData = RouterOutputs["memory"]["topics"]["map"];
 export type ProjectLinks = RouterOutputs["memory"]["topics"]["ofProject"];
 
 export const topicKeys = {
 	all: ["memory", "topics"] as const,
 	list: ["memory", "topics", "list"] as const,
 	one: (id: string) => ["memory", "topics", "one", id] as const,
-	map: (project: string) => ["memory", "topics", "map", project] as const,
 	project: (id: string) => ["memory", "topics", "project", id] as const,
 	fact: (id: string) => ["memory", "topics", "fact", id] as const,
 	sort: ["memory", "topics", "sort"] as const,
@@ -39,13 +37,6 @@ export const useTopic = (id: string) =>
 		queryKey: topicKeys.one(id),
 		queryFn: (): Promise<TopicPageData> =>
 			trpcClient.memory.topics.get.query({ id }),
-	});
-
-export const useTopicMap = (project: string) =>
-	useQuery({
-		queryKey: topicKeys.map(project),
-		queryFn: () =>
-			trpcClient.memory.topics.map.query(project ? { project } : {}),
 	});
 
 export const useProjectLinks = (project: string) =>
@@ -103,6 +94,7 @@ export function useLinkChange() {
 				["memory", "fact"],
 				["memory", "told"],
 				["memory", "project"],
+				["memory", "map"],
 			])
 				void queryClient.invalidateQueries({ queryKey: key });
 		}

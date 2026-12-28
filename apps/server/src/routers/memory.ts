@@ -614,9 +614,6 @@ const topics = router({
 	get: panelOnly
 		.input(Topic)
 		.query(({ ctx, input }) => memoryOf(ctx).links.get(input.id)),
-	map: panelOnly
-		.input(z.strictObject({ project: MemoryId.optional() }))
-		.query(({ ctx, input }) => memoryOf(ctx).links.map(input.project)),
 	ofProject: panelOnly
 		.input(Project)
 		.query(({ ctx, input }) => memoryOf(ctx).links.ofProject(input.project)),
