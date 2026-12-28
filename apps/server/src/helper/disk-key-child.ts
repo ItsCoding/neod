@@ -8,6 +8,7 @@ import {
 	mkdir,
 	open,
 	readdir,
+	rename,
 	unlink,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -29,6 +30,7 @@ import {
 // What it keeps, all root's, in folders only root can open:
 //   <slot>.key       64 random bytes, keyslot 0: what opens the disk at every start
 //   <slot>.volume    the id of the encrypted volume that key is for, written last: without it the rest is not finished
+//   <slot>.header    a copy of the volume's LUKS header, for a disk whose own is damaged; made again when a keyslot changed
 //   <slot>.aside     which files of old/ made room for these: they come back when this set up is taken back
 //   recovery/<slot>  the recovery key, keyslot 1, as the owner writes it down; <slot>.unseen beside it until it was shown
 //   old/             the files of earlier disks, as <slot>-<ms>.<kind>. neod never removes them: without its key only the
@@ -80,14 +82,17 @@ export interface KeySet {
 	key: string;
 	recovery: string;
 	unseen: string;
+	/** A copy of the header of the volume; not there when it could not be made. */
+	header: string;
 }
-const PARTS = ["key", "recovery", "unseen"] as const;
+const PARTS = ["key", "recovery", "unseen", "header"] as const;
 
 const placeSet = (slot: DataSlot, dir: string): KeySet => ({
 	volume: join(dir, `${slot}.volume`),
 	key: diskKeyPath(slot, dir),
 	recovery: diskRecoveryPath(slot, dir),
 	unseen: diskRecoveryUnseenPath(slot, dir),
+	header: join(dir, `${slot}.header`),
 });
 const OLD_SET = /^(disk[1-8])-(\d{1,16})$/;
 const oldSet = (name: string, dir: string): KeySet => {
@@ -97,6 +102,7 @@ const oldSet = (name: string, dir: string): KeySet => {
 		key: path("key"),
 		recovery: path("recovery"),
 		unseen: path("unseen"),
+		header: path("header"),
 	};
 };
 const asidePath = (slot: DataSlot, dir: string): string =>
@@ -396,6 +402,65 @@ const opens = (slot: number): string[] => [
 	String(slot),
 ];
 
+/** The start of a LUKS2 header, and where the id of its volume is. */
+const LUKS2_MAGIC = Buffer.from([0x4c, 0x55, 0x4b, 0x53, 0xba, 0xbe, 0, 2]);
+const LUKS2_ID = { at: 168, length: 40 };
+
+/** The volume a file is a LUKS2 header of; null when it is something else. */
+export function headerVolume(start: Buffer): string | null {
+	if (!start.subarray(0, LUKS2_MAGIC.length).equals(LUKS2_MAGIC)) return null;
+	const id = start
+		.subarray(LUKS2_ID.at, LUKS2_ID.at + LUKS2_ID.length)
+		.toString("latin1")
+		.replace(/\0.*$/s, "");
+	return DataFsUuid.safeParse(id).success ? id : null;
+}
+
+/**
+ * Keeps a copy of the header as it is now, and lets go of the ones of this volume from before: they would bring back a key that was
+ * taken off. The disk works without it, so a copy that cannot be made is no failure of what was done to the disk.
+ */
+async function keepHeader(
+	slot: DataSlot,
+	volume: string,
+	device: string,
+	deps: DiskKeyDeps,
+): Promise<void> {
+	const { header } = placeSet(slot, deps.dir);
+	const fresh = `${header}.new`;
+	try {
+		// cryptsetup does not write over a file
+		await removeFile(fresh);
+		const made = await deps.cryptsetup([
+			"luksHeaderBackup",
+			"--batch-mode",
+			"--header-backup-file",
+			fresh,
+			"--",
+			device,
+		]);
+		if (made !== 0) return;
+		const handle = await open(fresh, constants.O_RDONLY | constants.O_NOFOLLOW);
+		try {
+			const start = Buffer.alloc(LUKS2_ID.at + LUKS2_ID.length);
+			await handle.read(start, 0, start.length, 0);
+			if (headerVolume(start) !== volume) return;
+			await handle.sync();
+		} finally {
+			await handle.close();
+		}
+		await rename(fresh, header);
+		await syncFolder(deps.dir);
+		for (const one of await keySets(deps.dir, deps.rootUid))
+			if (one.volume === volume && one.set.header !== header)
+				await removeFile(one.set.header);
+	} catch {
+		// the disk is as it should be; there is no new copy
+	} finally {
+		await removeFile(fresh).catch(() => {});
+	}
+}
+
 /** Whether a key file is what opens the volume at a start. */
 const isKeyOf = async (
 	key: string,
@@ -460,7 +525,9 @@ async function addRecovery(
 		[...opens(1), "--key-file=-", "--", device],
 		secret,
 	);
-	return proven === 0 ? { ok: true } : failed;
+	if (proven !== 0) return failed;
+	await keepHeader(slot, volume, device, deps);
+	return { ok: true };
 }
 
 /** The recovery key root left for a slot, or why there is none to use. One that cannot be used is taken away. */
@@ -604,6 +671,7 @@ async function adopt(
 	}
 	// The same key twice does no harm, so a spare one that stays is no failure.
 	if (spare !== null) await empty(spare);
+	await keepHeader(slot, volume, device, deps);
 	return { ok: true };
 }
 

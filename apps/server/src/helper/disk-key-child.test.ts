@@ -20,7 +20,11 @@ import {
 	parseRecoveryKey,
 	recoveryPassphrase,
 } from "../statelock/recovery.js";
-import { type StandinState, standin } from "./cryptsetup-standin.js";
+import {
+	type StandinState,
+	standin,
+	standinHeader,
+} from "./cryptsetup-standin.js";
 import {
 	cryptsetupAt,
 	type DiskKeyDeps,
@@ -77,6 +81,13 @@ async function leave(text: string): Promise<void> {
 	mkdirSync(deps.handoff, { mode: 0o700, recursive: true });
 	writeFileSync(join(deps.handoff, "disk1"), text, { mode: 0o600 });
 }
+const target = (args: string[]) =>
+	args[args.indexOf("--header-backup-file") + 1] as string;
+/** What cryptsetup does for `luksHeaderBackup`. */
+const writeHeader = (args: string[], volume: string) =>
+	writeFileSync(target(args), standinHeader({ volume, slots: {} }), {
+		mode: 0o600,
+	});
 /** A real recovery key, by making keys for another slot. */
 async function someRecoveryKey(): Promise<string> {
 	await run({ action: "make", slot: "disk8", volume: OTHER });
@@ -296,7 +307,11 @@ describe("the recovery key in keyslot 1", () => {
 		const secret = recoveryPassphrase(
 			parseRecoveryKey(recoveryText()) as Buffer,
 		);
-		expect(calls.map((c) => c.args[0])).toEqual(["luksAddKey", "open"]);
+		expect(calls.map((c) => c.args[0])).toEqual([
+			"luksAddKey",
+			"open",
+			"luksHeaderBackup",
+		]);
 		// `-` as the new key is what cryptsetup reads from its standard input; the key that is there goes by the path of its file
 		expect(calls[0]?.args).toEqual([
 			"luksAddKey",
@@ -321,6 +336,60 @@ describe("the recovery key in keyslot 1", () => {
 		const argv = calls.flatMap((c) => c.args).join(" ");
 		expect(argv).not.toContain(secret);
 		expect(argv).not.toContain(recoveryText().trim());
+	});
+
+	it("keeps a copy of the header once the recovery key is proven, not before", async () => {
+		await make();
+		exit.set("open 1", 2);
+		await add();
+		expect(calls.map((c) => c.args[0])).not.toContain("luksHeaderBackup");
+		exit.clear();
+		calls = [];
+		const real = deps.cryptsetup;
+		deps.cryptsetup = async (args, stdin) => {
+			if (args[0] === "luksHeaderBackup") writeHeader(args, VOLUME);
+			return real(args, stdin);
+		};
+		expect(await add()).toEqual({ ok: true });
+		expect(calls.map((c) => c.args[0])).toEqual([
+			"luksAddKey",
+			"open",
+			"luksHeaderBackup",
+		]);
+		expect(readFileSync(at("disk1.header")).toString("latin1")).toContain(
+			VOLUME,
+		);
+		expect(mode(at("disk1.header"))).toBe(0o600);
+		// it goes where the keys go
+		await make(OTHER);
+		expect(existsSync(at("disk1.header"))).toBe(false);
+		expect(readdirSync(at("old")).some((n) => n.endsWith(".header"))).toBe(
+			true,
+		);
+		await run({ action: "drop", slot: "disk1", volume: OTHER });
+		expect(existsSync(at("disk1.header"))).toBe(true);
+		await run({ action: "drop", slot: "disk1", volume: VOLUME });
+		expect(readdirSync(deps.dir).sort()).toEqual(["old", "recovery"]);
+	});
+
+	it("keeps no copy that is not of this volume, and the disk is set up without one", async () => {
+		await make();
+		for (const work of [
+			(args: string[]) => writeHeader(args, OTHER),
+			(args: string[]) => writeFileSync(target(args), "something else"),
+			() => {
+				throw new Error("no room");
+			},
+		]) {
+			const real = deps.cryptsetup;
+			deps.cryptsetup = async (args, stdin) => {
+				if (args[0] === "luksHeaderBackup") work(args);
+				return real(args, stdin);
+			};
+			expect(await add()).toEqual({ ok: true });
+			expect(readdirSync(deps.dir).filter((n) => /header/.test(n))).toEqual([]);
+			deps.cryptsetup = real;
+		}
 	});
 
 	it("fails when it does not open the disk", async () => {
@@ -441,7 +510,9 @@ describe("a disk of an earlier system", () => {
 			"luksAddKey 0",
 			"test 0",
 			"luksKillSlot 2",
+			"luksHeaderBackup",
 		]);
+		expect(readFileSync(at("disk1.header"))).toEqual(standinHeader(v.state()));
 		expect(v.slots()).toEqual(["0", "1"]);
 		expect(v.state().slots[0]).toBe(
 			readFileSync(at("disk1.key")).toString("base64"),
@@ -527,6 +598,25 @@ describe("a disk of an earlier system", () => {
 			expect(reached).toBeGreaterThan(6);
 		},
 	);
+
+	it("lets go of the copies of the header with the old keyslots", async () => {
+		const v = await theirs();
+		await make();
+		writeFileSync(at("disk1.header"), standinHeader(v.state()), {
+			mode: 0o600,
+		});
+		await run({ action: "make", slot: "disk2", volume: OTHER });
+		writeFileSync(at("disk2.header"), "another disk's", { mode: 0o600 });
+		await leave(v.typed);
+		expect(await adopt()).toEqual({ ok: true });
+		// the set of before is kept, but not the header that would bring the other system's key back
+		expect(
+			readdirSync(at("old"))
+				.map((n) => n.split(".")[1])
+				.sort(),
+		).toEqual(["key", "recovery", "unseen", "volume"]);
+		expect(existsSync(at("disk2.header"))).toBe(true);
+	});
 
 	it("leaves the keys of the disk that had the place when the new key is not taken", async () => {
 		const v = await theirs();
