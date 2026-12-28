@@ -19,14 +19,14 @@ afterEach(() => {
 	for (const fn of cleanup.splice(0)) fn();
 });
 
-async function fixture() {
+async function fixture(encryptedSystem = false) {
 	const dir = mkdtempSync(join(tmpdir(), "neo-cli-disks-"));
 	cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
 	const path = join(dir, "neo.db");
 	const db = openDb(path);
 	runMigrations(db);
 	cleanup.push(() => db.$client.close());
-	const mock = createMockHelper({ dataStepMs: 0 });
+	const mock = createMockHelper({ dataStepMs: 0, encryptedSystem });
 	const calls: string[] = [];
 	const helper: HelperClient = {
 		...mock,
@@ -201,5 +201,29 @@ describe("neo disks", () => {
 		expect(await f.run("disks", "forget", "../x")).toBe(2);
 		expect(await f.run("disks")).toBe(2);
 		expect(f.calls).toEqual([]);
+	});
+});
+
+describe("neo disks connect", () => {
+	test("is for a slot and a partition, and says where the disk is", async () => {
+		const f = await fixture(true);
+		expect(await f.run("disks", "connect", "disk1", "/etc/passwd")).toBe(2);
+		const drive = (await listDrives(f.mock)).drives.find((d) => d.id === SPARE);
+		await f.mock.call("datadisk.erase", {
+			driveId: SPARE,
+			expect: drive ? driveLayoutDigest(drive) : "",
+			slot: "disk1",
+			holdsFiles: true,
+			label: "",
+		});
+		const part = (await listDrives(f.mock)).drives.find((d) => d.id === SPARE)
+			?.partitions[0]?.path;
+		expect(await f.run("disks", "connect", "disk1", part ?? "")).toBe(0);
+		expect(f.out).toEqual([
+			"Disk 1 is connected at /srv/disks/disk1. The files on it are as they were.",
+		]);
+		expect(f.actions()).toEqual([["disk.data.use-again", "disk1"]]);
+		expect(await f.run("disks", "forget", "disk1")).toBe(0);
+		expect(f.out.join("\n")).toMatch(/Its keys stay in \/etc\/neo\/disk-keys/);
 	});
 });

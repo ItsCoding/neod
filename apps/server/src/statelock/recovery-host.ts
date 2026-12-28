@@ -291,7 +291,8 @@ export class RecoveryFolderError extends Error {
 	}
 }
 
-const readPrivate = async (
+/** A small text of root's own in a private folder; null when it is not there, an error when somebody else could read it. */
+export const readPrivate = async (
 	dir: string,
 	name: string,
 ): Promise<string | null> => {

@@ -1,6 +1,9 @@
 import type { HelperClient } from "@neo/host";
 import {
 	DataSlot,
+	DriveDevicePath,
+	dataDiskOpenUnit,
+	dataDiskPath,
 	dataDiskUnit,
 	escapeUnsafeNameChars,
 	NeoError,
@@ -9,6 +12,7 @@ import { writeAudit } from "../auth/audit.js";
 import type { Db } from "../db/open.js";
 import { DataDisks } from "../disk/data-disks/service.js";
 import { DataDiskStore } from "../disk/data-disks/store.js";
+import { DISK_KEYS_DIR } from "../helper/disk-key-child.js";
 import { JobStore } from "../jobs/store.js";
 import { EXIT } from "./exit.js";
 
@@ -16,15 +20,25 @@ import { EXIT } from "./exit.js";
 // another system, a set up that was cut off). None of them writes to a disk.
 
 export type DisksCommand =
-	{ sub: "list" } | { sub: "repair" } | { sub: "forget"; slot: DataSlot };
+	| { sub: "list" }
+	| { sub: "repair" }
+	| { sub: "forget"; slot: DataSlot }
+	/** The second half of `use-again` (cli/disk-keys.ts), as the service user. */
+	| { sub: "connect"; slot: DataSlot; partition: string };
 
 export function parseDisks(
 	sub: string | undefined,
 	rest: string[],
 ): DisksCommand | null {
 	if ((sub === "list" || sub === "repair") && rest.length === 0) return { sub };
-	if (sub !== "forget" || rest.length !== 1) return null;
 	const slot = DataSlot.safeParse(rest[0]);
+	if (sub === "connect" && rest.length === 2) {
+		const partition = DriveDevicePath.safeParse(rest[1]);
+		return slot.success && partition.success
+			? { sub, slot: slot.data, partition: partition.data }
+			: null;
+	}
+	if (sub !== "forget" || rest.length !== 1) return null;
 	return slot.success ? { sub, slot: slot.data } : null;
 }
 
@@ -70,7 +84,9 @@ export async function disksCommand(
 				`${d.slot}\t${d.path}\t${d.state}\t${escapeUnsafeNameChars(d.name)}${
 					d.state === "not-finished"
 						? ` (set it up again in the panel, or sudo neo disks forget ${d.slot})`
-						: ""
+						: d.locked && d.state === "failed"
+							? ` (encrypted and not opened: sudo systemctl status ${dataDiskOpenUnit(d.slot)} says why)`
+							: ""
 				}`,
 			);
 		for (const { slot, takeBack } of list.leftovers)
@@ -110,6 +126,14 @@ export async function disksCommand(
 		if (answers.length === 0) out("Every disk is set up in this system.");
 		return answers.every((a) => a.done) ? EXIT.done : EXIT.failed;
 	}
+	if (command.sub === "connect") {
+		const name = await disks.useAgain(command.slot, command.partition);
+		out(
+			`${escapeUnsafeNameChars(name)} is connected at ${dataDiskPath(command.slot)}. The files on it are as they were.`,
+		);
+		audit("disk.data.use-again", command.slot);
+		return EXIT.done;
+	}
 	const row = new DataDiskStore(db).get(command.slot);
 	if (row) {
 		await disks.forget(command.slot);
@@ -119,6 +143,10 @@ export async function disksCommand(
 				? `neod forgot ${name}. The files on it are as they were.`
 				: `neod took ${name} off the list. It was not set up to the end.`,
 		);
+		if (row.encrypted)
+			out(
+				`It is encrypted. Its keys stay in ${DISK_KEYS_DIR} until you remove them: without them only its recovery key opens it (sudo neo disks recovery-key ${command.slot} shows it).`,
+			);
 	} else {
 		const { leftovers, unreadable } = await disks.list();
 		if (

@@ -1,0 +1,232 @@
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type Drive, driveLayoutDigest, NeoError } from "@neo/shared";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+	formatRecoveryKey,
+	newRecoveryKey,
+	parseRecoveryKey,
+	recoveryPassphrase,
+} from "../statelock/recovery.js";
+import {
+	type DiskKeysDeps,
+	diskKeysCommand,
+	parseDiskKeys,
+} from "./disk-keys.js";
+import { type CliIo, runNeo } from "./neo.js";
+
+// `sudo neo disks use-again` and `recovery-key`. Nothing here runs cryptsetup or needs root: both are stand-ins.
+
+const VOLUME = "aaaaaaaa-1111-4222-8333-444455556666";
+const KEY = formatRecoveryKey(newRecoveryKey());
+const DRIVE = {
+	id: "ATA_ST4000-ZW60",
+	path: "/dev/sdb",
+	sizeBytes: 4000,
+	model: "ST4000",
+	vendor: "ATA",
+	serial: "ZW60",
+	table: "gpt",
+	tableId: null,
+	partitions: [
+		{
+			path: "/dev/sdb1",
+			start: 1,
+			sizeBytes: 3999,
+			uuid: VOLUME,
+			fsType: "crypto_LUKS",
+		},
+	],
+} as unknown as Drive;
+
+let base = "";
+let out: string[] = [];
+let err: string[] = [];
+let typed: string[] = [];
+let asked: string[] = [];
+let calls: { op: string; args: unknown; left: string | null; mode: number }[] =
+	[];
+let answer: (() => unknown) | undefined;
+let crypt: { args: string[]; stdin: string }[] = [];
+let code = 0;
+let deps: DiskKeysDeps;
+
+beforeEach(() => {
+	base = mkdtempSync(join(tmpdir(), "neo-cli-disk-keys-"));
+	[out, err, typed, asked, calls, crypt] = [[], [], [], [], [], []];
+	answer = undefined;
+	code = 0;
+	const left = join(base, "run", "disk1");
+	deps = {
+		isRoot: () => true,
+		helper: async () => ({
+			call: (async (op: string, args: unknown) => {
+				if (op === "disk.drives") return { drives: [DRIVE], at: 1 };
+				const there = existsSync(left);
+				calls.push({
+					op,
+					args,
+					left: there ? readFileSync(left, "utf8") : null,
+					mode: there ? statSync(left).mode & 0o777 : 0,
+				});
+				return answer?.() ?? {};
+			}) as never,
+		}),
+		systemDevice: async () => "/dev/disk/by-partuuid/x",
+		cryptsetup: async (args, stdin) => {
+			crypt.push({ args, stdin });
+			return code;
+		},
+		keys: join(base, "keys"),
+		handoff: join(base, "run"),
+	};
+});
+afterEach(() => rmSync(base, { recursive: true, force: true }));
+
+const io: CliIo = {
+	out: (l) => out.push(l),
+	err: (l) => err.push(l),
+	readPassword: async () => "",
+	readRecoveryCode: async () => "",
+	readSecret: async (label) => {
+		asked.push(label);
+		return typed.shift() ?? "";
+	},
+};
+const run = (...argv: string[]) => {
+	const parsed = parseDiskKeys(argv[0] ?? "", argv.slice(1));
+	if (!parsed) throw new Error("usage");
+	return diskKeysCommand(parsed, io, deps);
+};
+
+describe("neo disks use-again", () => {
+	test("leaves the typed key where only root reads it, for the one call, and nowhere else", async () => {
+		typed = [KEY.toLowerCase().replaceAll("-", " ")];
+		expect(await run("use-again", "disk1", "/dev/sdb1")).toBe(0);
+		expect(calls).toEqual([
+			{
+				op: "datadisk.unlock",
+				args: {
+					driveId: DRIVE.id,
+					expect: driveLayoutDigest(DRIVE),
+					partition: "/dev/sdb1",
+					slot: "disk1",
+				},
+				left: KEY,
+				mode: 0o600,
+			},
+		]);
+		expect(statSync(join(base, "run")).mode & 0o777).toBe(0o700);
+		expect(readdirSync(join(base, "run"))).toEqual([]);
+		expect([...out, ...err].join("\n")).not.toContain(KEY.slice(0, 7));
+	});
+
+	test("takes it away also when the helper refuses", async () => {
+		typed = [KEY];
+		answer = () => {
+			throw new NeoError(
+				"INVALID",
+				"That recovery key does not open this disk",
+			);
+		};
+		expect(await run("use-again", "disk1", "/dev/sdb1")).not.toBe(0);
+		expect(err).toEqual(["That recovery key does not open this disk"]);
+		expect(readdirSync(join(base, "run"))).toEqual([]);
+	});
+
+	test("asks the helper nothing for a mistyped key or another kind of partition", async () => {
+		typed = ["not a key"];
+		expect(await run("use-again", "disk1", "/dev/sdb1")).not.toBe(0);
+		expect(await run("use-again", "disk1", "/dev/sdz1")).not.toBe(0);
+		expect(calls).toEqual([]);
+		expect(existsSync(join(base, "run"))).toBe(false);
+	});
+
+	test("does not ask again where this system has the key of that disk", async () => {
+		mkdirSync(join(base, "keys"), { mode: 0o700 });
+		writeFileSync(join(base, "keys", "disk1.volume"), `${VOLUME}\n`, {
+			mode: 0o600,
+		});
+		expect(await run("use-again", "disk1", "/dev/sdb1")).toBe(0);
+		expect(asked).toEqual([]);
+		expect(calls).toMatchObject([{ left: null }]);
+	});
+});
+
+describe("neo disks recovery-key", () => {
+	const keep = () => {
+		mkdirSync(join(base, "keys", "recovery"), { recursive: true, mode: 0o700 });
+		writeFileSync(join(base, "keys", "recovery", "disk1"), `${KEY}\n`, {
+			mode: 0o600,
+		});
+		writeFileSync(join(base, "keys", "recovery", "disk1.unseen"), "", {
+			mode: 0o600,
+		});
+	};
+
+	test("shows it after the password of the system disk, and notes that it was seen", async () => {
+		keep();
+		typed = ["correct horse battery"];
+		expect(await run("recovery-key", "disk1")).toBe(0);
+		expect(out).toContain(`  ${KEY}`);
+		expect(crypt).toHaveLength(1);
+		expect(crypt[0]?.stdin).toBe("correct horse battery");
+		expect(crypt[0]?.args).toContain("--test-passphrase");
+		expect(crypt[0]?.args.join(" ")).not.toContain("correct");
+		expect(readdirSync(join(base, "keys", "recovery"))).toEqual(["disk1"]);
+	});
+
+	test("shows nothing for a wrong password, no password, or on a plain system", async () => {
+		keep();
+		code = 2;
+		typed = ["wrong"];
+		expect(await run("recovery-key", "disk1")).not.toBe(0);
+		expect(err).toEqual(["Wrong password."]);
+		expect(await run("recovery-key", "disk1")).not.toBe(0);
+		deps.systemDevice = async () => null;
+		expect(await run("recovery-key", "disk1")).not.toBe(0);
+		expect(out).toEqual([]);
+		expect(existsSync(join(base, "keys", "recovery", "disk1.unseen"))).toBe(
+			true,
+		);
+	});
+
+	test("takes the system's recovery key in place of the password", async () => {
+		keep();
+		const system = formatRecoveryKey(newRecoveryKey());
+		typed = [system];
+		await run("recovery-key", "disk1");
+		expect(crypt[0]?.stdin).toBe(
+			recoveryPassphrase(parseRecoveryKey(system) as Buffer),
+		);
+	});
+});
+
+test("both need root, take a key from no argument, and do not open the database", async () => {
+	deps.isRoot = () => false;
+	const env = { NEO_DB: join(base, "neo.db") };
+	const neo = (...argv: string[]) =>
+		runNeo(argv, env, io, () => 1, { diskKeys: deps });
+	expect(await neo("disks", "recovery-key", "disk1")).not.toBe(0);
+	expect(err.join()).toMatch(/needs root/);
+	expect(asked).toEqual([]);
+	for (const argv of [
+		["disks", "recovery-key"],
+		["disks", "recovery-key", "disk9"],
+		["disks", "use-again", "disk1"],
+		["disks", "use-again", "disk1", "/dev/sdb1", KEY],
+		["disks", "use-again", "disk1", "../sdb1"],
+	])
+		expect(await neo(...argv), argv.join(" ")).toBe(2);
+	expect(existsSync(env.NEO_DB)).toBe(false);
+});
