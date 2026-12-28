@@ -390,15 +390,16 @@ describe("the folder of one app's data", () => {
 		});
 	const at = (...parts: string[]) => join(disk, "neod", "apps", ...parts);
 
-	it("is new, and closed to everybody but root", async () => {
+	it("is new, root's own, and lies in a folder nobody else can look into", async () => {
 		await prepare();
 		owners = [];
 		expect(await appData()).toEqual({ ok: true });
 		expect(owners).toEqual([
 			`/neod/apps ${UID}:${GID} 750`,
 			`/neod/apps/demo ${UID}:${GID} 710`,
+			`/neod/apps/demo/${DATA} ${UID}:${UID} 755`,
 		]);
-		expect(statSync(at("demo", DATA)).mode & 0o7777).toBe(0o700);
+		expect(statSync(at("demo")).mode & 0o7777).toBe(0o710);
 	});
 
 	it("is never one that is there already", async () => {

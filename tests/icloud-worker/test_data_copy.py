@@ -74,6 +74,24 @@ class Copying(Data):
         self.assertEqual(stat.S_IMODE(self.dst.stat().st_mode), 0o750)
         self.assertEqual(self.dst.stat().st_mtime_ns, OLD)
 
+    def test_the_new_folder_is_closed_until_everything_is_in_it(self):
+        self.src.chmod(0o755)
+        self.dst.chmod(0o755)
+        (self.src / "sub").mkdir()
+        for name in ("one", "sub/two"):
+            (self.src / name).write_text("x")
+        seen = set()
+        real = os.pwrite
+
+        def look(*args):
+            seen.add(stat.S_IMODE(self.dst.stat().st_mode))
+            return real(*args)
+
+        with patch("data_copy.os.pwrite", look):
+            self.ok("copy")
+        self.assertEqual(seen, {0o700})
+        self.assertEqual(stat.S_IMODE(self.dst.stat().st_mode), 0o755)
+
     def test_owners_go_by_number(self):
         (self.src / "file").write_text("x")
         given = []

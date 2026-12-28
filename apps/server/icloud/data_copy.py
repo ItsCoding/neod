@@ -240,6 +240,8 @@ def copy(root, to, tell):
     links = {}
     if os.listdir(target_top):
         raise Refused("target_not_empty")
+    # closed until everything is in it: its own rights come last
+    os.fchmod(target_top, 0o700)
 
     def walk(source, target, dev, path):
         _deeper(len(path))

@@ -292,8 +292,8 @@ export const DataDiskFolderArgs = z
 		slot: DataSlot,
 		folder: z.enum(DATA_DISK_SUBFOLDERS),
 		/**
-		 * With `apps`: a new folder for a part of an app's data, `apps/<stack>/<data>`. It must not be there yet (CONFLICT), is root's
-		 * and closed to everybody else; who may see what is in it comes with the data.
+		 * With `apps`: a new folder for a part of an app's data, `apps/<stack>/<data>`. It must not be there yet (CONFLICT) and is
+		 * root's, as Docker makes the folder of a volume. The folder of the stack above it is closed to everybody else.
 		 */
 		app: z.strictObject({ stack: StackName, data: AppDataFolder }).optional(),
 	})

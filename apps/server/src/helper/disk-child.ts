@@ -379,6 +379,8 @@ async function prepare(
 const FOLDER_MODE = { apps: 0o750, drop: 0o700, machines: 0o711 } as const;
 /** The folder of one app: neod passes through it, and nobody lists it. */
 const APP_MODE = 0o710;
+/** The data of an app as Docker makes the folder of a new volume: the app may run as any user. The folder above it is what is closed. */
+const DATA_MODE = 0o755;
 
 async function subfolder(
 	request: Extract<DiskChildRequest, { action: "folder" }>,
@@ -430,7 +432,20 @@ async function appData(
 		await ownFolder(own, shown, request.uid, request.gid, APP_MODE, deps);
 		const heldOwn = await openFolder(own);
 		try {
-			await mkdir(`/proc/self/fd/${heldOwn.fd}/${app.data}`, { mode: 0o700 });
+			const data = `/proc/self/fd/${heldOwn.fd}/${app.data}`;
+			await mkdir(data, { mode: 0o700 });
+			const made = await openFolder(data);
+			try {
+				await deps.setOwner(
+					made,
+					join(shown, app.data),
+					deps.rootUid,
+					deps.rootUid,
+					DATA_MODE,
+				);
+			} finally {
+				await made.close();
+			}
 			await heldOwn.sync();
 			return { ok: true };
 		} catch (error) {
