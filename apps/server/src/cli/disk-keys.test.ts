@@ -69,6 +69,8 @@ let answer: (() => unknown) | undefined;
 let crypt: { args: string[]; stdin: string }[] = [];
 let code = 0;
 let deps: DiskKeysDeps;
+/** What the command does when it is told to stop. */
+let kill: (() => void) | null = null;
 
 beforeEach(() => {
 	base = mkdtempSync(join(tmpdir(), "neo-cli-disk-keys-"));
@@ -98,6 +100,12 @@ beforeEach(() => {
 		},
 		keys: join(base, "keys"),
 		handoff: join(base, "run"),
+		onKill: (work) => {
+			kill = work;
+			return () => {
+				kill = null;
+			};
+		},
 	};
 });
 afterEach(() => rmSync(base, { recursive: true, force: true }));
@@ -154,6 +162,21 @@ describe("neo disks use-again", () => {
 		expect(readdirSync(join(base, "run"))).toEqual([]);
 	});
 
+	test("takes it away when it is stopped while the helper works", async () => {
+		typed = [KEY];
+		let there: string[] | null = null;
+		answer = () => {
+			kill?.();
+			there = readdirSync(join(base, "run"));
+			return {};
+		};
+		await run("use-again", "disk1", "/dev/sdb1", FITS);
+		expect(calls[0]?.left).toBe(KEY);
+		expect(there).toEqual([]);
+		// called off with the command
+		expect(kill).toBeNull();
+	});
+
 	test("asks the helper nothing for a mistyped key or another kind of partition", async () => {
 		typed = ["not a key"];
 		expect(await run("use-again", "disk1", "/dev/sdb1", FITS)).not.toBe(0);
@@ -183,10 +206,15 @@ describe("neo disks use-again", () => {
 	});
 
 	test("does not ask again where this system has the key of that disk", async () => {
-		mkdirSync(join(base, "keys"), { mode: 0o700 });
-		writeFileSync(join(base, "keys", "disk1.volume"), `${VOLUME}\n`, {
-			mode: 0o600,
-		});
+		// at another place, or put aside there: it is the disk that counts
+		mkdirSync(join(base, "keys", "old"), { recursive: true, mode: 0o700 });
+		for (const [kind, text] of [
+			["key", "x"],
+			["volume", `${VOLUME}\n`],
+		] as const)
+			writeFileSync(join(base, "keys", "old", `disk3-1000.${kind}`), text, {
+				mode: 0o600,
+			});
 		expect(await run("use-again", "disk1", "/dev/sdb1", FITS)).toBe(0);
 		expect(asked).toEqual([]);
 		expect(calls).toMatchObject([{ left: null }]);
@@ -194,8 +222,19 @@ describe("neo disks use-again", () => {
 });
 
 describe("neo disks recovery-key", () => {
+	const EARLIER = "bbbbbbbb-1111-4222-8333-444455556666";
+	const EARLIER_KEY = formatRecoveryKey(newRecoveryKey());
 	const keep = () => {
 		mkdirSync(join(base, "keys", "recovery"), { recursive: true, mode: 0o700 });
+		mkdirSync(join(base, "keys", "old"), { mode: 0o700 });
+		for (const [path, text] of [
+			["disk1.key", "x"],
+			["disk1.volume", `${VOLUME}\n`],
+			["old/disk1-1000.key", "x"],
+			["old/disk1-1000.volume", `${EARLIER}\n`],
+			["old/disk1-1000.recovery", `${EARLIER_KEY}\n`],
+		] as const)
+			writeFileSync(join(base, "keys", path), text, { mode: 0o600 });
 		writeFileSync(join(base, "keys", "recovery", "disk1"), `${KEY}\n`, {
 			mode: 0o600,
 		});
@@ -214,6 +253,25 @@ describe("neo disks recovery-key", () => {
 		expect(crypt[0]?.args).toContain("--test-passphrase");
 		expect(crypt[0]?.args.join(" ")).not.toContain("correct");
 		expect(readdirSync(join(base, "keys", "recovery"))).toEqual(["disk1"]);
+	});
+
+	test("says which disk it is for, and shows the one of an earlier disk by its id", async () => {
+		keep();
+		typed = ["correct horse battery", "correct horse battery", "x"];
+		await run("recovery-key", "disk1");
+		expect(out.join("\n")).toContain(VOLUME);
+		expect(out.join("\n")).not.toContain(EARLIER_KEY);
+		expect(out.at(-1)).toBe(
+			`The key of an earlier disk is kept too: sudo neo disks recovery-key disk1 ${EARLIER}`,
+		);
+		out = [];
+		expect(await run("recovery-key", "disk1", EARLIER)).toBe(0);
+		expect(out).toContain(`  ${EARLIER_KEY}`);
+		expect(out.join("\n")).not.toContain(KEY);
+		// none at that place: said, and nothing else is shown
+		out = [];
+		expect(await run("recovery-key", "disk2")).not.toBe(0);
+		expect(out).toEqual([]);
 	});
 
 	test("shows nothing for a wrong password, no password, or on a plain system", async () => {

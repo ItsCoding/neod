@@ -1,9 +1,10 @@
-import { constants } from "node:fs";
+import { constants, rmSync } from "node:fs";
 import { lstat, mkdir, open, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { HelperClient } from "@neo/host";
 import {
 	DataDiskFits,
+	DataFsUuid,
 	DataSlot,
 	DriveDevicePath,
 	driveLayoutDigest,
@@ -11,8 +12,7 @@ import {
 import {
 	DISK_KEY_HANDOFF,
 	DISK_KEYS_DIR,
-	diskRecoveryPath,
-	diskRecoveryUnseenPath,
+	keySets,
 } from "../helper/disk-key-child.js";
 import { readPrebootConfig } from "../preboot-host/config.js";
 import {
@@ -36,7 +36,8 @@ export type DiskKeysCommand =
 			/** What `neo disks fits` said as the service user, who has the database; null when it was not asked. */
 			fits: DataDiskFits | null;
 	  }
-	| { sub: "recovery-key"; slot: DataSlot };
+	/** `volume`: an earlier disk of that place, by the id its partition shows. */
+	| { sub: "recovery-key"; slot: DataSlot; volume: string | null };
 
 export interface DiskKeysDeps {
 	isRoot: () => boolean;
@@ -47,6 +48,8 @@ export interface DiskKeysDeps {
 	cryptsetup: (args: string[], stdin: string) => Promise<number>;
 	keys: string;
 	handoff: string;
+	/** Runs `work` when this command is told to stop (Ctrl-C, a closed connection), then ends it. Answers how to call that off. */
+	onKill: (work: () => void) => () => void;
 }
 
 /** `only=<id>` or `not=<id>,<id>`: how install/bin/neo hands it from the service user's half to root's. */
@@ -68,8 +71,12 @@ export function parseDiskKeys(
 ): DiskKeysCommand | null {
 	const slot = DataSlot.safeParse(rest[0]);
 	if (!slot.success) return null;
-	if (sub === "recovery-key" && rest.length === 1)
-		return { sub, slot: slot.data };
+	if (sub === "recovery-key" && rest.length <= 2) {
+		const volume = DataFsUuid.nullable().safeParse(rest[1] ?? null);
+		return volume.success
+			? { sub, slot: slot.data, volume: volume.data }
+			: null;
+	}
 	const partition = DriveDevicePath.safeParse(rest[1]);
 	if (sub !== "use-again" || rest.length > 3 || !partition.success) return null;
 	const fits = rest[2] === undefined ? null : parseFits(rest[2]);
@@ -93,7 +100,20 @@ export const realDiskKeysDeps = (env: NodeJS.ProcessEnv): DiskKeysDeps => ({
 	cryptsetup: runCryptsetup,
 	keys: DISK_KEYS_DIR,
 	handoff: DISK_KEY_HANDOFF,
+	onKill: (work) => {
+		const end = (_signal: string, code: number) => {
+			work();
+			process.exit(128 + code);
+		};
+		const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+		for (const signal of signals) process.once(signal, end);
+		return () => {
+			for (const signal of signals) process.off(signal, end);
+		};
+	},
 });
+
+const uid = (): number => process.getuid?.() ?? 0;
 
 /** Leaves a recovery key where only root, and so only the helper's child, can read it. */
 async function leave(path: string, key: string): Promise<void> {
@@ -153,9 +173,9 @@ async function useAgain(
 			slot,
 			fits,
 		});
-	// An earlier try that was cut off after the key was made does not need the recovery key again.
-	const held = await readPrivate(deps.keys, `${slot}.volume`);
-	if (held !== null && held === part.uuid) {
+	// A disk that was forgotten, or whose key was made by an earlier try that was cut off, does not need the recovery key.
+	const sets = await keySets(deps.keys, uid());
+	if (sets.some((s) => s.volume === part.uuid)) {
 		const done = await unlock().then(
 			() => true,
 			() => false,
@@ -169,18 +189,20 @@ async function useAgain(
 		return EXIT.failed;
 	}
 	const left = join(deps.handoff, slot);
+	const callOff = deps.onKill(() => rmSync(left, { force: true }));
 	try {
 		await leave(left, formatRecoveryKey(key));
 		await unlock();
 	} finally {
 		await rm(left, { force: true });
+		callOff();
 	}
 	io.out("This system has a key of its own for the disk now.");
 	return EXIT.done;
 }
 
 async function showRecoveryKey(
-	{ slot }: Extract<DiskKeysCommand, { sub: "recovery-key" }>,
+	{ slot, volume }: Extract<DiskKeysCommand, { sub: "recovery-key" }>,
 	io: CliIo,
 	deps: DiskKeysDeps,
 ): Promise<number> {
@@ -215,17 +237,42 @@ async function showRecoveryKey(
 		);
 		return EXIT.failed;
 	}
-	const path = diskRecoveryPath(slot, deps.keys);
-	const key = await readPrivate(dirname(path), slot);
-	if (key === null) {
-		io.err(`There is no recovery key of a disk at ${slot}.`);
-		return EXIT.failed;
-	}
-	io.out(`Recovery key of the disk at ${slot}:`);
-	io.out(`  ${key}`);
-	io.out("It opens the disk on another system. Keep it away from this server.");
-	await rm(diskRecoveryUnseenPath(slot, deps.keys), { force: true });
-	return EXIT.done;
+	const sets = await keySets(deps.keys, uid());
+	const at = sets.find((s) =>
+		volume === null
+			? s.slot === slot && s.since === null
+			: s.slot === slot && s.volume === volume,
+	);
+	const key =
+		at &&
+		(await readPrivate(dirname(at.set.recovery), basename(at.set.recovery)));
+	if (at && key) {
+		io.out(
+			`Recovery key of the disk ${at.since === null ? `at ${slot}` : `that was at ${slot} before`} (lsblk -f shows its partition with the id ${at.volume}):`,
+		);
+		io.out(`  ${key}`);
+		io.out(
+			"It opens the disk on another system. Keep it away from this server.",
+		);
+		await rm(at.set.unseen, { force: true });
+	} else
+		io.err(
+			`There is no recovery key of ${volume === null ? "a disk" : "that disk"} at ${slot}.`,
+		);
+	const here = new Set(
+		sets.filter((s) => s.since === null).map((s) => s.volume),
+	);
+	const older = new Set(
+		sets
+			.filter((s) => s.slot === slot && s.volume !== at?.volume)
+			.map((s) => s.volume)
+			.filter((id) => !here.has(id)),
+	);
+	for (const id of older)
+		io.out(
+			`The key of an earlier disk is kept too: sudo neo disks recovery-key ${slot} ${id}`,
+		);
+	return at && key ? EXIT.done : EXIT.failed;
 }
 
 export async function diskKeysCommand(

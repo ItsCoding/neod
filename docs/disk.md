@@ -245,12 +245,16 @@ on a disk anyone can read would protect nothing. A disk you keep with its files 
   `disk1`, `recovery/disk1` is its recovery key. neod's backup does not hold them, nor does the copy of `/etc` an update of the system makes:
   when `/etc` is lost, the disk needs its recovery key.
 - **The recovery key** is what opens the disk when this system is gone. Look at it with `sudo neo disks recovery-key disk1` (it asks for
-  the password of the system disk) and keep it away from the server.
+  the password of the system disk) and keep it away from the server. It says which disk the key is for, and which earlier disks of
+  that place it has a key of.
 - **On a new system**: `sudo neo disks use-again disk1 /dev/sdb1` asks for the recovery key, gives the disk a key of the new system in
-  place of the old one, and connects it with its files. `lsblk -f` shows the partition (`crypto_LUKS`).
+  place of the old one, and connects it with its files. `lsblk -f` shows the partition (`crypto_LUKS`). neod looks into the disk
+  first and changes nothing on it unless it finds its own marker there, so another encrypted disk, also the system disk of another
+  server, is left as it is. A command that was cut off can be run again.
 - **Forgetting a disk and uninstalling neod** close the disk and leave its keys, also with `--purge-data`: without them only the
   recovery key opens it. Remove them by hand when you do not need the disk. When another disk is set up at the same place, the older
-  keys go to `/etc/neo/disk-keys/old`.
+  keys go to `/etc/neo/disk-keys/old`. `sudo neo disks use-again` connects a forgotten disk again, at any free place, without the
+  recovery key.
 - A disk that is there and could not be opened shows in `sudo neo disks list`; `systemctl status neo-data-disk-open@disk1.service`
   says why.
 - **At the start of the system** a missing or broken data disk, encrypted or not, never stops it, but it can hold it up. The wait

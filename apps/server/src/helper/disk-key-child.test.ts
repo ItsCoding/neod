@@ -267,6 +267,15 @@ describe("finding the key of a disk", () => {
 		expect((await volumeAt("disk1")).volume).toBe(OTHER);
 	});
 
+	it("says whether this system has the key of a disk at all", async () => {
+		await make();
+		await make(OTHER);
+		const known = (volume: string) => run({ action: "known", volume });
+		expect(await known(VOLUME)).toEqual({ ok: true, volume: VOLUME });
+		expect(await known(THIRD)).toEqual({ ok: true, volume: null });
+		expect(calls).toEqual([]);
+	});
+
 	it("does not count an old key without the id of its volume", async () => {
 		await make();
 		await make(OTHER);
@@ -562,6 +571,24 @@ describe("a disk of an earlier system", () => {
 		await leave(await someRecoveryKey());
 		chmodSync(join(deps.handoff, "disk1"), 0o644);
 		expect(await adopt()).toEqual({ ok: false, refusal: "no-key" });
+	});
+});
+
+describe("a recovery key that was left and not used", () => {
+	it("goes with its call, or later when its command was killed", async () => {
+		const there = () => readdirSync(deps.handoff).sort();
+		const typed = formatRecoveryKey(newRecoveryKey());
+		await leave(typed);
+		writeFileSync(join(deps.handoff, "disk2"), typed, { mode: 0o600 });
+		// a command may be waiting for the helper that starts right now
+		deps.now = () => Date.now();
+		await run({ action: "clear", slot: null });
+		expect(there()).toEqual(["disk1", "disk2"]);
+		await run({ action: "clear", slot: "disk1" });
+		expect(there()).toEqual(["disk2"]);
+		deps.now = () => Date.now() + 60 * 60_000;
+		await run({ action: "clear", slot: null });
+		expect(there()).toEqual([]);
 	});
 });
 
