@@ -243,16 +243,24 @@ look). You choose the place when you make a machine or add a disk to one. Each d
 **Move disk** on that tab brings a disk to another place of this server:
 
 - The machine is off while its disk is copied. If it runs, tick that neod may shut it down for this; it is started again afterwards.
-- neod copies the disk, reads the copy back and compares it, and only then points the machine at the new file. If anything fails
-  before, or neod or the server stops in the middle, the machine stays on its old disk and the unfinished copy is removed.
+- neod copies the disk, reads the copy back and compares it, and only then points the machine at the new file. The comparison proves
+  that the copy is the same, not that the drive below will hold it. If anything fails before the switch, or neod or the server stops
+  in the middle, the machine stays on its old disk and the unfinished copy is removed.
+- From the switch on neod never deletes the new file by itself. A machine that does not start on it goes back to the old file only
+  when nothing was written to the new one; otherwise it stays on the new one and the job says so. A new file that no machine uses in
+  the end is on the list of old disks.
+- neod does not move a disk whose definition says more of its file than where it is (encryption by libvirt, a part of a file).
 - The old file is kept. Remove it on the machine's page in **Backups** when everything works.
 - A machine with snapshots has to lose them first: they belong to where the disk lies now. The same goes for a saved state.
 - A disk in a folder neod does not manage (say `/mnt/ssd`, made by hand) is not backed up, and the tab says so. Move disk brings it in.
   neod does not touch that old file; the end of the move says where it still lies.
 
-When the data disk is not connected, a machine with a disk on it does not start and says which disk is missing. It starts like any
-other when the disk is back; neod does not start it by itself then. While such a machine runs, the data disk cannot be stopped,
-removed or forgotten. A backup of the machine is restored to the data disk it came from, or to the system disk when that data disk
+When the data disk is not connected, a machine with a disk on it does not start and says which disk is missing. When the
+disk is back, neod starts the machines on it that are set to start with the host and are off because the disk was missing; one you
+turned off, and one where neod does not know for sure why it is off, stays off. While such a machine runs, or neod copies or backs up
+its disks, the data disk cannot be stopped, removed or forgotten. `sudo neo disks forget disk1` names the machines that are off and
+have a disk there, and takes the disk off the list only with `--yes`. A clone and a disk added without a choice lie on the system
+disk. A backup of the machine is restored to the data disk it came from, or to the system disk when that data disk
 is not there. A machine that moves to another box gets its disks in the machine storage there; a second box has no data disks.
 
 ### An encrypted data disk

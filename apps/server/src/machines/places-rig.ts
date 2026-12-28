@@ -30,6 +30,7 @@ export function rigPlaces(
 	opts: {
 		helper?: Pick<HelperClient, "call">;
 		work?: () => DiskWork[];
+		startAgain?: (name: string) => Promise<void>;
 	} = {},
 ): MachinePlaces {
 	const row = (slot: Slot) => ({
@@ -70,6 +71,7 @@ export function rigPlaces(
 			}),
 		}),
 		work: opts.work ?? (() => []),
+		...(opts.startAgain ? { startAgain: opts.startAgain } : {}),
 		onError: () => {},
 	});
 }

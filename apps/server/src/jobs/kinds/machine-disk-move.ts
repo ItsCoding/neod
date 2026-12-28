@@ -105,6 +105,9 @@ async function moveDisk(
 		},
 		to: null,
 		start: false,
+		switched: false,
+		picture: null,
+		done: false,
 		since: deps.clock(),
 	};
 	const keep = (change: Partial<DiskMoveNote>) => {
@@ -168,7 +171,7 @@ async function moveDisk(
 			throw error;
 		});
 		// the state of the file when its last byte was read
-		if ("stamp" in copied) before = copied.stamp;
+		if (copied.stamp) before = copied.stamp;
 
 		// ---- check ----
 		step(first + 1);
@@ -282,9 +285,8 @@ function assertSame(a: Movable, b: Movable): void {
 interface Copied {
 	bytes: number;
 	sha256: string;
-}
-interface Fetched extends Copied {
-	stamp: string;
+	/** The helper's stamp of a file outside neod's folders, as it was when its last byte was read. */
+	stamp?: string;
 }
 
 const flushMs = (bytes: number): number =>
@@ -365,7 +367,7 @@ async function fetchFile(
 	at: Movable,
 	to: { pool: VmPoolName; volume: string },
 	made: () => void,
-): Promise<Fetched> {
+): Promise<Copied> {
 	const p = ctx.params;
 	const tell = teller(ctx, "Copying");
 	ctx.signal.throwIfAborted();

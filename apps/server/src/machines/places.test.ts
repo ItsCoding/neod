@@ -7,6 +7,7 @@ import {
 	MachinePlaces,
 	UNSEEN_MACHINES,
 } from "./places.js";
+import { rigPlaces } from "./places-rig.js";
 
 let rig: DiskRig;
 afterEach(() => rig?.dispose());
@@ -27,6 +28,28 @@ describe("a data disk as a place for machines", () => {
 		]);
 		expect(await pools()).toEqual([["neo-disk1", true]]);
 		expect(await rig.places.ready("system")).toBe("neo-vms");
+	});
+
+	test("the helper is asked for the folder once, not at every use", async () => {
+		rig = await diskRig();
+		await Promise.all([rig.places.ready("disk1"), rig.places.ready("disk1")]);
+		await rig.places.ready("disk1");
+		expect(rig.calls).toHaveLength(1);
+		// a pool that was stopped is looked after again
+		await rig.host.setDiskPool("neo-disk1", false);
+		await rig.places.ready("disk1");
+		expect(rig.calls).toHaveLength(2);
+		expect(await pools()).toEqual([["neo-disk1", true]]);
+	});
+
+	test("the pools run once neod has started, and not only at the first look later", async () => {
+		rig = await diskRig();
+		await rig.places.ready("disk1");
+		await rig.host.setDiskPool("neo-disk1", false);
+		const places = rig.again().places;
+		await places.start();
+		places.stop();
+		expect(await pools()).toEqual([["neo-disk1", true]]);
 	});
 
 	test("nothing is made on a disk that is away, and its name is said", async () => {
@@ -125,6 +148,77 @@ describe("a machine with its disk on a data disk", () => {
 		expect(await rig.places.usedBy("disk1")).toEqual([]);
 	});
 
+	test("holds the disk while a job reads its files, though it is off", async () => {
+		await onDisk1();
+		const reading = (kind: string, params: unknown) =>
+			rigPlaces(rig.host, rig.disks, {
+				work: () =>
+					diskWorkOf({
+						activeParams: (k) => (k === kind ? [{ id: "1", params }] : []),
+					}),
+			}).usedBy("disk1");
+		for (const [kind, params] of [
+			["vm.backup", { machine: "vm-2" }],
+			["disk.export", { name: "vm-2" }],
+			["machine.move", { name: "vm-2", from: "local", to: "box-2" }],
+			["machine.create", { source: { kind: "clone", from: "vm-2" } }],
+		] as const)
+			expect(await reading(kind, params), kind).toEqual(["vm-2"]);
+		// one of that name on another box, and one that lies elsewhere
+		expect(await reading("vm.backup", { machine: "vm-2", box: "b" })).toEqual(
+			[],
+		);
+		expect(await reading("vm.backup", { machine: VM1 })).toEqual([]);
+	});
+
+	test("is known to be kept there also when it is off", async () => {
+		await onDisk1();
+		expect(await rig.places.keptOn("disk1")).toEqual(["vm-2"]);
+		expect(await rig.places.keptOn("disk2")).toEqual([]);
+	});
+
+	describe("when the disk was away and is back", () => {
+		const away = async (autostart: boolean) => {
+			await onDisk1();
+			await rig.host.updateHardware("vm-2", { autostart });
+			rig.disks.disk1.state = "missing";
+		};
+		const back = async () => {
+			rig.disks.disk1.state = "ready";
+			await rig.places.follow();
+			return (await rig.host.get("vm-2"))?.state;
+		};
+
+		test("it is started when the host could not start it", async () => {
+			await away(true);
+			rig.host.goesOff("vm-2", "failed");
+			await rig.places.follow();
+			expect((await rig.host.get("vm-2"))?.state).toBe("stopped");
+			expect(await back()).toBe("running");
+		});
+
+		test("it stays off when it is not set to start with the host, or was turned off", async () => {
+			await away(false);
+			rig.host.goesOff("vm-2", "failed");
+			await rig.places.follow();
+			expect(await back()).toBe("stopped");
+			rig.dispose();
+			await away(true);
+			await rig.places.follow();
+			expect(await back()).toBe("stopped");
+		});
+
+		test("a machine neod works on is started once that is over", async () => {
+			await away(true);
+			rig.host.goesOff("vm-2", "failed");
+			await rig.places.follow();
+			const release = await rig.machines.hold("vm-2", "disk", "local");
+			expect(await back()).toBe("stopped");
+			release();
+			expect(await back()).toBe("running");
+		});
+	});
+
 	test("the disk counts as in use when libvirt does not say what runs", async () => {
 		await onDisk1();
 		const places = new MachinePlaces({
@@ -147,6 +241,7 @@ test("the jobs that write on a data disk count as its users", () => {
 	const active: Record<string, unknown[]> = {
 		"machine.create": [{ name: "vm-3", place: "disk1" }, { name: "vm-4" }],
 		"machine.disk-move": [{ name: "vm-5", from: "disk2", to: "system" }],
+		"vm.backup": [{ machine: "vm-7" }],
 		"vm.restore": [{ name: "vm-6", diskPool: { vda: "neo-disk1" } }, null],
 	};
 	const work = diskWorkOf({
@@ -159,6 +254,7 @@ test("the jobs that write on a data disk count as its users", () => {
 		{ name: "vm-3", pools: ["neo-disk1"] },
 		{ name: "vm-4", pools: [] },
 		{ name: "vm-5", pools: ["neo-vms", "neo-disk2"] },
+		{ name: "vm-7", pools: [], disksOf: "vm-7" },
 	]);
 	expect(pathIn("disk1", "x")).toBe("/srv/disks/disk1/neod/machines/x");
 });

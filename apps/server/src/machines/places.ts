@@ -2,7 +2,9 @@ import { type HelperClient, type VmDriver, vmOn } from "@neo/host";
 import {
 	type DataDiskList,
 	type DataSlot,
+	dataDiskPath,
 	isVmDiskPool,
+	type MachineDetail,
 	MachinePlace,
 	type MachinePlaceView,
 	NeoError,
@@ -13,6 +15,7 @@ import {
 } from "@neo/shared";
 import type { DataDisks, DiskUse } from "../disk/data-disks/service.js";
 import type { JobService } from "../jobs/service.js";
+import { DiskReturn, type OnDataDisk } from "./disk-return.js";
 
 // The places the disks of machines can lie in on this server: the system disk and each data disk. A data disk that comes and goes
 // takes its storage pool with it. libvirt never starts such a pool by itself, so nothing is made in the empty folder of a disk that
@@ -20,6 +23,8 @@ import type { JobService } from "../jobs/service.js";
 
 /** How often the pools are brought in step with the disks. */
 const FOLLOW_MS = 30_000;
+/** How long the start of neod waits for the first time, so that what settles cut off work finds the pools running. */
+const FIRST_MS = 5_000;
 
 export const SYSTEM_PLACE = "System disk";
 /** What a disk is told to be in use by when libvirt cannot say which machines run. */
@@ -31,11 +36,18 @@ export function diskWorkOf(jobs: Pick<JobService, "activeParams">): DiskWork[] {
 		const value = (params as Record<string, unknown> | null)?.[key];
 		return typeof value === "string" ? value : null;
 	};
+	/** A job that names the machine whose disks it reads; one on another box touches no disk of this server. */
+	const reads = (params: unknown, key: string, box: string): DiskWork[] => {
+		const name = text(params, key);
+		return name !== null && (text(params, box) ?? "local") === "local"
+			? [{ name, pools: [], disksOf: name }]
+			: [];
+	};
 	const values = (params: unknown): unknown[] =>
 		Object.values(
 			(params as { diskPool?: Record<string, unknown> } | null)?.diskPool ?? {},
 		);
-	return [
+	const writes = [
 		...jobs.activeParams("vm.restore").map(({ params }) => ({
 			name: text(params, "name") ?? "",
 			pools: values(params).map((p) =>
@@ -57,12 +69,33 @@ export function diskWorkOf(jobs: Pick<JobService, "activeParams">): DiskWork[] {
 			return place.success ? [poolOfPlace(place.data)] : [];
 		}),
 	}));
+	return [
+		...writes,
+		...jobs
+			.activeParams("vm.backup")
+			.flatMap(({ params }) => reads(params, "machine", "box")),
+		...jobs
+			.activeParams("disk.export")
+			.flatMap(({ params }) => reads(params, "name", "box")),
+		...jobs
+			.activeParams("machine.move")
+			.flatMap(({ params }) => reads(params, "name", "from")),
+		...jobs.activeParams("machine.create").flatMap(({ params }) => {
+			const source = (params as { source?: { kind?: unknown } } | null)?.source;
+			return source?.kind === "clone" &&
+				(text(params, "box") ?? "local") === "local"
+				? reads(source, "from", "box")
+				: [];
+		}),
+	];
 }
 
-/** Work of neod that writes on a data disk without a machine running there: the machine's name, and the pools it touches. */
+/** Work of neod on a data disk without a machine running there: the machine's name, and the pools it touches. */
 export interface DiskWork {
 	name: string;
 	pools: VmPoolName[];
+	/** The machine whose disks it reads, wherever they lie. */
+	disksOf?: string;
 }
 
 export interface MachinePlacesDeps {
@@ -76,11 +109,35 @@ export interface MachinePlacesDeps {
 		| undefined;
 	/** The jobs that work on disk files now. */
 	work: () => DiskWork[];
+	/** Starts a machine whose disk is back. CONFLICT: it is busy, and is asked for again. */
+	startAgain?: (name: string) => Promise<void>;
 	onError: (error: unknown) => void;
 }
 
+const slotsOf = (machine: Pick<MachineDetail, "disks">): Set<DataSlot> =>
+	new Set(
+		machine.disks.flatMap((d) => {
+			const slot = slotOfPool(d.pool);
+			return slot ? [slot] : [];
+		}),
+	);
+
+/** Also a file the owner put somewhere else on the disk by hand. */
+const liesOn = (
+	machine: Pick<MachineDetail, "disks"> | null,
+	slot: DataSlot,
+): boolean =>
+	machine?.disks.some(
+		(d) =>
+			d.pool === poolOfPlace(slot) ||
+			d.path?.startsWith(`${dataDiskPath(slot)}/`),
+	) === true;
+
 export class MachinePlaces implements DiskUse {
 	private timer: ReturnType<typeof setInterval> | null = null;
+	private readonly back = new DiskReturn();
+	/** One place is made ready at a time: two at once would ask the helper and libvirt for the same. */
+	private readonly making = new Map<MachinePlace, Promise<VmPoolName>>();
 
 	constructor(private readonly deps: MachinePlacesDeps) {}
 
@@ -88,11 +145,22 @@ export class MachinePlaces implements DiskUse {
 		return vmOn(this.deps.driver, "local");
 	}
 
-	start(): void {
+	/** Resolves when the pools are in step for the first time, or after a few seconds: neod starts all the same. */
+	async start(): Promise<void> {
 		const follow = () =>
-			void this.follow().catch((error) => this.deps.onError(error));
-		this.timer ??= setInterval(follow, FOLLOW_MS);
+			this.follow().catch((error) => this.deps.onError(error));
+		this.timer ??= setInterval(() => void follow(), FOLLOW_MS);
 		this.timer.unref?.();
+		let wait: ReturnType<typeof setTimeout> | undefined;
+		const late = new Promise<void>((resolve) => {
+			wait = setTimeout(resolve, FIRST_MS);
+		});
+		// nobody has looked at the disks yet: without a look all of them would count as away
+		const first = Promise.resolve(this.deps.disks()?.list())
+			.then(follow)
+			.catch((error) => this.deps.onError(error));
+		await Promise.race([first, late]);
+		clearTimeout(wait);
 	}
 
 	stop(): void {
@@ -116,17 +184,30 @@ export class MachinePlaces implements DiskUse {
 	 * its folder for machines is made when it has none.
 	 */
 	async ready(place: MachinePlace): Promise<VmPoolName> {
-		const pool = poolOfPlace(place);
-		if (place === "system") return pool;
+		if (place === "system") return poolOfPlace(place);
+		const under = this.making.get(place);
+		if (under) return under;
+		const made = this.make(place).finally(() => this.making.delete(place));
+		this.making.set(place, made);
+		return made;
+	}
+
+	private async make(place: DataSlot): Promise<VmPoolName> {
+		const pool = poolOfPlace(place) as Exclude<VmPoolName, "neo-vms">;
 		const disks = this.deps.disks();
 		if (!disks)
 			throw new NeoError("UNAVAILABLE", "The data disks are not looked at yet");
 		await disks.ensureMounted(place);
+		// a pool that runs and can be read has its folder: the helper is not asked, which can be long at work on this disk
+		const there = await this.vm
+			.volumes(pool, { refresh: true })
+			.catch(() => null);
+		if (there) return pool;
 		await this.deps.helper.call("datadisk.folder", {
 			slot: place,
 			folder: "machines",
 		});
-		await this.vm.setDiskPool(pool as Exclude<VmPoolName, "neo-vms">, true);
+		await this.vm.setDiskPool(pool, true);
 		return pool;
 	}
 
@@ -154,6 +235,36 @@ export class MachinePlaces implements DiskUse {
 			await this.vm
 				.setDiskPool(name as Exclude<VmPoolName, "neo-vms">, on)
 				.catch((error) => this.deps.onError(error));
+		}
+		if (now.length > 0) await this.startReturned(now);
+	}
+
+	/** Starts the machines that are off only because their disk was not there (`disk-return.ts` has the rule). */
+	private async startReturned(
+		now: { slot: DataSlot; state: string }[],
+	): Promise<void> {
+		const { startAgain } = this.deps;
+		if (!startAgain) return;
+		const found: OnDataDisk[] = [];
+		for (const machine of await this.vm.list()) {
+			if (!machine.autostart) continue;
+			const detail = await this.vm.get(machine.name);
+			const slots = detail ? slotsOf(detail) : new Set<DataSlot>();
+			if (slots.size === 0) continue;
+			const ready = [...slots].every((slot) =>
+				now.some((d) => d.slot === slot && d.state === "ready"),
+			);
+			found.push({ ...machine, ready });
+		}
+		for (const { id, name } of this.back.look(found)) {
+			try {
+				await startAgain(name);
+			} catch (error) {
+				// neod works on it, or is updated: at the next look then
+				if (error instanceof NeoError && error.code === "CONFLICT") continue;
+				this.deps.onError(error);
+			}
+			this.back.started(id);
 		}
 	}
 
@@ -190,18 +301,32 @@ export class MachinePlaces implements DiskUse {
 	 */
 	async usedBy(slot: DataSlot): Promise<string[]> {
 		const pool = poolOfPlace(slot);
+		const work = this.deps.work();
 		const names = new Set(
-			this.deps
-				.work()
-				.filter((w) => w.pools.includes(pool))
-				.map((w) => w.name),
+			work.filter((w) => w.pools.includes(pool)).map((w) => w.name),
 		);
+		const read = new Set(work.flatMap((w) => w.disksOf ?? []));
+		return this.seen(
+			names,
+			slot,
+			(m) => m.state !== "stopped" || read.has(m.name),
+		);
+	}
+
+	/** Every machine with a disk on this one, also those that are off: without the disk they do not start. */
+	keptOn(slot: DataSlot): Promise<string[]> {
+		return this.seen(new Set(), slot, () => true);
+	}
+
+	private async seen(
+		names: Set<string>,
+		slot: DataSlot,
+		counts: (machine: { name: string; state: string }) => boolean,
+	): Promise<string[]> {
 		try {
-			for (const machine of await this.vm.list()) {
-				if (machine.state === "stopped") continue;
-				const detail = await this.vm.get(machine.name);
-				if (detail?.disks.some((d) => d.pool === pool)) names.add(machine.name);
-			}
+			for (const machine of await this.vm.list())
+				if (counts(machine) && liesOn(await this.vm.get(machine.name), slot))
+					names.add(machine.name);
 		} catch {
 			names.add(UNSEEN_MACHINES);
 		}

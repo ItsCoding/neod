@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -131,9 +132,10 @@ export async function diskRig(
 			mode: "in-process",
 			host: { vm: driver, helper: help } as unknown as HostDrivers,
 		});
-		const places = rigPlaces(driver, disks, {
+		const places: MachinePlaces = rigPlaces(driver, disks, {
 			helper: help,
 			work: () => diskWorkOf(jobs),
+			startAgain: (name) => machines.power(name, "start", randomUUID()),
 		});
 		const machines = new MachineService({
 			driver,

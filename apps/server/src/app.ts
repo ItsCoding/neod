@@ -710,6 +710,15 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				helper: deps.host.helper,
 				disks: () => dataDisks,
 				work: () => diskWorkOf(jobs),
+				startAgain: async (name) => {
+					await machines?.power(name, "start", randomUUID());
+					machines?.record(
+						name,
+						"info",
+						"neo",
+						"Its data disk is back, so neod started it",
+					);
+				},
 				onError: failed("the storage of machines on data disks failed"),
 			})
 		: undefined;
