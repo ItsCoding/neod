@@ -40,7 +40,7 @@ test("a machine does not start while the pool of its disk is off", async () => {
 	const vm = await onDisk1();
 	await vm.setDiskPool("neo-disk1", false);
 	await expect(vm.power("vm-1", "start")).rejects.toBeTruthy();
-	expect((await vm.get("vm-1")).state).toBe("stopped");
+	expect((await vm.get("vm-1"))?.state).toBe("stopped");
 	await vm.setDiskPool("neo-disk1", true);
 	await vm.power("vm-1", "start");
 });

@@ -68,7 +68,13 @@ function rig(opts: {
 		Object.entries({ "neo-vms": {}, "neo-iso": {}, ...opts.pools }).map(
 			([name, p]) => [
 				name,
-				{ active: true, files: [] as string[], autostart: false, ...p },
+				{
+					active: true,
+					files: [] as string[],
+					autostart: false,
+					target: undefined as string | undefined,
+					...p,
+				},
 			],
 		),
 	);
@@ -145,6 +151,7 @@ function rig(opts: {
 					active: false,
 					files: [],
 					autostart: false,
+					target: undefined,
 				});
 				return ok();
 			case "pool-start":
