@@ -41,14 +41,24 @@ const CRYPTSETUP = "/usr/sbin/cryptsetup";
 /** What cryptsetup says for a key that opens nothing. */
 const WRONG_KEY = 2;
 
-/** The parameters of the system's own volume (install/tools/state-lock/common.sh). */
-export const LUKS_PBKDF = [
+/** For the recovery key, which is typed: the parameters of the system's own volume (install/tools/state-lock/common.sh). */
+const RECOVERY_PBKDF = [
 	"--pbkdf",
 	"argon2id",
 	"--pbkdf-memory",
 	"524288",
 	"--iter-time",
 	"2000",
+] as const;
+/**
+ * For the key file: the least cryptsetup takes. 64 random bytes cannot be guessed however fast a guess is, and the disks are opened
+ * side by side at a start, where argon2id would want 512 MiB of memory for each.
+ */
+export const KEY_FILE_PBKDF = [
+	"--pbkdf",
+	"pbkdf2",
+	"--pbkdf-force-iterations",
+	"1000",
 ] as const;
 
 export const diskKeyPath = (slot: DataSlot, dir = DISK_KEYS_DIR): string =>
@@ -275,7 +285,7 @@ async function addRecovery(
 			"1",
 			"--key-file",
 			diskKeyPath(slot, deps.dir),
-			...LUKS_PBKDF,
+			...RECOVERY_PBKDF,
 			"--",
 			device,
 			"-",
@@ -323,7 +333,7 @@ async function adopt(
 			"--key-slot",
 			"0",
 			"--key-file=-",
-			...LUKS_PBKDF,
+			...KEY_FILE_PBKDF,
 			"--",
 			device,
 			path,

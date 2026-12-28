@@ -288,6 +288,10 @@ describe("a disk of an earlier system", () => {
 			secret,
 		]);
 		expect(calls[2]?.args.at(-1)).toBe(at("disk1.key"));
+		// opened at every start, beside the other disks: no 512 MiB for it
+		expect(calls[2]?.args.join(" ")).toContain(
+			"--pbkdf pbkdf2 --pbkdf-force-iterations 1000",
+		);
 		// the new key was on this system's disk before the old one was taken off
 		expect(there[1]).toContain("disk1.key");
 		expect(there[1]).toContain("disk1.volume");

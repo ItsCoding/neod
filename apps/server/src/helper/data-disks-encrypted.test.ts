@@ -83,7 +83,7 @@ describe("erasing on an encrypted system", () => {
 		expect(r.world.mapper("neo-disk1")).toBeUndefined();
 	});
 
-	it("uses the parameters of the system's volume and names the key by its path", async () => {
+	it("asks no memory for the key of the system, which is random, and names it by its path", async () => {
 		const r = encrypted();
 		await erase(r);
 		const format = r.world.cmds.find((c) => c.args[0] === "luksFormat");
@@ -99,11 +99,9 @@ describe("erasing on an encrypted system", () => {
 			"--key-file",
 			"/etc/neo/disk-keys/disk1.key",
 			"--pbkdf",
-			"argon2id",
-			"--pbkdf-memory",
-			"524288",
-			"--iter-time",
-			"2000",
+			"pbkdf2",
+			"--pbkdf-force-iterations",
+			"1000",
 			"--",
 			"/dev/sdb1",
 		]);

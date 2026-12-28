@@ -16,7 +16,7 @@ import {
 	type DiskKeyRefusal,
 	type DiskKeyRequest,
 	diskKeyPath,
-	LUKS_PBKDF,
+	KEY_FILE_PBKDF,
 } from "./disk-key-child.js";
 import type { DriveKit } from "./drive-kit.js";
 import { DRIVES_FIXED, type DrivesDeps } from "./drives.js";
@@ -245,7 +245,7 @@ export function createVolumes(deps: VolumeDeps, kit: DriveKit) {
 				"0",
 				"--key-file",
 				diskKeyPath(slot),
-				...LUKS_PBKDF,
+				...KEY_FILE_PBKDF,
 				"--",
 				partition,
 			],
