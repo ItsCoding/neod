@@ -140,7 +140,7 @@ export function createVolumeRestoreJob(getDeps: () => BackupJobDeps) {
 				const name = p.item.name;
 				if (!(await ctx.host.docker.volumes()).some((v) => v.name === name))
 					throw new Error(
-						`the unnamed volume ${p.label ?? ""} changed while the restore was starting; nothing was touched, start it again`,
+						`${p.at ? "the unnamed volume" : "the volume of"} ${p.label ?? ""} changed while the restore was starting; nothing was touched, start it again`,
 					);
 			}
 			if (p.item.kind === "projectDir") {
@@ -263,6 +263,8 @@ export function createVolumeRestoreJob(getDeps: () => BackupJobDeps) {
 					: (p.copyName ?? `${p.item.name}-restored-${p.stamp}`);
 				made = source;
 				if (!inPlace) {
+					// also when the app's data lies on a data disk
+					ctx.log(`The copy is the volume ${source}, on the system disk`);
 					if (source.length > 64)
 						throw new Error("the name of the copy would be too long");
 					await ctx.host.docker.createVolume({
@@ -326,7 +328,7 @@ export function createVolumeRestoreJob(getDeps: () => BackupJobDeps) {
 						)
 					)
 						throw new Error(
-							`the unnamed volume ${p.label ?? ""} changed while the restore was starting; nothing was touched, start it again`,
+							`${p.at ? "the unnamed volume" : "the volume of"} ${p.label ?? ""} changed while the restore was starting; nothing was touched, start it again`,
 						);
 
 					ctx.step(2, "running");

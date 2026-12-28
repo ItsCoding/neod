@@ -1278,6 +1278,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			...(process.env.NEO_HOST === "mock"
 				? { mockImage: "neo-mock-data-copy", watchMs: 0 }
 				: {}),
+			moved: (stackId, items) => dockerBackups?.dataMoved(stackId, items),
 			say: (stack, message) =>
 				writeAudit(deps.db, deps.clock(), {
 					action: "stack.data.settled",
@@ -1498,6 +1499,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				busy: (name) => stacks.busyByName().has(name),
 			},
 			volumes: () => docker.volumes.list(),
+			...(stackData ? { data: stackData } : {}),
 			docker: deps.host.docker,
 			dumps: {
 				containers: (filter) => deps.host.docker.containers(filter),

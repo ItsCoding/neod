@@ -91,6 +91,7 @@ export interface BrowseDeps {
 		| "bindsOf"
 		| "bindEnv"
 		| "volumePlan"
+		| "movedFolders"
 		| "planReader"
 	>;
 	/** For the streams of downloads. */
@@ -933,11 +934,12 @@ export class BrowseService {
 							.volumePlan(row, newest.id, name, true)
 							.catch(() => null)
 					: null;
-				const source = plan?.place
-					? plan.into
-					: mine.some((m) => m.id === `volume:${name}` && m.backupable)
-						? name
-						: null;
+				const source =
+					plan?.place || plan?.data !== undefined
+						? plan.into
+						: mine.some((m) => m.id === `volume:${name}` && m.backupable)
+							? name
+							: null;
 				if (source)
 					mounts.push({
 						source,

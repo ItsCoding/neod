@@ -15,6 +15,8 @@ import { createBackupMaintainJob } from "../../jobs/kinds/backup-maintain.js";
 import { createVolumeBackupJob } from "../../jobs/kinds/volume-backup.js";
 import { createVolumeRestoreJob } from "../../jobs/kinds/volume-restore.js";
 import type { JobImpl } from "../../jobs/service.js";
+import { DATA_LABEL } from "../../stacks/data/copier.js";
+import type { StackData } from "../../stacks/data/service.js";
 import {
 	inlineInput,
 	opId,
@@ -48,6 +50,8 @@ export interface DockerBackupRig {
 	helper: MockHelper;
 	service: DockerBackupService;
 	volumes: VolumeService;
+	/** Where the apps' data lies, for a test that moves it (`stacks/data/rig.ts`, `attachData`). */
+	apps: { data?: StackData };
 	zone: { value: string };
 	/** A folder bind mounts may come from in a test (`bindRoots`). */
 	bindsDir: string;
@@ -90,7 +94,9 @@ export async function dockerBackupRig(
 	mkdirSync(tmpRoot, { recursive: true });
 	const h = stackHarness({ key: randomBytes(32), tmpRoot });
 	const restic = new FakeRestic(() => h.now.value);
-	h.host.docker.runOnce = restic.runOnce;
+	const own = h.host.docker.runOnce.bind(h.host.docker);
+	h.host.docker.runOnce = (spec) =>
+		spec.labels?.[DATA_LABEL] === "1" ? own(spec) : restic.runOnce(spec);
 	h.host.docker.runOnceStream = restic.runOnceStream;
 	const databases = new FakeDatabases(h.host.docker);
 	h.host.docker.execStream = databases.execStream;
@@ -145,9 +151,11 @@ export async function dockerBackupRig(
 	h.jobs.register(createDumpRestoreJob(() => jobDeps) as JobImpl<unknown>);
 	for (const job of opts.extraJobs ?? []) h.jobs.register(job);
 	mkdirSync(h.dirs.tmp, { recursive: true });
+	const apps: DockerBackupRig["apps"] = {};
 	const volumes = new VolumeService({
 		docker: h.host.docker,
 		clock: () => h.now.value,
+		dataOf: (name) => apps.data?.volumeOf(name) ?? null,
 	});
 	const zone = { value: "UTC" };
 	const service = new DockerBackupService({
@@ -171,6 +179,10 @@ export async function dockerBackupRig(
 			busy: (name) => h.service.busyByName().has(name),
 		},
 		volumes: () => volumes.list(),
+		data: {
+			targetOf: (row, name) => apps.data?.targetOf(row, name) ?? null,
+			movedFolders: (row) => apps.data?.movedFolders(row) ?? [],
+		},
 		docker: h.host.docker,
 		dumps: {
 			containers: (filter) => h.host.docker.containers(filter),
@@ -223,6 +235,7 @@ export async function dockerBackupRig(
 		helper,
 		service,
 		volumes,
+		apps,
 		zone,
 		history(snapshot, trigger = "scheduled") {
 			const snap = restic.seed(snapshot);

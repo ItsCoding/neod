@@ -60,6 +60,7 @@ export interface FilesPlanDeps {
 		| "stackBusy"
 		| "assertCopyRoom"
 		| "volumePlan"
+		| "movedFolders"
 		| "planReader"
 	>;
 	jobs: Pick<JobService, "start">;
@@ -374,6 +375,12 @@ export class FilesRestore {
 						at: plan.at,
 						label: `the unnamed volume ${placeWords(plan.place)}`,
 					});
+				else if (plan.data !== undefined)
+					unnamed.set(root, {
+						volume: plan.into,
+						at: undefined,
+						label: `the volume of ${plan.data}`,
+					});
 				else if (!mounts.some((m) => m.id === `volume:${name}` && m.backupable))
 					throw new NeoError(
 						"NOT_FOUND",
@@ -383,6 +390,24 @@ export class FilesRestore {
 			const rel = relativeTo(path, root);
 			if (!isSafeRelative(rel))
 				throw new NeoError("INVALID", `${path} cannot be restored in place`);
+			// a folder of the stack's own that lies elsewhere now: here is only its old copy, which nobody reads
+			const moved =
+				root === STACK_PROJECT
+					? this.d.restic
+							.movedFolders(row)
+							.find(
+								(key) =>
+									rel === "" ||
+									rel === key ||
+									rel.startsWith(`${key}/`) ||
+									key.startsWith(`${rel}/`),
+							)
+					: undefined;
+			if (moved !== undefined)
+				throw new NeoError(
+					"INVALID",
+					`The folder ./${moved} of the app was moved since this backup. Restore it as a copy`,
+				);
 			byRoot.set(root, [...(byRoot.get(root) ?? []), rel]);
 		}
 		const targets = [...unnamed.values()].map((u) => u.volume);
