@@ -294,6 +294,7 @@ describe("registration and risk classes", () => {
 				"volumes_list",
 				"networks_list",
 				"stack_create",
+				"stack_data_move",
 				"stack_update",
 				"stack_deploy",
 				"stack_rollback",

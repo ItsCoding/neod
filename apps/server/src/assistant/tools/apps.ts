@@ -12,7 +12,7 @@ import {
 } from "../registry.js";
 import { failureOf } from "./docker.js";
 import { assertNoMark, hidden } from "./hidden.js";
-import { boxIdOf, namesOtherBox } from "./machines.js";
+import { boxIdOf, namesOtherBox, PlaceByName, placeOf } from "./machines.js";
 
 // The Assistant's app tools (docs/superpowers/specs/2026-12-12-assistant-app-builder-design.md, section 3): `app_create`,
 // `app_release` and `app_undo` go through the owner's session like every Docker tool (`ctx.caller.apps`, so the routers' guards and
@@ -113,11 +113,22 @@ export const appTools: ToolModule = (registry: ToolRegistry, deps) => {
 		shows: "job",
 		description: `Create a small web app from a template: an image project \`name\` with the template's files, and a dev stack \`<name>-dev\` that runs the dev server with a live preview behind the neod sign-in. Templates: static (Vite + React + TypeScript, nginx in production), fullstack (React frontend, Hono API, SQLite in /data), api (Hono API + SQLite), blank (only package.json and a Dockerfile skeleton: scaffold the rest yourself). Change the files with files_* (scope { imageProject: name }), run commands with container_exec in the dev container (\`<name>-dev-dev-1\`), and put it live with app_release. ${TEMPLATE_RULES}`,
 		risk: "control",
-		input: z.object({ name: AppName, template: z.enum(TEMPLATE_IDS) }),
+		input: z.object({
+			name: AppName,
+			template: z.enum(TEMPLATE_IDS),
+			place: PlaceByName.optional().describe(
+				"Where the app's data goes on this server: 'system' for the system disk (also when left out), or a data disk by its name. Only when the owner asks for a disk.",
+			),
+		}),
 		execute: async (input, ctx) => {
 			let preview: string | undefined;
 			const result = await respond(async () => {
-				const made = await ctx.caller.apps.create(input);
+				const { place, ...app } = input;
+				const dataPlace = await placeOf(ctx, place, "apps");
+				const made = await ctx.caller.apps.create({
+					...app,
+					...(dataPlace ? { dataPlace } : {}),
+				});
 				preview = made.preview;
 				return [
 					`Created the app ${input.name} from the template ${input.template}.`,

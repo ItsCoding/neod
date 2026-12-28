@@ -44,7 +44,13 @@ import { jobFacts, type Spoken, type ViewFacts } from "../views/index.js";
 import { type TableRow, tabled, tableRow } from "../views/list.js";
 import { GOES_ON } from "../views/spoken.js";
 import { announceJob } from "./job-part.js";
-import { boxIdOf, boxNames, namesOtherBox } from "./machines.js";
+import {
+	boxIdOf,
+	boxNames,
+	namesOtherBox,
+	PlaceByName,
+	placeOf,
+} from "./machines.js";
 
 // The Assistant's Docker tools (spec 5, "Docker, full", milestone A3b). Every call goes through the owner's session
 // (`ctx.caller`), so every guard of the stacks, containers, images and volumes routers stays in force: the
@@ -266,6 +272,11 @@ const askedElsewhere = (input: { box?: string | undefined }) => {
 };
 
 // `risk`, and on another box never less than asked
+const DATA_PLACE =
+	"Where the app's data goes on this server: 'system' for the system disk (also when left out), or a data disk by its name. Only when the owner asks for a disk.";
+const OLD_COPY_STAYS =
+	"The old copy is kept until the owner deletes it on the app's Storage tab.";
+
 const orElsewhere = (risk: ToolRisk, input: { box?: string | undefined }) =>
 	risk === "safe" ? askedElsewhere(input) : risk;
 
@@ -1275,6 +1286,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 				internal: Internal.optional(),
 				publicHostname: HostnameSpec.optional(),
 				deploy: z.boolean().default(false),
+				place: PlaceByName.optional().describe(DATA_PLACE),
 			}),
 			execute: (input, ctx) => {
 				remember(secretValuesOf(input.env));
@@ -1284,6 +1296,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 					for (const item of input.env) assertNothingMasked("", item.value);
 					if (source.kind === "inline") assertNothingMasked("", source.compose);
 					const box = await boxIdOf(ctx, input.box);
+					const dataPlace = await placeOf(ctx, input.place, "apps");
 					const created = await ctx.caller.stacks.create({
 						opId: randomUUID(),
 						name: input.name,
@@ -1316,6 +1329,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 						publicHostname: input.publicHostname ?? null,
 						deploy: false,
 						...(box ? { box } : {}),
+						...(dataPlace ? { dataPlace } : {}),
 					});
 					const lines = [
 						`Created the stack ${created.name} (${source.kind})${box ? ` on ${(await boxLabels(ctx))(box)}` : ""}. Link: ${stackLink(created.name)}`,
@@ -1693,6 +1707,49 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 		});
 
 		registry.registerTool({
+			name: "stack_data_move",
+			shows: "job",
+			description:
+				"Move the data of a stack (its named volumes and the folders inside its own folder) to another place of this server: the system disk or a data disk. The stack is stopped while its data is copied and checked, and started again after that; when anything fails it goes on from the old place. The old copy is kept until the owner deletes it. Data others use too, on a share or in the owner's own folders is not moved. Waits a while, then gives the job to look at.",
+			// stops the app for as long as the copy takes: the owner is asked, and an API token needs the Always ceiling (mcp/adapter.ts)
+			risk: "control",
+			input: z.object({
+				name: StackName,
+				to: PlaceByName.describe(
+					"Where the data goes: 'system' for the system disk, or a data disk by its name.",
+				),
+			}),
+			execute: async (input, ctx) => {
+				let job: ViewFacts["job"];
+				const result = await respond(input.name, async () => {
+					const to = (await placeOf(ctx, input.to, "apps")) ?? "system";
+					const { jobId } = await ctx.caller.stacks.data.move({
+						name: input.name,
+						to,
+						stop: true,
+						opId: randomUUID(),
+					});
+					if (jobId === null)
+						return `${input.name} has no data to copy yet. What it gets from now on goes to ${input.to}.`;
+					const end = await waitForJob(ctx, jobId, deployWaitMs);
+					job = {
+						...end.facts,
+						...(end.state === "succeeded"
+							? { said: [OLD_COPY_STAYS] }
+							: end.state === "waiting" || end.state === "stopped"
+								? { said: [GOES_ON] }
+								: {}),
+						stack: input.name,
+					};
+					if (end.state !== "stopped" && end.state !== "waiting")
+						await untilIdle(ctx, input.name);
+					return `${jobSentence(`Moving the data of ${input.name} to ${input.to}`, jobId, end)}${end.state === "succeeded" ? ` ${OLD_COPY_STAYS}` : ""}`;
+				});
+				return job ? { ...result, facts: { job } } : result;
+			},
+		});
+
+		registry.registerTool({
 			name: "container_power",
 			shows: "pairs",
 			description: "Start, stop or restart one container (by name or id).",
@@ -1906,6 +1963,8 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 					).filter((v) => (v.box ?? "local") === box);
 					const prunable = (v: DockerVolume) =>
 						v.stack === null &&
+						// an app's data that neod placed, or an old copy of it, which only the owner deletes
+						!v.data &&
 						!v.inUse &&
 						v.nfs === null &&
 						!v.backup?.enabled;

@@ -270,13 +270,19 @@ export async function boxNames(
 }
 
 /** A place of this server (`system`, `disk1` or what the owner calls the disk) to its id; an unknown one is answered with the places there are. */
-async function placeOf(
+export async function placeOf(
 	ctx: Pick<ToolCtx, "caller">,
 	name: string | undefined,
+	/** Of machines' disks, or of apps' data: the same disks, asked for where the tool has access. */
+	of: "machines" | "apps" = "machines",
 ): Promise<MachinePlace | undefined> {
 	if (name === undefined) return undefined;
 	const wanted = name.trim().toLowerCase();
-	const places = await expectFailures(() => ctx.caller.machines.places());
+	const places = await expectFailures(() =>
+		of === "apps"
+			? ctx.caller.stacks.data.places()
+			: ctx.caller.machines.places(),
+	);
 	const found = places.filter(
 		(p) => p.place === wanted || p.name.toLowerCase() === wanted,
 	);
@@ -292,7 +298,7 @@ async function placeOf(
 	);
 }
 
-const PlaceByName = z
+export const PlaceByName = z
 	.string()
 	.min(1)
 	.max(64)
