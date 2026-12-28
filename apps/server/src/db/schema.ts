@@ -4512,3 +4512,54 @@ export const dataDisk = sqliteTable(
 	},
 	(table) => [uniqueIndex("data_disk_fs_uuid_idx").on(table.fsUuid)],
 );
+
+// The place of an app's data (0167, `stacks/data/store.ts`).
+/** Where new data of an app goes; no row: the system disk. */
+export const stackDataPlace = sqliteTable("stack_data_place", {
+	stackId: text("stack_id").primaryKey(),
+	/** `system`, or the place of a data disk. */
+	place: text("place").notNull(),
+});
+
+/** A volume or folder of an app that neod has placed. One without a row is where the compose file puts it. */
+export const stackData = sqliteTable(
+	"stack_data",
+	{
+		stackId: text("stack_id").notNull(),
+		/** `StackDataId`. */
+		item: text("item").notNull(),
+		/** `volume` or `folder`. */
+		kind: text("kind").notNull(),
+		/** The volume's name in the compose file, or the folder's path inside the stack's folder. */
+		key: text("key").notNull(),
+		place: text("place").notNull(),
+		/** The Docker volume it is; null: as the compose file has it (it was there before the app got its place). */
+		volume: text("volume"),
+		/** The folder on the data disk; null on the system disk. */
+		path: text("path"),
+		at: integer("at").notNull(),
+	},
+	(t) => [
+		primaryKey({ columns: [t.stackId, t.item] }),
+		uniqueIndex("stack_data_volume_idx").on(t.volume),
+	],
+);
+
+/** A copy no app uses any more. Only the owner deletes one. */
+export const stackDataOld = sqliteTable("stack_data_old", {
+	id: text("id").primaryKey(),
+	stackId: text("stack_id").notNull(),
+	stackName: text("stack_name").notNull(),
+	item: text("item").notNull(),
+	kind: text("kind").notNull(),
+	key: text("key").notNull(),
+	place: text("place").notNull(),
+	/** The Docker volume it is; null for a folder that lies in the stack's folder. */
+	volume: text("volume"),
+	/** The folder on a data disk, or the one in the stack's folder; null for a volume Docker keeps itself. */
+	path: text("path"),
+	bytes: integer("bytes").notNull(),
+	at: integer("at").notNull(),
+	/** `moved` or `kept`. */
+	why: text("why").notNull(),
+});
