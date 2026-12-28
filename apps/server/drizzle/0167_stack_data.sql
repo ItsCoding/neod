@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS `stack_data_old` (
 	`place` text NOT NULL,
 	`volume` text,
 	`path` text,
-	`bytes` integer NOT NULL,
+	`bytes` integer,
 	`at` integer NOT NULL,
 	`why` text NOT NULL
 );

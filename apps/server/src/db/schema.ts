@@ -4558,7 +4558,8 @@ export const stackDataOld = sqliteTable("stack_data_old", {
 	volume: text("volume"),
 	/** The folder on a data disk, or the one in the stack's folder; null for a volume Docker keeps itself. */
 	path: text("path"),
-	bytes: integer("bytes").notNull(),
+	/** What it takes; null where nobody has counted. */
+	bytes: integer("bytes"),
 	at: integer("at").notNull(),
 	/** `moved` or `kept`. */
 	why: text("why").notNull(),
