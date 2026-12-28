@@ -119,7 +119,7 @@ export function diskRefusal(
 	const name = `The disk ${disk.target} of ${machine}`;
 	if (!isVmDiskPool(disk.pool) || !disk.volume) {
 		const at = disk.path ? `lies at ${disk.path},` : "is";
-		return `${name} cannot be backed up: it ${at} outside neod's machine storage. Bring it in with "Move disk" on the machine's Storage tab, or leave this disk out of the backup.`;
+		return `${name} cannot be backed up: it ${at} outside neod's machine storage. Bring it in with "Move disk" on the machine's Hardware tab, or leave this disk out of the backup.`;
 	}
 	return disk.readonly
 		? `${name} is read-only and cannot be backed up; leave it out of the backup.`

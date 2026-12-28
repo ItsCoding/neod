@@ -1,6 +1,7 @@
 import {
 	BackupFolder,
 	type BackupTarget,
+	isVmDiskPool,
 	type MountName,
 	type RetentionPolicy,
 	type VmDestinationView,
@@ -60,7 +61,7 @@ export function MachineCopyNote({
 		(machine.state === "stopped" ||
 			(machine.state === "running" && machine.snapshotCount === 0)) &&
 		machine.disks.every(
-			(d) => d.readonly || (d.format === "qcow2" && d.pool === "neo-vms"),
+			(d) => d.readonly || (d.format === "qcow2" && isVmDiskPool(d.pool)),
 		);
 	return (
 		<Banner kind="info" title={title}>
