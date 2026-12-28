@@ -24,14 +24,8 @@ export const folderHelper = (disks: RigDisks): Pick<HelperClient, "call"> =>
 		},
 	}) as unknown as Pick<HelperClient, "call">;
 
-export function rigPlaces(
-	driver: VmDriver,
-	disks: RigDisks,
-	opts: {
-		helper?: Pick<HelperClient, "call">;
-		work?: () => DiskWork[];
-	} = {},
-): MachinePlaces {
+/** What the server knows of these two disks. */
+export function rigDataDisks(disks: RigDisks) {
 	const row = (slot: Slot) => ({
 		slot,
 		name: disks[slot].name,
@@ -40,35 +34,46 @@ export function rigPlaces(
 		used: false,
 		readyAt: 0,
 	});
+	return {
+		async ensureMounted(slot: string) {
+			const at = disks[slot as Slot];
+			if (at?.state !== "ready")
+				throw new NeoError(
+					"UNAVAILABLE",
+					`The disk ${at?.name ?? slot} is not connected`,
+				);
+			return `/srv/disks/${slot}`;
+		},
+		seenNow: () => [row("disk1"), row("disk2")],
+		list: async () => ({
+			disks: (["disk1", "disk2"] as const).map((slot) => ({
+				...row(slot),
+				path: `/srv/disks/${slot}`,
+				fsType: "ext4" as const,
+				encrypted: false,
+				locked: false,
+				headerCopies: null,
+				driveId: null,
+				totalBytes: 1000,
+				freeBytes: 600,
+				lastMountedAt: null,
+			})),
+		}),
+	};
+}
+
+export function rigPlaces(
+	driver: VmDriver,
+	disks: RigDisks,
+	opts: {
+		helper?: Pick<HelperClient, "call">;
+		work?: () => DiskWork[];
+	} = {},
+): MachinePlaces {
 	return new MachinePlaces({
 		driver,
 		helper: opts.helper ?? folderHelper(disks),
-		disks: () => ({
-			async ensureMounted(slot) {
-				const at = disks[slot as Slot];
-				if (at?.state !== "ready")
-					throw new NeoError(
-						"UNAVAILABLE",
-						`The disk ${at?.name ?? slot} is not connected`,
-					);
-				return `/srv/disks/${slot}`;
-			},
-			seenNow: () => [row("disk1"), row("disk2")],
-			list: async () => ({
-				disks: (["disk1", "disk2"] as const).map((slot) => ({
-					...row(slot),
-					path: `/srv/disks/${slot}`,
-					fsType: "ext4" as const,
-					encrypted: false,
-					locked: false,
-					headerCopies: null,
-					driveId: null,
-					totalBytes: 1000,
-					freeBytes: 600,
-					lastMountedAt: null,
-				})),
-			}),
-		}),
+		disks: () => rigDataDisks(disks),
 		work: opts.work ?? (() => []),
 		onError: () => {},
 	});
