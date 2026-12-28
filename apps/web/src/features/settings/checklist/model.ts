@@ -102,7 +102,7 @@ export function tailscaleFact(
 	});
 }
 
-/** Under which features the messages of a group can come. */
+/** Under which features the messages of a group can come. Drop's say that somebody took a file: that is no alert. */
 const SENT_WITH: Record<
 	Exclude<keyof typeof NOTIFICATION_GROUPS, "drop">,
 	readonly string[]
@@ -131,9 +131,7 @@ export function pushFact(
 			.flatMap((group) => NOTIFICATION_GROUPS[group]);
 		if (
 			sendable.length > 0 &&
-			sendable.every((event) => events[event] === false) &&
-			// Drop's are off until they are asked for: off says nothing, on is an alert
-			!NOTIFICATION_GROUPS.drop.some((event) => events[event])
+			sendable.every((event) => events[event] === false)
 		)
 			return { state: "todo", detail: "Every alert is switched off" };
 		// only what a message could go out on now

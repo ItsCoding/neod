@@ -222,7 +222,9 @@ export function foldReceived(
 	},
 ): ListRow[] {
 	const groupOf = (entry: Entry): string | undefined => {
-		if (entry.kind !== "received") return undefined;
+		// a text is no file: "Download all" of the fold would leave it out
+		if (entry.kind !== "received" || entry.item.kind === "text")
+			return undefined;
 		const { origin } = entry.item;
 		if (origin.by === "guest" && origin.linkId) return `link=${origin.linkId}`;
 		return origin.roomId ? `room=${origin.roomId}` : undefined;

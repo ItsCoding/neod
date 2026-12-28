@@ -564,6 +564,14 @@ describe("many files through one link or room", () => {
 		]);
 	});
 
+	test("texts are not folded: a zip of the files would leave them out", () => {
+		const texts = received(5, { roomId: "r1" }).map((t) => ({
+			...t,
+			kind: "text" as const,
+		}));
+		expect(rowsOf(texts)).toHaveLength(5);
+	});
+
 	test("what the owner sent is never folded", () => {
 		const own = Array.from({ length: 6 }, (_, i) => item({ id: `o${i}` }));
 		expect(rowsOf(own)).toHaveLength(6);
