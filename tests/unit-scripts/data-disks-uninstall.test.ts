@@ -284,9 +284,23 @@ describe("removing /etc/neo with --purge-data", () => {
 	});
 
 	test("removes it whole where there are none", () => {
-		mkdirSync(join(base, "etc-neo", "disk-keys"), { recursive: true });
+		// the folders are there from the first key on, also when none is left
+		mkdirSync(join(base, "etc-neo", "disk-keys", "recovery"), {
+			recursive: true,
+		});
+		mkdirSync(join(base, "etc-neo", "disk-keys", "old"));
 		writeFileSync(join(base, "etc-neo", "neo.env"), "x");
 		expect(existsSync(purge().etc)).toBe(false);
+	});
+
+	test("keeps a key that is only among the old ones", () => {
+		const old = join(base, "etc-neo", "disk-keys", "old");
+		mkdirSync(old, { recursive: true });
+		writeFileSync(join(old, "disk1-1000.key"), "x");
+		const { etc } = purge();
+		expect(readdirSync(join(etc, "disk-keys", "old"))).toEqual([
+			"disk1-1000.key",
+		]);
 	});
 });
 

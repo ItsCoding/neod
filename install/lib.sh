@@ -219,7 +219,8 @@ NEO_DISK_KEYS=/etc/neo/disk-keys
 # /etc/neo, for `uninstall.sh --purge-data`: neo_etc_remove <folder>. All of it but the keys of encrypted data disks: those disks
 # are not neod's to give up, and what is on them is gone with the keys when nobody kept the recovery key.
 neo_etc_remove() {
-	if [ -d "$1/disk-keys" ] && [ ! -L "$1/disk-keys" ] && [ -n "$(ls -A -- "$1/disk-keys")" ]; then
+	# its folders stay when the last key is gone, so files are looked for
+	if [ -d "$1/disk-keys" ] && [ ! -L "$1/disk-keys" ] && [ -n "$(find "$1/disk-keys" ! -type d -print -quit)" ]; then
 		find "$1" -mindepth 1 -maxdepth 1 ! -name disk-keys -exec rm -rf -- {} +
 		chown root:root "$1"
 		chmod 0700 "$1"
