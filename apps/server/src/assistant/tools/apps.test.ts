@@ -99,17 +99,31 @@ describe("registration", () => {
 
 describe("app_create, app_release, app_undo", () => {
 	test("create answers the preview, the dev container and the rules; release the address; undo lists and restores", async () => {
-		const made = (await run("app_create", { name: "hello", template: "api" }))
-			.text;
+		const create = await run("app_create", { name: "hello", template: "api" });
+		// for the person: where the preview is, and nothing of the sentences for the model
+		expect(create.facts).toEqual({
+			job: {
+				state: "done",
+				said: ["The preview takes a minute to start, behind the neod sign-in."],
+				address: "https://hello-dev.lab.test",
+			},
+		});
+		const made = create.text;
 		expect(made).toContain("Created the app hello from the template api.");
 		expect(made).toContain("https://hello-dev.lab.test");
 		expect(made).toContain("hello-dev-dev-1");
 		expect(made).toContain('{ "imageProject": "hello" }');
 		expect(made).toContain("listens on port 3000");
 
-		const released = (
-			await run("app_release", { name: "hello", message: "v1" })
-		).text;
+		const release = await run("app_release", { name: "hello", message: "v1" });
+		expect(release.facts).toEqual({
+			job: {
+				state: "done",
+				said: ["It is live, behind the neod sign-in."],
+				address: "https://hello.lab.test",
+			},
+		});
+		const released = release.text;
 		expect(released).toBe(
 			"Released hello: build #1 is live and healthy at https://hello.lab.test (behind the neod sign-in).",
 		);
@@ -245,6 +259,24 @@ describe("container_exec: running a command", () => {
 		access.mockClear();
 	});
 
+	test("hides passwords and keys in what a command printed", async () => {
+		const out = await exec("hello-dev-dev-1", "echo DB_PASSWORD=s3cretpw");
+		expect(out.text).toContain("DB_PASSWORD=[redacted]");
+		expect(out.text).not.toContain("s3cretpw");
+	});
+
+	test.each([
+		{ command: "echo 'A=[redacted]' >> .env" },
+		{ argv: ["sh", "-c", "echo [redacted] > x"] },
+	])("a command that holds neod's mark does not run: %o", async (input) => {
+		await expect(
+			run("container_exec", { container: "hello-dev-dev-1", ...input }),
+		).rejects.toThrow(
+			"Leave the hidden value alone; change only the other lines",
+		);
+		expect(audit).not.toHaveBeenCalled();
+	});
+
 	test("answers the exit code and both streams, judges the policy of the real target and audits the call", async () => {
 		h.now.value += 5000;
 		const out = await exec("hello-dev-dev-1", "echo hi; echo oops >&2; exit 3");
@@ -274,11 +306,14 @@ describe("container_exec: running a command", () => {
 	});
 
 	test("an argv without a shell, a workdir and a timeout are passed on", async () => {
-		await run("container_exec", {
+		const answer = await run("container_exec", {
 			container: "hello-dev-dev-1",
 			argv: ["pwd"],
 			workdir: "/app",
 			timeoutSec: 5,
+		});
+		expect(answer.facts).toEqual({
+			command: { command: "pwd", on: "hello-dev-dev-1" },
 		});
 		expect(docker().execCalls.at(-1)).toMatchObject({
 			argv: ["pwd"],

@@ -111,9 +111,14 @@ export type FakeTurn = {
 	errorAfterContent?: { type: string; message: string };
 	/**
 	 * The stop reason the answer reports: `max_tokens` as the API does when a call reaches its output limit, `refusal` when the
-	 * model declines (Opus and Sonnet 5.5 can). Default: end_turn or tool_use.
+	 * model declines (Opus and Sonnet 5.6 can). Default: end_turn or tool_use.
 	 */
-	stopReason?: "max_tokens" | "refusal" | "pause_turn";
+	stopReason?:
+		| "max_tokens"
+		| "refusal"
+		| "pause_turn"
+		| "schema_enforcement_failed"
+		| "model_context_window_exceeded";
 };
 /** `headers` has lower-case names, as Node gives them; a value is a string, or an array when the name came more than once. */
 export interface RecordedRequest {
@@ -130,8 +135,10 @@ export interface RecordedRequest {
 	closedEarly: boolean;
 }
 export interface FakeRefusal {
-	status: 429 | 500 | 529;
+	/** 400: the API will not take this request, and says why in `message`. */
+	status: 400 | 429 | 500 | 529;
 	retryAfterSeconds?: number;
+	message?: string;
 }
 export interface FakeAnthropic {
 	url: string;
@@ -173,6 +180,8 @@ export async function startFakeAnthropic(
 		queue = [...turns];
 	};
 	let counter = 0;
+	// The last server tool call: the answer after a pause brings its result without the call.
+	const paused = { call: "" };
 	const recorded: RecordedRequest[] = [];
 	const missing: string[] = [];
 	const cache = new PromptCache();
@@ -227,6 +236,7 @@ export async function startFakeAnthropic(
 					usage,
 					(thinking) => history.signature(request, thinking),
 					undefined,
+					paused,
 				),
 			};
 		},
@@ -348,12 +358,20 @@ export async function startFakeAnthropic(
 					refusal.retryAfterSeconds === undefined
 						? {}
 						: { "retry-after": String(refusal.retryAfterSeconds) };
-				const type = refusal.status === 429 ? "rate_limit_error" : "api_error";
+				const type =
+					refusal.status === 429
+						? "rate_limit_error"
+						: refusal.status === 400
+							? "invalid_request_error"
+							: "api_error";
 				return json(
 					refusal.status,
 					{
 						type: "error",
-						error: { type, message: "The fake refused this call." },
+						error: {
+							type,
+							message: refusal.message ?? "The fake refused this call.",
+						},
 					},
 					headers,
 				);
@@ -391,6 +409,7 @@ export async function startFakeAnthropic(
 				usage,
 				(thinking) => history.signature(request, thinking),
 				edited.applied,
+				paused,
 			);
 			history.remember(request, message.content, () => entry.closedEarly);
 			const held = armedHolds.shift();
@@ -535,8 +554,9 @@ function toMessage(
 	usage: FakeUsage,
 	sign: (thinking: string) => string,
 	appliedEdits: AppliedEdit[] | undefined,
+	paused: { call: string },
 ) {
-	let serverCall = "";
+	let serverCall = paused.call;
 	const content = turn.content.map((block, i): WireBlock => {
 		if (block.type === "tool_use")
 			return {
@@ -556,6 +576,7 @@ function toMessage(
 			};
 		if (block.type === "server_tool_use") {
 			serverCall = `srvtoolu_fake_${n}_${i}`;
+			paused.call = serverCall;
 			return {
 				type: "server_tool_use",
 				id: serverCall,

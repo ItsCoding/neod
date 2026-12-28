@@ -125,10 +125,10 @@ describe("facts", () => {
 		expect(parse({ quote: "a".repeat(201) })).toBe(false);
 	});
 
-	test("the default model is claude-sonnet-5-5, the Assistant's, and drawing is off", () => {
+	test("the default model is claude-sonnet-5-6, the Assistant's, and drawing is off", () => {
 		expect(MemoryDrawSettings.parse({})).toEqual({
 			on: false,
-			model: "claude-sonnet-5-5",
+			model: "claude-sonnet-5-6",
 			limitUsd: 10,
 			chats: true,
 		});

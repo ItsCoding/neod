@@ -870,6 +870,128 @@ describe("pause_turn", () => {
 		).toBe(2);
 	});
 
+	const openSearch = {
+		content: [
+			{ type: "text" as const, text: "Looking." },
+			{
+				type: "server_tool_use" as const,
+				name: "web_search" as const,
+				input: { query: "q" },
+			},
+		],
+		stopReason: "pause_turn" as const,
+	};
+	const [, found] = search("q");
+
+	const cites = {
+		type: "text" as const,
+		text: "Install it as the guide says.",
+		citations: [
+			{
+				documentIndex: 0,
+				documentTitle: "Install guide",
+				cited_text: "install it",
+			},
+		],
+	};
+	const fetchGuide = fetchPage(
+		"https://a.example/guide",
+		"install it",
+		"Install guide",
+	);
+
+	test.each([
+		["one pause", []],
+		[
+			"a second pause with a search open again",
+			[
+				{
+					content: [found as never, openSearch.content[1] as never],
+					stopReason: "pause_turn" as const,
+				},
+			],
+		],
+	])(
+		"a page fetched before a pause with a search still open keeps its source link: %s",
+		async (_, between) => {
+			h = await createHarness({ web: true, level: "auto" });
+			h.fake.script([
+				{
+					content: [...fetchGuide, openSearch.content[1] as never],
+					stopReason: "pause_turn",
+				},
+				...between,
+				{ content: [found as never, cites] },
+			]);
+			const { result } = await h.send("go");
+			expect(result.status).toBe("complete");
+			const sources = h
+				.stored()
+				.flatMap((m) => m.content)
+				.filter((p) => p.type === "source-url");
+			expect(sources.map((p) => p.url)).toEqual(["https://a.example/guide"]);
+		},
+	);
+
+	test("a search whose result comes after the pause is stored with its result", async () => {
+		h = await createHarness({ web: true, level: "auto" });
+		h.fake.script([
+			openSearch,
+			{ content: [found as never, { type: "text", text: "here it is" }] },
+		]);
+		const { result } = await h.send("go");
+		expect(result.status).toBe("complete");
+		const stored = JSON.stringify(h.stored());
+		expect(stored).not.toContain("No result came back.");
+		expect(stored).toContain("output-available");
+		expect(stored).toContain("Looking.");
+		expect(stored).toContain("here it is");
+		// the view is made where the call and its result are joined, not from the answer that brought the result
+		expect(stored).toContain('"view":{"kind":"web"');
+		// and the chat goes on
+		h.fake.script([say("more")]);
+		const next = await h.send("and then?");
+		expect(h.fake.violations()).toEqual([]);
+		expect(next.result.status).toBe("complete");
+	});
+
+	test.each(["refusal", "schema_enforcement_failed"] as const)(
+		"a %s after a paused search keeps what was said before the pause",
+		async (stopReason) => {
+			h = await createHarness({ web: true, level: "auto" });
+			h.fake.script([openSearch, { content: [], stopReason }]);
+			await h.send("go");
+			const stored = JSON.stringify(h.stored());
+			expect(stored).toContain("Looking.");
+			expect(stored).toContain("No result came back.");
+			// the discarded answer leaves no view behind
+			expect(stored).not.toContain('"view"');
+		},
+	);
+
+	test("what was said before a pause is stored while the continuation is still out", async () => {
+		h = await createHarness({ web: true, level: "auto" });
+		h.fake.script([openSearch, say("late")]);
+		const first = h.fake.holdNext();
+		const second = h.fake.holdNext();
+		const started = await h.start("go");
+		first.release();
+		for (let i = 0; i < 200 && h.fake.requests().length < 2; i++)
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(JSON.stringify(h.stored())).toContain("Looking.");
+		second.release();
+		await started.handle.done;
+		await started.drained;
+	});
+
+	test("a paused answer whose continuation fails is stored all the same", async () => {
+		h = await createHarness({ web: true, level: "auto" });
+		h.fake.script([openSearch, { content: [], stopReason: "max_tokens" }]);
+		const { result } = await h.send("go");
+		expect(result.status).toBe("failed");
+		expect(JSON.stringify(h.stored())).toContain("Looking.");
+	});
+
 	test("a pause counts toward the step limit", async () => {
 		h = await createHarness({ web: true, level: "auto", maxSteps: 2 });
 		h.fake.script([

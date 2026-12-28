@@ -11,6 +11,7 @@ import {
 	type ToolRegistry,
 	type ToolResult,
 } from "../registry.js";
+import { tabled, tableRow } from "../views/list.js";
 import { assertNothingMasked, failureOf, maskAssignments } from "./docker.js";
 import {
 	checkWrite,
@@ -87,6 +88,9 @@ function refuseEnv(paths: string[]): void {
 /** What to do instead of writing a file whose text held `[redacted]`. */
 const OTHER_PARTS =
 	"Change the other parts of the file with files_edit, or ask the owner to make this change.";
+/** The same for a file that is new: there is nothing in it to edit. */
+const ANOTHER_WAY =
+	"If the file is meant to hold it, write the word another way.";
 const isComposeFile = (path: string) =>
 	/^(?:docker-)?compose(?:\.[\w.-]+)?\.ya?ml$/.test(posix.basename(path));
 
@@ -149,6 +153,19 @@ const scrub = (text: string) => {
 		? `${out.slice(0, RESULT_CHARS_MAX)}\n... (cut: the result was too long)`
 		: out;
 };
+
+/**
+ * The file before and after a change, for its view, with the masking `files_read` has for a file of that name. The view
+ * masks both as one (`views/mask.ts`), so that it holds nothing a read of either hides.
+ */
+export const changeFacts = (path: string, before: string, after: string) => ({
+	change: {
+		path,
+		before,
+		after,
+		hide: (text: string) => hideSecrets(path, text),
+	},
+});
 
 /**
  * Runs the router calls of a tool. A refusal of a router (a missing file, a folder where a file was expected, the helper's
@@ -308,6 +325,7 @@ export const filesTools: ToolModule = (base: ToolRegistry) => {
 	};
 	registry.registerTool({
 		name: "files_list",
+		shows: "list",
 		description:
 			"List the files and folders of a stack or an image project, as a tree: a stack is `{ stack: <name> }`, an image project `{ imageProject: <name> }`. `path` is a folder inside it (empty: the top folder), `depth` 1 to 4 levels (default 2); at most 500 entries, the upper levels first. Paths in every file tool are relative to that folder. Folders a running service has bind-mounted are marked [live data]: they are not changed by the file tools unless a call sets `liveData: true`.",
 		risk: "read",
@@ -321,63 +339,72 @@ export const filesTools: ToolModule = (base: ToolRegistry) => {
 				.max(FILES.TREE_MAX_DEPTH)
 				.default(LIST_DEPTH_DEFAULT),
 		}),
-		execute: async (input, ctx) => {
-			const scope = await scopeOf(ctx, input.scope);
-			return inScope(
-				scope,
-				`${scope.label}, ${where(input.path)}`,
-				async () => {
-					const tree = await ctx.caller.files.tree({
-						path: toAbsolute(scope, input.path),
-						maxDepth: input.depth,
-						maxEntries: FILES.TREE_MAX_ENTRIES,
-					});
-					const sorted = [...tree.entries].sort((a, b) => {
-						const x = a.path.split("/");
-						const y = b.path.split("/");
-						for (let i = 0; i < Math.min(x.length, y.length); i++) {
-							if (x[i] !== y[i])
-								return (x[i] as string) < (y[i] as string) ? -1 : 1;
-						}
-						return x.length - y.length;
-					});
-					const lines = sorted.map((entry) => {
-						const parts = entry.path.split("/");
-						const name = plain(parts[parts.length - 1] as string);
-						const indent = "  ".repeat(parts.length - 1);
-						const live = isLiveData(scope, joinPath(input.path, entry.path))
-							? " [live data]"
-							: "";
-						const label =
-							entry.type === "dir"
-								? `${name}/`
-								: entry.type === "symlink"
-									? `${name} (link)`
-									: entry.type === "other"
-										? `${name} (special file)`
-										: `${name}  ${bytes(entry.size)}`;
-						return `${indent}${label}${live}`;
-					});
-					const head = `${scope.label}: ${where(input.path)} (${plural(tree.entries.length, "entry", "entries")}, ${input.depth} ${input.depth === 1 ? "level" : "levels"})`;
-					return text([
-						head,
-						...(scope.unread
-							? [`${UNREAD_FILES}: every entry is marked [live data].`]
-							: []),
-						...(lines.length > 0 ? lines : ["The folder is empty."]),
-						...(tree.truncated
-							? [
-									`The list stops at ${FILES.TREE_MAX_ENTRIES} entries. List a subfolder or use a smaller depth to see the rest.`,
-								]
-							: []),
-					]);
-				},
-			);
-		},
+		execute: (input, ctx) =>
+			tabled(async (hand) => {
+				const scope = await scopeOf(ctx, input.scope);
+				return inScope(
+					scope,
+					`${scope.label}, ${where(input.path)}`,
+					async () => {
+						const tree = await ctx.caller.files.tree({
+							path: toAbsolute(scope, input.path),
+							maxDepth: input.depth,
+							maxEntries: FILES.TREE_MAX_ENTRIES,
+						});
+						const sorted = [...tree.entries].sort((a, b) => {
+							const x = a.path.split("/");
+							const y = b.path.split("/");
+							for (let i = 0; i < Math.min(x.length, y.length); i++) {
+								if (x[i] !== y[i])
+									return (x[i] as string) < (y[i] as string) ? -1 : 1;
+							}
+							return x.length - y.length;
+						});
+						const rows = sorted.map((entry) => {
+							const parts = entry.path.split("/");
+							const name = plain(parts[parts.length - 1] as string);
+							const indent = "  ".repeat(parts.length - 1);
+							const live = isLiveData(scope, joinPath(input.path, entry.path))
+								? "live data"
+								: "";
+							const label =
+								entry.type === "dir"
+									? `${name}/`
+									: entry.type === "symlink"
+										? `${name} (link)`
+										: entry.type === "other"
+											? `${name} (special file)`
+											: name;
+							const size = entry.type === "file" ? bytes(entry.size) : "";
+							return tableRow(
+								`${indent}${label}${size && `  ${size}`}${live && ` [${live}]`}`,
+								`${indent}${label}`,
+								size,
+								live,
+							);
+						});
+						const lines = hand(rows);
+						const head = `${scope.label}: ${where(input.path)} (${plural(tree.entries.length, "entry", "entries")}, ${input.depth} ${input.depth === 1 ? "level" : "levels"})`;
+						return text([
+							head,
+							...(scope.unread
+								? [`${UNREAD_FILES}: every entry is marked [live data].`]
+								: []),
+							...(lines.length > 0 ? lines : ["The folder is empty."]),
+							...(tree.truncated
+								? [
+										`The list stops at ${FILES.TREE_MAX_ENTRIES} entries. List a subfolder or use a smaller depth to see the rest.`,
+									]
+								: []),
+						]);
+					},
+				);
+			}),
 	});
 
 	registry.registerTool({
 		name: "files_read",
+		shows: "read",
 		description:
 			"Read a text file of a stack or an image project (`scope` as in files_list). Returns the lines from `offset` (default 1) on, at most `limit` (default 2000, up to 5000) and 256 KiB of text per call, each with its line number (the numbers are not part of the file), and says where to continue. A binary file, a file that is not UTF-8 and one over 2 MiB give only their size and date. Values in .env files are hidden, and so are secrets by name in a compose file. A file that is a link is not read: name the file it points to.",
 		risk: "read",
@@ -445,6 +472,7 @@ export const filesTools: ToolModule = (base: ToolRegistry) => {
 
 	registry.registerTool({
 		name: "files_grep",
+		shows: "find",
 		description:
 			"Search the text files of a stack or an image project (`scope` as in files_list), in `path` (default: the top folder). `pattern` is a regular expression (JavaScript, at most 200 characters) or, with `literal: true`, a plain text (at most 1000). `glob` limits the files: `*`, `**`, `?` and `{a,b}`; one without a `/` is about the file name at any depth, one with a `/` about the path below `path`. At most 200 hits, each with the line before and after. Files over 2 MiB, binary files, links and live-data folders are skipped; .env files are not searched at all (their values are never shown).",
 		risk: "read",
@@ -526,6 +554,7 @@ export const filesTools: ToolModule = (base: ToolRegistry) => {
 
 	registry.registerTool({
 		name: "files_status",
+		shows: "list",
 		description:
 			"Say which files of a stack or an image project changed since the deployed revision (a stack) or since its last build (an image project). A directory stack and a git stack have no saved files to compare with.",
 		risk: "read",
@@ -591,13 +620,27 @@ export const filesTools: ToolModule = (base: ToolRegistry) => {
 				message: `${what} is larger than 2 MiB`,
 			});
 
-	/** Reads a file that is editable text; anything else is said (a binary file, a file that is not UTF-8, one over 2 MiB). */
+	/**
+	 * Reads a file that is editable text; anything else is said (a binary file, a file that is not UTF-8, one over 2 MiB). A
+	 * link is not followed: what a file is, and what its view hides, goes by the name it is changed under, as `files_read`
+	 * has it. The read itself does not follow one either (`noFollow`), so a link put there in between is refused too.
+	 */
 	async function readText(
 		ctx: ToolCtx,
 		scope: ResolvedScope,
 		path: string,
 	): Promise<{ content: string; token: string }> {
-		const file = await ctx.caller.files.read({ path: toAbsolute(scope, path) });
+		const absolute = toAbsolute(scope, path);
+		const entry = await ctx.caller.files.stat({ path: absolute });
+		if (entry.type === "symlink" || entry.link !== null) {
+			throw new ToolFailure(
+				`${plain(path)} is a link; change the file it points to instead`,
+			);
+		}
+		const file = await ctx.caller.files.read({
+			path: absolute,
+			noFollow: true,
+		});
 		if (file.kind !== "text") {
 			throw new ToolFailure(
 				`${plain(path)} is ${KIND_TEXT[file.kind]}; only UTF-8 text files up to 2 MiB are changed here`,
@@ -615,6 +658,7 @@ export const filesTools: ToolModule = (base: ToolRegistry) => {
 
 	registry.registerTool({
 		name: "files_write",
+		shows: "change",
 		description:
 			"Create a text file or replace the whole text of one in a stack or an image project (`scope` as in files_list); the folder it goes in must exist (files_mkdir makes it). At most 2 MiB of UTF-8 text. To change a few lines use files_edit instead. compose.yaml and .env at the top of a stack belong to the stack_update and env tools and are refused; env files (.env, .env.*, *.env) anywhere are never changed or renamed by the file tools (the owner edits them in the Files tab); the files of a git stack are read-only; live data needs `liveData: true`.",
 		risk: liveRisk,
@@ -637,7 +681,11 @@ export const filesTools: ToolModule = (base: ToolRegistry) => {
 				} catch (error) {
 					if (!isNotFound(error)) throw error;
 				}
-				assertNothingMasked(before, input.content, OTHER_PARTS);
+				assertNothingMasked(
+					before,
+					input.content,
+					token === null ? ANOTHER_WAY : OTHER_PARTS,
+				);
 				const size = bytes(Buffer.byteLength(input.content));
 				if (token !== null) {
 					const saved = await ctx.caller.files.save({
@@ -647,7 +695,10 @@ export const filesTools: ToolModule = (base: ToolRegistry) => {
 						force: false,
 					});
 					changed(saved.status === "conflict");
-					return text([`${scope.label}: replaced ${input.path} (${size}).`]);
+					return {
+						...text([`${scope.label}: replaced ${input.path} (${size}).`]),
+						facts: changeFacts(input.path, before, input.content),
+					};
 				}
 				const parent = posix.dirname(input.path);
 				if (parent !== ".") {
@@ -673,13 +724,17 @@ export const filesTools: ToolModule = (base: ToolRegistry) => {
 					token: "",
 					force: true,
 				});
-				return text([`${scope.label}: created ${input.path} (${size}).`]);
+				return {
+					...text([`${scope.label}: created ${input.path} (${size}).`]),
+					facts: changeFacts(input.path, "", input.content),
+				};
 			});
 		},
 	});
 
 	registry.registerTool({
 		name: "files_edit",
+		shows: "change",
 		description:
 			"Replace an exact text in a text file of a stack or an image project (`scope` as in files_list). `oldString` must occur exactly once in the file, unless `replaceAll` is true. Read the file first (files_read) and copy `oldString` from it without the line numbers, with enough surrounding text to be unique. The same scope rules as files_write apply.",
 		risk: liveRisk,
@@ -726,15 +781,19 @@ export const filesTools: ToolModule = (base: ToolRegistry) => {
 					force: false,
 				});
 				changed(saved.status === "conflict");
-				return text([
-					`${scope.label}: ${plural(count, "replacement")} in ${input.path}.`,
-				]);
+				return {
+					...text([
+						`${scope.label}: ${plural(count, "replacement")} in ${input.path}.`,
+					]),
+					facts: changeFacts(input.path, content, updated),
+				};
 			});
 		},
 	});
 
 	registry.registerTool({
 		name: "files_mkdir",
+		shows: "pairs",
 		description:
 			"Make a folder in a stack or an image project (`scope` as in files_list), with the folders on the way that do not exist yet. The same scope rules as files_write apply.",
 		risk: liveRisk,
@@ -779,6 +838,7 @@ export const filesTools: ToolModule = (base: ToolRegistry) => {
 
 	registry.registerTool({
 		name: "files_move",
+		shows: "pairs",
 		description:
 			"Move or rename a file or folder inside one stack or image project (`scope` as in files_list). Nothing is replaced: the target must not exist, and its folder must. The same scope rules as files_write apply to both ends; an env file (.env, .env.*, *.env) is neither moved nor the target of a move.",
 		risk: liveRisk,
@@ -808,6 +868,7 @@ export const filesTools: ToolModule = (base: ToolRegistry) => {
 
 	registry.registerTool({
 		name: "files_delete",
+		shows: "pairs",
 		description:
 			"Delete files or folders (1 to 50 paths) of a stack or an image project (`scope` as in files_list). A folder that is not empty needs `recursive: true`. The paths are deleted in order and it stops at the first failure. The owner always has to approve this, and sees the paths. The same scope rules as files_write apply.",
 		risk: "always",
@@ -854,6 +915,7 @@ export const filesTools: ToolModule = (base: ToolRegistry) => {
 
 	registry.registerTool({
 		name: "files_extract",
+		shows: "pairs",
 		description:
 			"Unpack a .zip file that is in a stack or an image project (`scope` as in files_list). `target: folder` extracts into a new folder named like the zip, next to it; `here` into the folder the zip is in (never the top folder of a stack). `onConflict`: `ask` (default) writes nothing and lists the names that already exist; `skip` keeps the existing files; `replace` overwrites them and always needs the owner's approval. `removeZip` deletes the zip afterwards. Links and special files in the zip are left out. The same scope rules as files_write apply.",
 		risk: riskOf<{ liveData: boolean; onConflict: string }>(

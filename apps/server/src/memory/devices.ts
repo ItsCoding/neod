@@ -3,7 +3,12 @@ import { type MemoryPlatform, NeoError } from "@neo/shared";
 import { and, eq, isNull } from "drizzle-orm";
 import type { TokenService } from "../api-tokens/service.js";
 import type { Db } from "../db/open.js";
-import { memoryDevice, memoryLift, memorySame } from "../db/schema.js";
+import {
+	memoryDevice,
+	memoryLift,
+	memoryList,
+	memorySame,
+} from "../db/schema.js";
 import type { Decision } from "./decisions.js";
 import {
 	connectionsOf,
@@ -97,6 +102,8 @@ export function createDevices(deps: {
 			.where(eq(memoryDevice.id, row.id))
 			.run();
 		tokens.revoke(row.tokenId);
+		// what waited of it goes: its names and folders, and a confirmed import that had not started
+		db.delete(memoryList).where(eq(memoryList.deviceId, row.id)).run();
 	};
 	const remove = (deviceId: string) => {
 		const row = byId(deviceId);

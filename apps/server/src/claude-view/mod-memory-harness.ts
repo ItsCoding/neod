@@ -5,6 +5,8 @@ import {
 	AnswerRequest,
 	ClaudeMemImportRequest,
 	HelloRequest,
+	LeaveRequest,
+	ListRequest,
 	type MemoryActivityEvent,
 	MemoryActivityRequest,
 	type MemoryAnswer,
@@ -43,6 +45,12 @@ export class Neod {
 	sent: Sent[] = [];
 	/** Requests the real server would have refused. */
 	refused: string[] = [];
+	/** What the `neod` command's lists held, and what neod says became of the last one. */
+	lists: unknown[][] = [];
+	listState = "waiting";
+	/** The ids a computer said it took of a confirmed list, and the computers that gave their access back. */
+	took: string[] = [];
+	left = 0;
 	answers = new Map<
 		string,
 		{
@@ -86,6 +94,8 @@ export class Neod {
 	/** Rows that came twice. */
 	known = 0;
 	away = false;
+	/** Paths neod cannot be reached on, as when it drops between two requests. */
+	down = new Set<string>();
 	status: number | undefined;
 	/** Runs before a delivery of rows is taken: what the owner does at that moment. */
 	onRows: (() => void | Promise<void>) | undefined;
@@ -257,12 +267,16 @@ export class Neod {
 				notes: NotesRequest,
 				"note-status": NoteStatusRequest,
 				import: ClaudeMemImportRequest,
+				list: ListRequest,
+				leave: LeaveRequest,
 				remember: RememberRequest,
 				activity: MemoryActivityRequest,
 				counts: MemoryCountsRequest,
 				// a JSON-RPC message of the tools
 				mcp: { safeParse: (data: unknown) => ({ success: true, data }) },
 			}[path as "hello"] as typeof HelloRequest;
+			if (this.down.has(path as string))
+				return { status: 500, ok: false, text: "" };
 			if (this.busy) {
 				const { status, retryAfter } = this.busy;
 				return {
@@ -408,6 +422,24 @@ export class Neod {
 			this.activity.set(sent.session, [...have, ...sent.events]);
 			this.dropped += sent.dropped ?? 0;
 			return { stored: sent.events.length, known: 0 };
+		}
+		if (path === "list") {
+			const request = data as {
+				id?: string;
+				items?: unknown[];
+				took?: string[];
+			};
+			if (request.took) this.took.push(...request.took);
+			if (request.id !== undefined)
+				return {
+					state: request.id === "list-1" ? this.listState : "gone",
+				};
+			this.lists.push(request.items ?? []);
+			return { id: "list-1" };
+		}
+		if (path === "leave") {
+			this.left++;
+			return {};
 		}
 		if (path === "answer") {
 			const request = data as AnswerRequest;
@@ -828,6 +860,13 @@ export function claudeCode(
 					? pc.local(url, init)
 					: neod.fetch(url, init),
 		},
+		vcs: {
+			detect: async ({ path }: { path: string }) => {
+				const repo = pc.repo;
+				if (!repo || !`${path}/`.startsWith(`${repo.root}/`)) return null;
+				return { root: repo.root, mainRoot: repo.root, remote: repo.remote };
+			},
+		},
 		clock: {
 			now: async () => pc.now,
 			after: (ms: number, fn: () => unknown) => {
@@ -853,6 +892,7 @@ export function claudeCode(
 			usage: async () => ({ rateLimits: pc.rateLimits, cost: pc.cost }),
 			identity: async () => ({ accountId: pc.accountId }),
 			repo: async () => pc.repo,
+			// the repository the test names holds the folders inside it
 			version: async () => ({ version: pc.version }),
 			redact: async (text: string) => {
 				if (text.length > 100_000) throw new Error("too long");
@@ -1038,11 +1078,8 @@ export function claudeCode(
 			await emit("session.end", { reason });
 			await settle();
 		},
-		command: async () => {
-			const result = await emit("command.run", {
-				command: "neo-memory",
-				args: "",
-			});
+		command: async (command = "neo-memory", args = "") => {
+			const result = await emit("command.run", { command, args });
 			await settle();
 			return result as { text?: string };
 		},

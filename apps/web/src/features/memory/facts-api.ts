@@ -17,6 +17,11 @@ export type HowSure = NonNullable<FactFilter["how"]>;
 
 export type FactRow = Own<Facts["list"]["facts"][number]>;
 export type FactList = Own<Omit<Facts["list"], "facts"> & { facts: FactRow[] }>;
-export type FactDetail = { fact: FactRow; history: FactRow[] };
+export type FactDetail = {
+	fact: FactRow;
+	history: FactRow[];
+	/** The others that say the same; absent in a fixture from before. */
+	same?: FactRow[];
+};
 export type DrawStatus = Draw["status"];
 export type DrawState = DrawStatus["state"];

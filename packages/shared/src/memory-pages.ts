@@ -2,6 +2,7 @@
 // server and the app.
 
 import { z } from "zod";
+import { currentModelName } from "./assistant.js";
 import { ClockTime } from "./backups.js";
 import { MemoryId } from "./memory.js";
 import { MemoryFact, MemoryFactLevel } from "./memory-facts.js";
@@ -29,9 +30,14 @@ export const MemoryPageSettings = z.strictObject({
 	on: z.boolean().default(false),
 	/** When the night's run starts, on the server's clock. */
 	at: ClockTime.default("02:00"),
+	// "claude-sonnet-5-5" is how the database holds Sonnet (`storedModelName`).
 	model: z
-		.enum(["claude-sonnet-5-5", "claude-haiku-5-5"])
-		.default("claude-sonnet-5-5"),
+		.enum(["claude-sonnet-5-6", "claude-haiku-5-5", "claude-sonnet-5-5"])
+		.transform(
+			(name) =>
+				currentModelName(name) as "claude-sonnet-5-6" | "claude-haiku-5-5",
+		)
+		.default("claude-sonnet-5-6"),
 	/** Dollars a month for pages, apart from every other limit. */
 	limitUsd: z.number().min(0).max(1000).default(5),
 	/** Also send the owner's own paragraphs, to find where they disagree with a fact. */
@@ -224,6 +230,8 @@ export const MemoryRunReason = z.enum([
 	"api",
 	"refused",
 	"gone",
+	/** The run's model has no price here: nothing of it was applied. */
+	"model",
 ]);
 export type MemoryRunReason = z.infer<typeof MemoryRunReason>;
 

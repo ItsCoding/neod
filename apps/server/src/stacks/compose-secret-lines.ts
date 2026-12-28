@@ -23,6 +23,16 @@ const lineEnd = (text: string, from: number): number => {
 	return end < 0 ? text.length : end;
 };
 
+/**
+ * Whether a name holds a secret. A line pass also says which sign stands behind it (`:` or `=`) and what follows on its line,
+ * for a caller that reads ordinary text too.
+ */
+export type SecretName = (
+	name: string,
+	sign?: string,
+	rest?: string,
+) => boolean;
+
 interface Value {
 	from: number;
 	to: number;
@@ -177,7 +187,7 @@ function continued(
 /** One line with the values under a secret's name hidden, and what of the last one goes on below it. */
 function hideNamed(
 	line: string,
-	secret: (name: string) => boolean,
+	secret: SecretName,
 ): { line: string; below: Below | null } {
 	let out = "";
 	let done = 0;
@@ -185,8 +195,10 @@ function hideNamed(
 	const own = indentOf(line);
 	for (const match of line.matchAll(NAME)) {
 		const [head, lead = "", quote = "", name = "", sep] = match;
-		if (match.index < done || !secret(name)) continue;
 		const at = match.index + head.length;
+		// (a line can be any length: only its start is read for what kind of value it is)
+		if (match.index < done || !secret(name, sep, line.slice(at, at + 200)))
+			continue;
 		// `secrets:/run/x` is a mount, `,pass=x` an option of one
 		if (sep === ":" ? line[at] === "/" && line[at - 1] === ":" : lead === ",")
 			continue;
@@ -250,10 +262,7 @@ function hideNamed(
 	return { line: out + line.slice(done), below };
 }
 
-function hideSecretNames(
-	text: string,
-	secret: (name: string) => boolean,
-): string {
+function hideSecretNames(text: string, secret: SecretName): string {
 	let below: Below | null = null;
 	return text
 		.split("\n")
@@ -280,7 +289,7 @@ function hideSecretNames(
 export function hideSecretLines(
 	text: string,
 	hideOptions: (options: string) => string,
-	secret: (name: string) => boolean,
+	secret: SecretName,
 ): string {
 	let out = inLines(text, OPTIONS, scalar, (value) =>
 		value.includes("=") ? hideOptions(value) : value,

@@ -5,14 +5,55 @@ import { z } from "zod";
 
 /** The Anthropic models the Assistant may use (spec 2.5). Any other model is refused. */
 export const AssistantModel = z.enum([
-	"claude-sonnet-5-5",
-	"claude-opus-5-5",
+	"claude-sonnet-5-6",
+	"claude-opus-5-6",
 	"claude-haiku-5-5",
 ]);
 export type AssistantModel = z.infer<typeof AssistantModel>;
 
+/**
+ * How many tokens one request of a model can hold, from the provider's documentation. The one place for it: a model that
+ * is not here has a limit neod does not know.
+ */
+export const MODEL_CONTEXT_TOKENS: Partial<Record<AssistantModel, number>> = {
+	"claude-sonnet-5-6": 1_000_000,
+	"claude-opus-5-6": 1_000_000,
+	"claude-haiku-5-5": 1_000_000,
+};
+
 /** neod's Sonnet: what the Assistant and the drawing of Memory's facts use until the owner picks another. */
-export const ASSISTANT_DEFAULT_MODEL: AssistantModel = "claude-sonnet-5-5";
+export const ASSISTANT_DEFAULT_MODEL: AssistantModel = "claude-sonnet-5-6";
+
+/** What neod says when Anthropic refuses Opus 5.6 because the account keeps less than 30 days: Sonnet 5.6 works without it. */
+export const NEEDS_RETENTION =
+	"Opus 5.6 needs Anthropic to keep what you send for 30 days, and your account does not allow that. Choose Sonnet 5.6 instead.";
+
+// What the database holds of a chosen model keeps the name an older neod knows: after going back, that neod reads the settings
+// and the chats again and refuses a name it does not know. Costs and reports keep the name of the model that was called.
+// Write today's names from the first release from which going back to a neod without 5.6 is no longer supported; keep
+// reading the older ones. Until then neod cannot offer 5.5 as a choice of its own.
+const OLDER_NAMES = ["claude-sonnet-5-5", "claude-opus-5-5"] as const;
+const BY_OLDER_NAME = {
+	"claude-sonnet-5-5": "claude-sonnet-5-6",
+	"claude-opus-5-5": "claude-opus-5-6",
+} as const satisfies Record<(typeof OLDER_NAMES)[number], AssistantModel>;
+
+/** The model that a name means today. A name this does not know is left as it is. */
+export function currentModelName(name: string): string {
+	return Object.hasOwn(BY_OLDER_NAME, name)
+		? BY_OLDER_NAME[name as keyof typeof BY_OLDER_NAME]
+		: name;
+}
+
+/** The name a chosen model is stored under. */
+export function storedModelName(model: AssistantModel): string {
+	return OLDER_NAMES.find((older) => BY_OLDER_NAME[older] === model) ?? model;
+}
+
+/** A chosen model as it comes in (from the database, or from a page left open over an update): an older name is today's. */
+export const ChosenModel = z
+	.enum([...AssistantModel.options, ...OLDER_NAMES])
+	.transform((name) => currentModelName(name) as AssistantModel);
 
 /** The autonomy of a chat (spec 2.3). */
 export const AutonomyLevel = z.enum(["ask", "normal", "auto"]);
@@ -126,7 +167,7 @@ export const AssistantMessage = z.object({
 export type AssistantMessage = z.infer<typeof AssistantMessage>;
 
 export const AssistantSettings = z.object({
-	defaultModel: AssistantModel.default(ASSISTANT_DEFAULT_MODEL),
+	defaultModel: ChosenModel.default(ASSISTANT_DEFAULT_MODEL),
 	defaultLevel: AutonomyLevel.default("normal"),
 	/** The non-blocking warning for one chat, in dollars (spec 2.5). */
 	warnChatUsd: z.number().positive().default(5),
@@ -170,6 +211,8 @@ export type AssistantUsage = z.infer<typeof AssistantUsage>;
 const costFields = {
 	costMicros: z.number().int().nonnegative(),
 	monthMicros: z.number().int().nonnegative(),
+	/** What the chat's last request held: its input, cached and new, and its answer. */
+	contextTokens: z.number().int().nonnegative().optional(),
 };
 const coordinate = z.number().int().nonnegative();
 
@@ -228,6 +271,19 @@ export const AssistantDataPart = z.discriminatedUnion("type", [
 			chatId: z.string().min(1),
 			approvalId: z.string().min(1),
 			state: z.enum(["pending", "allowed", "denied", "ended"]),
+		}),
+	}),
+	z.object({
+		/**
+		 * A call that waits for a job says which one, as the wait begins, so the page can follow it. Ids only: what the job
+		 * says is read from the job itself. It is not part of the message (`transient`).
+		 */
+		type: z.literal("data-job"),
+		id: z.string().optional(),
+		transient: z.literal(true),
+		data: z.object({
+			toolCallId: z.string().min(1),
+			jobId: z.string().min(1),
 		}),
 	}),
 ]);

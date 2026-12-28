@@ -1,4 +1,8 @@
-import { MEMORY_TOLD_MAX, type MemoryProjectDetail } from "@neo/shared";
+import {
+	MEMORY_TOLD_MAX,
+	type MemoryProjectDetail,
+	NEEDS_RETENTION,
+} from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
@@ -24,12 +28,19 @@ import { visible } from "./safe-text";
 /** How many of the newest facts stand on the project's page. */
 const SHOWN = 5;
 
-const BLOCKED: Record<Exclude<DrawState, "ready">, string> = {
+const BLOCKED: Record<Exclude<DrawState, "ready" | "retention">, string> = {
 	"no-key": "no key",
 	limit: "monthly limit reached",
 	failing: "Anthropic can’t be reached",
 	off: "Draw facts is off",
 };
+
+/** The way out when Opus is refused: the model is chosen under Draw facts. */
+const ChooseSonnet = () => (
+	<a className="btn btn-sm btn-primary" href="/memory/storage">
+		Choose Sonnet 5.6
+	</a>
+);
 
 function OnlyFacts({
 	project,
@@ -57,7 +68,9 @@ function OnlyFacts({
 			queryClient.invalidateQueries({ queryKey: memoryKeys.draw }),
 		);
 
-	if (status.state !== "ready")
+	// refused for data retention: what waits, and the day it goes, are said all the same
+	const retention = status.state === "retention";
+	if (status.state !== "ready" && status.state !== "retention")
 		return (
 			<Banner kind="warn" title="Nothing is taken from this project right now">
 				neod can’t draw facts ({BLOCKED[status.state]}). The conversations stay
@@ -73,17 +86,22 @@ function OnlyFacts({
 				kind="warn"
 				title={`${plural(waiting.sessions, "session")} ${waiting.sessions === 1 ? "is" : "are"} waiting: ${waiting.sessions === 1 ? "it" : "they"} could not be drawn yet`}
 			>
-				Anthropic did not answer.
-				{waiting.nextAt === null
-					? " "
-					: ` neod tries again at ${formatTime(waiting.nextAt)}. `}
+				{retention
+					? `${NEEDS_RETENTION} `
+					: `Anthropic did not answer.${
+							waiting.nextAt === null
+								? " "
+								: ` neod tries again at ${formatTime(waiting.nextAt)}. `
+						}`}
 				The text waits on neod, encrypted, and is deleted on{" "}
 				{formatDate(waiting.deadline)} at {formatTime(waiting.deadline)} at the
 				latest, drawn or not.
 				<span className="mm-banner-acts">
+					{retention ? <ChooseSonnet /> : null}
 					<Button
 						size="sm"
-						variant="primary"
+						// refused, trying again cannot help: the other button is the way out
+						variant={retention ? "secondary" : "primary"}
 						disabled={busy}
 						onClick={() =>
 							change(() => trpcClient.memory.draw.tryNow.mutate(of))
@@ -127,6 +145,27 @@ function OnlyFacts({
 						}
 					>
 						Understood
+					</Button>
+				</span>
+			</Banner>
+		);
+	if (retention)
+		return (
+			<Banner kind="warn" title="Nothing is taken from this project right now">
+				{NEEDS_RETENTION} The conversations stay on your computer until it can.
+				<span className="mm-banner-acts">
+					<ChooseSonnet />
+					<Button
+						size="sm"
+						disabled={busy}
+						onClick={() =>
+							change(() => trpcClient.memory.draw.tryNow.mutate(of), {
+								title: "Trying again",
+								sub: "The next conversation goes to Anthropic.",
+							})
+						}
+					>
+						Try now
 					</Button>
 				</span>
 			</Banner>

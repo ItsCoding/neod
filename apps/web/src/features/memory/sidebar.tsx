@@ -22,7 +22,8 @@ export function MemorySidebar() {
 	return (
 		<AppSidebar
 			app="memory"
-			pathname={pathname}
+			// sorting in is a page of the facts, not of the search its path would fall to
+			pathname={pathname === "/memory/sort" ? "/memory/facts" : pathname}
 			onNavigate={go}
 			sections={[
 				{
@@ -47,6 +48,12 @@ export function MemorySidebar() {
 							href: "/memory/facts",
 							icon: "diamond",
 							...(fresh ? { count: fresh } : {}),
+						},
+						{
+							id: "topics",
+							label: "Topics",
+							href: "/memory/topics",
+							icon: "hash",
 						},
 						...(mapSource
 							? [

@@ -52,6 +52,33 @@ describe("the Settings pane's words about where a chat changes its model and lev
 	});
 });
 
+describe("a saved model the page does not know", () => {
+	it("is shown as itself, not as the first model of the list, and can be chosen again", async () => {
+		const user = userEvent.setup();
+		render(
+			<QueryClientProvider client={new QueryClient()}>
+				<AssistantApiContext.Provider
+					value={
+						new FakeAssistantServer({
+							settings: { defaultModel: "claude-later-1" as never },
+						})
+					}
+				>
+					<SettingsPane onAllChatsDeleted={() => {}} />
+				</AssistantApiContext.Provider>
+			</QueryClientProvider>,
+		);
+		const select = screen.getByRole<HTMLSelectElement>("combobox", {
+			name: "Default model",
+		});
+		await screen.findByRole("option", { name: "claude-later-1" });
+		expect(select.value).toBe("claude-later-1");
+		await user.selectOptions(select, "claude-sonnet-5-6");
+		await user.selectOptions(select, "claude-later-1");
+		expect(select.value).toBe("claude-later-1");
+	});
+});
+
 describe("house rules typed while a save runs", () => {
 	it("stay in the box, without a notice about that save", async () => {
 		const user = userEvent.setup();

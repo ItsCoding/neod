@@ -47,6 +47,17 @@ describe("the stream reducer", () => {
 		expect(view.lastAction?.label).toBe("click");
 	});
 
+	it("keeps the job each waiting call named", () => {
+		const job = (toolCallId: string, jobId: string) => ({
+			type: "data-job",
+			transient: true,
+			data: { toolCallId, jobId },
+		});
+		let view = reduceDataPart("c1", EMPTY_RUN_VIEW, job("t1", "j1"));
+		view = reduceDataPart("c1", view, job("t2", "j2"));
+		expect(view.jobs).toEqual({ t1: "j1", t2: "j2" });
+	});
+
 	it("ignores a part that names another chat", () => {
 		const view = reduceDataPart("c1", EMPTY_RUN_VIEW, state("c2", "done"));
 		expect(view).toBe(EMPTY_RUN_VIEW);

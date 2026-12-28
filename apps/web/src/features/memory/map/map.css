@@ -6,6 +6,7 @@
 .mm-graph {
 	--map-bg: var(--bg);
 	--map-page: var(--accent);
+	--map-topic: var(--tok-k);
 	--map-fact: var(--ok);
 	--map-conv: var(--fg-3);
 }
@@ -27,6 +28,9 @@
 }
 .mm-glyph.is-page {
 	color: var(--map-page);
+}
+.mm-glyph.is-topic {
+	color: var(--map-topic);
 }
 .mm-glyph.is-fact {
 	color: var(--map-fact);

@@ -1,27 +1,41 @@
 import { MemoryMap, type MemoryMapFilter } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { memoryMapPlace, memorySession } from "../../db/schema.js";
+import {
+	memoryMapPlace,
+	memoryProject,
+	memorySession,
+} from "../../db/schema.js";
+import { createTopics, type Topics } from "../facts/topics.js";
+import { createTopicKey } from "../keys.js";
 import { createMemoryMap } from "./map.js";
 import { makePages, type PagesHarness } from "./test-support.js";
 
 let h: PagesHarness;
 let notes: Map<string, string>;
+let topics: Topics;
 beforeEach(async () => {
 	h = await makePages();
 	notes = new Map();
+	topics = createTopics({
+		db: h.db,
+		key: createTopicKey(h.secrets),
+		clock: h.clock,
+	});
 });
 afterEach(async () => {
 	await h.cleanup();
 });
 
 const everything: MemoryMapFilter = {
-	kinds: ["page", "fact", "conversation"],
+	kinds: ["page", "topic", "fact", "conversation"],
 	old: false,
 };
 const draw = (over: Partial<MemoryMapFilter> = {}) =>
 	createMemoryMap({
 		db: h.db,
 		facts: h.facts,
+		topics,
 		pages: h.pages,
 		note: (id) => {
 			const title = notes.get(id);
@@ -360,4 +374,127 @@ describe("the map of a large memory", () => {
 		expect(map.nodes.length).toBeLessThanOrEqual(1500);
 		expect(draw({ open: ["g_p1"] }).nodes.length).toBeLessThanOrEqual(1500);
 	}, 60_000);
+});
+
+describe("topics on the map", () => {
+	const on = (project: string, text: string, ...names: string[]) => {
+		const { id } = h.fact(project, text);
+		topics.assign(id, names, "neod");
+		return id;
+	};
+	const idOf = (name: string) =>
+		topics.list().find((t) => t.name === name)?.id ?? "";
+	const count = (map: MemoryMap, from: string, to: string) =>
+		map.lines.find(([a, b]) => a === from && b === to)?.[2];
+	beforeEach(() => {
+		h.project("p1", "garden-planner");
+		h.project("p2", "recipe-box");
+	});
+
+	test("a topic is linked to its facts and its projects; one of a single project is of that project", () => {
+		const night = on("p1", "The beds are watered at night", "Watering");
+		on("p2", "The starter is watered daily", "Watering");
+		on("p1", "The shed door sticks", "Sheds");
+		const map = draw();
+		expect(MemoryMap.parse(map)).toEqual(map);
+		expect(node(map, idOf("Watering"))).toMatchObject({
+			kind: "topic",
+			label: "Watering",
+			project: null,
+		});
+		expect(node(map, idOf("Sheds"))).toMatchObject({ project: "p1" });
+		expect(lines(map)).toEqual(
+			expect.arrayContaining([
+				`${idOf("Watering")} ${night}`,
+				`${idOf("Watering")} p1`,
+				`${idOf("Watering")} p2`,
+			]),
+		);
+		expect(
+			draw({ kinds: ["fact"] }).nodes.some((n) => n.kind === "topic"),
+		).toBe(false);
+	});
+
+	test("a hidden topic is not on it, and a joined one counts a fact once", () => {
+		on("p1", "The beds are watered at night", "Watering", "Irrigation");
+		on("p1", "The shed door sticks", "Sheds");
+		topics.hide(idOf("Sheds"), true);
+		topics.merge(idOf("Irrigation"), idOf("Watering"));
+		const map = draw({ topics: true });
+		expect(
+			map.nodes.filter((n) => n.kind === "topic").map((n) => n.label),
+		).toEqual(["Watering"]);
+		expect(count(map, idOf("Watering"), "p1")).toBe(1);
+	});
+
+	test("in a large memory a shared topic stays a dot, with a line to each bubble", () => {
+		many("p1", 700);
+		on("p1", "The beds are watered at night", "Watering");
+		on("p1", "The beds are watered twice in July", "Watering");
+		on("p2", "The starter is watered daily", "Watering");
+		on("p1", "The shed door sticks", "Sheds");
+		const map = draw();
+		expect(map.grouped).toBe(true);
+		expect(ids(map)).toEqual(["g_p1", "g_p2", idOf("Watering")].sort());
+		expect(count(map, idOf("Watering"), "g_p1")).toBe(2);
+		expect(count(map, idOf("Watering"), "g_p2")).toBe(1);
+		expect(ids(draw({ open: ["g_p1"] }))).toContain(idOf("Sheds"));
+	});
+
+	test("projects and topics alone are drawn whole, in the places they have", () => {
+		many("p1", 700);
+		on("p1", "The beds are watered at night", "Watering");
+		on("p2", "The starter is watered daily", "Watering");
+		on("p1", "The shed door sticks", "Sheds");
+		const all = draw({ open: ["g_p1"] });
+		const map = draw({ topics: true, kinds: ["topic"] });
+		expect(map.grouped).toBe(false);
+		expect(ids(map)).toEqual(
+			["p1", "p2", idOf("Watering"), idOf("Sheds")].sort(),
+		);
+		expect(count(map, idOf("Watering"), "p2")).toBe(1);
+		for (const id of ["p1", idOf("Watering"), idOf("Sheds")])
+			expect(places(map).get(id)).toBe(places(all).get(id));
+	});
+
+	test("one project comes with the facts on its topics, and no other's", () => {
+		const mine = on("p1", "The beds are watered at night", "Watering");
+		h.fact("p1", "On no topic");
+		on("p2", "The starter is watered daily", "Watering");
+		on("p2", "Bread rests a night", "Bread");
+		const map = draw({ topics: true, kinds: ["topic"], project: "p1" });
+		expect(ids(map)).toEqual(["p1", mine, idOf("Watering")].sort());
+		expect(node(map, mine)).toMatchObject({
+			label: "The beds are watered at night",
+		});
+	});
+
+	test("a project's faded facts are left out of its topics", () => {
+		const id = on("p1", "The build is red", "Builds");
+		h.db.$client
+			.prepare(
+				"update memory_fact set kind = 'fact', level = 'seen', origin = 'session', pinned = 0, lasting = 0 where id = ?",
+			)
+			.run(id);
+		const alone = () =>
+			ids(draw({ topics: true, kinds: ["topic"], project: "p1" }));
+		expect(alone()).toContain(id);
+		h.now.value += 15 * 24 * 3600_000;
+		expect(alone()).not.toContain(id);
+	});
+
+	test("nothing of a project kept to itself is linked to another", () => {
+		on("p1", "The beds are watered at night", "Watering");
+		on("p2", "The starter is watered daily", "Watering");
+		h.db
+			.update(memoryProject)
+			.set({ apart: true })
+			.where(eq(memoryProject.id, "p2"))
+			.run();
+		topics.setApart("p2");
+		const map = draw({ topics: true, kinds: ["topic"] });
+		const its = map.nodes.filter((n) => n.kind === "topic");
+		expect(its.map((n) => n.project).sort()).toEqual(["p1", "p2"]);
+		expect(map.lines).toHaveLength(2);
+	});
 });

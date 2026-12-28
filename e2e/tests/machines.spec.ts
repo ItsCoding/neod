@@ -146,9 +146,6 @@ test.describe("below the reserve", () => {
 		server,
 	}) => {
 		await firstRunSetup(page, server);
-		await expect(
-			page.getByRole("heading", { name: "Needs attention" }).first(),
-		).toBeVisible();
 		const card = page.getByRole("region", { name: "Needs attention" });
 		await expect(card.getByText("Pool below reserve")).toBeVisible();
 		await card.getByRole("link", { name: /Open/ }).click();
@@ -162,9 +159,8 @@ test("Home has no attention item with room in the pool", async ({
 }) => {
 	await firstRunSetup(page, server);
 	await expect(
-		page.getByRole("heading", { name: "All systems operational" }),
+		page
+			.getByRole("region", { name: "Needs attention" })
+			.getByText("Nothing needs attention"),
 	).toBeVisible();
-	await expect(
-		page.getByRole("region", { name: "Needs attention" }),
-	).toHaveCount(0);
 });

@@ -1047,11 +1047,17 @@ describe("when neod says later, no, or that it cannot read a delivery", () => {
 });
 
 describe("when the memory part does nothing at all", () => {
-	it("registers no hook without an address and a token", () => {
+	it("registers no hook without an address", () => {
+		for (const options of [{}, { memory_token: TOKEN }]) {
+			const claude = claudeCode(computer(), new Neod(), options);
+			expect(claude.hooks, JSON.stringify(options)).toEqual([]);
+		}
+	});
+
+	// the two hooks of `/neo-tool`, so that the neod command's call is answered here and never by the model
+	it("registers nothing but the neod command's answer where the address is there and the access unusable", () => {
 		for (const options of [
-			{},
 			{ memory_url: OPTIONS.memory_url },
-			{ memory_token: TOKEN },
 			{ ...OPTIONS, memory_url: "http://neo-host.example.com" },
 			{ ...OPTIONS, memory_url: "https://user:pw@neo-host.example.com" },
 			{ ...OPTIONS, memory_url: "https://neo-host.example.com/?x=1" },
@@ -1059,7 +1065,10 @@ describe("when the memory part does nothing at all", () => {
 			{ ...OPTIONS, memory_token: "with space" },
 		]) {
 			const claude = claudeCode(computer(), new Neod(), options);
-			expect(claude.hooks, JSON.stringify(options)).toEqual([]);
+			expect(
+				claude.hooks.map((h) => h.event),
+				JSON.stringify(options),
+			).toEqual(["session.start", "command.run"]);
 		}
 	});
 
@@ -1161,7 +1170,7 @@ describe("when the memory part does nothing at all", () => {
 describe("how it asks", () => {
 	it("shows the approved words", async () => {
 		const { pc } = await run(YES_ALL);
-		expect(pc.commands).toEqual(["neo-memory", "neo-remember"]);
+		expect(pc.commands).toEqual(["neo-tool", "neo-memory", "neo-remember"]);
 		const [first, older] = pc.asked;
 		expect(first?.options).toEqual([
 			"Yes",
@@ -2553,6 +2562,7 @@ describe("memory inside a session", () => {
 			from: "2026-12-01",
 			to: "2026-12-07",
 			zone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
+			from_project: expect.any(String),
 		});
 	});
 
@@ -2577,6 +2587,27 @@ describe("memory inside a session", () => {
 			{ type: "hook_additional_context", content: [SUMMARY] },
 		])
 			expect(prepareRow(row("attachment", { attachment }))).toBeNull();
+	});
+
+	it("a model cannot say which project the session runs in", async () => {
+		const pc = setup([...YES_NEW]);
+		const neod = new Neod();
+		const real = neod.fetch.bind(neod);
+		// neod names no project for this folder, so the mod has none to say
+		neod.fetch = async (url, init) => {
+			const answer = await real(url, init);
+			return url.endsWith("/summary")
+				? { status: 200, ok: true, text: '{"text":""}' }
+				: answer;
+		};
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		await pass(pc, HOLD);
+		await claude.tool("memory_search", {
+			query: "hose",
+			from_project: "p-other",
+		});
+		expect(after(neod, "mcp")[0]?.params.arguments).toEqual({ query: "hose" });
 	});
 
 	it("neod away: the prompt goes through unchanged", async () => {
@@ -2724,7 +2755,11 @@ describe("memory inside a session", () => {
 		// the tool call carries the folder's project and no quote
 		expect(after(neod, "mcp")[0].params).toEqual({
 			name: "memory_remember",
-			arguments: { text: "The hose is green", project: "p-garden" },
+			arguments: {
+				text: "The hose is green",
+				project: "p-garden",
+				from_project: "p-garden",
+			},
 		});
 	});
 

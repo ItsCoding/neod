@@ -77,7 +77,7 @@ describe("the request the runner builds (no fake server: the body as sent)", () 
 			},
 		});
 		const handle = runner.run({
-			model: "claude-sonnet-5-5",
+			model: "claude-sonnet-5-6",
 			system: "rules",
 			messages,
 			tools: Object.fromEntries(
@@ -153,6 +153,26 @@ describe("describeError", () => {
 				),
 			),
 		).toBe("credit balance is too low");
+	});
+
+	test("a refusal for data retention says what to do, and offers Sonnet", () => {
+		const refused = apiError(
+			400,
+			JSON.stringify({
+				error: {
+					type: "invalid_request_error",
+					message:
+						"In order to access this model, your organization or workspace must have data retention enabled.",
+				},
+			}),
+		);
+		expect(describeError(refused, "claude-opus-5-6")).toBe(
+			"Opus 5.6 needs Anthropic to keep what you send for 30 days, and your account does not allow that. Choose Sonnet 5.6 instead.",
+		);
+		// another model: the API's own words, never an offer of the model in use
+		expect(describeError(refused, "claude-sonnet-5-6")).toContain(
+			"In order to access this model",
+		);
 	});
 
 	test("a status sentence when the body says nothing usable, and nothing of the request", () => {

@@ -56,7 +56,7 @@ const about = (project: string, line: string) =>
 /** A chat: a question, then one answer per entry of `answers`. */
 function chat(s: ReturnType<typeof setup>, answers: Content[]) {
 	const made = s.store.createChat({
-		model: "claude-sonnet-5-5",
+		model: "claude-sonnet-5-6",
 		level: "normal",
 	});
 	s.store.appendMany(made.id, null, [
@@ -100,7 +100,7 @@ const NOTE = "cccccccc-3333-4333-8333-333333333333";
 test("a deleted fact leaves the memory tools' results and notes of every chat", () => {
 	const s = setup();
 	const made = s.store.createChat({
-		model: "claude-sonnet-5-5",
+		model: "claude-sonnet-5-6",
 		level: "normal",
 	});
 	const line = `- [fact, said by the owner, 2027-01-15, fact ${F1}] ${MARKER}`;
@@ -281,7 +281,7 @@ test("the chat loads and the next request is accepted", async () => {
 			model: createAnthropic({
 				baseURL: `${fake.url}/v1`,
 				apiKey: "sk-test-key",
-			})("claude-sonnet-5-5"),
+			})("claude-sonnet-5-6"),
 			tools: {
 				memory_search: empty,
 				memory_read: empty,

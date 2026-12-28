@@ -9,6 +9,7 @@ import {
 	type ToolModule,
 	type ToolRegistry,
 } from "../registry.js";
+import { assertNoMark, hidden } from "./hidden.js";
 
 // The host shell (spec 5, "Host shell"; milestone A6). One tool, `host_shell`, class `shell`: Ask and Normal ask for every call and show
 // the exact command, Auto runs it unattended. It runs as the owner's login user through the local ssh the terminal uses
@@ -170,7 +171,7 @@ export function describeResult(
 		lines.push(
 			`[output cut: the last ${kib(OUTPUT_BYTES)} of ${result.outputBytes} bytes follow]`,
 		);
-	lines.push(result.output === "" ? "(no output)" : result.output);
+	lines.push(result.output === "" ? "(no output)" : hidden(result.output));
 	return lines.join("\n");
 }
 
@@ -208,10 +209,12 @@ export function shellModule(shell?: HostShell): ToolModule {
 		const gate = shellGateOf(deps);
 		registry.registerTool<ShellInput>({
 			name: "host_shell",
+			shows: "command",
 			description: DESCRIPTION,
 			risk: "shell",
 			input: ShellInput,
 			async execute(input, ctx) {
+				assertNoMark(input.command);
 				await passGates(gate, ctx);
 				const timeoutSec = input.timeoutSec ?? DEFAULT_TIMEOUT_SEC;
 				// The tool's own rows stand for the call (the turn writes none): one before the run, with the command as the action (cut
@@ -237,7 +240,10 @@ export function shellModule(shell?: HostShell): ToolModule {
 					throw error;
 				}
 				ctx.audit(`assistant.shell.ended ${endingOf(result)}`);
-				return { text: describeResult(result, timeoutSec) };
+				return {
+					text: describeResult(result, timeoutSec),
+					facts: { command: { command: input.command } },
+				};
 			},
 		});
 	};

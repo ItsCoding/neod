@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type AssistantSettings, NeoError } from "@neo/shared";
-import { and, eq, gte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { assistantChat, assistantUsage } from "../db/schema.js";
 
@@ -37,14 +37,22 @@ interface Price {
 /**
  * USD per million tokens, which is the same number as micro-dollars per token. Source: claude-api skill reference (model table
  * "cached: 2026-11-03", `shared/models.md` and `shared/prompt-caching.md`), checked on 2026-11-21. It states: Opus 5.5 $4 in and
- * $20 out with cache reads $0.20; Sonnet 5.5 $2 and $10 with cache reads $0.10; Haiku 5.5 $0.10 and $0.50 up to 100K prompt
+ * $20 out with cache reads $0.20; Sonnet 5.5 $2 and $10 with cache reads $0.10; Opus 5.6 and Sonnet 5.6 the same as those
+ * (model table "cached: 2026-12-10", checked on 2026-12-27); Haiku 5.5 $0.10 and $0.50 up to 100K prompt
  * tokens and $0.50 and $2.50 above. It states cache writes only as multipliers of the input price: 1.25x for five minutes and 2x
  * for one hour (the Assistant asks for the five-minute cache). Cache read, Opus and Sonnet: stated. Cache write, every model:
  * derived from those multipliers. ASSUMED (the reference does not state them): Haiku 5.5 cache read $0.01 (0.1x) and the
- * long-tier cache columns (write 0.625, read 0.05), and that Opus 5.5 and Sonnet 5.5 have no long-prompt tier. Not fetched from
+ * long-tier cache columns (write 0.625, read 0.05), and that the Opus and Sonnet models have no long-prompt tier. Not fetched from
  * the live pricing page. This table is the only place prices live; the sums in `usage.test.ts` pin it.
  */
 const PRICES = {
+	"claude-opus-5-6": {
+		base: { input: 4, cacheWrite: 5, cacheRead: 0.2, output: 20 },
+	},
+	"claude-sonnet-5-6": {
+		base: { input: 2, cacheWrite: 2.5, cacheRead: 0.1, output: 10 },
+	},
+	// The 5.5 rows stay: batches sent before an update are priced by the model they were sent to.
 	"claude-opus-5-5": {
 		base: { input: 4, cacheWrite: 5, cacheRead: 0.2, output: 20 },
 	},
@@ -285,7 +293,7 @@ export interface UsageWarning {
 	limitMicros: number;
 }
 
-export type UsageSource = "chat" | "maintenance" | "memory" | "pages";
+export type UsageSource = "chat" | "maintenance" | "memory" | "pages" | "sort";
 
 /** A call written down before it went: counted at its worst until its answer says what it took. */
 export interface Reserved {
@@ -309,7 +317,12 @@ export interface Usage {
 		model: string,
 		usage: TokenUsage,
 		runId?: string | null,
-	): { costMicros: number; chatMicros: number; monthMicros: number };
+	): {
+		costMicros: number;
+		chatMicros: number;
+		monthMicros: number;
+		contextTokens: number;
+	};
 	/**
 	 * Stores the usage row of one Maintenance changelog call (`source` `maintenance`, no chat) and returns its cost: the tokens at the
 	 * model's prices plus `webSearches` at `WEB_SEARCH_PRICE_MICROS`. The month total counts it like any other row.
@@ -328,9 +341,19 @@ export interface Usage {
 	): { costMicros: number };
 	/**
 	 * Stores the usage row of one request of a batch that wrote Memory's pages (`source` `pages`, no chat) and returns its
-	 * cost, at the batch price.
+	 * cost, at the batch price. For a model without a price, `unpriced` (the most the request could cost) is booked.
 	 */
 	recordPages(
+		model: string,
+		usage: TokenUsage,
+		runId: string,
+		unpriced?: number,
+	): { costMicros: number };
+	/**
+	 * Stores the usage row of one request of a batch that sorted in Memory's facts (`source` `sort`) and returns its cost,
+	 * at the batch price. It counts against the run's own cap, not against drawing's limit.
+	 */
+	recordSort(
 		model: string,
 		usage: TokenUsage,
 		runId: string,
@@ -341,6 +364,8 @@ export interface Usage {
 	sourceMonthMicros(source: UsageSource): number;
 	/** What one chat has cost; 0 for an unknown chat. */
 	chatMicros(chatId: string): number;
+	/** The tokens of the chat's last request with its answer; null before the first. */
+	contextTokens(chatId: string): number | null;
 	/** The limits that are reached, for the chat (when given) and the month. Advice only: nothing is ever blocked. */
 	warnings(
 		settings: Pick<AssistantSettings, "warnChatUsd" | "warnMonthUsd">,
@@ -378,6 +403,26 @@ export function createUsage(db: Db, clock: () => number = Date.now): Usage {
 				),
 			)
 			.get()?.total ?? 0;
+	const contextTokens = (chatId: string): number | null => {
+		const last = db
+			.select()
+			.from(assistantUsage)
+			.where(
+				and(
+					eq(assistantUsage.chatId, chatId),
+					eq(assistantUsage.source, "chat"),
+				),
+			)
+			.orderBy(desc(assistantUsage.createdAt), desc(sql`rowid`))
+			.limit(1)
+			.get();
+		return last
+			? last.inputTokens +
+					last.outputTokens +
+					last.cacheWriteTokens +
+					last.cacheReadTokens
+			: null;
+	};
 	/** The row of a call that belongs to no chat. */
 	const alone = (
 		source: Exclude<UsageSource, "chat">,
@@ -439,8 +484,15 @@ export function createUsage(db: Db, clock: () => number = Date.now): Usage {
 			const cost = costMicros(model, usage);
 			return alone("memory", model, usage, cost, runId);
 		},
-		recordPages(model, usage, runId) {
-			return alone("pages", model, usage, batchCostMicros(model, usage), runId);
+		recordPages(model, usage, runId, unpriced) {
+			const cost =
+				knownModel(model) || unpriced === undefined
+					? batchCostMicros(model, usage)
+					: unpriced;
+			return alone("pages", model, usage, cost, runId);
+		},
+		recordSort(model, usage, runId) {
+			return alone("sort", model, usage, batchCostMicros(model, usage), runId);
 		},
 		sourceMonthMicros,
 		record(chatId, model, usage, runId = null) {
@@ -473,10 +525,12 @@ export function createUsage(db: Db, clock: () => number = Date.now): Usage {
 				costMicros: cost,
 				chatMicros: chatMicros(chatId),
 				monthMicros: monthMicros(),
+				contextTokens: contextTokens(chatId) ?? 0,
 			};
 		},
 		monthMicros,
 		chatMicros,
+		contextTokens,
 		warnings(settings, chatId) {
 			const out: UsageWarning[] = [];
 			if (chatId !== undefined) {

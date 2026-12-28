@@ -1,5 +1,5 @@
-import { MemoryFactKind, type MemoryFactState } from "@neo/shared";
-import { useState } from "react";
+import { MemoryFactKind } from "@neo/shared";
+import { Fragment, useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Empty, Skeleton } from "@/components/ui/empty";
@@ -33,6 +33,7 @@ import { FilterChip } from "./filter-chip";
 import { MemoryFrame } from "./MemoryFrame";
 import { useDrawStatus, useFacts, useProjects } from "./queries";
 import { visible } from "./safe-text";
+import { SortOffer } from "./TopicsPage";
 
 const HOW: [string, string][] = [
 	["", "How sure: all"],
@@ -45,6 +46,7 @@ const STATES: [string, string][] = [
 	["current", "Current"],
 	["replaced", "Replaced"],
 	["wrong", "Marked wrong"],
+	["faded", "Faded"],
 	["", "Every state"],
 ];
 
@@ -56,7 +58,11 @@ function filterOf(view: FactsView, since: number): FactFilter {
 			: {}),
 		...(view.kind ? { kind: view.kind } : {}),
 		...(view.how ? { how: view.how } : {}),
-		...(view.state ? { state: view.state } : {}),
+		...(view.state === "faded"
+			? { state: "current" as const, faded: true }
+			: view.state
+				? { state: view.state }
+				: {}),
 		...(view.fresh ? { since } : {}),
 	};
 }
@@ -117,22 +123,29 @@ function ToLookAt({
 							>
 								It is wrong
 							</Button>
-							<Button
-								size="sm"
-								disabled={busy}
-								onClick={() =>
-									void run(
-										() =>
-											trpcClient.memory.facts.confirm.mutate({ id: fact.id }),
-										{
-											title: "Saved as yours",
-											sub: "It counts as “You said”.",
-										},
-									)
-								}
-							>
-								It is true
-							</Button>
+							{fact.said ? (
+								// said in other words too: the fact's page shows every wording first
+								<a className="btn btn-sm" href={`/memory/facts/${fact.id}`}>
+									Read all {fact.said}
+								</a>
+							) : (
+								<Button
+									size="sm"
+									disabled={busy}
+									onClick={() =>
+										void run(
+											() =>
+												trpcClient.memory.facts.confirm.mutate({ id: fact.id }),
+											{
+												title: "Saved as yours",
+												sub: "It counts as “You said”.",
+											},
+										)
+									}
+								>
+									It is true
+								</Button>
+							)}
 							<a
 								className="btn btn-sm btn-ghost"
 								href={`/memory/facts/${fact.id}`}
@@ -144,6 +157,25 @@ function ToLookAt({
 				))}
 			</div>
 		</section>
+	);
+}
+
+/** A faded fact, back where it is told and drawn, for good. */
+function BringBack({ fact }: { fact: FactRow }) {
+	const { busy, run } = useFactChange();
+	return (
+		<Button
+			size="sm"
+			disabled={busy}
+			onClick={() =>
+				void run(() => trpcClient.memory.facts.keep.mutate({ id: fact.id }), {
+					title: "Back",
+					sub: "It does not fade again.",
+				})
+			}
+		>
+			Bring back
+		</Button>
 	);
 }
 
@@ -216,12 +248,24 @@ export function FactsPage() {
 				<div className="card mf-list">
 					<div className="list">
 						{list.map((fact) => (
-							<FactLink
-								key={fact.id}
-								fact={fact}
-								project={projectName(fact.project)}
-								isNew={fact.state === "current" && fact.createdAt > since}
-							/>
+							<Fragment key={fact.id}>
+								{view.state === "faded" ? (
+									<div className="mf-faded">
+										<FactLink
+											fact={fact}
+											project={projectName(fact.project)}
+											isNew={false}
+										/>
+										<BringBack fact={fact} />
+									</div>
+								) : (
+									<FactLink
+										fact={fact}
+										project={projectName(fact.project)}
+										isNew={fact.state === "current" && fact.createdAt > since}
+									/>
+								)}
+							</Fragment>
 						))}
 					</div>
 				</div>
@@ -253,6 +297,16 @@ export function FactsPage() {
 				</div>
 			) : null}
 			<DrawNote status={status} />
+			{filtered(view) ? null : <SortOffer />}
+			{view.state === "faded" ? (
+				<div className="mm-gap">
+					<Banner title="Faded facts">
+						They were only true for a while, and faded after 14 days. Search
+						still finds them. Decisions, preferences, pinned facts and your own
+						words never fade.
+					</Banner>
+				</div>
+			) : null}
 			{view.project === "none" ? (
 				<div className="mm-gap">
 					<Banner title="The Assistant’s notes are now facts">
@@ -294,7 +348,7 @@ export function FactsPage() {
 					unset="current"
 					options={STATES}
 					onPick={(state) =>
-						setFactsView({ state: state as MemoryFactState | "" })
+						setFactsView({ state: state as FactsView["state"] })
 					}
 				/>
 				{newCount > 0 ? (

@@ -10,6 +10,8 @@ pnpm monorepo, Node 26, TypeScript, Biome (tabs).
 
 - `apps/server`: Fastify + tRPC server, drizzle/better-sqlite3 database, hand-written SQL migrations in `apps/server/drizzle/`.
 - `apps/web`: React + TanStack Query, built with Vite. Features live in `apps/web/src/features/<name>/`.
+- `apps/cli`: the `neod` command for the owner's computers, in Go with the standard library only. Check it with `gofmt -l .`,
+  `go vet ./...` and `go test ./...` in the `golang` image of the release build's version.
 - `packages/shared`: types, zod schemas and pure logic shared by server and web.
 - `packages/host`: the host boundary (exec, libvirt, Docker, files, helper client) with a real implementation and a mock one.
 - `install/`: the installer (`install.sh`, numbered `stages/`), `verify.sh`, systemd units, the release builder, the dev target.

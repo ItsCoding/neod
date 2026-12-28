@@ -8,18 +8,19 @@ import {
 	WEB_RULES,
 } from "./prompt.js";
 import {
+	type BuiltinTool,
 	createRegistry,
 	type Registry,
 	registerToolModules,
-	type ToolDef,
 	ToolFailure,
 	type ToolModule,
 } from "./registry.js";
 import type { StoredMessage } from "./store.js";
 
 const noLog = () => undefined;
-const tool = (name: string): ToolDef<{ q: string }> => ({
+const tool = (name: string): BuiltinTool<{ q: string }> => ({
 	name,
+	shows: "none",
 	description: `the ${name} tool`,
 	risk: "read",
 	input: z.object({ q: z.string() }),

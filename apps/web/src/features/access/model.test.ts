@@ -23,7 +23,7 @@ describe("which access apps a desktop app is", () => {
 		expect(accessAppsOf("maintenance")).toEqual(["settings"]);
 		expect(accessAppsOf("backups")).toEqual(["settings"]);
 		expect(accessAppsOf("disk")).toEqual(["activity"]);
-		expect(accessAppsOf("browser")).toEqual(["serviceApps"]);
+		expect(accessAppsOf("service")).toEqual(["serviceApps"]);
 		expect(accessAppsOf("home")).toEqual([]);
 		expect(accessAppsOf("not-an-app")).toEqual([]);
 	});

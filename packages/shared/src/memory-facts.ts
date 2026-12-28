@@ -2,7 +2,7 @@
 // the server and the app.
 
 import { z } from "zod";
-import { ASSISTANT_DEFAULT_MODEL, AssistantModel } from "./assistant.js";
+import { ASSISTANT_DEFAULT_MODEL, ChosenModel } from "./assistant.js";
 import {
 	MemoryId,
 	MemoryLocalId,
@@ -122,12 +122,20 @@ export const MemoryFact = z.strictObject({
 	contradicts: MemoryId.nullable(),
 	source: MemoryFactSource,
 	createdAt: At,
+	/** With `said`: facts that say the same have the same one. */
+	group: MemoryId.optional(),
+	/** How many facts in its state say this, when more than one does. */
+	said: z.number().int().optional(),
+	/** It was only true for a while, and that is over: not told at a session's start. */
+	faded: z.literal(true).optional(),
+	/** The owner brought it back: it does not fade. */
+	kept: z.literal(true).optional(),
 });
 export type MemoryFact = z.infer<typeof MemoryFact>;
 
 export const MemoryDrawSettings = z.strictObject({
 	on: z.boolean().default(false),
-	model: AssistantModel.default(ASSISTANT_DEFAULT_MODEL),
+	model: ChosenModel.default(ASSISTANT_DEFAULT_MODEL),
 	/** Dollars a month for drawing facts. */
 	limitUsd: z.number().min(0).max(1000).default(10),
 	/** Facts from Assistant chats too. */

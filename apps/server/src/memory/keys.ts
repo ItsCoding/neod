@@ -60,6 +60,12 @@ export const createNoteKeys = (secrets: Secrets): ProjectKeys =>
 export const createFactKeys = (secrets: Secrets): FactKeys =>
 	keysAt<string | null>(secrets, memoryFactKeyName);
 
+/** The one key names of topics are sealed with and known again by: `memory/topics`. */
+export function createTopicKey(secrets: Secrets) {
+	const key = keysAt<null>(secrets, () => "memory/topics");
+	return { get: () => key.get(null), ensure: () => key.ensure(null) };
+}
+
 /** The keys paragraphs of pages are sealed with: `memory/pages/<project>`. Every paragraph is of one project. */
 export const createPageKeys = (secrets: Secrets): ProjectKeys =>
 	keysAt<string>(secrets, memoryPageKeyName);

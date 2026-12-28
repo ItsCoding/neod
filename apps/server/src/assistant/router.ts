@@ -2,6 +2,7 @@ import {
 	AssistantModel,
 	type AssistantWatchEvent,
 	AutonomyLevel,
+	ChosenModel,
 	NeoError,
 } from "@neo/shared";
 import { z } from "zod";
@@ -51,7 +52,7 @@ export const assistantRouter = router({
 		create: authedProcedure
 			.input(
 				z.object({
-					model: AssistantModel.optional(),
+					model: ChosenModel.optional(),
 					level: AutonomyLevel.optional(),
 				}),
 			)
@@ -66,7 +67,7 @@ export const assistantRouter = router({
 			}),
 
 		setModel: authedProcedure
-			.input(z.object({ id: Id, model: AssistantModel }))
+			.input(z.object({ id: Id, model: ChosenModel }))
 			.mutation(({ ctx, input }) =>
 				assistantOf(ctx).setModel(input.id, input.model),
 			),

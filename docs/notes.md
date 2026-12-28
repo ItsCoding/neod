@@ -261,7 +261,7 @@ The reminder is a push message with the name of the to-do, when it is due and th
 
 ### The Today tile on the Overview
 
-The Overview has a tile **Today** that shows what is due over all to-do lists. It is not there by itself: add it with "Edit", then "Add tile". It comes in two sizes, large and tall.
+The Overview has a tile **Today** that shows what is due over all to-do lists. It is not there by itself: add it with "Edit", then "Add tile". It is always two rows high. On a wide window drag its corner to any width from a quarter of the row; on a phone it comes large or tall.
 
 - **What it shows**: **Overdue**, **Today** and the **Next 7 days**, the earliest first, each with the name of its list, and above them how many there are. It takes every database outside the trash that has a "done" and a "due", whether or not it has a to-do view. Entries without a date and entries due later are not in it. Each group shows at most 20; "+ … more" opens Notes.
 - **Ticking** one off says so, with "Undo" for a few seconds. Undo puts back what was there, and leaves alone what somebody changed since.

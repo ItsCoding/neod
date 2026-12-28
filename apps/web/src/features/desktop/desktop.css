@@ -1081,11 +1081,6 @@ button.mb-b:focus-visible {
 	vertical-align: -3px;
 	border-radius: 3px;
 }
-.br-app .ai-img {
-	width: 28px;
-	height: 28px;
-	border-radius: 6px;
-}
 
 /* ---- launcher (Spotlight skin over the shared palette styles) ---- */
 .wm-spot-scrim {
@@ -1522,13 +1517,12 @@ body:has(.wm-dock[data-drag]) .toasts .toast {
 	}
 }
 
-/* ---- service windows and the Browser app (M6) ---- */
-.wm-body.view:has(.wv-win, .br) {
+/* ---- service windows (M6) ---- */
+.wm-body.view:has(.wv-win) {
 	padding: 0;
 	overflow: hidden;
 }
-.wv-win,
-.br {
+.wv-win {
 	display: flex;
 	flex-direction: column;
 	height: 100%;
@@ -1568,8 +1562,7 @@ body:has(.wm-dock[data-drag]) .toasts .toast {
 .wv-wait {
 	padding: 24px;
 }
-.wv-bar,
-.br-bar {
+.wv-bar {
 	display: flex;
 	align-items: center;
 	gap: 6px;
@@ -1588,136 +1581,9 @@ body:has(.wm-dock[data-drag]) .toasts .toast {
 	color: var(--fg-2);
 	border: 1px solid var(--line);
 }
-.br-tabs {
-	display: flex;
-	align-items: center;
-	gap: 4px;
-	padding: 6px 10px 0;
-	overflow-x: auto;
-}
-.br-tab {
-	display: flex;
-	align-items: center;
-	max-width: 180px;
-	border-radius: 8px 8px 0 0;
-	background: var(--surface-2);
-}
-.br-tab[data-active] {
-	background: var(--hover);
-	box-shadow: inset 0 -2px 0 var(--accent);
-}
+
 /* The strip in the window's title bar (native UI B1.1): compact tabs, no extra padding, the bar's own height. */
-.wm-titlebar .br-tabs {
-	flex: 1;
-	min-width: 0;
-	padding: 0;
-	align-self: stretch;
-	align-items: center;
-	scrollbar-width: none;
-}
-.wm-titlebar .br-tab {
-	flex: none;
-	border-radius: 7px;
-	height: 26px;
-	max-width: 168px;
-	background: transparent;
-}
-.wm-titlebar .br-tab:hover {
-	background: var(--hover);
-}
-.wm-titlebar .br-tab[data-active] {
-	background: var(--surface-2);
-	box-shadow: inset 0 0 0 1px var(--line-2);
-}
-.wm-titlebar .br-tab-b {
-	padding: 4px 2px 4px 10px;
-}
-.br-tab-b {
-	flex: 1;
-	min-width: 0;
-	padding: 6px 4px 6px 10px;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-	text-align: left;
-	background: none;
-	border: 0;
-	color: inherit;
-	font: inherit;
-	font-size: 12.5px;
-	cursor: pointer;
-}
-.br-tab-x {
-	display: grid;
-	place-items: center;
-	padding: 4px;
-	background: none;
-	border: 0;
-	color: inherit;
-	cursor: pointer;
-}
-.br-url {
-	flex: 1;
-	min-width: 0;
-	padding: 5px 10px;
-	border-radius: 8px;
-	border: 1px solid var(--line-2);
-	background: transparent;
-	color: inherit;
-	font-size: 12.5px;
-}
-.br-body {
-	position: relative;
-	flex: 1;
-	min-height: 0;
-}
-.br-page {
-	position: absolute;
-	inset: 0;
-	display: flex;
-	flex-direction: column;
-	overflow: auto;
-}
-.br-page[hidden] {
-	display: none;
-}
-.br-page > .wv {
-	flex: 1;
-}
-/* The Browser in its app frame (a window, or full screen on the phone): the frame's one column holds it whole. */
-.nx-frame[data-app-frame="browser"] > .nx-main {
-	display: flex;
-	flex-direction: column;
-	min-height: 0;
-}
-.nx-frame[data-app-frame="browser"] .br {
-	flex: 1;
-	height: auto;
-}
-/* The Browser on the phone (native UI B1.4): no page padding or scrolling of the phone's own (the Browser has its top bar
-   and its pages scroll themselves), the start page as a 2-column grid, and the tab sheet as a list of rows. */
-.nx-scroll:has(> .br) {
-	padding: 0;
-	overflow: hidden;
-	display: flex;
-	flex-direction: column;
-}
-.nx-scroll > .br {
-	flex: 1;
-}
-.nx-frame[data-layout="compact"] .br-start {
-	padding: 16px;
-}
-.nx-frame[data-layout="compact"] .br-apps {
-	grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-.nx-frame[data-layout="compact"] .br-bar {
-	padding: 6px 10px;
-}
-.nx-frame[data-layout="compact"] .br-url {
-	min-height: 40px;
-	font-size: 16px;
-}
+
 /* Touch targets of a web app's address strip on the phone. */
 .nx-frame[data-layout="compact"] .wv-bar {
 	padding: 4px 10px;
@@ -1725,55 +1591,6 @@ body:has(.wm-dock[data-drag]) .toasts .toast {
 .nx-frame[data-layout="compact"] .wv-bar .btn-icon {
 	width: 40px;
 	height: 40px;
-}
-.br-tabs.is-list {
-	flex-direction: column;
-	align-items: stretch;
-	gap: 6px;
-	padding: 0;
-	overflow: visible;
-}
-.br-tabs.is-list .br-tab {
-	max-width: none;
-	border-radius: var(--r-md);
-	border: 1px solid var(--line);
-}
-.br-tabs.is-list .br-tab-b {
-	padding: 12px 8px 12px 12px;
-	font-size: 15px;
-}
-.br-tabs.is-list .br-tab-x {
-	width: 44px;
-	height: 44px;
-}
-.br-start {
-	padding: 24px;
-	max-width: 760px;
-}
-.br-apps {
-	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-	gap: 10px;
-	margin: 12px 0;
-}
-.br-app {
-	display: flex;
-	flex-direction: column;
-	align-items: flex-start;
-	gap: 4px;
-	padding: 12px;
-	border-radius: 10px;
-	border: 1px solid var(--line-2);
-	background: transparent;
-	color: inherit;
-	font: inherit;
-	text-align: left;
-	cursor: pointer;
-}
-.br-app span {
-	font-size: 11.5px;
-	opacity: 0.7;
-	overflow-wrap: anywhere;
 }
 
 /* ---- App Drawer (Launchpad style, spec 9.4) ---- */

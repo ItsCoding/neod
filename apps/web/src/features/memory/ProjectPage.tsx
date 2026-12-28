@@ -38,6 +38,7 @@ import {
 	summarize,
 } from "./model";
 import { OnlyFactsBanner, ProjectFacts } from "./ProjectFacts";
+import { ProjectConnections } from "./ProjectLinks";
 import { ProjectNumbers } from "./ProjectNumbers";
 import {
 	memoryKeys,
@@ -335,6 +336,8 @@ export function ProjectPage({ id }: { id: string }) {
 						The two hold conversations of their own and are not merged.
 					</Banner>
 				) : null}
+
+				<ProjectConnections project={id} />
 
 				<section className="card">
 					<div className="card-h">

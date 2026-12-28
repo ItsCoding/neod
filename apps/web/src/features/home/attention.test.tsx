@@ -2,8 +2,8 @@ import type { AttentionItem } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { AttentionPills, useAttention } from "./AttentionCard";
 import { AttentionList } from "./AttentionList";
+import { useAttention } from "./attention";
 
 const mocks = vi.hoisted(() => ({
 	features: vi.fn(),
@@ -47,12 +47,7 @@ const warn: AttentionItem = {
 
 function Probe() {
 	const items = useAttention();
-	return (
-		<>
-			<AttentionPills items={items} />
-			<AttentionList items={items} />
-		</>
-	);
+	return <AttentionList items={items} />;
 }
 
 function renderProbe() {
@@ -71,14 +66,6 @@ beforeEach(() => {
 	mocks.features.mockResolvedValue(["home", "machines"]);
 	mocks.list.mockResolvedValue([error, warn]);
 	mocks.watch.mockReturnValue({ unsubscribe: mocks.unsubscribe });
-});
-
-describe("AttentionPills", () => {
-	it("counts errors and warnings apart", () => {
-		render(<AttentionPills items={[error, warn, { ...warn, id: "x" }]} />);
-		expect(screen.getByText("1 needs attention")).toBeTruthy();
-		expect(screen.getByText("2 warnings")).toBeTruthy();
-	});
 });
 
 describe("useAttention", () => {

@@ -94,6 +94,7 @@ async function liveNode(ctx: ToolCtx, id: string): Promise<NoteNode> {
 export const notesTools: ToolModule = (registry, deps) => {
 	registry.registerTool({
 		name: "notes_search",
+		shows: "find",
 		description:
 			"Search the owner's notes by words in the title, tags or text (all words must match), or list the notes with one tag. Returns id, kind, title, tags and folder path of each hit.",
 		risk: "read",
@@ -121,6 +122,7 @@ export const notesTools: ToolModule = (registry, deps) => {
 
 	registry.registerTool({
 		name: "notes_read",
+		shows: "read",
 		description:
 			"Read a note. A page returns its title, tags and text (headings, lists and quotes as Markdown; long pages are cut). A folder returns what it holds. Without an id it lists the top level.",
 		risk: "read",
@@ -161,6 +163,7 @@ export const notesTools: ToolModule = (registry, deps) => {
 
 	registry.registerTool({
 		name: "notes_create",
+		shows: "change",
 		// The text goes into the page through the live editor, not through a router: judged here.
 		policy: { app: "notes", kind: "change" },
 		description:
@@ -208,12 +211,21 @@ export const notesTools: ToolModule = (registry, deps) => {
 					);
 				throw error;
 			}
-			return { text: `Created ${kind} ${created.id} "${created.title}".` };
+			const written = kind === "page" ? await pageText(deps, created.id) : "";
+			return {
+				text: `Created ${kind} ${created.id} "${created.title}".`,
+				...(written && {
+					facts: {
+						change: { path: created.title, before: "", after: written },
+					},
+				}),
+			};
 		},
 	});
 
 	registry.registerTool({
 		name: "notes_edit",
+		shows: "change",
 		policy: { app: "notes", kind: "change" },
 		description:
 			"Change a page: its title, its tags, or its text. text with mode append (the default) adds to the end; mode replace swaps the whole text (pictures and files in the page are lost). The owner sees the change in an open editor at once. Read the page first.",
@@ -258,8 +270,13 @@ export const notesTools: ToolModule = (registry, deps) => {
 				);
 				done.push("tags");
 			}
+			let change: { path: string; before: string; after: string } | undefined;
 			if (input.text !== undefined) {
+				const before = await pageText(deps, node.id);
 				await writeText(ctx, deps, node.id, input.text, input.mode ?? "append");
+				const after = await pageText(deps, node.id);
+				if (before !== undefined && after !== undefined)
+					change = { path: node.title, before, after };
 				done.push(
 					input.mode === "replace" ? "text (replaced)" : "text (added)",
 				);
@@ -269,12 +286,14 @@ export const notesTools: ToolModule = (registry, deps) => {
 					done.length > 0
 						? `Changed ${done.join(", ")} of "${node.title}" (${node.id}).`
 						: `Nothing to change in "${node.title}" (${node.id}).`,
+				...(change && { facts: { change } }),
 			};
 		},
 	});
 
 	registry.registerTool({
 		name: "notes_delete",
+		shows: "pairs",
 		description:
 			"Move a note (and everything inside a folder) to the trash. The owner can restore it from the trash; this does not delete for good.",
 		risk: "always",
@@ -288,6 +307,21 @@ export const notesTools: ToolModule = (registry, deps) => {
 		},
 	});
 };
+
+/** A page's text as `notes_read` words it, all of it, for the view of a change; undefined where it cannot be read. */
+async function pageText(
+	deps: Record<string, unknown>,
+	id: string,
+): Promise<string | undefined> {
+	const service = serviceOf(deps);
+	if (!service) return undefined;
+	try {
+		const slate = await createNoteContentSource(service.store).slateJson(id);
+		return textOfSlate(slate ?? [], Number.POSITIVE_INFINITY).text;
+	} catch {
+		return undefined;
+	}
+}
 
 const lower = (message: string): string =>
 	message.length > 0

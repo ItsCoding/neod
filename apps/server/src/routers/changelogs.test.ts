@@ -231,7 +231,7 @@ describe("maintenance.changelogs", () => {
 		);
 		expect(status).toMatchObject({
 			keyAvailable: true,
-			model: "claude-sonnet-5-5",
+			model: "claude-sonnet-5-6",
 			schedule: { enabled: true, weekday: "sun", time: "06:00" },
 			running: null,
 			monthMicros: 0,

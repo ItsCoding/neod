@@ -188,12 +188,11 @@ describe("service windows in the shell", () => {
 		expect(within(menu).queryByText("New window")).toBeNull();
 	});
 
-	it("the launcher does not list the service app itself, but lists the Browser", async () => {
+	it("the launcher does not list the service app itself", async () => {
 		renderShell();
 		fireEvent.keyDown(document.body, { key: "k", code: "KeyK", ctrlKey: true });
 		const dialog = await screen.findByRole("dialog");
 		expect(within(dialog).queryByText("Web apps")).toBeNull();
-		expect(within(dialog).getByText("Browser")).toBeTruthy();
 	});
 
 	it("a deep link opens the service, resolving it when the list is not there yet", async () => {
@@ -236,29 +235,9 @@ describe("service windows in the shell", () => {
 		expect(windows(controller)[0]?.key).toBe("svc:aaaaaaaaaaaa");
 	});
 
-	it("a start page tile of the Browser opens the app's own window, twice focuses it, and adds no Browser tab (native UI B1.2)", async () => {
-		const controller = renderShell();
-		fireEvent.keyDown(document.body, { key: "k", code: "KeyK", ctrlKey: true });
-		const dialog = await screen.findByRole("dialog");
-		fireEvent.click(within(dialog).getByText("Browser"));
-		const browser = await screen.findByRole("region", { name: "Browser" });
-		const tile = await within(browser).findByRole("button", { name: /Wiki/ });
-		fireEvent.click(tile);
-		const keys = () => windows(controller).map((w) => w.key);
-		expect(keys()).toEqual(["browser", "svc:aaaaaaaaaaaa"]);
-		fireEvent.click(tile);
-		expect(keys()).toEqual(["browser", "svc:aaaaaaaaaaaa"]);
-		expect(within(browser).getAllByRole("tab")).toHaveLength(1);
-		// the app runs in its own window, and nothing of it is framed inside the Browser
-		expect(screen.getByRole("region", { name: "Wiki" })).toBeTruthy();
-		expect(browser.querySelector("iframe")).toBeNull();
-	});
-
 	it("without the services feature the apps do not exist and a saved service window is dropped", () => {
 		const only = appsFor(["desktop"]);
-		expect(only.some((a) => a.id === "service" || a.id === "browser")).toBe(
-			false,
-		);
+		expect(only.some((a) => a.id === "service")).toBe(false);
 		const controller = testController();
 		expect(launchService(controller, only, WIKI)).toBeNull();
 		expect(windows(controller)).toHaveLength(0);

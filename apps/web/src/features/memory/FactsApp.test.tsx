@@ -1,3 +1,4 @@
+import { NEEDS_RETENTION } from "@neo/shared";
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
@@ -187,6 +188,18 @@ describe("the list of facts", () => {
 		).toBeTruthy();
 		expect(
 			screen.getByRole("link", { name: "Set up Draw facts" }),
+		).toHaveProperty("href", expect.stringContaining("/memory/storage"));
+	});
+
+	test("says that Opus was refused for data retention, and offers Sonnet", async () => {
+		api.memory.draw.status.query.mockResolvedValue(
+			drawStatus({ state: "retention" }),
+		);
+		renderMemory("/memory/facts");
+		expect(await text("Facts are not drawn right now")).toBeTruthy();
+		expect(document.body.textContent).toContain(NEEDS_RETENTION);
+		expect(
+			screen.getByRole("link", { name: "Choose Sonnet 5.6" }),
 		).toHaveProperty("href", expect.stringContaining("/memory/storage"));
 	});
 

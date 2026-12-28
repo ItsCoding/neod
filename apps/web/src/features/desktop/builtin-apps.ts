@@ -197,20 +197,6 @@ export const BUILTIN_APPS: readonly AppDef[] = [
 		load: routerWindow,
 	},
 	{
-		// One window with its tabs in the title bar; a second launch focuses it and opens a new tab. It frames only
-		// neo-routed addresses and opens everything else in a real tab (spec 9.6, native UI 9.11).
-		id: "browser",
-		title: "Browser",
-		icon: "globe",
-		tone: "teal",
-		feature: "desktop.services",
-		single: true,
-		defaultSize: { w: 1000, h: 660 },
-		minSize: { w: 420, h: 320 },
-		kw: "web apps services address url internet",
-		load: () => import("./BrowserApp"),
-	},
-	{
 		// The window of one gateway route (key `svc:<routeId>`); the Dock gives each route its own entry (`buildDockModel`).
 		id: "service",
 		title: "Web apps",

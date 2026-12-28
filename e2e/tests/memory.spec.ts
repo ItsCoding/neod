@@ -449,3 +449,46 @@ test("a delivery shows on Usage and Timeline; deleted, it is gone", async ({
 		"No tokens in this time.",
 	);
 });
+
+test("a list ticked with the neod command waits for one click", async ({
+	page,
+	server,
+}) => {
+	await firstRunSetupWithNames(page, server, FAKE_CLOUDFLARE_TOKEN);
+	await gotoApp(page, "/memory/computers");
+	const app = appFrame(page, "memory");
+	await app.getByRole("button", { name: "Add a computer" }).first().click();
+	const add = page.getByRole("dialog", { name: "Add a computer" });
+	const command = add.locator(".mm-cmdbox code").first();
+	await expect(command).toContainText("curl -fsS https://neo.lab.example.test");
+	const laptop = await connectComputer(
+		server,
+		(await command.textContent()) ?? "",
+		"laptop",
+	);
+	await page
+		.getByRole("dialog", { name: "laptop is connected" })
+		.getByRole("button", { name: "Done" })
+		.click();
+
+	const item = {
+		answer: "yes",
+		older: true,
+		sessions: 3,
+		notes: 0,
+	};
+	const state = await laptop.list([
+		{ ...item, name: "shop-api", label: "~/work/shop-api" },
+		{ ...item, name: "garden-notes", label: "~/work/garden-notes" },
+	]);
+	await expect(
+		app.getByRole("heading", { name: "Remember 2 projects from laptop?" }),
+		// the page looks for lists every few seconds
+	).toBeVisible({ timeout: 15_000 });
+	expect(await state()).toBe("waiting");
+	await app.getByRole("button", { name: "Remember these" }).click();
+	await expect.poll(state).toBe("confirmed");
+	await expect(app.getByRole("button", { name: "Remember these" })).toHaveCount(
+		0,
+	);
+});

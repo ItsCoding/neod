@@ -22,6 +22,7 @@ import {
 	setting,
 } from "../../db/schema.js";
 import { monthsBefore } from "../keep.js";
+import type { Lists } from "../lists.js";
 import { type Projects, stopFor } from "../projects.js";
 import type { Deletion } from "../remove.js";
 import type { ImportedItem } from "../running/imported.js";
@@ -41,6 +42,8 @@ const Computer = z.object({
 	names: z.record(z.string(), MemoryId),
 	/** Folders answered Yes that the owner unticked. */
 	skip: z.array(z.string()).default([]),
+	/** Where lists of the `neod` command started it: these folders and no other one. */
+	only: z.array(z.string()).optional(),
 	/** Which start of the import is in force: a number no earlier one had. */
 	run: z.number().int().default(0),
 	/** The owner asked for the names of the projects without a folder. */
@@ -88,6 +91,11 @@ export interface ClaudeMemImport {
 	status(): MemoryClaudeMem;
 	/** Throws `NeoError` for a computer that never said what it has, or a project that takes nothing. */
 	start(input: MemoryClaudeMemStart): void;
+	/**
+	 * For a list ticked with the `neod` command and confirmed with the password: imports the notes of the folders `ids`,
+	 * and of no other that was answered Yes before. False: this computer has not said that claude-mem is there.
+	 */
+	startList(device: string, ids: readonly string[]): boolean;
 	stop(device: string): void;
 	/** Deletes everything imported, or what is in one project; returns how many. No import brings it back. */
 	remove(project?: string): number;
@@ -106,6 +114,8 @@ export function createClaudeMemImport(deps: {
 	gone(device: string, session: string): boolean;
 	/** Deletes notes for good, also out of the search index and the Assistant's chats. */
 	deleteNotes(ids: string[]): void;
+	/** The lists ticked with the `neod` command: what they allowed and has not started ends with a Stop or a deletion. */
+	lists?: Pick<Lists, "dropNotes" | "clear">;
 }): ClaudeMemImport {
 	const { db, clock, projects, running } = deps;
 
@@ -158,8 +168,25 @@ export function createClaudeMemImport(deps: {
 			.all()
 			.every((row) => row.answer === "yes");
 
+	/** The folders answered Yes that nothing is imported of. */
+	const leftOut = (device: string, { skip, only }: Computer): string[] => {
+		if (!only) return skip;
+		const others = db
+			.select({ localId: memoryAnswer.localId })
+			.from(memoryAnswer)
+			.where(
+				and(eq(memoryAnswer.deviceId, device), eq(memoryAnswer.answer, "yes")),
+			)
+			.all()
+			.map((row) => row.localId)
+			.filter((id) => !only.includes(id));
+		return [...new Set([...skip, ...others])];
+	};
+
 	const wanted = (device: string): ClaudeMemWanted | undefined => {
-		const { on, names, skip, run } = computer(device);
+		const of = computer(device);
+		const { on, names, run } = of;
+		const skip = leftOut(device, of);
 		return on
 			? { names: Object.keys(names), ...(skip.length > 0 && { skip }), run }
 			: undefined;
@@ -187,10 +214,13 @@ export function createClaudeMemImport(deps: {
 		device: string,
 		batch: Batch,
 	): { project: string; end?: never } | { end: ClaudeMemAnswer } {
-		const { on, names, skip } = computer(device);
+		const { on, names, skip, only } = computer(device);
 		if (!on) return { end: { reply: { off: true } } };
 		if (batch.localId !== undefined) {
-			if (skip.includes(batch.localId))
+			if (
+				skip.includes(batch.localId) ||
+				(only && !only.includes(batch.localId))
+			)
 				return { end: { reply: { stop: true, answer: null } } };
 			const gate = projects.gate(device, batch.localId);
 			// a full Yes only: nothing is imported of an "Only facts" folder
@@ -330,7 +360,7 @@ export function createClaudeMemImport(deps: {
 										name,
 										project,
 									})),
-									skip: of.skip,
+									skip: leftOut(id, of),
 									folders: db
 										.select({
 											localId: memoryAnswer.localId,
@@ -346,6 +376,25 @@ export function createClaudeMemImport(deps: {
 						: [];
 				});
 			return { computers, imported: running.imported.counts() };
+		},
+		startList(device, ids) {
+			const of = computer(device);
+			if (!of.found) return false;
+			// an import the owner started for the computer stays as wide as it is; else it is for the lists' folders only
+			const only =
+				of.on && !of.only
+					? undefined
+					: [...new Set([...(of.on ? (of.only ?? []) : []), ...ids])];
+			change(device, {
+				on: true,
+				only,
+				skip: of.on ? of.skip.filter((id) => !ids.includes(id)) : [],
+				// names filed for an earlier import are not taken up again with a list
+				...(!of.on && { names: {} }),
+				run: Math.max(of.run + 1, clock()),
+				progress: null,
+			});
+			return true;
 		},
 		start({ device, names, skip = [] }) {
 			const found = known(device);
@@ -374,12 +423,14 @@ export function createClaudeMemImport(deps: {
 					names.map((n) => [n.name, n.project ?? own(n.name)]),
 				),
 				skip,
+				only: undefined,
 				// the time, so that after a restore no start has a number the computer already had
 				run: Math.max(computer(device).run + 1, clock()),
 				progress: null,
 			});
 		},
 		stop(device) {
+			deps.lists?.dropNotes(device);
 			if (read()[device])
 				change(device, {
 					on: false,
@@ -388,14 +439,19 @@ export function createClaudeMemImport(deps: {
 				});
 		},
 		remove(project) {
+			deps.lists?.dropNotes();
 			offAll();
 			const ids = running.imported.ids(project);
 			deps.deleteNotes(ids);
 			return ids.length;
 		},
 		deleted(what) {
-			if (!("forget" in what) && what.by === "everything") return write({});
+			if (!("forget" in what) && what.by === "everything") {
+				deps.lists?.clear();
+				return write({});
+			}
 			if (!("forget" in what) && what.by === "device") {
+				deps.lists?.dropNotes(what.device);
 				const { [what.device]: _, ...rest } = read();
 				return write(rest);
 			}

@@ -17,7 +17,7 @@ const chat = (
 ): AssistantChat => ({
 	id,
 	title: id,
-	model: "claude-sonnet-5-5",
+	model: "claude-sonnet-5-6",
 	level: "normal",
 	state,
 	costMicros: 0,

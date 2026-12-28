@@ -542,6 +542,21 @@ header.nx-nav {
 	font-size: 16px;
 	font-weight: 500;
 }
+/* an action that counts something open: the number beside its icon, in the colour of a fault */
+.nx-nav-act.counted {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 4px;
+	color: var(--bad);
+}
+.nx-nav-act.counted b {
+	padding: 0 6px;
+	border-radius: 99px;
+	background: var(--bad);
+	color: #fff;
+	font: 600 11px / 17px var(--font-mono);
+}
 .nx-nav-act-l {
 	min-width: 0;
 	overflow: hidden;

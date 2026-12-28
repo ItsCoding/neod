@@ -1,3 +1,4 @@
+import clsx from "clsx";
 import { Icon } from "@/components/icons";
 import { Kebab, type MenuItem } from "@/components/ui/menu";
 import type { ScreenAction } from "./ScreenChrome";
@@ -74,7 +75,11 @@ export function NavBar({
 					<button
 						key={action.id}
 						type="button"
-						className={action.primary ? "nx-nav-act labelled" : "nx-nav-act"}
+						className={clsx(
+							"nx-nav-act",
+							action.primary && "labelled",
+							action.count !== undefined && "counted",
+						)}
 						data-primary={action.primary ? "" : undefined}
 						aria-label={action.label}
 						title={action.label}
@@ -82,6 +87,7 @@ export function NavBar({
 						onClick={() => onAction(action)}
 					>
 						<Icon name={action.icon ?? "more-horizontal"} />
+						{action.count !== undefined ? <b>{action.count}</b> : null}
 						{/* the main action says what it does; the others have their name as a tooltip and for screen readers */}
 						{action.primary ? (
 							<span className="nx-nav-act-l">{shortLabel(action.label)}</span>

@@ -1,4 +1,4 @@
-import { MemoryPageSettings } from "@neo/shared";
+import { MemoryPageSettings, storedModelName } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../../db/open.js";
@@ -28,7 +28,8 @@ export function writePageSettings(
 	next: MemoryPageSettings,
 	now: number,
 ): void {
-	const value = { v: 1, ...MemoryPageSettings.parse(next) };
+	const parsed = MemoryPageSettings.parse(next);
+	const value = { v: 1, ...parsed, model: storedModelName(parsed.model) };
 	db.insert(setting)
 		.values({ key: KEY, value, updatedAt: now })
 		.onConflictDoUpdate({ target: setting.key, set: { value, updatedAt: now } })

@@ -3,6 +3,7 @@ import {
 	type MemoryFact,
 	type MemoryFactSource,
 	type MemoryViewRow,
+	NEEDS_RETENTION,
 	NeoError,
 } from "@neo/shared";
 import { and, desc, eq, gte, sql } from "drizzle-orm";
@@ -21,6 +22,7 @@ import {
 } from "../../db/schema.js";
 import { MemoryLater } from "../errors.js";
 import { type Facts, factDevice } from "../facts/store.js";
+import type { Topics } from "../facts/topics.js";
 import type { ImportedDraw, ImportedGroup } from "../import/drawn.js";
 import { answersFor, saidByComputer } from "../installation.js";
 import { mayWriteFrom } from "../pages/input.js";
@@ -55,7 +57,11 @@ export const SET_ASIDE = RETRY_MS.length + 1;
 /** So many failures in a row, over all sessions, stop all drawing for a while. */
 const FAILURES = 3;
 const PAUSE_MS = 60 * 60_000;
+/** How often a model that the account's data retention refuses is asked again: it cannot change by itself. */
+const REFUSED_MS = 24 * 60 * 60_000;
 const KNOWN_MAX = 60;
+/** Of what is new, what the closest known facts are looked for with: its end. */
+const NEAR_CHARS = 1000;
 /** What an answer is guessed to be for an estimate, in tokens. */
 const GUESSED_OUTPUT = 1000;
 /** Kept free in a call of imported notes, for what stands around the rows. */
@@ -78,6 +84,8 @@ export interface DrawStatus {
 	overLimit: boolean;
 	/** Since when calls fail; null while they do not. */
 	failingSince: number | null;
+	/** The account keeps too little for the model: nothing is sent before this time, unless the model changes. */
+	refusedUntil: number | null;
 	lastAt: number | null;
 }
 
@@ -120,13 +128,15 @@ export interface DrawQueue {
 	/** Takes a project's older sessions in too. Returns how many. Throws `NeoError` while drawing is off. */
 	older(project: string): number;
 	status(): DrawStatus;
-	/** Whether drawing is paused after failures. */
+	/** Whether nothing can be drawn now: paused after failures, or refused for the account's data retention. */
 	failing(): boolean;
 	setAside(): SetAside[];
 	/** Takes a session that was set aside again. */
 	retry(session: string): void;
 	/** Takes all of them again, and ends a pause after failures. */
 	retryAll(): void;
+	/** Forgets a refusal for data retention: the owner asked to try again. */
+	lift(): void;
 	/** By project; nothing while drawing is off. */
 	olderList(): Older[];
 	/** The "Only facts" sessions whose text waits. */
@@ -163,6 +173,14 @@ export interface DrawQueueDeps {
 	running?: Pick<RunningNotes, "add" | "ofSession">;
 	/** The notes imported from claude-mem; without it none are drawn from. */
 	imported?: ImportedDraw;
+	/** Topics drawn facts are put on; without it none are named. */
+	topics?: Pick<Topics, "names" | "assign">;
+	/** The projects the computer that wrote rows of a project may see: whose topic names its call may hold. */
+	sight?: (device: string, project: string | null) => string[];
+	/** The projects that may be sent at all: whose topic names a chat's call may hold. */
+	sendable?: () => string[];
+	/** The facts of a project closest to some words; without it the newest alone are known. */
+	closest?: (project: string, words: string) => Promise<string[]>;
 	/** False while what was deleted may not be applied: nothing is sent then. */
 	open?: () => boolean;
 	/** What was noted as deleted, whether or not its rows are gone yet. */
@@ -195,7 +213,7 @@ const columns = {
 
 type Known = (KnownFact & { id: string })[];
 /** `known`: the list a run's calls are put together from; `now`: the same list as it reads at this moment. */
-type Listed = { known: Known; now: () => Known };
+type Listed = { known: Known; now: () => Known; topics: () => string[] };
 /**
  * What the model made of a session's calls; `stop`: no call can be made now; `dear`: not this session's; `skip`: what was
  * decided meanwhile says this one is not sent.
@@ -217,6 +235,20 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 	let pausedUntil = 0;
 	let failingSince: number | null = null;
 	let lastAt: number | null = null;
+	/** The model and key Anthropic last refused for the account's data retention, and when. */
+	let refusal: { model: string; key: string | undefined; at: number } | null =
+		null;
+	/** Until when nothing is sent; another model, another key or a day ends it. */
+	const refusedUntil = () => {
+		if (
+			refusal &&
+			(refusal.model !== readDrawSettings(db).model ||
+				refusal.key !== model.keyTag?.() ||
+				clock() >= refusal.at + REFUSED_MS)
+		)
+			refusal = null;
+		return refusal ? refusal.at + REFUSED_MS : null;
+	};
 	/** Whether the last round left a session that did not fit what is left of the month. */
 	let overLimit = false;
 	/** One session at a time, a round or one asked for by the owner. */
@@ -257,7 +289,11 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 
 	// A computer writes what is read here, so the call names it only what that computer may see: otherwise its own
 	// session could have the model repeat what others sent.
-	const knownOf = (project: string | null, device?: string): Known => {
+	const knownOf = (
+		project: string | null,
+		device?: string,
+		near: readonly string[] = [],
+	): Known => {
 		const given =
 			device === undefined ||
 			project === null ||
@@ -272,7 +308,24 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 					),
 				)
 				.get() !== undefined;
-		return sendable(project, given ? undefined : device).map((fact, i) => ({
+		const own = given ? undefined : device;
+		// half the places are for the facts closest to what is new, the rest for the newest
+		const close = near
+			.flatMap((id) => {
+				const fact = facts.get(id)?.fact;
+				return fact &&
+					fact.state === "current" &&
+					fact.project === project &&
+					(own === undefined || factDevice(fact) === own) &&
+					goes(project, fact)
+					? [fact]
+					: [];
+			})
+			.slice(0, KNOWN_MAX / 2);
+		const newest = sendable(project, own)
+			.filter((fact) => !close.some((other) => other.id === fact.id))
+			.slice(0, KNOWN_MAX - close.length);
+		return [...newest, ...close].map((fact, i) => ({
 			id: fact.id,
 			n: i + 1,
 			kind: fact.kind,
@@ -281,10 +334,40 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 	};
 
 	/** The facts that go along as already known: as listed for this run, and as they read now. */
-	const listedFor = (project: string | null, device?: string): Listed => {
-		const now = () => knownOf(project, device);
-		return { known: now(), now };
+	const listedFor = (
+		project: string | null,
+		device?: string,
+		near?: readonly string[],
+	): Listed => {
+		const now = () => knownOf(project, device, near);
+		// what the computer that wrote the rows may be told, and nothing where that cannot be said
+		const topics = () => {
+			// a chat of the Assistant has no computer: it goes by what may be sent
+			const sight =
+				device === undefined
+					? deps.sendable?.()
+					: deps.sight?.(device, project);
+			return sight === undefined
+				? []
+				: (deps.topics?.names(project, sight) ?? []);
+		};
+		return { known: now(), now, topics };
 	};
+
+	/** The facts of the project that are closest to what somebody typed or did in these rows. */
+	async function nearest(project: string, rows: MemoryViewRow[]) {
+		const typed = rows.filter((row) => row.kind === "message");
+		const words = (typed.length > 0 ? typed : rows)
+			.map((row) => row.text)
+			.join("\n")
+			.slice(-NEAR_CHARS);
+		try {
+			return (await deps.closest?.(project, words)) ?? [];
+		} catch {
+			// no search, no help: the newest alone
+			return [];
+		}
+	}
 
 	const callsOf = (rows: MemoryViewRow[], known: Known, interactive: boolean) =>
 		drawCalls(
@@ -351,10 +434,12 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		const draw = async (built: DrawCall) => {
 			for (;;) {
 				forget();
+				const topics = listed.topics();
 				const call = {
 					...built,
 					rows: built.rows.filter((row) => rowStays(row.number)),
 					known: standing(built.known),
+					...(topics.length > 0 && { topics }),
 					// each call takes in the summary of the one before
 					...(built.notes && { notes: { summary: soFar } }),
 				};
@@ -389,6 +474,16 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			}
 			if (!result.ok) {
 				if (result.code === "held") return { skip: true };
+				// no session's failure: nothing can be drawn with this model until a day has passed or it is another one
+				if (result.code === "retention") {
+					// what was called, which the owner may have changed while it was out
+					refusal = {
+						model: result.model ?? readDrawSettings(db).model,
+						key: result.key,
+						at: clock(),
+					};
+					return { stop: true };
+				}
 				return ["no-key", "limit", "off"].includes(result.code)
 					? { stop: true }
 					: { failed: result.code };
@@ -464,18 +559,30 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		source: (number: number) => MemoryFactSource,
 	) {
 		for (const fact of found)
-			facts.add({
-				project,
-				kind: fact.kind,
-				text: fact.text,
-				quote: fact.quote,
-				title: fact.title,
-				level: fact.level,
-				origin: "session",
-				source: source(fact.row),
-				happenedAt: rows.find((r) => r.number === fact.row)?.at ?? clock(),
-				replaces: fact.replaces === null ? null : known[fact.replaces - 1]?.id,
-			});
+			onTopics(
+				facts.add({
+					project,
+					kind: fact.kind,
+					text: fact.text,
+					quote: fact.quote,
+					title: fact.title,
+					level: fact.level,
+					origin: "session",
+					source: source(fact.row),
+					happenedAt: rows.find((r) => r.number === fact.row)?.at ?? clock(),
+					replaces:
+						fact.replaces === null ? null : known[fact.replaces - 1]?.id,
+					sameAs: fact.same ? known[fact.same - 1]?.id : null,
+					lasting: fact.lasting,
+				}),
+				fact,
+			);
+	}
+
+	/** Puts what was taken in on the topics the model named for it. */
+	function onTopics(added: ReturnType<Facts["add"]>, drawn: Accepted) {
+		if (added.fact && drawn.topics)
+			deps.topics?.assign(added.fact.id, drawn.topics, "neod");
 	}
 
 	/** Counts a failure; returns when to try again, null when the session is set aside. */
@@ -506,6 +613,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		failures = 0;
 		pausedUntil = 0;
 		failingSince = null;
+		refusal = null;
 	}
 
 	// ------------------------------------------------------------------------------------------------ stored sessions
@@ -593,7 +701,11 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			return true;
 		}
 		if (rows.length === 0) return true;
-		const listed = listedFor(s.projectId, s.deviceId);
+		const listed = listedFor(
+			s.projectId,
+			s.deviceId,
+			await nearest(s.projectId, rows),
+		);
 		const { known } = listed;
 		const noting = noted(s);
 		const summaryId = deps.running?.ofSession(s.id).summary?.id;
@@ -736,7 +848,11 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			return true;
 		}
 		if (rows.length === 0) return true;
-		const listed = listedFor(p.projectId, p.deviceId);
+		const listed = listedFor(
+			p.projectId,
+			p.deviceId,
+			await nearest(p.projectId, rows),
+		);
 		const { known } = listed;
 		const asked = await ask(
 			callsOf(rows, known, p.interactive),
@@ -835,19 +951,23 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 				for (const fact of asked.found) {
 					const row = rows.find((r) => r.number === fact.row);
 					if (!row) continue;
-					facts.add({
-						project: null,
-						kind: fact.kind,
-						text: fact.text,
-						quote: fact.quote,
-						title: fact.title,
-						level: fact.level,
-						origin: "chat",
-						source: { type: "chat", chat: c.id, message: row.uuid },
-						happenedAt: row.at,
-						replaces:
-							fact.replaces === null ? null : known[fact.replaces - 1]?.id,
-					});
+					onTopics(
+						facts.add({
+							project: null,
+							kind: fact.kind,
+							text: fact.text,
+							quote: fact.quote,
+							title: fact.title,
+							level: fact.level,
+							origin: "chat",
+							source: { type: "chat", chat: c.id, message: row.uuid },
+							happenedAt: row.at,
+							replaces:
+								fact.replaces === null ? null : known[fact.replaces - 1]?.id,
+							lasting: fact.lasting,
+						}),
+						fact,
+					);
 				}
 				markChat(c.id, { uptoAt: c.updatedAt, attempts: 0, nextAt: null });
 			});
@@ -942,7 +1062,10 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 						origin: "import",
 						source: { type: "none", device: group.deviceId },
 						happenedAt: from.at,
+						sameAs: fact.same ? known[fact.same - 1]?.id : null,
+						lasting: fact.lasting,
 					});
+					onTopics(added, fact);
 					// old notes take no fact's place; one that was there already does not go with the note
 					if (added.outcome !== "known" && added.fact)
 						imported.link(added.fact.id, from.id);
@@ -961,6 +1084,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 
 	const ready = () =>
 		clock() >= pausedUntil &&
+		refusedUntil() === null &&
 		deps.open?.() !== false &&
 		model.ready() === "ready";
 
@@ -1156,11 +1280,12 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 				lost: pending?.lost() ?? 0,
 				failing: clock() < pausedUntil,
 				failingSince: clock() < pausedUntil ? failingSince : null,
+				refusedUntil: refusedUntil(),
 				overLimit,
 				lastAt,
 			};
 		},
-		failing: () => clock() < pausedUntil,
+		failing: () => clock() < pausedUntil || refusedUntil() !== null,
 		setAside: () =>
 			waiting()
 				.filter((s) => s.attempts >= SET_ASIDE)
@@ -1187,6 +1312,9 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 				.where(gte(memoryChatDraw.attempts, SET_ASIDE))
 				.run();
 			fresh();
+		},
+		lift() {
+			refusal = null;
 		},
 		olderList() {
 			const { on, since, older } = readDrawSettings(db);
@@ -1230,7 +1358,10 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 				}
 				fresh();
 				if (!(await drawPending({ ...found, attempts: 0 })))
-					throw new NeoError("CONFLICT", limit);
+					throw new NeoError(
+						"CONFLICT",
+						refusedUntil() === null ? limit : NEEDS_RETENTION,
+					);
 			});
 		},
 	};

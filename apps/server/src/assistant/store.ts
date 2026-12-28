@@ -3,10 +3,12 @@ import {
 	type AssistantModel,
 	type AutonomyLevel,
 	type ChatState,
+	currentModelName,
 	type MessageRole,
 	type MessageStatus,
 	NeoError,
 	type RunState,
+	storedModelName,
 } from "@neo/shared";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
@@ -88,8 +90,19 @@ export function createStore(
 	clock: () => number = Date.now,
 	newId: () => string = randomUUID,
 ) {
-	const chatRow = (id: string) =>
-		db.select().from(assistantChat).where(eq(assistantChat.id, id)).get();
+	// The model is stored under the name an older neod knows (`storedModelName`) and read as today's.
+	const chatOf = (row: StoredChat): StoredChat => ({
+		...row,
+		model: currentModelName(row.model),
+	});
+	const chatRow = (id: string) => {
+		const row = db
+			.select()
+			.from(assistantChat)
+			.where(eq(assistantChat.id, id))
+			.get();
+		return row && chatOf(row);
+	};
 
 	const getMessage = (
 		chatId: string,
@@ -164,18 +177,20 @@ export function createStore(
 			title?: string;
 		}): StoredChat {
 			const now = clock();
-			return db
-				.insert(assistantChat)
-				.values({
-					id: newId(),
-					title: input.title ?? "",
-					model: input.model,
-					level: input.level,
-					createdAt: now,
-					updatedAt: now,
-				})
-				.returning()
-				.get();
+			return chatOf(
+				db
+					.insert(assistantChat)
+					.values({
+						id: newId(),
+						title: input.title ?? "",
+						model: storedModelName(input.model),
+						level: input.level,
+						createdAt: now,
+						updatedAt: now,
+					})
+					.returning()
+					.get(),
+			);
 		},
 
 		getChat: chatRow,
@@ -187,7 +202,8 @@ export function createStore(
 				.from(assistantChat)
 				.orderBy(desc(assistantChat.updatedAt), desc(assistantChat.createdAt))
 				.limit(limit)
-				.all();
+				.all()
+				.map(chatOf);
 		},
 
 		setTitle(id: string, title: string): void {
@@ -198,7 +214,7 @@ export function createStore(
 		},
 		setModel(id: string, model: AssistantModel): void {
 			db.update(assistantChat)
-				.set({ model })
+				.set({ model: storedModelName(model) })
 				.where(eq(assistantChat.id, id))
 				.run();
 		},

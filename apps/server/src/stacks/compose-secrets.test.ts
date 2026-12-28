@@ -154,3 +154,12 @@ describe("the time it takes grows with the text only", () => {
 		expect(hideComposeSecrets(text)).not.toContain("secret");
 	});
 });
+
+test("hides a password that is an everyday word only where it stands", () => {
+	const shown = hideComposeSecrets(
+		"services:\n  db:\n    environment:\n      DB_USER: admin\n      DB_PASSWORD: admin\n      SITE: http://admin.example.com\n",
+	);
+	expect(shown).toBe(
+		"services:\n  db:\n    environment:\n      DB_USER: admin\n      DB_PASSWORD: [redacted]\n      SITE: http://admin.example.com\n",
+	);
+});

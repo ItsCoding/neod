@@ -6,8 +6,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TimeSeriesChart } from "@/components/charts/TimeSeriesChart";
 import { ToastProvider } from "@/components/ui/toast";
 import { type AppHost, AppHostContext } from "@/features/native/app-host";
+import {
+	ScreenChromeProvider,
+	useScreenState,
+} from "@/features/native/ScreenChrome";
 import { setCover } from "@/lib/signed-out";
 import { mockViewport } from "@/test/media";
+import { attentionKey } from "./attention";
 import { HomePage } from "./HomePage";
 
 const mocks = vi.hoisted(() => ({
@@ -51,11 +56,35 @@ vi.mock("@/lib/trpc", () => ({
 
 // The attention links are plain anchors here: no router in this test.
 vi.mock("@/components/shell/nav", () => ({
-	NavLink: ({ href, children }: { href: string; children?: ReactNode }) => (
-		<a href={href}>{children}</a>
+	NavLink: ({
+		href,
+		children,
+		onFollow,
+		"aria-label": label,
+	}: {
+		href: string;
+		children?: ReactNode;
+		onFollow?: () => void;
+		"aria-label"?: string;
+	}) => (
+		<a
+			href={href}
+			aria-label={label}
+			onClick={(event) => {
+				event.preventDefault();
+				onFollow?.();
+			}}
+		>
+			{children}
+		</a>
 	),
 	useGo: () => vi.fn(),
 	isPlainClick: () => true,
+}));
+
+// The choices of an item ask for the password again through this; nothing here gets that far.
+vi.mock("@/features/auth/ConfirmDialog", () => ({
+	useRetryAfterConfirm: () => (run: () => Promise<unknown>) => run(),
 }));
 
 // Spy on the real chart so the tests can read the points each card is given.
@@ -178,36 +207,14 @@ describe("Home live metrics", () => {
 
 		const cpu = screen.getByRole("region", { name: "CPU" });
 		expect(within(cpu).getByText("23", { exact: true })).toBeTruthy();
+		const status = screen.getByRole("region", { name: "System status" });
 		expect(
-			screen.getByRole("heading", { name: "All systems operational" }),
+			within(status).getByRole("heading", { name: "neo-host" }),
 		).toBeTruthy();
 		expect(mocks.history).toHaveBeenCalledWith({ range: "1h" });
 	});
 
-	it("says Checking… in a neutral banner until the attention list is read, then All systems operational", async () => {
-		mocks.features.mockResolvedValue(["home", "machines"]);
-		let answer: (items: unknown[]) => void = () => {};
-		mocks.attention.mockImplementation(
-			() =>
-				new Promise((resolve) => {
-					answer = resolve;
-				}),
-		);
-		renderHome();
-		await waitFor(() => expect(mocks.subscribe).toHaveBeenCalledOnce());
-		emit({ kind: "snapshot", latest: sample(T0, 23) });
-		const heading = await screen.findByRole("heading", { name: "Checking…" });
-		expect(screen.queryByText("All systems operational")).toBeNull();
-		expect(
-			heading.closest("section")?.querySelector(".hm-sdot")?.className,
-		).toMatch(/is-neutral/);
-		answer([]);
-		expect(
-			await screen.findByRole("heading", { name: "All systems operational" }),
-		).toBeTruthy();
-	});
-
-	it("turns the banner into Needs attention while machines report a problem", async () => {
+	it("keeps the attention list out of the banner: its tile shows what is open", async () => {
 		mocks.features.mockResolvedValue(["home", "machines"]);
 		mocks.attention.mockResolvedValue([
 			{
@@ -221,13 +228,14 @@ describe("Home live metrics", () => {
 		renderHome();
 		await waitFor(() => expect(mocks.subscribe).toHaveBeenCalledOnce());
 		emit({ kind: "snapshot", latest: sample(T0, 23) });
+		const tile = screen.getByRole("region", { name: "Needs attention" });
+		expect(await within(tile).findByText("Pool below reserve")).toBeTruthy();
+		const status = screen.getByRole("region", { name: "System status" });
+		expect(within(status).queryByText("Pool below reserve")).toBeNull();
 		expect(
-			await screen.findByRole("heading", { name: "Needs attention" }),
+			within(status).getByRole("heading", { name: "neo-host" }),
 		).toBeTruthy();
-		expect(screen.getByText("1 needs attention")).toBeTruthy();
-		expect(
-			screen.getByRole("region", { name: "Needs attention" }),
-		).toBeTruthy();
+		expect(status.querySelector(".hm-sdot")?.className).toBe("hm-sdot");
 	});
 
 	it("shows Reconnecting after a drop, then takes the fresh snapshot without duplicate points", async () => {
@@ -378,13 +386,13 @@ describe("Home tiles adapt to their size and the frame to its width", () => {
 		expect(screen.queryByLabelText("CPU history")).toBeNull();
 	});
 
-	it("a wide frame lays the grid out in 4 columns, a compact one in 2", async () => {
+	it("a wide frame lays the grid out in 12 columns, a compact one in 2", async () => {
 		renderIn(true);
 		expect(
 			(await screen.findByRole("region", { name: "CPU" }))
 				.closest(".hm-grid")
 				?.getAttribute("data-columns"),
-		).toBe("4");
+		).toBe("12");
 	});
 
 	it("a compact frame uses the phone layout in 2 columns", async () => {
@@ -394,5 +402,261 @@ describe("Home tiles adapt to their size and the frame to its width", () => {
 		);
 		expect(grid?.getAttribute("data-columns")).toBe("2");
 		expect(grid?.getAttribute("data-class")).toBe("phone");
+	});
+});
+
+describe("the Needs attention tile stays usable", () => {
+	const items = [
+		{
+			id: "crashed:vm1",
+			level: "error",
+			title: "vm1 crashed",
+			detail: "It stopped by itself.",
+			href: "/machines/vm1",
+		},
+	];
+	const tileOf = (name: string) => screen.getByRole("region", { name });
+	const bodyOf = (name: string) =>
+		tileOf(name).querySelector(".hm-tc") as HTMLElement;
+
+	beforeEach(() => {
+		mocks.features.mockResolvedValue(["home", "machines"]);
+		mocks.attention.mockResolvedValue(items);
+	});
+
+	it("is not dimmed or out of reach while the other tiles are", async () => {
+		renderHome();
+		await waitFor(() => expect(mocks.subscribe).toHaveBeenCalledOnce());
+		emit({ kind: "snapshot", latest: sample(T0) });
+		await screen.findByText("vm1 crashed");
+		act(() =>
+			live.onConnectionStateChange({
+				state: "connecting",
+				error: new Error("socket closed"),
+			}),
+		);
+		expect(tileOf("CPU").className).toContain("is-dim");
+		expect(bodyOf("CPU").hasAttribute("inert")).toBe(true);
+		expect(tileOf("Needs attention").className).not.toContain("is-dim");
+		expect(bodyOf("Needs attention").hasAttribute("inert")).toBe(false);
+	});
+
+	it("keeps its list while its window is not in front", async () => {
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false } },
+		});
+		render(
+			<QueryClientProvider client={client}>
+				<ToastProvider>
+					<AppHostContext.Provider
+						value={{
+							kind: "window",
+							app: "home",
+							wide: true,
+							visible: false,
+							setImmersive: () => {},
+							setBadge: () => {},
+							back: () => {},
+						}}
+					>
+						<HomePage />
+					</AppHostContext.Provider>
+				</ToastProvider>
+			</QueryClientProvider>,
+		);
+		expect(await screen.findByText("vm1 crashed")).toBeTruthy();
+		expect(bodyOf("CPU").querySelector("[aria-busy]")).not.toBeNull();
+	});
+
+	it("says Signed out behind the sign-in, not a placeholder", async () => {
+		renderHome();
+		await screen.findByText("vm1 crashed");
+		act(() => setCover("signed-out"));
+		expect(within(tileOf("Needs attention")).getByText("Signed out"));
+		act(() => setCover(null));
+	});
+});
+
+/** The bar of the screen: its actions, pressed as the navigation bar presses them. */
+function Bar() {
+	const state = useScreenState();
+	return (
+		<nav aria-label="Actions">
+			{state?.options.actions?.map((a) => (
+				<button key={a.id} type="button" onClick={() => state.select(a.id)}>
+					{a.count === undefined ? a.label : `${a.label} [${a.count}]`}
+				</button>
+			))}
+		</nav>
+	);
+}
+
+describe("the counter of a hidden Needs attention tile, on a phone", () => {
+	const items = [1, 2].map((n) => ({
+		id: `crashed:vm${n}`,
+		level: n === 1 ? "error" : "warn",
+		title: `vm${n} crashed`,
+		detail: "It stopped by itself.",
+		href: `/machines/vm${n}`,
+	}));
+	const app = (kind: "phone" | "window"): AppHost => ({
+		kind,
+		app: "home",
+		wide: false,
+		visible: true,
+		setImmersive: () => {},
+		setBadge: () => {},
+		back: () => {},
+	});
+	function renderIn(kind: "phone" | "window") {
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false } },
+		});
+		render(
+			<QueryClientProvider client={client}>
+				<ToastProvider>
+					<AppHostContext.Provider value={app(kind)}>
+						<ScreenChromeProvider>
+							<Bar />
+							<HomePage />
+						</ScreenChromeProvider>
+					</AppHostContext.Provider>
+				</ToastProvider>
+			</QueryClientProvider>,
+		);
+		return client;
+	}
+	const store = (kinds: ("attention" | "cpu")[]) => {
+		const placements = kinds.map((kind, y) => ({
+			id: kind,
+			kind,
+			x: 0,
+			y,
+			size: kind === "attention" ? "row" : "1x1",
+		}));
+		mocks.layout.mockResolvedValue({
+			version: 2,
+			classes: { phone: { placements }, desktop: { placements } },
+		});
+	};
+	const bar = () => screen.getByRole("navigation", { name: "Actions" });
+
+	beforeEach(() => {
+		mocks.features.mockResolvedValue(["home", "machines"]);
+		mocks.attention.mockResolvedValue(items);
+	});
+
+	it("counts the open items beside Edit and opens their list", async () => {
+		const user = userEvent.setup();
+		store(["cpu"]);
+		renderIn("phone");
+		const counter = await within(bar()).findByRole("button", {
+			name: "2 items need attention [2]",
+		});
+		await user.click(counter);
+		const sheet = await screen.findByRole("dialog", {
+			name: "Needs attention",
+		});
+		expect(
+			within(sheet)
+				.getAllByRole("link", { name: /^Open / })
+				.map((a) => a.getAttribute("href")),
+		).toEqual(["/machines/vm1", "/machines/vm2"]);
+		await user.click(
+			within(sheet).getByRole("link", { name: "Open vm2 crashed" }),
+		);
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	});
+
+	/** The counter, pressed: the sheet it opens. */
+	async function openSheet(name: RegExp) {
+		const user = userEvent.setup();
+		await user.click(await within(bar()).findByRole("button", { name }));
+		const sheet = await screen.findByRole("dialog", {
+			name: "Needs attention",
+		});
+		return { user, sheet };
+	}
+
+	it("has every button the tile has, so a choice can still be answered", async () => {
+		mocks.attention.mockResolvedValue([
+			{ ...items[0], id: "autoupdate-reboot:h1", action: "reboot" },
+			{
+				...items[1],
+				action: { jobId: "j1", machine: "vm2", back: true },
+			},
+		]);
+		store(["cpu"]);
+		renderIn("phone");
+		const { user, sheet } = await openSheet(/need attention/);
+		expect(within(sheet).getByRole("button", { name: "Reboot…" })).toBeTruthy();
+		expect(
+			within(sheet).getByRole("button", { name: "Put the old state back…" }),
+		).toBeTruthy();
+		await user.click(
+			within(sheet).getByRole("button", { name: "Leave it as it is…" }),
+		);
+		expect(
+			await screen.findByRole("dialog", { name: "Leave it as it is?" }),
+		).toBeTruthy();
+	});
+
+	it("stays open when the last item goes, and never opens again by itself", async () => {
+		store(["cpu"]);
+		const client = renderIn("phone");
+		await waitFor(() => expect(mocks.subscribe).toHaveBeenCalledOnce());
+		emit({ kind: "snapshot", latest: sample(T0) });
+		const { user, sheet } = await openSheet(/need attention/);
+		act(() => void client.setQueryData(attentionKey, []));
+		expect(
+			await within(sheet).findByText("Nothing needs attention"),
+		).toBeTruthy();
+		await user.click(within(sheet).getByRole("button", { name: "Close" }));
+		act(() => void client.setQueryData(attentionKey, items));
+		await within(bar()).findByRole("button", { name: /need attention/ });
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("says that the list could not be read, on the counter and behind it", async () => {
+		mocks.attention.mockRejectedValue(new Error("boom"));
+		store(["cpu"]);
+		renderIn("phone");
+		const { sheet } = await openSheet(
+			/^Could not check what needs attention \[\?\]$/,
+		);
+		expect(
+			within(sheet).getByText("Could not check what needs attention"),
+		).toBeTruthy();
+	});
+
+	it("stands in the status line on a page that has no bar of its own", async () => {
+		store(["cpu"]);
+		const user = userEvent.setup();
+		renderHome();
+		const status = await screen.findByRole("region", { name: "System status" });
+		await user.click(
+			await within(status).findByRole("button", {
+				name: "2 items need attention",
+			}),
+		);
+		expect(
+			await screen.findByRole("dialog", { name: "Needs attention" }),
+		).toBeTruthy();
+	});
+
+	it("is not there while the tile is on the Overview", async () => {
+		store(["attention", "cpu"]);
+		renderIn("phone");
+		await screen.findByText("vm1 crashed");
+		expect(within(bar()).getAllByRole("button")).toHaveLength(1);
+	});
+
+	it("is the phone’s alone: a window has the counter of the menu bar", async () => {
+		store(["cpu"]);
+		renderIn("window");
+		await screen.findByRole("region", { name: "CPU" });
+		await waitFor(() => expect(mocks.attention).toHaveBeenCalled());
+		await act(async () => {});
+		expect(within(bar()).getAllByRole("button")).toHaveLength(1);
 	});
 });

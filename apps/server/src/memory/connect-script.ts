@@ -127,10 +127,93 @@ const STEPS = String.raw`	say() { printf '%s\n' "$1"; }
 	say "    claude plugin marketplace remove neo-os"
 `;
 
-/** The script for a code that is open. Throws when the address or the code is not what neod makes. */
-export function connectScript(input: { origin: string; code: string }): string {
+const HEAD_CLI = `# neod: put the neod command on this computer and, with a code, connect it to neod's memory.
+# One file goes into ~/.local/bin, checked against the checksum below. Nothing runs as administrator.
+# Nothing runs until the whole script has arrived: the last line starts it.`;
+
+const SHA = /^[0-9a-f]{64}$/;
+
+/** Fetches the command and puts it into ~/.local/bin; what connects the computer is the command itself. */
+const INSTALL = String.raw`	say() { printf '%s\n' "$1"; }
+	stop() { printf 'Stopped: %s\n' "$1" >&2; exit 1; }
+	case $(uname -s) in
+	Darwin) platform=darwin ;;
+	Linux) platform=linux ;;
+	*) stop "this command is for macOS and Linux." ;;
+	esac
+	case $(uname -m) in
+	x86_64 | amd64) arch=amd64 ;;
+	arm64 | aarch64) arch=arm64 ;;
+	*) stop "this kind of processor is not supported." ;;
+	esac
+	case $platform-$arch in
+@SUMS@
+	esac
+	dir="$HOME/.local/bin"
+	mkdir -p "$dir" || stop "$dir could not be made. Nothing was installed."
+	[ ! -d "$dir/neod" ] || stop "$dir/neod is a folder. Nothing was installed."
+	part="$dir/.neod.$$"
+	# stopped half way (Ctrl-C, a closed window): the half-loaded file goes
+	trap 'rm -f "$part"' EXIT
+	trap 'exit 130' INT TERM HUP
+	if ! curl -fsS --max-time 600 -o "$part" "$url/memory/cli/neod-$platform-$arch"; then
+		rm -f "$part"
+		stop "the neod command could not be fetched. Nothing was installed."
+	fi
+	if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum <"$part"); else got=$(shasum -a 256 <"$part"); fi
+	if [ "${"$"}{got%% *}" != "$want" ]; then
+		rm -f "$part"
+		stop "what arrived does not match its checksum. Nothing was installed."
+	fi
+	chmod 755 "$part" || { rm -f "$part"; stop "the command could not be saved. Nothing was installed."; }
+	# it has to run here before it takes the place of anything
+	"$part" version >/dev/null 2>&1 || { rm -f "$part"; stop "the command does not run on this computer. Nothing was installed."; }
+	[ ! -e "$dir/neod" ] || say "$dir/neod was there already and is replaced."
+	mv -f "$part" "$dir/neod" || { rm -f "$part"; stop "the command could not be saved. Nothing was installed."; }
+	say "The neod command is in $dir/neod."
+`;
+
+function installSteps(
+	origin: string,
+	sums: Readonly<Record<string, string>>,
+): string {
+	const cases = Object.entries(sums).map(([name, sum]) => {
+		if (!/^neod-(linux|darwin)-(amd64|arm64)$/.test(name) || !SHA.test(sum))
+			throw new Error("Not a file of the neod command");
+		return `\t${name.slice("neod-".length)}) want='${sum}' ;;`;
+	});
+	return `\turl='${origin}'\n${INSTALL.replace("@SUMS@", () => cases.join("\n"))}`;
+}
+
+/** The script that only installs the command, for a computer that is connected already. */
+export function installScript(input: {
+	origin: string;
+	sums: Readonly<Record<string, string>>;
+}): string {
+	if (!ORIGIN.test(input.origin)) throw new Error("Not an address of neod");
+	return framed(
+		HEAD_CLI,
+		`${installSteps(input.origin, input.sums)}	"$dir/neod" status\n`,
+	);
+}
+
+/**
+ * The script for a code that is open. Throws when the address or the code is not what neod makes. With the checksums of the
+ * `neod` command it installs that and lets it connect; without them it connects by itself.
+ */
+export function connectScript(input: {
+	origin: string;
+	code: string;
+	sums?: Readonly<Record<string, string>>;
+}): string {
 	if (!ORIGIN.test(input.origin)) throw new Error("Not an address of neod");
 	if (!CODE.test(input.code)) throw new Error("Not a code of neod");
+	if (input.sums)
+		return framed(
+			HEAD_CLI,
+			// on standard input, so the code is in no process list
+			`	code='${input.code}'\n${installSteps(input.origin, input.sums)}	printf '%s' "$code" | "$dir/neod" connect --code-stdin "$url" || exit 1\n`,
+		);
 	const steps = STEPS.replace("@FIND_CLAUDE@", () => FIND_CLAUDE)
 		.replaceAll("@MARKETPLACE@", MARKETPLACE_PATH)
 		.replaceAll("@AGAIN@", AGAIN.replaceAll('"', '\\"'));

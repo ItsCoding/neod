@@ -20,20 +20,24 @@ export const LEVELS: Record<AutonomyLevel, { label: string; tip: string }> = {
 	},
 };
 
+/** Said beside the choice of Opus: Anthropic serves it only with 30 days of data retention. */
+export const OPUS_NOTE =
+	"Opus needs Anthropic to keep what you send for 30 days.";
+
 export const MODELS: readonly {
 	id: AssistantModel;
 	label: string;
 	hint: string;
 }[] = [
 	{
-		id: "claude-sonnet-5-5",
-		label: "Sonnet 5.5",
+		id: "claude-sonnet-5-6",
+		label: "Sonnet 5.6",
 		hint: "The default. Fast and good at clicking through installers.",
 	},
 	{
-		id: "claude-opus-5-5",
-		label: "Opus 5.5",
-		hint: "The most careful. Costs about twice as much as Sonnet.",
+		id: "claude-opus-5-6",
+		label: "Opus 5.6",
+		hint: `The most careful. Costs about twice as much as Sonnet. ${OPUS_NOTE}`,
 	},
 	{
 		id: "claude-haiku-5-5",
@@ -42,7 +46,7 @@ export const MODELS: readonly {
 	},
 ];
 
-export const DEFAULT_MODEL: AssistantModel = "claude-sonnet-5-5";
+export const DEFAULT_MODEL: AssistantModel = "claude-sonnet-5-6";
 
 export const modelLabel = (id: AssistantModel): string =>
 	MODELS.find((model) => model.id === id)?.label ?? id;
@@ -65,7 +69,7 @@ export const AUTO_CONFIRM = {
 	confirmLabel: "Use Auto",
 } as const;
 
-/** The one chip of the phone prompt bar: "Normal · Sonnet 5.5". */
+/** The one chip of the phone prompt bar: "Normal · Sonnet 5.6". */
 export const chipLabel = (level: AutonomyLevel, model: AssistantModel) =>
 	`${LEVELS[level].label} · ${modelLabel(model)}`;
 

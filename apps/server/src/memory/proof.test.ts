@@ -746,7 +746,7 @@ async function draw(project: string, device: string) {
 	]);
 	const chats = createStore(app.h.db);
 	const chat = chats.createChat({
-		model: "claude-sonnet-5-5",
+		model: "claude-sonnet-5-6",
 		level: "normal",
 	});
 	chats.appendMany(chat.id, null, [

@@ -114,7 +114,7 @@ export type AssistantChatState = {
 	/** Sends a message; resolves with the chat's id. Throws `SendRefused` when the server refused it (nothing was stored). */
 	send(text: string, options?: SendOptions): Promise<string>;
 	/** What `chats.get` last said: the cards that wait and the machine (a reload draws them from here). */
-	stored: Pick<ChatDetail, "approvals" | "machine"> | null;
+	stored: Pick<ChatDetail, "approvals" | "machine" | "context"> | null;
 	refresh(): Promise<void>;
 };
 
@@ -342,6 +342,7 @@ export function useAssistantChat(input: {
 			? {
 					approvals: detail.data.approvals,
 					machine: detail.data.machine,
+					context: detail.data.context,
 				}
 			: null,
 		refresh,

@@ -31,7 +31,7 @@ export type Api = {
 		overview: Q;
 		map: Q;
 		projects: Record<"list" | "get", Q> &
-			Record<"setAnswer" | "block" | "keep" | "forget", M>;
+			Record<"setAnswer" | "block" | "keep" | "forget" | "keepApart", M>;
 		computers: Record<"list" | "links" | "preview", Q> &
 			Record<"remove" | "setGrants" | "same" | "notSame" | "countNow", M>;
 		agentFiles: Record<
@@ -83,9 +83,15 @@ export type Api = {
 				| "replace"
 				| "pin"
 				| "delete"
-				| "confirm",
+				| "confirm"
+				| "keep"
+				| "split",
 				M
 			>;
+		topics: Record<"list" | "get" | "ofProject" | "ofFact", Q> &
+			Record<"add" | "remove" | "rename" | "merge" | "unmerge" | "hide", M>;
+		sort: Record<"view" | "estimate", Q> &
+			Record<"start" | "goOn" | "stop" | "undo", M>;
 		draw: Record<"status" | "project" | "estimate", Q> &
 			Record<
 				"set" | "older" | "retry" | "tryNow" | "dropText" | "understood",
@@ -101,6 +107,26 @@ export const makeApi = (): Api => ({
 	memory: {
 		overview: query(),
 		map: refused(),
+		topics: {
+			list: refused(),
+			get: refused(),
+			ofProject: refused(),
+			ofFact: refused(),
+			add: mutate(),
+			remove: mutate(),
+			rename: mutate(),
+			merge: mutate(),
+			unmerge: mutate(),
+			hide: mutate(),
+		},
+		sort: {
+			view: refused(),
+			estimate: refused(),
+			start: mutate(),
+			goOn: mutate(),
+			stop: mutate(),
+			undo: mutate(),
+		},
 		writing: {
 			get: refused(),
 			status: refused(),
@@ -125,6 +151,7 @@ export const makeApi = (): Api => ({
 			block: mutate(),
 			keep: mutate(),
 			forget: mutate(),
+			keepApart: mutate(),
 		},
 		computers: {
 			list: query(),
@@ -239,6 +266,8 @@ export const makeApi = (): Api => ({
 			pin: mutate(),
 			delete: mutate(),
 			confirm: mutate(),
+			keep: mutate(),
+			split: mutate(),
 		},
 		draw: {
 			status: refused(),

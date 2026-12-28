@@ -28,8 +28,8 @@ beforeEach(() => {
 	db = openDb(":memory:");
 	runMigrations(db);
 	const { store } = make();
-	chat = store.createChat({ model: "claude-sonnet-5-5", level: "normal" }).id;
-	other = store.createChat({ model: "claude-sonnet-5-5", level: "normal" }).id;
+	chat = store.createChat({ model: "claude-sonnet-5-6", level: "normal" }).id;
+	other = store.createChat({ model: "claude-sonnet-5-6", level: "normal" }).id;
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 

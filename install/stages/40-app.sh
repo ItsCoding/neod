@@ -66,6 +66,8 @@ else
 	rm -rf "$staging"
 	mkdir "$staging"
 	cp -a --no-preserve=ownership "$RELEASE_SRC/VERSION" "$RELEASE_SRC/app" "$RELEASE_SRC/web" "$staging/"
+	# the neod command for the owner's computers, handed out by the server (apps/server/src/memory/cli.ts)
+	[ ! -d "$RELEASE_SRC/cli" ] || cp -a --no-preserve=ownership "$RELEASE_SRC/cli" "$staging/"
 	chown -R root:root "$staging"
 	chmod -R go-w,a+rX "$staging"
 	# the Node it runs on, made last: chown and chmod do not follow links, and the folder is complete when it appears

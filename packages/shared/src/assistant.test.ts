@@ -5,17 +5,21 @@ import {
 	AssistantDataPart,
 	AssistantErrorPart,
 	AssistantMessage,
+	AssistantModel,
 	AssistantSettings,
 	AssistantUsage,
 	AssistantWatchEvent,
 	type AutonomyLevel,
 	AutonomyLevel as AutonomyLevelSchema,
 	ChatState,
+	ChosenModel,
+	currentModelName,
 	decideApproval,
 	MemoryEntry,
 	RunFailureReason,
 	RunState,
 	StoredToolOutcome,
+	storedModelName,
 	type ToolRisk,
 	ToolRisk as ToolRiskSchema,
 } from "./assistant.js";
@@ -157,7 +161,7 @@ describe("enumerations", () => {
 describe("AssistantSettings", () => {
 	test("an empty object gets the spec defaults", () => {
 		expect(AssistantSettings.parse({})).toEqual({
-			defaultModel: "claude-sonnet-5-5",
+			defaultModel: "claude-sonnet-5-6",
 			defaultLevel: "normal",
 			warnChatUsd: 5,
 			warnMonthUsd: 100,
@@ -168,14 +172,14 @@ describe("AssistantSettings", () => {
 
 	test("keeps values it is given", () => {
 		const parsed = AssistantSettings.parse({
-			defaultModel: "claude-opus-5-5",
+			defaultModel: "claude-opus-5-6",
 			defaultLevel: "ask",
 			warnChatUsd: 2.5,
 			warnMonthUsd: 40,
 			maxSteps: 30,
 			houseRules: "Answer briefly.",
 		});
-		expect(parsed.defaultModel).toBe("claude-opus-5-5");
+		expect(parsed.defaultModel).toBe("claude-opus-5-6");
 		expect(parsed.defaultLevel).toBe("ask");
 		expect(parsed.warnChatUsd).toBe(2.5);
 		expect(parsed.maxSteps).toBe(30);
@@ -189,6 +193,23 @@ describe("AssistantSettings", () => {
 		expect(
 			AssistantSettings.safeParse({ defaultModel: "claude-haiku-5-5" }).success,
 		).toBe(true);
+	});
+
+	test("reads an older name of a model as today's, and stores today's under the older name", () => {
+		for (const [older, current] of [
+			["claude-sonnet-5-5", "claude-sonnet-5-6"],
+			["claude-opus-5-5", "claude-opus-5-6"],
+		] as const) {
+			expect(
+				AssistantSettings.parse({ defaultModel: older }).defaultModel,
+			).toBe(current);
+			expect(ChosenModel.parse(current)).toBe(current);
+			expect(currentModelName(older)).toBe(current);
+			expect(storedModelName(current)).toBe(older);
+			expect(AssistantModel.safeParse(older).success).toBe(false);
+		}
+		expect(storedModelName("claude-haiku-5-5")).toBe("claude-haiku-5-5");
+		expect(currentModelName("__proto__")).toBe("__proto__");
 	});
 
 	test("refuses a step limit below one, or one that is not a whole number", () => {
@@ -208,7 +229,7 @@ describe("AssistantChat", () => {
 	const chat = {
 		id: "c1",
 		title: "Disk check",
-		model: "claude-sonnet-5-5",
+		model: "claude-sonnet-5-6",
 		level: "normal",
 		state: "idle",
 		costMicros: 1500,
@@ -273,7 +294,7 @@ describe("AssistantUsage", () => {
 	const usage = {
 		chatId: "c1",
 		runId: "r1",
-		model: "claude-opus-5-5",
+		model: "claude-opus-5-6",
 		inputTokens: 100,
 		outputTokens: 20,
 		cacheWriteTokens: 0,
@@ -375,6 +396,11 @@ describe("stream data parts", () => {
 				label: "Wait",
 			},
 		},
+		{
+			type: "data-job",
+			transient: true,
+			data: { toolCallId: "call-1", jobId: "abcdefghijkl" },
+		},
 	])("accepts $type", (part) => {
 		expect(AssistantDataPart.parse(part)).toEqual(part);
 	});
@@ -428,7 +454,7 @@ describe("AssistantWatchEvent", () => {
 	const chat = {
 		id: "c1",
 		title: "t",
-		model: "claude-sonnet-5-5",
+		model: "claude-sonnet-5-6",
 		level: "normal",
 		state: "running",
 		costMicros: 0,

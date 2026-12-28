@@ -653,7 +653,9 @@ neo_release_matches() {
 	[ -d "$1" ] || return 1
 	diff -rq -x IMAGE_ID "$1/VERSION" "$2/VERSION" >/dev/null 2>&1 || return 1
 	diff -rq -x IMAGE_ID "$1/app" "$2/app" >/dev/null 2>&1 || return 1
-	diff -rq -x IMAGE_ID "$1/web" "$2/web" >/dev/null 2>&1
+	diff -rq -x IMAGE_ID "$1/web" "$2/web" >/dev/null 2>&1 || return 1
+	# the neod command's files; an older release has none
+	[ ! -e "$1/cli" ] && [ ! -e "$2/cli" ] || diff -rq "$1/cli" "$2/cli" >/dev/null 2>&1
 }
 
 # Removes the Node folders (/opt/neo/node-<version>, stage 30) that no release in /opt/neo/releases links to with its `node` link.

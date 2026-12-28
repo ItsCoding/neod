@@ -285,6 +285,74 @@ export const ConnectReply = z.strictObject({
 });
 export type ConnectReply = z.infer<typeof ConnectReply>;
 
+/** One project of the list ticked with the `neod` command. */
+export const MemoryListItem = z.strictObject({
+	name: MemoryName,
+	/** The folder as the computer shows it, with "~" for the home folder. */
+	label: z.string().max(400),
+	answer: z.enum(["yes", "facts"]),
+	/** Whether the conversations from before are to be sent too. */
+	older: z.boolean(),
+	/** Conversations and claude-mem notes found on the computer; null: not counted. */
+	sessions: z.number().int().nonnegative().nullable(),
+	notes: z.number().int().nonnegative().nullable(),
+	/** Every folder of the row, where it has several. */
+	folders: z.array(z.string().max(400)).max(50).optional(),
+});
+export type MemoryListItem = z.infer<typeof MemoryListItem>;
+
+export const MEMORY_LIST_ITEMS_MAX = 500;
+
+/** Whether claude-mem's notes of a row are imported: with a Yes and the older conversations. Uncounted (null) may be some. */
+export const itemHasNotes = (item: MemoryListItem): boolean =>
+	item.answer === "yes" && item.older && item.notes !== 0;
+
+/** Whether confirming asks for the password: it starts the import of claude-mem's notes. */
+export const listHasNotes = (items: readonly MemoryListItem[]): boolean =>
+	items.some(itemHasNotes);
+
+export const MEMORY_LIST_TAKEN_MAX = 25_000;
+
+/**
+ * A computer hands in the list it ticked, asks what became of it, or says of a confirmed one which of its folders with
+ * announced notes it took over. No conversation and no note of a list is sent before it is confirmed.
+ */
+export const ListRequest = z.union([
+	z.strictObject({
+		v: z.literal(1),
+		items: z.array(MemoryListItem).min(1).max(MEMORY_LIST_ITEMS_MAX),
+	}),
+	z.strictObject({
+		v: z.literal(1),
+		id: MemoryId,
+		took: z.array(MemoryId).min(1).max(MEMORY_LIST_TAKEN_MAX).optional(),
+	}),
+]);
+export type ListRequest = z.infer<typeof ListRequest>;
+
+/** A computer gives its own access back, before the `neod` command takes the plugin away. */
+export const LeaveRequest = z.strictObject({ v: z.literal(1) });
+
+export const MemoryListState = z.enum([
+	"waiting",
+	"confirmed",
+	"refused",
+	/** Unknown here, or a later list of the computer took its place. */
+	"gone",
+]);
+export type MemoryListState = z.infer<typeof MemoryListState>;
+
+/** A list that waits for the owner's click in neod. */
+export const MemoryList = z.strictObject({
+	id: MemoryId,
+	computer: z.string(),
+	createdAt: z.number(),
+	/** It took the place of a list that still waited. */
+	replaced: z.boolean(),
+	items: z.array(MemoryListItem),
+});
+export type MemoryList = z.infer<typeof MemoryList>;
+
 /**
  * The folders a computer asks about: a random id and a name each, nothing else. `tooLarge`: it could not look through all of the
  * folder for files of secrets, so it sends no output of its commands. `waits`: rows are held on the computer, because the folder
@@ -623,6 +691,8 @@ export type MemoryComputer = z.infer<typeof MemoryComputer>;
 export const MemoryInvite = z.strictObject({
 	command: z.string().min(1).max(2000),
 	expiresAt: At,
+	/** For a computer connected before: puts only the `neod` command there. Missing where this neod has none. */
+	cliCommand: z.string().max(2000).optional(),
 });
 export type MemoryInvite = z.infer<typeof MemoryInvite>;
 

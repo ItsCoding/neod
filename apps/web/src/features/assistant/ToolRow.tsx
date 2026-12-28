@@ -1,11 +1,25 @@
 import { useState } from "react";
 import { Icon } from "@/components/icons";
-import { type ToolView, toolDetail, toolLabel, toolResult } from "./tools";
+import { resultViewOf } from "./results/outcome";
+import { ResultRow, WaitingJobRow } from "./results/ResultRow";
+import { visible } from "./results/text";
+import { rowLabel, type ToolView, toolDetail, toolResult } from "./tools";
 
-/** A tool call as one compact line (verb, target, result) that expands to its input and result. All text, never markup. */
-export function ToolRow({ view }: { view: ToolView }) {
+/**
+ * A tool call as one compact line (verb, target, result) that expands to what came of it. A call with a view shows that;
+ * any other, and every call stored before there were views, its input and result as text. All text, never markup.
+ */
+export function ToolRow({ view, jobId }: { view: ToolView; jobId?: string }) {
+	const result = resultViewOf(view);
+	if (result) return <ResultRow tool={view} view={result} />;
+	if (view.state === "running" && jobId !== undefined)
+		return <WaitingJobRow tool={view} jobId={jobId} />;
+	return <PlainRow view={view} />;
+}
+
+function PlainRow({ view }: { view: ToolView }) {
 	const [open, setOpen] = useState(false);
-	const { verb, target } = toolLabel(view);
+	const { verb, target } = rowLabel(view);
 	return (
 		<div className="asst-m-tool">
 			<button
@@ -20,14 +34,14 @@ export function ToolRow({ view }: { view: ToolView }) {
 						spin={view.state === "running"}
 					/>
 				</span>
-				<span className="asst-tv">{verb}</span>
-				{target ? <span className="asst-tt">{target}</span> : null}
-				<span className="asst-tr">{toolResult(view)}</span>
+				<span className="asst-tv">{visible(verb)}</span>
+				{target ? <span className="asst-tt">{visible(target)}</span> : null}
+				<span className="asst-tr">{visible(toolResult(view))}</span>
 				<span className="asst-tc">
 					<Icon name="chevron-right" />
 				</span>
 			</button>
-			{open ? <div className="asst-tx">{toolDetail(view)}</div> : null}
+			{open ? <div className="asst-tx">{visible(toolDetail(view))}</div> : null}
 		</div>
 	);
 }

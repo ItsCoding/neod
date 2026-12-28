@@ -46,7 +46,9 @@ app, per computer.
 
 - **Before an answer** neod learns the folder's (or repository's) name, a random number for it and the random id of the
   installation, nothing else: no path, no address, no count. Once neod has your No, the computer names that folder no more
-  (a computer you connect again says the random number once more, with the No).
+  (a computer you connect again says the random number once more, with the No). One exception: projects you tick with
+  the `neod` command on a computer are shown in neod to be confirmed, so their names, places and counts go there first
+  ([The neod command](memory-computers.md#the-neod-command)).
 - A **Yes** starts after one minute. `/neo-memory` within that minute takes it back.
 - A Yes sends what is written on that computer from the moment it is given. What was written before it stays there, also what
   was written while the answer was No or Only facts, under **No on all computers**, or before any answer. When the answer was
@@ -322,7 +324,11 @@ what a fact replaced, with the date.
 - Only what ends after you switched it on. Older conversations of a project are drawn when you ask; the app first says how
   many and what they would roughly cost.
 - A monthly limit, 10 dollars unless you change it. At the limit nothing more is sent until the next month or until you raise
-  it. The model is the one neod uses for the Assistant by default; you can choose another.
+  it. The model is the one neod uses for the Assistant by default; you can choose another. Opus needs Anthropic to keep
+  what you send for 30 days (`docs/assistant-runbook.md`). Where your account does not, Anthropic refuses every call: neod
+  says so where facts are read and beside the choice of the model, takes no more "Only facts" text and asks again once a
+  day, or at once with another model, a new key or "Try now". No session is set aside for it, and waiting text still goes
+  after its 24 hours.
 - What the month has used is an estimate. Each call is counted at the most it can cost before it goes, and put right by its
   answer. A call that breaks off, by the network, the time limit or a restart of neod, stays counted at that most, so the
   number can stand above what Anthropic bills.
@@ -416,6 +422,56 @@ every memory tool needs that folder's Yes or Only facts. Where it has none, also
 approved folder, nothing is sent and the answer names the folder. A temporary folder counts as the one the session was opened
 in. Tokens, cost and pull requests are counted to the project worked in too; commits are read from the repository the session
 was opened in. The tools are on the list only while the folder the session was opened in is answered Yes or Only facts.
+
+## Connections
+
+### Facts that say the same
+
+Inside one project neod joins facts that say the same. Claude judges which do; nothing else does. Each keeps its own words,
+quote, computer and date; lists and what Claude is told show one of them, with "Said 3 times". Two sentences that name other
+numbers, versions, paths or names in code marks are never joined: the newer one takes the older one's place (the older one
+stays in its history), or asks **Is this right?** where you said, confirmed, pinned or brought back the older one. The check
+knows only those values, not words: if Claude wrongly calls "uses it" and "does not use it" the same, only one of the two is
+shown and told, and nothing asks. The fact's page lists every wording, and **Not the same** splits one off for good. **It is
+true**, **Mark wrong** and **Delete** show all of them first; in a list, "It is wrong" marks only the words you see.
+
+### Topics
+
+Facts are about general subjects (**Topics**, up to three a fact), and topics link projects: the **Map** shows which projects
+share one. neod names them as it draws facts; you can rename, merge, hide, add and take off. A topic is never made from a
+project's, repository's or folder's name. A computer is told a topic's name only where it may see the project the name came
+from, or where you wrote it. Nothing of another project is added to what Claude is told at the start of a session.
+
+### Facts that fade
+
+What was only true for a while (the state of one build, say) fades after 14 days: it is left out of the start of a session, of
+`memory_project` and of the map; search still finds it, after the rest. Decisions, preferences, pinned facts, your own words
+and what was said again in another conversation on another day do not fade. **Faded** in the list's filter shows them;
+**Bring back** keeps one for good.
+
+### Keep to itself
+
+A switch on each project. With it on, nothing of the project is linked, compared or told to another: it has topics of its own,
+only a session that runs in it sees it, and its words leave the pages it shared with other projects (they are written again on
+its own page). Agent files you share from this project still go to the computers you allowed. You see everything, and your
+Assistant does too. A folder that joins the project, or a clone of its repository, is kept to itself as well.
+
+The switch is also noted beside the list of decisions, so that a restored backup does not share again what you kept. If that
+list cannot be read, neod keeps every project to itself, takes nothing and says so on Home until you confirm in Memory. An
+older neod does not know the switch: after going back to one, kept projects are shared while it runs.
+
+### Sort in what is there
+
+Facts from before topics have none. **Sort in** (offered on the Facts page) sends them to Anthropic once, through Message
+Batches, and only when you press the button. The screen shows the price before, worked out from the length of your facts, and
+the most it may cost; the run stops before that. It has its own limit, not the monthly one of drawing. What goes: each fact's
+text, kind and month, sorted facts of the same project that look alike (to compare with), and topic names already in use for
+it. No quote and no conversation. Right before each batch goes, neod looks again: a fact whose computer says No, or whose
+project is blocked, deleted or forgotten, is not sent, and the screen counts what stayed. One new fact takes the place of at
+most three older ones; beyond that it asks. **Stop** ends after what is already with Anthropic; **Go on** takes up the rest
+and shows what that can still cost. After a restore of neod, or an older copy of its database, a run waits for **Go on**, and
+what it had spent stays counted. Without the API key a run ends. **Undo sorting** removes the topics, joins, replacements and
+faded marks a run made; what you changed by hand since stays.
 
 ## Searching
 
@@ -642,7 +698,8 @@ reads it**: claude-mem and its data stay as they are, and neod never switches it
 2. **Leave claude-mem running.** The plugin finds it by the port in its `worker.pid` (`~/.claude-mem`, or
    `CLAUDE_MEM_DATA_DIR`) and asks its service at `127.0.0.1`. Before you do anything, neod hears only that it is there and
    about how many notes it holds.
-3. **Press Import** for the computer in neod (it asks for your password). You can leave out a project.
+3. **Press Import** for the computer in neod (it asks for your password). You can leave out a project. A list ticked with
+   the [neod command](memory-computers.md#the-neod-command) starts it for the listed projects only.
 4. **Notes without a folder.** Claude Code keeps a conversation for a while only, and folders get renamed or removed. Then
    nothing says which folder a note came from, only the name claude-mem has for its project. neod hears how many such names there
    are. **Show names** (password) makes the computer tell them, never one that is the name of a folder you did not answer Yes.
@@ -884,7 +941,8 @@ ask for your password.
 - **Deleting and forgetting** say how many paragraphs on how many pages go. Where a whole project or everything goes you
   choose: **Keep what I wrote** (ticked) turns a page you wrote on into an ordinary note with only your text, and **Also
   delete what I took over from neod** (not ticked) reaches the paragraphs you made your own with **Edit**.
-- **The map** (Memory, "Map", and beside search results) shows pages, facts and conversations and what links them. **List**
+- **The map** (Memory, "Map", and beside search results) shows topics, pages, facts and conversations and what links them.
+  **Projects and topics** is the same map with those two alone; with one project chosen, also the facts on its topics. **List**
   holds the same items and actions and is what a phone starts with. **Show in map** is on a fact and on a conversation.
 - **The Assistant** reads the pages, and when you ask it to in a chat it writes one, rewrites neod's paragraphs or puts a
   page in the trash of Notes. Each time is one card that shows the lines added and removed (or all that goes, your own
@@ -988,7 +1046,8 @@ with it. Their files stay where they are, sealed, and are not shown. A restore n
 Computers send to your neod only, at its private name over HTTPS. Memory calls outside: the download of the search model
 from `huggingface.co` (below), which sends nothing of yours; only while **Draw facts** is on, the calls to
 `api.anthropic.com` described under [Facts](#facts), which send conversation text, and the
-[answer about last week](#timeline), which sends that week's titles and lines; and, only while you switch it on,
+[answer about last week](#timeline), which sends that week's titles and lines; only when you press **Sort in**, the facts
+[that are sorted in](#sort-in-what-is-there); and, only while you switch it on,
 [GitHub](#pull-requests-from-github).
 
 ## The search model

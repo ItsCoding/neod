@@ -22,7 +22,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConnectRequest } from "@neo/shared";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { connectScript, expiredScript } from "./connect-script.js";
+import {
+	connectScript,
+	expiredScript,
+	installScript,
+} from "./connect-script.js";
 
 // The script of "Add a computer", run by the shells it has to work in, with a `claude` that only writes down what it was
 // asked and a neod on 127.0.0.1.
@@ -48,6 +52,7 @@ const TOOLS = [
 	"grep",
 	"od",
 	"mkdir",
+	"rm",
 ];
 
 const FAKE_CLAUDE = `#!/bin/sh
@@ -213,6 +218,37 @@ function everything(dir: string): [string, string][] {
 			return [path, readFileSync(path, "utf8")];
 		});
 }
+
+describe("the script that installs the neod command", () => {
+	const sums = Object.fromEntries(
+		["linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64"].map(
+			(name) => [`neod-${name}`, "a".repeat(64)],
+		),
+	);
+
+	it.each(SHELLS)(
+		"leaves no half-loaded file behind where it is stopped (%s)",
+		async (shell) => {
+			const pc = computer();
+			// a download that is under way when the script is stopped
+			writeFileSync(
+				join(pc.env.PATH as string, "curl"),
+				`#!/bin/sh
+while [ "$1" != -o ]; do shift; done
+echo half >"$2"
+kill -TERM $PPID
+`,
+			);
+			const { code } = await run(
+				pc,
+				shellPath(shell),
+				installScript({ origin: base, sums }),
+			);
+			expect(code).not.toBe(0);
+			expect(readdirSync(join(pc.home, ".local/bin"))).toEqual([]);
+		},
+	);
+});
 
 describe("the script itself", () => {
 	it("is plain sh with no certificate exception, no sudo and one call at the end", () => {

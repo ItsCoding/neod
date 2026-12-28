@@ -53,7 +53,7 @@ function Row({
 					aria-label={`Copy ${title} address`}
 					onClick={() => void copyText(value)}
 				>
-					{value}
+					<span className="hm-rvt">{value}</span>
 					<Icon name="copy" size="sm" />
 				</button>
 			) : href ? (
@@ -103,7 +103,7 @@ export function ReachabilityBody({
 					conn === "live" ? (
 						<span className="hm-ok">
 							<StatusDot kind="running" />
-							All reachable
+							<span className="hm-okt">All reachable</span>
 						</span>
 					) : conn === "reconnecting" ? (
 						<Status kind="warn">Unreachable</Status>

@@ -41,7 +41,7 @@ function WebAppsBody({ size, config }: { size: TileSize; config: unknown }) {
 				<ul className="hm-launch">
 					{list.map((app) => (
 						<li key={app.id}>
-							{/* a web app is another address: it opens in its own tab, as the Browser app does for an address it does not frame */}
+							{/* a web app is another address: it opens in its own tab */}
 							<a href={app.url} target="_blank" rel="noopener noreferrer">
 								<Icon name="globe" />
 								<span>{app.title}</span>

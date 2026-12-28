@@ -24,6 +24,8 @@ const REASONS: Record<MemoryRunReason, string> = {
 	api: "Anthropic could not be reached, or answered with an error.",
 	refused: "Anthropic declined the request.",
 	gone: "The request was no longer there at Anthropic.",
+	model:
+		"The run used a model this neod does not know, so nothing was written.",
 };
 
 const OUT = new Set(["collecting", "submitting", "waiting", "applying"]);

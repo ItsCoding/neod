@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { MemoryDrawSettings } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
@@ -83,7 +84,7 @@ function setup(
 	};
 	/** Money already spent this month, in micro-dollars of Memory's own calls. */
 	const spend = (micros: number) =>
-		usage.recordMemory("claude-sonnet-5-5", {
+		usage.recordMemory("claude-sonnet-5-6", {
 			inputTokens: 0,
 			outputTokens: micros / 10,
 			cacheWriteTokens: 0,
@@ -242,20 +243,16 @@ describe("the request", () => {
 		expect(more).toEqual([]);
 		const body = request?.body as unknown as Record<string, never>;
 		expect(body).toMatchObject({
-			model: "claude-sonnet-5-5",
+			model: "claude-sonnet-5-6",
 			max_tokens: 8000,
+			// thinking cannot be turned off on this model: it is left on, and nothing else is said about it
+			thinking: { type: "adaptive" },
 			output_config: {
 				effort: "low",
 				format: { type: "json_schema", schema: { type: "object" } },
 			},
 		});
-		for (const field of [
-			"tools",
-			"tool_choice",
-			"thinking",
-			"temperature",
-			"stream",
-		])
+		for (const field of ["tools", "tool_choice", "temperature", "stream"])
 			expect(body[field], field).toBeUndefined();
 		// the rows go as data, after a system text that says so
 		expect(JSON.stringify(body.system)).toContain("data");
@@ -330,7 +327,7 @@ describe("the monthly limit", () => {
 	test("counts Memory's own calls only", async () => {
 		const s = setup({ limitUsd: 1 });
 		s.usage.recordMaintenance(
-			"claude-sonnet-5-5",
+			"claude-sonnet-5-6",
 			{
 				inputTokens: 0,
 				outputTokens: 1_000_000,
@@ -388,6 +385,8 @@ describe("cost and failures", () => {
 				{ ...answer(), content: [{ type: "text" as const, text: "no json" }] },
 			],
 			["invalid", { ...answer(), content: answer("none").content }],
+			// thrown away although its text reads as an answer: the API says it does not fit the schema
+			["invalid", { ...answer(), stopReason: "schema_enforcement_failed" }],
 		];
 		for (const [code, turn] of turns) {
 			fake.script([turn]);
@@ -396,17 +395,17 @@ describe("cost and failures", () => {
 				code,
 			});
 		}
-		expect(s.rows()).toHaveLength(4);
+		expect(s.rows()).toHaveLength(5);
 		fake.refuseNext(1, { status: 529 });
 		await expect(s.model.draw(call)).resolves.toEqual({
 			ok: false,
 			code: "api",
 		});
-		expect(s.rows()).toHaveLength(4);
+		expect(s.rows()).toHaveLength(5);
 	});
 
 	/** What `call` can cost at the most. */
-	const worst = () => worstCaseMicros("claude-sonnet-5-5", charsOf(call), 8000);
+	const worst = () => worstCaseMicros("claude-sonnet-5-6", charsOf(call), 8000);
 	const arrived = () => expect.poll(() => fake.requests().length).toBe(1);
 
 	test("is written down at its worst before the call goes, and put right by its answer", async () => {
@@ -474,6 +473,32 @@ describe("cost and failures", () => {
 		fake.refuseNext(1, { status });
 		await s.model.draw(call);
 		expect(s.rows()).toHaveLength(rows);
+	});
+
+	test("a 400 for data retention has its own code, and costs nothing", async () => {
+		const s = setup({ model: "claude-opus-5-6" });
+		fake.refuseNext(1, {
+			status: 400,
+			message:
+				"In order to access this model, your organization or workspace must have data retention enabled.",
+		});
+		const refused = await s.model.draw(call);
+		expect(refused).toEqual({
+			ok: false,
+			code: "retention",
+			model: "claude-opus-5-6",
+			key: s.real.keyTag?.(),
+		});
+		expect(JSON.stringify(refused)).not.toContain("test-key");
+		// not a hash anyone else could make of the key: the tag means nothing outside this process
+		expect((refused as { key?: string }).key).not.toBe(
+			createHash("sha256")
+				.update(s.state.key ?? "")
+				.digest("hex"),
+		);
+		s.state.key = "another-key";
+		expect(s.real.keyTag?.()).not.toBe((refused as { key?: string }).key);
+		expect(s.rows()).toEqual([]);
 	});
 
 	test("a connection that was never made costs nothing", async () => {

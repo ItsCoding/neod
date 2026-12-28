@@ -4,6 +4,7 @@ import {
 	AutonomyLevel,
 	decideApproval,
 	NeoError,
+	type ToolResultView,
 	type ToolRisk,
 } from "@neo/shared";
 import { TRPCError } from "@trpc/server";
@@ -33,6 +34,7 @@ import {
 	type ToolCtx,
 	ToolFailure,
 } from "../registry.js";
+import { buildView } from "../views/index.js";
 import { createDockerTools, maskAssignments } from "./docker.js";
 import { toolModules } from "./index.js";
 
@@ -561,6 +563,41 @@ describe("secrets are never read back", () => {
 		).toBeNull();
 	});
 
+	test("the compose diff of stack_update hides what stack_get hides, the values just given too", async () => {
+		const compose = `services:
+  web:
+    image: busybox:1.36
+    environment:
+      API_KEY: ${LITERAL}
+      SMTP_PASS: old-mail-value
+`;
+		await run("stack_create", { name: "vault", source: inline(compose) });
+		const def = defOf("stack_update");
+		const result = await def.execute(
+			def.input.parse({
+				name: "vault",
+				compose: `${compose.replace("busybox:1.36", "busybox:1.37")}# was ${SECRET}\n`,
+				env: [{ key: "DB_PASSWORD", value: SECRET, secret: true }],
+			}),
+			toolCtx(),
+		);
+		const found = JSON.stringify(
+			buildView("change", "stack_update", result.text, result.facts),
+		);
+		expect(found).toContain('"path":"compose.yaml"');
+		expect(found).toContain("busybox:1.37");
+		expect(found).toContain("# was [redacted]");
+		expect(found).not.toContain(SECRET);
+		expect(found).not.toContain(LITERAL);
+		expect(found).not.toContain("old-mail-value");
+		// a call that leaves the compose file as it is has nothing to compare
+		const settings = await def.execute(
+			def.input.parse({ name: "vault", env: [{ key: "MODE", value: "x" }] }),
+			toolCtx(),
+		);
+		expect(settings.facts).toBeUndefined();
+	});
+
 	test("an error message that would echo a secret is cleaned", async () => {
 		const def = defOf("stack_update");
 		const input = def.input.parse({
@@ -1006,6 +1043,37 @@ describe("stack_create and stack_update", () => {
 		expect(flagged).toContain("risk flags: privileged");
 	});
 
+	test("the card of stack_update says to a person that it is a draft, and what needs approval", async () => {
+		await run("stack_create", { name: "web1", source: inline() });
+		const def = defOf("stack_update");
+		const card = async (compose: string) => {
+			const { text, facts } = await def.execute(
+				def.input.parse({ name: "web1", compose }),
+				toolCtx(),
+			);
+			return buildView("change", "stack_update", text, facts);
+		};
+		expect(await card(SIMPLE_COMPOSE.replace("1.36", "1.37"))).toMatchObject({
+			said: ["Saved as a draft. It runs when you deploy it."],
+			stack: "web1",
+		});
+		const flagged = await card(`${SIMPLE_COMPOSE}    privileged: true\n`);
+		expect(flagged).toMatchObject({
+			said: [
+				"Saved as a draft. It needs your approval before it can run.",
+				"Needs your approval: Runs privileged.",
+			],
+		});
+		expect(flagged).not.toHaveProperty("notes");
+		const broken = await card(
+			`${SIMPLE_COMPOSE}    volumes:\n      - /mnt/neo/nothing:/data\n`,
+		);
+		expect(broken).toMatchObject({
+			said: ["Saved as a draft. It has errors and will not deploy."],
+		});
+		expect(broken).toHaveProperty("warnings.0");
+	});
+
 	test("stack_update sets variables and settings; hooks and LAN access are not part of the input", async () => {
 		await run("stack_create", { name: "web1", source: inline() });
 		const text = await run("stack_update", {
@@ -1059,8 +1127,23 @@ describe("stack_create and stack_update", () => {
 describe("stack_deploy and the approval gates", () => {
 	test("deploys a plain stack and says how it went", async () => {
 		await run("stack_create", { name: "web1", source: inline() });
-		const text = await run("stack_deploy", { name: "web1", message: "first" });
+		const def = defOf("stack_deploy");
+		const { text, facts } = await def.execute(
+			def.input.parse({ name: "web1", message: "first" }),
+			toolCtx(),
+		);
 		expect(text).toContain("Deploy of web1 (revision 1) succeeded.");
+		expect(facts?.job).toMatchObject({
+			state: "done",
+			id: expect.any(String),
+		});
+		expect(facts?.job?.steps?.length).toBeGreaterThan(0);
+		// for the person under the card: what runs now, and the way to the stack
+		expect(buildView("job", "stack_deploy", text, facts)).toMatchObject({
+			kind: "job",
+			said: ["Running, 1 of 1 containers up."],
+			stack: "web1",
+		});
 		await settled("web1");
 		const revisions = await realCaller().stacks.revisions({
 			name: "web1",
@@ -1073,15 +1156,64 @@ describe("stack_deploy and the approval gates", () => {
 		});
 	});
 
+	test("a deploy that leaves a stack partly up carries that as a warning, not as good news", async () => {
+		await run("stack_create", { name: "web1", source: inline() });
+		const real = realCaller();
+		const caller = fake({
+			jobs: real.jobs,
+			boxes: real.boxes,
+			stacks: {
+				get: async (input: { name: string }) => ({
+					...(await real.stacks.get(input)),
+					state: "partial",
+					containers: { up: 1, total: 2 },
+				}),
+				compose: {
+					get: (input: { name: string }) => real.stacks.compose.get(input),
+					validate: (input: { name: string; text: string }) =>
+						real.stacks.compose.validate(input),
+				},
+				deploy: (input: Parameters<typeof real.stacks.deploy>[0]) =>
+					real.stacks.deploy(input),
+			},
+		});
+		const def = defOf("stack_deploy");
+		const { text, facts } = await def.execute(
+			def.input.parse({ name: "web1" }),
+			toolCtx({ caller }),
+		);
+		const view = buildView("job", "stack_deploy", text, facts);
+		expect(view).toMatchObject({
+			state: "done",
+			warnings: ["Stack web1 is partial, 1 of 2 containers up."],
+		});
+		expect(view).not.toHaveProperty("said");
+		await settled("web1");
+	});
+
 	test("a revision with a risk flag is not deployed: the owner approves it in the panel", async () => {
 		await run("stack_create", {
 			name: "risky1",
 			source: inline(`${SIMPLE_COMPOSE}    privileged: true\n`),
 		});
-		const text = await run("stack_deploy", { name: "risky1" });
+		const def = defOf("stack_deploy");
+		const { text, facts } = await def.execute(
+			def.input.parse({ name: "risky1" }),
+			toolCtx(),
+		);
 		expect(text).toContain("waiting for your approval in the panel");
 		expect(text).toContain("/docker/risky1");
 		expect(text).toContain("privileged");
+		expect(buildView("job", "stack_deploy", text, facts)).toEqual({
+			kind: "job",
+			state: "approval",
+			steps: [],
+			said: [
+				"It is waiting for your approval. Open the stack, look at the revision and approve it there.",
+				"Needs your approval: Runs privileged.",
+			],
+			stack: "risky1",
+		});
 		expect(
 			await realCaller().stacks.revisions({ name: "risky1", limit: 5 }),
 		).toEqual([]);
@@ -1160,15 +1292,17 @@ describe("stack_deploy and the approval gates", () => {
 			},
 			jobs: { get: async () => ({ ...runningJob, state: "succeeded" }) },
 		});
-		const text = await run(
-			"stack_deploy",
-			{ name: "web1" },
+		const def = defOf("stack_deploy");
+		const { text, facts } = await def.execute(
+			def.input.parse({ name: "web1" }),
 			toolCtx({ caller }),
 		);
 		// the job ended well, but nothing was deployed: the answer must not say it succeeded
 		expect(text).not.toContain("succeeded");
 		expect(text).toContain("waiting for your approval in the panel");
 		expect(text).toContain("docker_socket");
+		// nor the card: the job is not done and not waiting to start, it waits for the owner
+		expect(facts?.job?.state).toBe("approval");
 	});
 
 	test("a rollback that parks for the owner is reported as waiting, not as done", async () => {
@@ -1386,9 +1520,13 @@ describe("containers, images and volumes", () => {
 				action: "restart",
 			}),
 		).toContain("restart done");
-		expect(await run("image_pull", { ref: "busybox:1.36" })).toContain(
-			"succeeded",
+		const pull = defOf("image_pull");
+		const pulled = await pull.execute(
+			pull.input.parse({ ref: "busybox:1.36" }),
+			toolCtx(),
 		);
+		expect(pulled.text).toContain("succeeded");
+		expect(pulled.facts?.job).toMatchObject({ state: "done" });
 		expect(await run("volume_create", { name: "scratch1" })).toContain(
 			"Created the local volume",
 		);
@@ -1701,18 +1839,44 @@ describe("abort while a job runs", () => {
 	] as const)
 		test(`${tool} stops waiting when the run stops and says the job keeps running`, async () => {
 			const calls: string[] = [];
+			const parts: unknown[] = [];
 			const abort = new AbortController();
 			setTimeout(() => abort.abort(), 40);
 			const started = Date.now();
-			const text = await run(
-				tool,
-				input,
-				toolCtx({ caller: jobCaller(calls), signal: abort.signal }),
+			const def = defOf(tool);
+			const { text, facts } = await def.execute(
+				def.input.parse(input),
+				toolCtx({
+					caller: jobCaller(calls),
+					signal: abort.signal,
+					callId: "call-7",
+					emit: (part) => parts.push(part),
+				}),
 			);
 			expect(Date.now() - started).toBeLessThan(2000);
 			expect(text).toContain("Stopped waiting");
 			expect(text).toContain(JOB);
 			expect(calls).toHaveLength(1);
+			// a card of a job does not call it stopped: the job goes on and the page follows it
+			const goesOn = {
+				stack_deploy: "The deploy goes on.",
+				stack_power: "The restart goes on.",
+				image_pull: "The pull goes on.",
+			}[tool as string];
+			if (goesOn)
+				expect(facts?.job).toMatchObject({
+					state: "running",
+					id: JOB,
+					said: [`You stopped waiting. ${goesOn}`],
+				});
+			// the page is told which job the call waits for, and nothing about it
+			expect(parts).toEqual([
+				{
+					type: "data-job",
+					transient: true,
+					data: { toolCallId: "call-7", jobId: JOB },
+				},
+			]);
 		});
 
 	test("a job that is still running when the wait is over is reported as running", async () => {
@@ -2190,5 +2354,57 @@ describe("the Docker tools with a second box", () => {
 		await call("image_prune", { all: true, box: "box-2" });
 		expect(there).toHaveBeenCalledOnce();
 		expect(here).not.toHaveBeenCalled();
+	});
+});
+
+// Pinned byte for byte, as beta.10 wrote them.
+describe("the sentences of stack_update", () => {
+	test("are these, to the byte", async () => {
+		await run("stack_create", { name: "web1", source: inline() });
+		expect([
+			await run("stack_update", {
+				name: "web1",
+				compose: `${SIMPLE_COMPOSE}    restart: always\n`,
+			}),
+			await run("stack_update", {
+				name: "web1",
+				env: [{ key: "DB_PASSWORD", value: "abcdefgh1234", secret: true }],
+			}),
+			await run("stack_update", {
+				name: "web1",
+				compose: `${SIMPLE_COMPOSE}    environment:\n      DB_PASSWORD: \${DB_PASSWORD}\n`,
+				env: [{ key: "MODE", value: "x" }],
+			}),
+		]).toEqual([
+			"Updated web1: compose: saved as the draft.\nThe changes are a draft; stack_deploy runs them. Link: /docker/web1",
+			"Updated web1: variable DB_PASSWORD set (secret).\nThe changes are a draft; stack_deploy runs them. Link: /docker/web1",
+			"Updated web1: compose: saved as the draft; variable MODE set (plain).\nThe changes are a draft; stack_deploy runs them. Link: /docker/web1",
+		]);
+	});
+});
+
+describe("the tables of the Docker lists", () => {
+	test("hold a row for every line of the list", async () => {
+		await run("stack_create", { name: "web1", source: inline() });
+		await settled("web1");
+		for (const name of [
+			"stacks_list",
+			"containers_list",
+			"images_list",
+			"volumes_list",
+			"networks_list",
+		]) {
+			const def = defOf(name);
+			const result = await def.execute(def.input.parse({}), toolCtx());
+			const view = buildView(
+				"list",
+				name,
+				result.text,
+				result.facts,
+			) as Extract<ToolResultView, { kind: "list" }>;
+			expect(view.rows.length, name).toBeGreaterThan(0);
+			expect(view.rows, name).toHaveLength(result.text.split("\n").length);
+			expect(view.notes, name).toBeUndefined();
+		}
 	});
 });

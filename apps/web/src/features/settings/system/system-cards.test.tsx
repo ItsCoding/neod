@@ -1,9 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
+import { AskingRouter } from "@/test/asking-router";
+import { trpcError } from "@/test/errors";
 import { mockViewport } from "@/test/media";
 import { FeaturesCard } from "../about/FeaturesCard";
 import { formatUptime, osName, ServerCard } from "../about/ServerCard";
@@ -13,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 	hostInfo: vi.fn(),
 	features: vi.fn(),
 	jobsList: vi.fn(),
+	jobGet: vi.fn(),
 	logTail: vi.fn(),
 	jobWatch: vi.fn(),
 }));
@@ -23,7 +26,7 @@ vi.mock("@/lib/trpc", () => ({
 		features: { list: { query: mocks.features } },
 		jobs: {
 			list: { query: mocks.jobsList },
-			get: { query: vi.fn() },
+			get: { query: mocks.jobGet },
 			watch: { subscribe: mocks.jobWatch },
 			logTail: { subscribe: mocks.logTail },
 		},
@@ -160,6 +163,46 @@ describe("Jobs", () => {
 	it("says so when there are no jobs yet", async () => {
 		renderWith(<JobsHistory />);
 		expect(await screen.findByText("No jobs yet")).toBeTruthy();
+	});
+
+	it("opens the log of the job the address names, again each time the address names it", async () => {
+		const user = userEvent.setup();
+		const deploy = job("aaaaaaaaaaaa", "stack.deploy", "succeeded");
+		mocks.jobsList.mockResolvedValue([deploy]);
+		mocks.jobGet.mockImplementation(async ({ id }: { id: string }) => {
+			if (id === deploy.id) return deploy;
+			throw trpcError("No such job", "NOT_FOUND");
+		});
+		let href = () => "";
+		let go = (_to: string) => {};
+		renderWith(
+			<AskingRouter
+				at="/settings/about?job=aaaaaaaaaaaa"
+				page={<JobsHistory />}
+				onRouter={(current, push) => {
+					href = current;
+					go = push;
+				}}
+			/>,
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain("Log · Deploy stack");
+		// closing the log takes the job out of the address, so the same link leads there again
+		await user.click(
+			within(dialog)
+				.getAllByRole("button", { name: "Close" })
+				.at(-1) as Element,
+		);
+		await waitFor(() => expect(href()).toBe("/settings/about"));
+		expect(screen.queryByRole("dialog")).toBeNull();
+		act(() => go("/settings/about?job=aaaaaaaaaaaa"));
+		expect((await screen.findByRole("dialog")).textContent).toContain(
+			"Log · Deploy stack",
+		);
+		// one that is not kept any more is said to be gone
+		act(() => go("/settings/about?job=cccccccccccc"));
+		expect(await screen.findByText("This job is no longer kept.")).toBeTruthy();
+		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
 	it("View log opens the job's log from line 0", async () => {

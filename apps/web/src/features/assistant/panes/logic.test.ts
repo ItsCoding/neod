@@ -130,6 +130,13 @@ describe("settings form", () => {
 		expect(
 			settingsProblems({ ...base, model: "gpt-4" as never }).model,
 		).toBeDefined();
+		// a model the saved settings already hold is the server's business: a page left open over an update can still save
+		expect(
+			settingsProblems(
+				{ ...base, model: "claude-next" as never },
+				"claude-next",
+			).model,
+		).toBeUndefined();
 		expect(
 			settingsProblems({ ...base, defaultLevel: "yolo" as never }).defaultLevel,
 		).toBeDefined();

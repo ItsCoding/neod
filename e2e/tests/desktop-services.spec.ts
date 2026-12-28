@@ -17,7 +17,7 @@ import {
 	PRESS_OR_RUN,
 } from "../fixtures/session.ts";
 
-// Service windows and the Browser app on the mock host (spec 5.6, 5.7, 9.6). There is no real Caddy here: the route is a
+// Service windows on the mock host (spec 5.6, 5.7, 9.6). There is no real Caddy here: the route is a
 // machine's web address on the mock gateway (`app.lab.example.test`, open to everyone, so no ticket), and the app itself
 // is answered by Playwright. The panel is opened as `neo.lab.example.test`, which this browser resolves to the mock
 // server (`--host-resolver-rules`), so the panel and the app share a site like on a real host. The ticket and grant flow
@@ -307,169 +307,6 @@ test("Only through the neod desktop: set from the Web address page, needs the ga
 	await expect(again).not.toBeChecked();
 });
 
-test("the Browser app frames neod addresses only: external ones open a real tab, hostile ones nothing", async ({
-	page,
-	server,
-	context,
-}) => {
-	await publishApp(page, server);
-	await serveApp(page);
-	await page
-		.context()
-		.route("https://example.com/**", (route) =>
-			route.fulfill({ contentType: "text/html", body: "<h1>example</h1>" }),
-		);
-
-	await openDesktop(page);
-	await launch(page, "Browser");
-	const browser = win(page, "Browser");
-	await expect(browser).toBeVisible();
-	const bar = browser.getByRole("textbox", { name: "Address" });
-
-	// the start page lists the app; the bar frames an address under the zone
-	await expect(
-		browser.getByRole("button", { name: /dev-debian-01/ }),
-	).toBeVisible();
-	await bar.fill("https://app.lab.example.test/docs");
-	await bar.press("Enter");
-	await expect(frameOf(browser)).toHaveCount(1);
-	await expect(frameOf(browser)).toHaveAttribute(
-		"src",
-		"https://app.lab.example.test/docs",
-	);
-	await expect(frameOf(browser)).toHaveAttribute("sandbox", /allow-scripts/);
-
-	// an external address: a real tab with no opener, and still no second frame, ever
-	await browser.getByRole("button", { name: "New tab", exact: true }).click();
-	const popup = context.waitForEvent("page");
-	await bar.fill("https://example.com/page");
-	await bar.press("Enter");
-	const tab = await popup;
-	await tab.waitForURL("https://example.com/page");
-	expect(await tab.evaluate(() => window.opener)).toBeNull();
-	await tab.close();
-	await expect(
-		browser.getByText("example.com opened in a new tab"),
-	).toBeVisible();
-	await expect(frameOf(browser)).toHaveCount(1);
-
-	// hostile input opens nothing and frames nothing
-	const pages = context.pages().length;
-	for (const [address, message] of [
-		["javascript:alert(1)", /Only http and https/],
-		["data:text/html,<h1>x</h1>", /Only http and https/],
-		["file:///etc/passwd", /Only http and https/],
-		["https://app.lab.example.test@evil.test/", /user name or password/],
-		["http://127.0.0.1:8080/", /special network/],
-		["https://ghost.lab.example.test/", /No app has that name/],
-	] as const) {
-		await bar.fill(address);
-		await bar.press("Enter");
-		await expect(browser.getByText(message)).toBeVisible();
-		await expect(frameOf(browser)).toHaveCount(1);
-	}
-	expect(context.pages()).toHaveLength(pages);
-	await bar.fill(`http://${PANEL_HOST}:${new URL(server.baseURL).port}/home`);
-	await bar.press("Enter");
-	await expect(browser.getByText("That is neod itself")).toBeVisible();
-	await expect(frameOf(browser)).toHaveCount(1);
-
-	// tabs close; the frame of the first one goes with it
-	await browser.getByRole("tab").first().click();
-	await browser
-		.getByRole("button", { name: /^Close tab/ })
-		.first()
-		.click();
-	await expect(frameOf(browser)).toHaveCount(0);
-});
-
-// Native UI B1: one Browser window with its tabs in the title bar; every web app in a window of its own with its own Dock icon.
-test("two Browser launches give one Browser window with two tabs in its title bar and Add app as its action", async ({
-	page,
-	server,
-}) => {
-	await publishApp(page, server);
-	await serveApp(page);
-	await openDesktop(page);
-
-	await launch(page, "Browser");
-	const browser = win(page, "Browser");
-	await expect(browser).toBeVisible();
-	await expect(browser.getByRole("tab")).toHaveCount(1);
-	await launch(page, "Browser");
-	await expect(page.locator("section.wm-win")).toHaveCount(1);
-	const bar = browser.locator(".wm-bar");
-	await expect(
-		bar.getByRole("tablist", { name: "Tabs" }).getByRole("tab"),
-	).toHaveCount(2);
-	// the strip is the title bar's, not the page's; New tab and Add app sit with it
-	await expect(browser.locator(".br").getByRole("tablist")).toHaveCount(0);
-	await expect(
-		bar.getByRole("button", { name: "New tab", exact: true }),
-	).toBeVisible();
-	await expect(bar.getByRole("button", { name: "Add app" })).toBeVisible();
-});
-
-test("a Browser start page tile opens the app's own window and adds no Browser tab; two web apps are two Dock icons", async ({
-	page,
-	server,
-}) => {
-	await publishApp(page, server);
-	await serveApp(page);
-	await page
-		.context()
-		.route("https://home-nas.lab.example.test/**", (route) =>
-			route.fulfill({ status: 200, contentType: "text/html", body: APP_HTML }),
-		);
-	await openDesktop(page);
-	await launch(page, "Browser");
-	const browser = win(page, "Browser");
-
-	// the tile opens the app in its own window; the Browser keeps its one tab and frames nothing
-	await browser.getByRole("button", { name: /dev-debian-01/ }).click();
-	const app = svcWin(page, "dev-debian-01");
-	await expect(app).toBeVisible();
-	await expect(frameOf(app)).toHaveCount(1);
-	await expect(browser.getByRole("tab")).toHaveCount(1);
-	await expect(frameOf(browser)).toHaveCount(0);
-
-	// Add app, from the Browser's title bar: a device on the home network is routed through neo, then it is a second app
-	await browser
-		.locator(".wm-bar")
-		.getByRole("button", { name: "Add app" })
-		.click();
-	const form = browser.getByRole("dialog", { name: "Add app" });
-	await form.getByLabel("Name", { exact: true }).fill("Home NAS");
-	await form
-		.getByLabel("Address", { exact: true })
-		.fill("http://192.168.1.50:8123");
-	await form.getByRole("button", { name: "Check address" }).click();
-	await expect(
-		form.getByText(/Would route to 192\.168\.1\.50:8123/),
-	).toBeVisible();
-	await form.getByRole("button", { name: "Add app" }).click();
-	await expect(form).toHaveCount(0);
-	await browser.getByRole("button", { name: /Home NAS/ }).click();
-	await expect(win(page, "Home NAS")).toBeVisible();
-
-	// each app has its own Dock icon with its title; there is no "Web apps" entry
-	const dock = page.getByRole("toolbar", { name: "Dock" });
-	await expect(
-		dock.getByRole("button", { name: "dev-debian-01" }),
-	).toBeVisible();
-	await expect(dock.getByRole("button", { name: "Home NAS" })).toBeVisible();
-	await expect(dock.getByRole("button", { name: "Web apps" })).toHaveCount(0);
-
-	// Quit closes that app's window only
-	await dock
-		.getByRole("button", { name: "Home NAS" })
-		.click({ button: "right" });
-	await page.getByRole("menuitem", { name: "Quit" }).click();
-	await expect(win(page, "Home NAS")).toHaveCount(0);
-	await expect(app).toBeVisible();
-	await expect(dock.getByRole("button", { name: "Home NAS" })).toHaveCount(0);
-});
-
 /** Opens the phone shell and a library app by its name. */
 async function openOnPhone(page: Page, name: string) {
 	await page.goto("/desktop");
@@ -478,81 +315,6 @@ async function openOnPhone(page: Page, name: string) {
 	await page.getByRole("searchbox", { name: "Search apps" }).fill(name);
 	await page.getByRole("button", { name, exact: true }).click();
 }
-
-test("the Browser on the phone: a 2-column start page, an open page hides the dock, the tabs are a sheet", async ({
-	page,
-	server,
-}) => {
-	await publishApp(page, server);
-	await serveApp(page);
-	await openOnPhone(page, "Browser");
-	const browser = appFrame(page, "browser");
-	await expect(browser).toBeVisible();
-
-	// the start page: a 2-column grid under the Browser's own bar, which has Add app and Tabs
-	await expect(
-		browser.getByRole("button", { name: /dev-debian-01/ }),
-	).toBeVisible();
-	const columns = await browser
-		.locator(".br-apps")
-		.evaluate(
-			(el) => getComputedStyle(el).gridTemplateColumns.split(" ").length,
-		);
-	expect(columns).toBe(2);
-	const bar = browser.locator(".nx-nav");
-	await expect(bar.getByText("New tab", { exact: true })).toBeVisible();
-	await expect(bar.getByRole("button", { name: "Add app" })).toBeVisible();
-	await expect(phoneDock(page)).toBeVisible();
-
-	// a page: immersive (the dock is gone), a top bar with Back and the tab's title
-	await browser
-		.getByRole("textbox", { name: "Address" })
-		.fill("https://app.lab.example.test/docs");
-	await browser.getByRole("textbox", { name: "Address" }).press("Enter");
-	await expect(frameOf(browser)).toHaveCount(1);
-	await expect(phoneDock(page)).toBeHidden();
-	await expect(bar.getByText("dev-debian-01", { exact: true })).toBeVisible();
-
-	// the tabs sheet lists the tab; a new tab is the start page again
-	await bar.getByRole("button", { name: "Tabs" }).click();
-	const sheet = page.getByRole("dialog", { name: "Tabs" });
-	await expect(sheet.getByRole("tab")).toHaveCount(1);
-	await sheet.getByRole("button", { name: "New tab", exact: true }).click();
-	await expect(sheet).toHaveCount(0);
-	await expect(bar.getByText("New tab", { exact: true })).toBeVisible();
-	await expect(frameOf(browser)).toHaveCount(1);
-
-	// Back from a page returns to the start page of its tab (the page is closed, as Home does) and the dock comes back
-	await bar.getByRole("button", { name: "Tabs" }).click();
-	await sheet.getByRole("tab", { name: "dev-debian-01" }).click();
-	await bar.getByRole("button", { name: "Back to Apps" }).click();
-	await expect(frameOf(browser)).toHaveCount(0);
-	await expect(phoneDock(page)).toBeVisible();
-});
-
-test("Add app on the phone is a sheet over the Browser", async ({
-	page,
-	server,
-}) => {
-	await publishApp(page, server);
-	await openOnPhone(page, "Browser");
-	const browser = appFrame(page, "browser");
-	await browser
-		.locator(".nx-nav")
-		.getByRole("button", { name: "Add app" })
-		.click();
-	const form = page.getByRole("dialog", { name: "Add app" });
-	await expect(form).toBeVisible();
-	await expect(form.getByLabel("Name", { exact: true })).toBeVisible();
-	// a bottom sheet: it ends at the bottom edge of the screen
-	const box = await form.boundingBox();
-	const viewport = page.viewportSize();
-	expect((box?.y ?? 0) + (box?.height ?? 0)).toBeGreaterThanOrEqual(
-		(viewport?.height ?? 0) - 2,
-	);
-	await form.getByRole("button", { name: "Cancel" }).click();
-	await expect(form).toHaveCount(0);
-});
 
 test("a web app on the phone opens full screen as its own app and shows in the dock's recents", async ({
 	page,
@@ -567,7 +329,7 @@ test("a web app on the phone opens full screen as its own app and shows in the d
 	await expect(app.getByLabel("Address of the app")).toHaveText(
 		"app.lab.example.test",
 	);
-	// full screen: no dock while it is in front, and the Browser was not involved
+	// full screen: no dock while it is in front
 	await expect(phoneDock(page)).toBeHidden();
 	await expect(appFrame(page, "browser")).toHaveCount(0);
 

@@ -68,7 +68,7 @@ export function SettingsPane({
 	const [failure, setFailure] = useState<string | null>(null);
 
 	const form: SettingsForm = { ...settingsFormOf(settings), ...draft };
-	const problems = settingsProblems(form);
+	const problems = settingsProblems(form, settings.defaultModel);
 	const dirty = isSettingsDirty(settings, form);
 	useKeepMounted(dirty);
 	const set = (patch: Partial<SettingsForm>) =>
@@ -121,6 +121,14 @@ export function SettingsPane({
 										Claude {entry.label}
 									</option>
 								))}
+								{/* without an entry of its own a select shows its first one, as if that were saved */}
+								{MODELS.some(
+									(entry) => entry.id === settings.defaultModel,
+								) ? null : (
+									<option value={settings.defaultModel}>
+										{settings.defaultModel}
+									</option>
+								)}
 							</select>
 						</div>
 						{field("model")}

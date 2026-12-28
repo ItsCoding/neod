@@ -2,7 +2,6 @@ import type { AppRef } from "@neo/shared";
 import { navOf } from "@/features/native/app-navs";
 import { appKeyOf } from "@/features/native/nav-model";
 import { titleOf } from "@/pages";
-import { requestBrowserTab } from "./browser-launch";
 import { deskNumber } from "./desk-model";
 import { type AppDef, refOfApp } from "./registry";
 import type { DesktopController } from "./store";
@@ -259,13 +258,6 @@ export function openApp(
 		});
 	}
 	const single = app.single && !extra.forceNew;
-	// A launch of the Browser while its window is open focuses it and asks it for a new tab (always a new one, up to eight).
-	const browserOpen =
-		app.id === "browser" &&
-		single &&
-		Object.values(controller.store.getState().windows).some(
-			(w) => w.key === app.id,
-		);
 	// A numbered key must not meet one restored from the saved layout (the counter restarts from the window count).
 	const taken = new Set(
 		Object.values(controller.store.getState().windows).map((w) => w.key),
@@ -281,7 +273,6 @@ export function openApp(
 		size: app.defaultSize,
 		min: app.minSize,
 	});
-	if (browserOpen && id !== null) requestBrowserTab();
 	return id;
 }
 

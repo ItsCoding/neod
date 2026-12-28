@@ -3,6 +3,7 @@ import { Banner } from "@/components/ui/banner";
 import { Skeleton } from "@/components/ui/empty";
 import { filesRestorePlanKey } from "@/features/docker/queries";
 import { messageOf } from "@/features/docker/useStacks";
+import { visible } from "@/features/memory/safe-text";
 import { trpcClient } from "@/lib/trpc";
 
 function PlanGroup({ title, paths }: { title: string; paths: string[] }) {
@@ -14,7 +15,7 @@ function PlanGroup({ title, paths }: { title: string; paths: string[] }) {
 			</div>
 			<ul className="mono">
 				{paths.map((path) => (
-					<li key={path}>{path}</li>
+					<li key={path}>{visible(path)}</li>
 				))}
 			</ul>
 		</section>

@@ -8,7 +8,7 @@ import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText } from "@/features/settings/format";
 import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
-import { attentionKey } from "./AttentionCard";
+import { attentionKey } from "./attention";
 import "./settle.css";
 
 /** The id of a stuck move on Home is `machine-move:<uuid>`. */

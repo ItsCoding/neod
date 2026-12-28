@@ -16,34 +16,38 @@ import { MapCard } from "./MapItem";
 import { MapList } from "./MapList";
 import { counts, FILTERED, openFor } from "./model";
 import type { UseMemoryMap } from "./source";
-import { setMapView, useMapView } from "./store";
+import { type MapTab, setMapView, useMapView } from "./store";
 import { useMapActions, useMapIndex, usePhone } from "./use-map";
 import "./map.css";
 
 const NONE: ReadonlyMap<string, number> = new Map();
 
-function Filters() {
+function Filters({ shows }: { shows: MapTab }) {
 	const view = useMapView();
 	const projects = useProjects().data ?? [];
 	return (
 		<div className="mm-filters">
-			{FILTERED.map(({ kind, title }) => (
-				<button
-					type="button"
-					key={kind}
-					className={clsx("chip", view.kinds[kind] && "is-active")}
-					aria-pressed={view.kinds[kind]}
-					onClick={() =>
-						setMapView({
-							kinds: { ...view.kinds, [kind]: !view.kinds[kind] },
-						})
-					}
-				>
-					<Glyph kind={kind} />
-					{title}
-				</button>
-			))}
-			<span className="mm-sep" aria-hidden="true" />
+			{shows === "all" ? (
+				<>
+					{FILTERED.map(({ kind, title }) => (
+						<button
+							type="button"
+							key={kind}
+							className={clsx("chip", view.kinds[kind] && "is-active")}
+							aria-pressed={view.kinds[kind]}
+							onClick={() =>
+								setMapView({
+									kinds: { ...view.kinds, [kind]: !view.kinds[kind] },
+								})
+							}
+						>
+							<Glyph kind={kind} />
+							{title}
+						</button>
+					))}
+					<span className="mm-sep" aria-hidden="true" />
+				</>
+			) : null}
 			<FilterChip
 				value={view.project}
 				options={[
@@ -59,21 +63,30 @@ function Filters() {
 					setMapView({ days: days as TimeFilter, now: Date.now() })
 				}
 			/>
-			<button
-				type="button"
-				className={clsx("chip", view.old && "is-active")}
-				aria-pressed={view.old}
-				onClick={() => setMapView({ old: !view.old })}
-			>
-				Old and replaced
-			</button>
+			{shows === "all" ? (
+				<button
+					type="button"
+					className={clsx("chip", view.old && "is-active")}
+					aria-pressed={view.old}
+					onClick={() => setMapView({ old: !view.old })}
+				>
+					Old and replaced
+				</button>
+			) : null}
 		</div>
 	);
 }
 
-export function MapView({ useMap }: { useMap: UseMemoryMap }) {
+/** One screen for both maps: `shows` changes what is on it, never how it works. */
+export function MapView({
+	useMap,
+	shows,
+}: {
+	useMap: UseMemoryMap;
+	shows: MapTab;
+}) {
 	const view = useMapView();
-	const { index, error } = useMapIndex(useMap, view);
+	const { index, error } = useMapIndex(useMap, view, shows);
 	const phone = usePhone();
 	const actions = useMapActions(index, view);
 	const show = view.view ?? (phone ? "list" : "graph");
@@ -148,7 +161,7 @@ export function MapView({ useMap }: { useMap: UseMemoryMap }) {
 					]}
 				/>
 			</div>
-			<Filters />
+			<Filters shows={shows} />
 			{show === "list" ? (
 				<>
 					{note ? <div className="mm-note">{note}</div> : null}
@@ -181,6 +194,7 @@ export function MapView({ useMap }: { useMap: UseMemoryMap }) {
 					scene={scene}
 					sheet={phone}
 					legendOpen={!phone}
+					topicsAlone={shows === "topics"}
 					card={
 						chosen && view.card ? (
 							<MapCard

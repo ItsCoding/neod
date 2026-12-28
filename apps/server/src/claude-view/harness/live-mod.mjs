@@ -76,7 +76,7 @@ const api = createServer((req, res) => {
 			res.end(JSON.stringify({ input_tokens: 10 }));
 			return;
 		}
-		const model = parsed.model ?? "claude-sonnet-5-5";
+		const model = parsed.model ?? "claude-sonnet-5-6";
 		if (parsed.stream === false) {
 			res.setHeader("content-type", "application/json");
 			res.end(

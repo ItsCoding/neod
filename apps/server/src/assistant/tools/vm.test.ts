@@ -1,4 +1,5 @@
 import { writeFile } from "node:fs/promises";
+import { posix } from "node:path";
 import { createMockVm } from "@neo/host";
 import {
 	type AssistantDataPart,
@@ -7,7 +8,7 @@ import {
 	NeoError,
 	type ToolRisk,
 } from "@neo/shared";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { picturesOf } from "../../../../../tests/support/fake-anthropic/rules.js";
 import { computerCall } from "../../../../../tests/support/fake-anthropic/server.js";
 import {
@@ -21,7 +22,9 @@ import {
 	type ToolDef,
 	ToolFailure,
 	type ToolRegistry,
+	type ToolResult,
 } from "../registry.js";
+import { buildView } from "../views/index.js";
 import { MIN_CAPTURE_GAP_MS, registerVmTools, type VmToolDeps } from "./vm.js";
 
 // The VM tools against the mock host: its driver (input log, guest agent, files), a screen the test draws, a clock the test owns.
@@ -73,7 +76,7 @@ interface Rig {
 		name: string,
 		input: Record<string, unknown>,
 		ctx?: CtxHandle,
-	): Promise<{ text: string; shotIds?: string[] }>;
+	): Promise<ToolResult>;
 	showScreen(image: RawImage): void;
 }
 
@@ -154,6 +157,8 @@ function createRig(sourceSize = { width: 1920, height: 1080 }): Rig {
 			runId: options.runId ?? "run1",
 			signal: options.signal ?? new AbortController().signal,
 			caller: {} as ToolCtx["caller"],
+			// a turn of the Assistant, which stores a view; a call over MCP does not
+			keepsView: true,
 			audit: () => undefined,
 			access: () => undefined,
 			machines: {
@@ -1201,6 +1206,9 @@ describe("machine_exec", () => {
 		expect(result.text).toBe(
 			"Exit code: 3\nstdout:\nLinux dev 6.12\n\nstderr:\nwarn\n",
 		);
+		expect(result.facts).toEqual({
+			command: { command: "uname -a", on: RUNNING },
+		});
 		expect(rig.vm.execLog(RUNNING)).toEqual([
 			{
 				path: "/bin/sh",
@@ -1375,6 +1383,195 @@ describe("machine_file_read and machine_file_write", () => {
 		expect(
 			(await rig.call("machine_file_read", { path: "/tmp/notes.txt" })).text,
 		).toBe("grüß dich");
+	});
+
+	/** The guest's shell answering the look before a compare: `real` for a regular file, "new" where nothing is. */
+	const looks = (real: (path: string) => string = (path) => path) =>
+		rig.vm.onExec(/^\/bin\/sh -c /, (req) => {
+			const path = req.args.at(-1) as string;
+			return {
+				stdout: rig.vm.guestFiles(RUNNING).has(path)
+					? `${real(path)}\n`
+					: "new\n",
+			};
+		});
+
+	test("the view of a write compares with what was there, with secrets masked", async () => {
+		looks();
+		rig.vm
+			.guestFiles(RUNNING)
+			.set("/srv/app/.env", Buffer.from("A=old-secret-value\nB=1\n"));
+		const written = await rig.call("machine_file_write", {
+			path: "/srv/app/.env",
+			content: "A=new-secret-value\nB=2\n",
+		});
+		const found = JSON.stringify(
+			buildView("change", "machine_file_write", written.text, written.facts),
+		);
+		expect(found).toContain("/srv/app/.env");
+		expect(found).not.toMatch(/secret-value/);
+		const fresh = await rig.call("machine_file_write", {
+			path: "/tmp/new",
+			content: "hello\n",
+		});
+		expect(fresh.facts?.change).toMatchObject({
+			path: "/tmp/new",
+			before: "",
+			after: "hello\n",
+		});
+	});
+
+	const written = (path: string, ctx?: CtxHandle) =>
+		rig.call("machine_file_write", { path, content: "x\n" }, ctx);
+
+	test("the look before a compare takes the path as an argument, with its own short limit", async () => {
+		looks();
+		rig.vm.guestFiles(RUNNING).set("/tmp/a $(id)", Buffer.from("old\n"));
+		await written("/tmp/a $(id)");
+		const [look] = rig.vm.execLog(RUNNING);
+		expect(look?.path).toBe("/bin/sh");
+		expect(look?.args[1]).not.toContain("$(id)");
+		expect(look?.args.at(-1)).toBe("/tmp/a $(id)");
+		expect(look?.timeoutMs).toBe(5000);
+	});
+
+	// where a folder before ".." is a link, the guest ends up elsewhere than the words say: the guest is asked
+	test("the look takes the path as the write takes it", async () => {
+		looks(() => "/srv/real/a");
+		rig.vm.guestFiles(RUNNING).set("/srv/link/../a", Buffer.from("old\n"));
+		const read = vi
+			.spyOn(rig.deps.driver, "guestFileRead")
+			.mockResolvedValue(Buffer.from("old\n"));
+		await written("/srv/link/../a");
+		expect(rig.vm.execLog(RUNNING)[0]?.args.at(-1)).toBe("/srv/link/../a");
+		expect(read.mock.calls[0]?.[1]).toBe("/srv/real/a");
+	});
+
+	test("nothing is read that is no regular file, or lies in a folder of the kernel", async () => {
+		const read = vi.spyOn(rig.deps.driver, "guestFileRead");
+		const put = (path: string) =>
+			rig.vm.guestFiles(RUNNING).set(path, Buffer.from("old\n"));
+		// asked for by name: not even looked at
+		looks();
+		for (const path of ["/proc/kmsg", "/dev/x", "/sys/a"]) {
+			put(path);
+			expect((await written(path)).facts, path).toBeUndefined();
+		}
+		expect(rig.vm.execLog(RUNNING)).toEqual([]);
+		// found to lie there, by the way the path goes
+		looks(posix.normalize);
+		for (const path of ["/tmp/../dev/x", "//proc/kmsg"]) {
+			put(path);
+			expect((await written(path)).facts, path).toBeUndefined();
+		}
+		// found to lie there, through a folder that is a link
+		looks(() => "/proc/kmsg");
+		put("/tmp/d/kmsg");
+		expect((await written("/tmp/d/kmsg")).facts).toBeUndefined();
+		// a pipe, a device, a link: the look says nothing
+		looks(() => "");
+		put("/tmp/pipe");
+		expect((await written("/tmp/pipe")).facts).toBeUndefined();
+		// no shell to look with
+		rig.vm.onExec(/^\/bin\/sh -c /, { exitCode: 127 });
+		put("/tmp/b");
+		expect((await written("/tmp/b")).facts).toBeUndefined();
+		expect(read).not.toHaveBeenCalled();
+		// all of them were written
+		expect(rig.vm.guestFiles(RUNNING).get("/tmp/pipe")?.toString()).toBe("x\n");
+	});
+
+	test("passwords and keys are hidden from what is read in a machine", async () => {
+		rig.vm
+			.guestFiles(RUNNING)
+			.set("/etc/app.env", Buffer.from("DB_PASSWORD=s3cretpw\nPORT=80\n"));
+		const file = await rig.call("machine_file_read", { path: "/etc/app.env" });
+		expect(file.text).toBe("DB_PASSWORD=[redacted]\nPORT=80\n");
+		rig.vm.onExec(/env$/, {
+			stdout: "API_TOKEN=abc123secret\nHOME=/root\n",
+			stderr: "curl -u user:s3cretpw https://x\n",
+		});
+		const run = await rig.call("machine_exec", { command: "env" });
+		expect(run.text).not.toMatch(/abc123secret|s3cretpw/);
+		expect(run.text).toContain("HOME=/root");
+	});
+
+	test("the view of a write holds nothing a read of that file hides", async () => {
+		looks();
+		rig.vm
+			.guestFiles(RUNNING)
+			.set("/etc/app/mail.conf", Buffer.from("SMTP_PASS=hunter22\nPORT=25\n"));
+		const done = await rig.call("machine_file_write", {
+			path: "/etc/app/mail.conf",
+			content: "SMTP_PASS=hunter22\nPORT=587\n",
+		});
+		const view = JSON.stringify(
+			buildView("change", "machine_file_write", done.text, done.facts),
+		);
+		expect(view).toContain("PORT=587");
+		expect(view).not.toContain("hunter22");
+	});
+
+	test.each([
+		{ command: "printf 'DB_PASSWORD=[redacted]\n' > /etc/app.env" },
+		{ path: "/usr/bin/tee", args: ["/etc/x", "[redacted]"] },
+		{ command: "cat > /etc/app.env", stdin: "DB_PASSWORD=[redacted]\n" },
+	])("a command that holds neod's mark does not run: %o", async (input) => {
+		await expect(rig.call("machine_exec", input)).rejects.toThrow(
+			"Leave the hidden value alone; change only the other lines",
+		);
+		expect(rig.vm.execLog(RUNNING)).toEqual([]);
+	});
+
+	test("a write that would put neod's mark over a value is refused", async () => {
+		looks();
+		const files = rig.vm.guestFiles(RUNNING);
+		files.set("/etc/app.env", Buffer.from("DB_PASSWORD=s3cretpw\n"));
+		const write = (content: string, handle?: CtxHandle) =>
+			rig.call("machine_file_write", { path: "/etc/app.env", content }, handle);
+		const mark = "DB_PASSWORD=[redacted]\n";
+		await expect(write(mark)).rejects.toThrow("change only the other lines");
+		const unkept = rig.ctx();
+		delete unkept.ctx.keepsView;
+		await expect(write(mark, unkept)).rejects.toThrow(
+			"change only the other lines",
+		);
+		expect(files.get("/etc/app.env")?.toString()).toBe(
+			"DB_PASSWORD=s3cretpw\n",
+		);
+		// a mark the file holds itself may be written back
+		files.set("/etc/app.env", Buffer.from(mark));
+		await write(`${mark}PORT=80\n`);
+		expect(files.get("/etc/app.env")?.toString()).toBe(`${mark}PORT=80\n`);
+	});
+
+	test("a call whose view is not kept neither looks nor reads", async () => {
+		looks();
+		const read = vi.spyOn(rig.deps.driver, "guestFileRead");
+		rig.vm.guestFiles(RUNNING).set("/tmp/a", Buffer.from("old\n"));
+		const handle = rig.ctx();
+		delete handle.ctx.keepsView;
+		const result = await written("/tmp/a", handle);
+		expect(result.text).toBe("Wrote 2 bytes to /tmp/a.");
+		expect(result.facts).toBeUndefined();
+		expect(rig.vm.execLog(RUNNING)).toEqual([]);
+		expect(read).not.toHaveBeenCalled();
+	});
+
+	test("there is no view of a write of or over a file that is not text", async () => {
+		looks();
+		rig.vm.guestFiles(RUNNING).set("/bin/blob", Buffer.from([0xff, 0x00]));
+		const over = await rig.call("machine_file_write", {
+			path: "/bin/blob",
+			content: "x",
+		});
+		expect(over.facts).toBeUndefined();
+		const binary = await rig.call("machine_file_write", {
+			path: "/tmp/b",
+			content: Buffer.from([0xff, 0x00]).toString("base64"),
+			encoding: "base64",
+		});
+		expect(binary.facts).toBeUndefined();
 	});
 
 	test("the mode reaches the driver as a number, and a bad mode does not pass the schema", async () => {
@@ -1791,5 +1988,29 @@ describe("the module in tools/index.ts", () => {
 				.filter((tool) => tool.returnsScreenshots === true)
 				.map((tool) => tool.name),
 		).toEqual(["computer", "machine_wait"]);
+	});
+});
+
+// Pinned byte for byte, as beta.10 wrote them.
+describe("the sentences of machine_file_write", () => {
+	test("are these, to the byte", async () => {
+		const got: string[] = [];
+		for (const input of [
+			{ path: "/tmp/notes.txt", content: "one\ntwo\n" },
+			{
+				path: "/tmp/notes.txt",
+				content: "one\nAPI_TOKEN=abcdefgh1234\n",
+				mode: "0600",
+			},
+			{ path: "/etc/app/.env", content: "PASSWORD=abcdefgh1234\n" },
+			{ path: "/tmp/bytes.bin", content: "AAEC", encoding: "base64" },
+		])
+			got.push((await rig.call("machine_file_write", input)).text);
+		expect(got).toEqual([
+			"Wrote 8 bytes to /tmp/notes.txt.",
+			"Wrote 27 bytes to /tmp/notes.txt.",
+			"Wrote 22 bytes to /etc/app/.env.",
+			"Wrote 3 bytes to /tmp/bytes.bin.",
+		]);
 	});
 });

@@ -1,9 +1,10 @@
 import { MemoryPageSettings } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { memoryCheckItem, memoryProject } from "../../db/schema.js";
+import { memoryCheckItem, memoryFact, memoryProject } from "../../db/schema.js";
 import { createNotesEvents } from "../../notes/events.js";
 import { createNotesStore } from "../../notes/store.js";
+import { createSection } from "./section.js";
 import { writePageSettings } from "./settings.js";
 import { makePages, type PagesHarness } from "./test-support.js";
 import { createMemoryPages, type MemoryPagesDeps } from "./wiring.js";
@@ -101,5 +102,91 @@ describe("the pages' parts", () => {
 		expect(parts.curator?.last()).toMatchObject({ reason: "no-key" });
 		parts.stop();
 		expect(vi.getTimerCount()).toBe(0);
+	});
+});
+
+describe("a project kept to itself", () => {
+	test("what an older neod wrote of it on a shared page goes at the next start", async () => {
+		h.project("p1", "garden-planner");
+		h.project("p2", "recipe-box");
+		const fact = h.fact("p1", "Beds are raised.");
+		const parts = make();
+		const section = createSection({
+			db: h.db,
+			notes: {
+				store: createNotesStore(h.db, { clock: h.clock }),
+				events: createNotesEvents(),
+			},
+			pages: h.pages,
+		});
+		const topic = section.page({
+			kind: "topic",
+			title: "Releases",
+			madeBy: "p2",
+		});
+		if (!topic) throw new Error("no page");
+		h.paragraph(topic.id, "p1", "The beds are raised.", [fact]);
+		h.db
+			.update(memoryProject)
+			.set({ apart: true })
+			.where(eq(memoryProject.id, "p1"))
+			.run();
+		parts.start();
+		await vi.waitFor(() => expect(h.pages.paragraphs({})).toEqual([]));
+		parts.stop();
+	});
+
+	test("its words leave the pages it shares, and are due again for its own", () => {
+		h.project("p1", "garden-planner");
+		h.project("p2", "recipe-box");
+		const fact = h.fact("p1", "Beds are raised.");
+		const parts = make();
+		const section = createSection({
+			db: h.db,
+			notes: {
+				store: createNotesStore(h.db, { clock: h.clock }),
+				events: createNotesEvents(),
+			},
+			pages: h.pages,
+		});
+		const topic = section.page({
+			kind: "topic",
+			title: "Releases",
+			madeBy: "p2",
+		});
+		const own = section.page({ kind: "project", project: "p1" });
+		if (!topic || !own) throw new Error("no page");
+		h.paragraph(topic.id, "p1", "The beds are raised.", [fact]);
+		h.paragraph(topic.id, "p2", "Bread is baked on Sunday.", [
+			h.fact("p2", "The oven is on the left."),
+		]);
+		h.paragraph(own.id, "p1", "Raised beds.", [fact]);
+		// and what another wrote on a page the kept project made goes too
+		const oven = h.fact("p2", "The oven is warm at seven.");
+		const beds = section.page({ kind: "topic", title: "Beds", madeBy: "p1" });
+		if (!beds) throw new Error("no page");
+		h.paragraph(beds.id, "p2", "Bread is warm at seven.", [oven]);
+		h.paragraph(beds.id, "p1", "The beds are wide.", [fact]);
+		h.now.value += HOUR;
+		parts.keptApart("p1");
+		const on = (page: string) =>
+			h.pages
+				.paragraphs({})
+				.filter((p) => p.page === page)
+				.map((p) => p.text);
+		expect(on(topic.id)).toEqual(["Bread is baked on Sunday."]);
+		expect(on(own.id)).toEqual(["Raised beds."]);
+		expect(on(beds.id)).toEqual(["The beds are wide."]);
+		// written again on a page of the other's own at the next night
+		expect(
+			h.db.select().from(memoryFact).where(eq(memoryFact.id, oven.id)).get()
+				?.updatedAt,
+		).toBe(h.now.value);
+		const [row] = h.db
+			.select()
+			.from(memoryFact)
+			.where(eq(memoryFact.id, fact.id))
+			.all();
+		expect(row?.updatedAt).toBe(h.now.value);
 	});
 });

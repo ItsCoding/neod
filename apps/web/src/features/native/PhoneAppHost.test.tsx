@@ -19,8 +19,8 @@ vi.mock("@/lib/trpc", () => ({
 		features: { list: { query: vi.fn().mockResolvedValue(["machines"]) } },
 	},
 }));
-vi.mock("@/features/desktop/BrowserApp", () => ({
-	default: () => <p>the browser</p>,
+vi.mock("@/features/desktop/ServiceWindow", () => ({
+	default: () => <p>the web app</p>,
 }));
 
 // The machine pages stand in for "a root that declares a screen" and "a detail screen with tabs".
@@ -99,12 +99,12 @@ function renderHost(props: Partial<Parameters<typeof PhoneAppHost>[0]> = {}) {
 			<ThemeProvider>
 				<ToastProvider>
 					<PhoneAppHost
-						app="browser"
+						app="svc:aaaaaaaaaaaa"
 						href=""
 						visible
 						onNavigated={vi.fn()}
 						openOther={vi.fn()}
-						def={findApp(BUILTIN_APPS, "browser")}
+						def={findApp(BUILTIN_APPS, "service")}
 						{...props}
 					/>
 				</ToastProvider>
@@ -121,17 +121,19 @@ const renderMachines = (href = "/machines") =>
 	});
 
 describe("PhoneAppHost", () => {
-	it("the Browser renders its component inside an app frame", async () => {
+	it("an app with a component of its own renders inside an app frame", async () => {
 		renderHost();
-		expect(await screen.findByText("the browser")).toBeTruthy();
-		expect(document.querySelector('[data-app-frame="browser"]')).not.toBeNull();
+		expect(await screen.findByText("the web app")).toBeTruthy();
+		expect(
+			document.querySelector('[data-app-frame="svc:aaaaaaaaaaaa"]'),
+		).not.toBeNull();
 	});
 
 	it("an app that is not in front stays mounted but hidden and out of reach", async () => {
 		renderHost({ visible: false });
-		await screen.findByText("the browser");
+		await screen.findByText("the web app");
 		const host = document.querySelector<HTMLElement>(
-			'[data-phone-app="browser"]',
+			'[data-phone-app="svc:aaaaaaaaaaaa"]',
 		);
 		expect(host?.hidden).toBe(true);
 		expect(host?.hasAttribute("inert")).toBe(true);

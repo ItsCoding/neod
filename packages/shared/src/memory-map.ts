@@ -8,6 +8,8 @@ import { MemoryFactLevel } from "./memory-facts.js";
 export const MapKind = z.enum([
 	"project",
 	"page",
+	/** What facts are about, of one project or of several. */
+	"topic",
 	"fact",
 	"conversation",
 	/** A bubble that stands for many dots: a project's, or one month's of it. */
@@ -54,6 +56,8 @@ export type MemoryMap = z.infer<typeof MemoryMap>;
 export const MemoryMapFilter = z.strictObject({
 	/** Projects are always shown. */
 	kinds: z.array(MapKind),
+	/** Projects and their topics alone, whatever the kinds; with `project` also the facts on its topics. */
+	topics: z.boolean().optional(),
 	project: MemoryId.optional(),
 	since: z.number().int().nonnegative().optional(),
 	/** Also facts that no longer hold. */

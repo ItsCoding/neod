@@ -98,11 +98,19 @@ export function scrubMemory(db: Db, projects: string[]): number {
 	return scrub(db, ['"tool-memory_'], (part) => {
 		if (!isMemoryCall(part) || isRemovedMemory(part)) return undefined;
 		const asked = (part.input as { project?: unknown } | undefined)?.project;
-		const text = (part.output as { text?: unknown } | undefined)?.text;
+		const output = part.output as
+			| { text?: unknown; projects?: unknown }
+			| undefined;
+		// what the text's header names, and what is named beside it (the words a view holds)
+		const named = [
+			...(typeof output?.text === "string"
+				? memoryProjectsOf(output.text)
+				: []),
+			...(Array.isArray(output?.projects) ? output.projects : []),
+		];
 		const holds =
 			(typeof asked === "string" && gone.has(asked)) ||
-			(typeof text === "string" &&
-				memoryProjectsOf(text).some((id) => gone.has(id)));
+			named.some((id) => typeof id === "string" && gone.has(id));
 		return holds ? withoutContent(part) : undefined;
 	});
 }

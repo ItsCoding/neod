@@ -1,4 +1,5 @@
 import type { ToolRisk } from "@neo/shared";
+import { redact } from "../jobs/redact.js";
 import type { ApprovalRequest, OwnerAnswer } from "./turn.js";
 
 // The approvals of the owner (spec 2.3, 4). A call that needs the owner waits in `ask` (an in-process wait inside the tool call; A1's
@@ -29,7 +30,20 @@ interface Entry {
 
 const SUMMARY_INPUT_CHARS = 200;
 
-/** The line of a card: what is asked, on which machine, and the start of the input. Never a secret the tool would not show the owner. */
+/** Every text of an input with its secrets hidden, one by one: written out as JSON, a quote of a command is escaped. */
+function hidden(value: unknown): unknown {
+	if (typeof value === "string") return redact(value);
+	if (Array.isArray(value)) return value.map(hidden);
+	if (typeof value !== "object" || value === null) return value;
+	return Object.fromEntries(
+		Object.entries(value).map(([key, item]) => [key, hidden(item)]),
+	);
+}
+
+/**
+ * The line of a card: what is asked, on which machine, and the start of the input, with what looks like a secret hidden.
+ * The card's own parts keep the call exactly as it will run.
+ */
 export function summaryOf(request: ApprovalRequest): string {
 	// a card the server composed says it all, uncut: the owner allows exactly what stands there
 	const { card } = request;
@@ -37,7 +51,9 @@ export function summaryOf(request: ApprovalRequest): string {
 		return [
 			card.title,
 			...card.lines.map((line) => `${line.label}: ${line.text}`),
-		].join(" · ");
+		]
+			.map(redact)
+			.join(" · ");
 	// the box a call names is on the card even when the input that names it is cut off below
 	const box = (request.input as { box?: unknown } | null | undefined)?.box;
 	const on =
@@ -45,7 +61,8 @@ export function summaryOf(request: ApprovalRequest): string {
 	const where = on ? ` on ${on}` : "";
 	let input = "";
 	try {
-		input = JSON.stringify(request.input) ?? "";
+		// once more as a whole, which knows a value by the name beside it
+		input = redact(JSON.stringify(hidden(request.input)) ?? "");
 	} catch {
 		input = "";
 	}

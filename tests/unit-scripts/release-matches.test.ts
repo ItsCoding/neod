@@ -60,6 +60,16 @@ describe("neo_release_matches", () => {
 		expect(matches(p("installed"), p("src"))).toBe(0);
 	});
 
+	test("the neod command's files count too, and a release without them matches one without them", () => {
+		tree("src", { "cli/dist/neod-linux-amd64": "one" });
+		tree("installed", { "cli/dist/neod-linux-amd64": "one" });
+		expect(matches(p("installed"), p("src"))).toBe(0);
+		tree("installed", { "cli/dist/neod-linux-amd64": "two" });
+		expect(matches(p("installed"), p("src"))).not.toBe(0);
+		rmSync(join(p("installed"), "cli"), { recursive: true });
+		expect(matches(p("installed"), p("src"))).not.toBe(0);
+	});
+
 	test.each([
 		["a changed file in app", { "app/main.js": "evil()\n" }],
 		["a file added to app", { "app/extra.js": "x\n" }],
@@ -85,6 +95,12 @@ describe("neo_release_matches", () => {
 
 describe("stage 40 uses it", () => {
 	const stage = readFileSync(join(install, "stages", "40-app.sh"), "utf8");
+
+	test("the neod command's files are installed beside app and web, where the server looks for them", () => {
+		expect(stage).toContain(
+			'cp -a --no-preserve=ownership "$RELEASE_SRC/cli" "$staging/"',
+		);
+	});
 
 	test("a same-version folder with other content is replaced, and refused while it is the running release", () => {
 		expect(stage).toContain('neo_release_matches "$release" "$RELEASE_SRC"');

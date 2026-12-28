@@ -295,6 +295,31 @@ describe("the file tools over the real routers and helper", () => {
 		expect(other).toContain("conf/app.conf:1:");
 	});
 
+	test("a file that is a link is neither changed nor searched: a file is changed under its own name", async () => {
+		writeFileSync(join(imageDir(), "conf.env"), "DB_PIN=zz-made-up\nOTHER=1\n");
+		symlinkSync("conf.env", join(imageDir(), "notes.txt"));
+		for (const [name, input] of [
+			["files_edit", { oldString: "OTHER=1", newString: "OTHER=2" }],
+			["files_write", { content: "OTHER=2\n" }],
+		] as const) {
+			const error = await failure(
+				run(name, { scope: HELLO, path: "notes.txt", ...input }),
+			);
+			expect(error.message).toContain(
+				"notes.txt is a link; change the file it points to instead",
+			);
+		}
+		expect(readFileSync(join(imageDir(), "conf.env"), "utf8")).toBe(
+			"DB_PIN=zz-made-up\nOTHER=1\n",
+		);
+		const grep = await run("files_grep", {
+			scope: HELLO,
+			pattern: "zz-made-up",
+			literal: true,
+		});
+		expect(grep).toContain("No matches");
+	});
+
 	test("a link in one image project to another project is refused by the helper", async () => {
 		await h.images.create("other");
 		writeFileSync(
@@ -615,5 +640,42 @@ describe("the file tools over the real routers and helper", () => {
 			run("files_read", { scope: HELLO, path: "nope.txt" }),
 		);
 		expect(missing.message).toContain("Not found");
+	});
+});
+
+// The texts the model and MCP read are pinned byte for byte, as beta.10 wrote them: what a result carries besides its text
+// (a view, what it is made of) never changes it.
+describe("the sentences of files_write and files_edit", () => {
+	test("are these, to the byte", async () => {
+		expect([
+			await run("files_write", {
+				scope: HELLO,
+				path: "notes.txt",
+				content: "one\ntwo\n",
+			}),
+			await run("files_write", {
+				scope: HELLO,
+				path: "notes.txt",
+				content: "one\nAPI_TOKEN=abcdefgh1234\n",
+			}),
+			await run("files_edit", {
+				scope: HELLO,
+				path: "notes.txt",
+				oldString: "one",
+				newString: "uno",
+			}),
+			await run("files_edit", {
+				scope: HELLO,
+				path: "notes.txt",
+				oldString: "o",
+				newString: "0",
+				replaceAll: true,
+			}),
+		]).toEqual([
+			"image project hello: created notes.txt (8 B).",
+			"image project hello: replaced notes.txt (27 B).",
+			"image project hello: 1 replacement in notes.txt.",
+			"image project hello: 1 replacement in notes.txt.",
+		]);
 	});
 });

@@ -1,7 +1,5 @@
 import type { AttentionItem } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { NavLink } from "@/components/shell/nav";
-import { Badge } from "@/components/ui/badge";
 import { fromOutside } from "@/features/activity/box-context";
 import { useFeatureIds } from "@/features/machines/detail/queries";
 import { meQueryKey } from "@/lib/session";
@@ -28,7 +26,7 @@ export function useAttention(options?: {
 export function useAttentionState(options?: { enabled?: boolean }): {
 	items: AttentionItem[];
 	pending: boolean;
-	/** The list could not be read and none is known: the page must not call the host healthy. */
+	/** The list could not be read and no item is known (also when it could not be read again): the host is not called healthy. */
 	failed: boolean;
 } {
 	const queryClient = useQueryClient();
@@ -63,13 +61,32 @@ export function useAttentionState(options?: { enabled?: boolean }): {
 	return {
 		items: enabled ? (query.data ?? []) : [],
 		pending: enabled && query.isPending,
-		failed: enabled && query.isError && query.data === undefined,
+		failed: enabled && query.isError && !query.data?.length,
 	};
 }
 
 /**
+ * What a counter of the open items is called and what stands on it; null while there is nothing to count. A list that could not
+ * be read is counted as not known, never left out.
+ */
+export function attentionCounter(
+	open: number,
+	failed: boolean,
+): { label: string; count: number | "?" } | null {
+	if (open > 0)
+		return {
+			label:
+				open === 1 ? "1 item needs attention" : `${open} items need attention`,
+			count: open,
+		};
+	return failed
+		? { label: "Could not check what needs attention", count: "?" }
+		: null;
+}
+
+/**
  * Where an item opens. The server names the page itself (`/docker/<name>/logs` for a crash loop and so on), and every
- * consumer (this card, the pills, the menu bar) goes through here. A server that still sends the old `/stacks/<name>`
+ * consumer (the tile, its sheet, the menu bar, the Dock's badges) goes through here. A server that still sends the old `/stacks/<name>`
  * (which is no page) gets the same mapping here: the page of a stack is `/docker/<name>`, and the words of each kind
  * say where to look.
  */
@@ -87,41 +104,4 @@ export function attentionHref(item: AttentionItem): string | null {
 	)
 		return `/docker/${name}/storage`;
 	return `/docker/${name}`;
-}
-
-/** The pills of the status banner: how many errors and warnings, each linking to the first of its kind. */
-export function AttentionPills({ items }: { items: AttentionItem[] }) {
-	const errors = items.filter((i) => i.level === "error");
-	const warns = items.filter((i) => i.level === "warn");
-	const pill = (list: AttentionItem[], kind: "error" | "warn") => {
-		if (list.length === 0) return null;
-		const label =
-			list.length === 1
-				? kind === "error"
-					? "1 needs attention"
-					: "1 warning"
-				: kind === "error"
-					? `${list.length} need attention`
-					: `${list.length} warnings`;
-		const body = (
-			<Badge kind={kind} icon="alert-triangle">
-				{label}
-			</Badge>
-		);
-		const first = list[0];
-		const href = first ? attentionHref(first) : undefined;
-		return href ? (
-			<NavLink href={href} className="hm-pill-link">
-				{body}
-			</NavLink>
-		) : (
-			body
-		);
-	};
-	return (
-		<div className="hm-pills">
-			{pill(errors, "error")}
-			{pill(warns, "warn")}
-		</div>
-	);
 }

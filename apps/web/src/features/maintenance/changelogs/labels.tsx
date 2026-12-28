@@ -39,7 +39,7 @@ export function estimateText(micros: number): string {
 	return `about $${(Math.ceil(micros / 10_000) / 100).toFixed(2)}`;
 }
 
-/** "claude-sonnet-5-5" as "Sonnet 5.5". */
+/** "claude-sonnet-5-6" as "Sonnet 5.6". */
 export function modelLabel(model: string): string {
 	const m = /^claude-(opus|sonnet|haiku)-(\d+)-(\d+)$/.exec(model);
 	return m

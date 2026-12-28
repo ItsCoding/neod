@@ -1,0 +1,96 @@
+/* Topics: the list, one topic, the cards on a fact and a project, and sorting in. */
+
+.mt-row {
+	align-items: center;
+}
+
+.mt-mark {
+	width: 9px;
+	height: 9px;
+	flex: none;
+	border-radius: 2px;
+	background: var(--blue, #4f8ff7);
+}
+
+.mt-mark.is-one {
+	background: transparent;
+	border: 2px solid var(--blue, #4f8ff7);
+}
+
+.mt-field {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.mt-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	padding-right: 2px;
+}
+
+.mt-others {
+	margin-top: 10px;
+}
+
+.mt-chip button {
+	border: 0;
+	background: transparent;
+	color: inherit;
+	cursor: pointer;
+	min-width: 24px;
+	min-height: 24px;
+}
+
+.mt-words {
+	border-left: 3px solid var(--blue, #4f8ff7);
+	padding: 6px 10px;
+	margin: 8px 0 4px;
+	overflow-wrap: anywhere;
+}
+
+.mt-steps {
+	margin: 0;
+	padding-left: 18px;
+	list-style: decimal;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.mt-price {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	padding: 10px 0;
+}
+
+.mt-price > span:last-child {
+	white-space: nowrap;
+	margin-left: auto;
+	text-align: right;
+}
+
+.mt-price small {
+	display: block;
+}
+
+.mt-stats {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+	gap: 12px;
+	margin-top: 16px;
+}
+
+.mt-stats b {
+	display: block;
+	font-size: 22px;
+}
+
+/* What a topic's row says beside its name, spaced like a fact's. */
+.mt-row .name-2 > span.mf-meta {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px 8px;
+}

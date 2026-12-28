@@ -16,7 +16,7 @@ let entries: MemoryTimelineEntry[];
 let asked: WriteRequest[];
 let ready: ReturnType<DrawModel["ready"]>;
 let written: unknown;
-let writes: boolean;
+let writes: boolean | "retention";
 let on: boolean;
 let goes: (fact: string, project: string) => boolean;
 let sendable: <T extends MemoryTimelineEntry>(entry: T) => T | null;
@@ -65,6 +65,7 @@ const answer = async (extra: { zone?: string } = {}) =>
 					meanwhile();
 					if (!still()) return { ok: false, code: "held" };
 					asked.push(request);
+					if (writes === "retention") return { ok: false, code: "retention" };
 					return writes
 						? { ok: true, output: written }
 						: { ok: false, code: "api" };
@@ -198,6 +199,12 @@ describe("counts and the list", () => {
 		entries = [session("Raise the beds")];
 		writes = false;
 		expect(await answer()).toMatchObject({ why: "failed", written: null });
+	});
+
+	test("a model refused for data retention is said, not called unusable", async () => {
+		entries = [session("Raise the beds")];
+		writes = "retention";
+		expect(await answer()).toMatchObject({ why: "retention", written: null });
 	});
 });
 

@@ -1,5 +1,6 @@
 import type { Color, JobView, Machine } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
+import { useRouter, useRouterState } from "@tanstack/react-router";
 import { useState } from "react";
 import { ColourDot } from "@/components/ColourDot";
 import { Badge } from "@/components/ui/badge";
@@ -12,6 +13,7 @@ import { RetryButton } from "@/components/ui/retry-button";
 import { type Column, ResponsiveTable, Tile } from "@/components/ui/table";
 import { JobLog, waitsForApproval } from "@/features/docker/JobLog";
 import { useMachineColour } from "@/features/machines/useMachineColours";
+import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { errorText, timeAgo } from "../format";
 import { jobKindLabel } from "./job-kinds";
@@ -79,6 +81,40 @@ function Target({
 			{job.target}
 		</>
 	);
+}
+
+/**
+ * The job the address names (`?job=`), for "Open the job" elsewhere: its log, asked of neod by itself because it need not
+ * be among the recent ones. Closing takes it out of the address, so the same link leads there again.
+ */
+function AskedJob() {
+	const router = useRouter();
+	const search = useRouterState({ select: (s) => s.location.searchStr });
+	const pathname = useRouterState({ select: (s) => s.location.pathname });
+	const id = new URLSearchParams(search).get("job");
+	const job = useQuery({
+		queryKey: ["jobs", "get", id],
+		queryFn: () => trpcClient.jobs.get.query({ id: id as string }),
+		enabled: id !== null,
+		retry: false,
+		// an id that was looked up before may have been forgotten since
+		gcTime: 0,
+	});
+	if (id === null) return null;
+	if (neoCode(job.error) === "NOT_FOUND")
+		return <Banner kind="warn" title="This job is no longer kept." />;
+	const close = () => {
+		const rest = new URLSearchParams(search);
+		rest.delete("job");
+		const query = rest.toString();
+		router.history.replace(`${pathname}${query ? `?${query}` : ""}`);
+	};
+	return job.data ? <JobLogDialog job={job.data} onClose={close} /> : null;
+}
+
+/** An address is read only inside a router: the list is also drawn on its own. */
+function AddressedJob() {
+	return useRouter({ warn: false }) ? <AskedJob /> : null;
 }
 
 /** Settings > System > Jobs: the recent jobs, newest first, each with its log. */
@@ -153,6 +189,7 @@ export function JobsHistory() {
 				title="Jobs"
 				desc="Recent work: deploys, machine changes, uploads and updates. Each job keeps its log."
 			/>
+			<AddressedJob />
 			<ResponsiveTable
 				columns={columns}
 				rows={rows}

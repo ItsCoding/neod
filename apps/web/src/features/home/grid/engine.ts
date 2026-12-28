@@ -1,9 +1,13 @@
 import {
 	type HomePlacement,
+	type PlacementSize,
+	placementSize,
+	type TileKind,
 	type TileSize,
 	WIDTH_CLASS_COLUMNS,
 	type WidthClass,
 } from "@neo/shared";
+import { tileLimits } from "../tiles/limits";
 
 /**
  * The grid of the Overview, as pure functions on a list of placements (no React, no DOM). A layout is the list of `Placement`s of
@@ -14,44 +18,152 @@ import {
  */
 export type Placement = HomePlacement;
 
-/** 4 columns from 1100 px, 3 from 760 px, 2 from 340 px, 1 below (the Overview's own width, not the screen's). */
+/** 12 columns from 1100 px, 9 from 760 px, 2 from 340 px, 1 below (the Overview's own width, not the screen's). */
 export const COLUMN_BREAKPOINTS = [
-	[1100, 4],
-	[760, 3],
+	[1100, 12],
+	[760, 9],
 	[340, 2],
 ] as const;
 
-export function columnsFor(widthPx: number): 1 | 2 | 3 | 4 {
+export function columnsFor(widthPx: number): 1 | 2 | 9 | 12 {
 	for (const [min, columns] of COLUMN_BREAKPOINTS)
 		if (widthPx >= min) return columns;
 	return 1;
 }
 
-/** Desktop is 4 columns, medium 3, phone 2; the 1-column grid shows the phone layout in reading order. */
+/** Desktop is 12 columns, medium 9, phone 2; the 1-column grid shows the phone layout in reading order. */
 export function widthClassOf(columns: number): WidthClass {
-	if (columns >= 4) return "desktop";
-	if (columns === 3) return "medium";
+	if (columns >= 12) return "desktop";
+	if (columns >= 9) return "medium";
 	return "phone";
 }
 
 export const columnsOfClass = (widthClass: WidthClass): number =>
 	WIDTH_CLASS_COLUMNS[widthClass];
 
-const SIZE_CELLS: Record<Exclude<TileSize, "row">, { w: number; h: number }> = {
-	"1x1": { w: 1, h: 1 },
-	"2x1": { w: 2, h: 1 },
-	"1x2": { w: 1, h: 2 },
-	"2x2": { w: 2, h: 2 },
-};
-
 /** The cells a size covers in a grid of `cols` columns. */
 export function sizeCells(
-	size: TileSize,
+	size: PlacementSize,
 	cols: number,
 ): { w: number; h: number } {
 	if (size === "row") return { w: cols, h: 1 };
-	const cells = SIZE_CELLS[size];
-	return { w: Math.min(cells.w, cols), h: cells.h };
+	const [w, h] = size.split("x").map(Number) as [number, number];
+	return { w: Math.min(w, cols), h };
+}
+
+/** A shape of a tile as the size it takes in a grid of `cols` columns. */
+export const gridSize = (shape: TileSize, cols: number): PlacementSize =>
+	placementSize(shape, widthClassOf(cols));
+
+type Shapes = {
+	kind: TileKind;
+	title: string;
+	sizes: readonly TileSize[];
+	defaultSize: TileSize;
+};
+
+/** Whether tiles take any width in this grid (12 and 9 columns) rather than the sizes of a menu (a phone). */
+export const freeSizes = (cols: number): boolean =>
+	cols >= WIDTH_CLASS_COLUMNS.medium;
+
+/** From this many columns a tile draws its wide shape (between one tile width, 3, and two, 6). */
+const WIDE_FROM = 5;
+
+/** The fewest columns a tile takes at `rows` rows, or null when it has no drawing that high. */
+const least = (tile: Shapes, rows: number): number | null =>
+	tileLimits(tile)[rows === 1 ? "short" : "tall"];
+
+/** The shape a tile draws at a size in a grid of `cols` columns; undefined when it has none for that size. */
+export function shapeOf(
+	tile: Shapes,
+	size: PlacementSize,
+	cols: number,
+): TileSize | undefined {
+	const exact = tile.sizes.find((shape) => gridSize(shape, cols) === size);
+	if (exact || !freeSizes(cols) || size === "row") return exact;
+	const { w, h } = sizeCells(size, cols);
+	if (w === cols && h === 1 && tile.sizes.includes("row")) return "row";
+	const min = least(tile, h);
+	if (min === null || w < min) return undefined;
+	const order: TileSize[] =
+		h === 1 ? ["1x1", "2x1"] : (["1x2", "2x2"] as const).slice();
+	if (w >= WIDE_FROM) order.reverse();
+	return order.find((shape) => tile.sizes.includes(shape));
+}
+
+/** The placement, at the tile's default size when the tile has no shape for its own (another version, or written by hand). */
+export const supported = (
+	p: Placement,
+	tile: Shapes,
+	cols: number,
+): Placement =>
+	shapeOf(tile, p.size, cols)
+		? p
+		: { ...p, size: gridSize(tile.defaultSize, cols) };
+
+/**
+ * The size a resize to `w` columns and `h` rows gives a tile standing at column `x`, on a grid with free sizes: inside the grid,
+ * one or two rows, never narrower than the tile's smallest width at that height (the tile moves left when that needs more).
+ */
+export function fitSize(
+	tile: Shapes,
+	cols: number,
+	x: number,
+	w: number,
+	h: number,
+): { x: number; size: PlacementSize } {
+	const { short, tall, row } = tileLimits(tile);
+	let rows: 1 | 2 = h >= 2 && tall !== null ? 2 : 1;
+	if (rows === 1 && short === null) {
+		if (row && x === 0 && w >= cols) return { x: 0, size: "row" };
+		rows = 2;
+	}
+	const min = (rows === 1 ? short : tall) ?? 1;
+	const wide = Math.max(min, Math.min(cols - x, w));
+	return {
+		x: Math.min(x, cols - wide),
+		size: wide === cols && rows === 1 && row ? "row" : `${wide}x${rows}`,
+	};
+}
+
+/** Gives a tile the size of a resize to `w` columns and `h` rows (`fitSize`); the others make room and the gaps close. */
+export function resizeTo(
+	layout: Placement[],
+	cols: number,
+	id: string,
+	tile: Shapes,
+	w: number,
+	h: number,
+): Placement[] {
+	const found = layout.find((p) => p.id === id);
+	if (!found) return layout;
+	const fitted = fitSize(tile, cols, found.x, w, h);
+	const next = layout.map((p) => (p.id === id ? { ...p, ...fitted } : p));
+	return compact(resolve(next, cols, id), cols);
+}
+
+/**
+ * What a resize says (shown under the edit bar and read out), and whether the tile is as narrow as it goes. `atEdge` says that
+ * it was asked to get wider and stands at the right edge.
+ */
+export function sizeWords(
+	tile: Shapes,
+	cols: number,
+	size: PlacementSize,
+	atEdge = false,
+): { text: string; smallest: boolean } {
+	const { w, h } = sizeCells(size, cols);
+	const smallest = w === least(tile, h);
+	const rows = h === 1 ? "row" : "rows";
+	const limit = atEdge
+		? " It is at the right edge. Move it left to make it wider."
+		: smallest
+			? " This is its smallest width."
+			: "";
+	return {
+		text: `${tile.title}: ${w} of ${cols} columns wide, ${h} ${rows} high.${limit}`,
+		smallest,
+	};
 }
 
 type Rect = { x: number; y: number; w: number; h: number };
@@ -155,7 +267,7 @@ function resolve(
 export function firstFree(
 	layout: Placement[],
 	cols: number,
-	size: TileSize,
+	size: PlacementSize,
 ): { x: number; y: number } {
 	const { w, h } = sizeCells(size, cols);
 	for (let y = 0; ; y += 1)
@@ -306,6 +418,49 @@ export function move(
 }
 
 /**
+ * One arrow key press: one column or one row. Sideways into a neighbour that stands beside the tile in the same row, the two
+ * trade places as a whole (a single column would only push the neighbour down).
+ */
+export function nudge(
+	layout: Placement[],
+	cols: number,
+	id: string,
+	dx: number,
+	dy: number,
+): Placement[] {
+	const tile = layout.find((p) => p.id === id);
+	if (!tile) return layout;
+	const { w, h } = sizeCells(tile.size, cols);
+	const to = {
+		x: clampX(tile.x + dx, w, cols),
+		y: Math.max(0, tile.y + dy),
+	};
+	if (dx !== 0 && dy === 0) {
+		const [next, ...more] = layout.filter(
+			(o) => o.id !== id && overlaps({ ...to, w, h }, rectOf(o, cols)),
+		);
+		if (next && more.length === 0 && next.y === tile.y) {
+			const wide = sizeCells(next.size, cols).w;
+			const beside = dx > 0 ? next.x >= tile.x + w : next.x + wide <= tile.x;
+			if (beside) {
+				// the pair keeps the columns it covered: the one now on the left takes the leftmost of them
+				const mine = dx > 0 ? next.x + wide - w : next.x;
+				const theirs = dx > 0 ? tile.x : tile.x + w - wide;
+				const traded = layout.map((p) =>
+					p.id === id
+						? { ...p, x: mine }
+						: p.id === next.id
+							? { ...p, x: theirs }
+							: p,
+				);
+				return compact(resolve(traded, cols, id), cols);
+			}
+		}
+	}
+	return move(layout, cols, id, to);
+}
+
+/**
  * Changes a tile's size. Refused (null) when the tile does not support the size. The tile keeps its top-left cell; the others make
  * room and the gaps close.
  */
@@ -313,8 +468,8 @@ export function resize(
 	layout: Placement[],
 	cols: number,
 	id: string,
-	size: TileSize,
-	allowed: readonly TileSize[],
+	size: PlacementSize,
+	allowed: readonly PlacementSize[],
 ): Placement[] | null {
 	if (!allowed.includes(size)) return null;
 	if (!layout.some((p) => p.id === id)) return null;
@@ -322,14 +477,14 @@ export function resize(
 	return compact(resolve(next, cols, id), cols);
 }
 
-/** The sizes of a tile that differ in what they show at `cols` columns (a 2-wide tile is 1 wide in one column: both sizes look the same). */
+/** The shapes of a tile that differ in what they show at `cols` columns (a 2-wide tile is 1 wide in one column: both look the same). */
 export function distinctSizes(
-	sizes: readonly TileSize[],
+	shapes: readonly TileSize[],
 	cols: number,
 ): TileSize[] {
 	const seen = new Set<string>();
-	return sizes.filter((size) => {
-		const { w, h } = sizeCells(size, cols);
+	return shapes.filter((shape) => {
+		const { w, h } = sizeCells(gridSize(shape, cols), cols);
 		const key = `${w}x${h}`;
 		if (seen.has(key)) return false;
 		seen.add(key);
@@ -339,12 +494,12 @@ export function distinctSizes(
 
 /** The size a pointer-drawn box of `w` x `h` cells is closest to, among the tile's sizes. */
 export function nearestSize(
-	sizes: readonly TileSize[],
+	sizes: readonly PlacementSize[],
 	cols: number,
 	w: number,
 	h: number,
-): TileSize | null {
-	let best: TileSize | null = null;
+): PlacementSize | null {
+	let best: PlacementSize | null = null;
 	let bestDistance = Number.POSITIVE_INFINITY;
 	for (const size of sizes) {
 		const cells = sizeCells(size, cols);
@@ -380,6 +535,30 @@ export function toColumns(layout: Placement[], cols: number): Placement[] {
 		cursor = spot;
 	}
 	return layout.map((t) => placed.find((p) => p.id === t.id) ?? t);
+}
+
+/**
+ * The rows that are one line high: those of a tile that is `quiet`, one row high and alone in its row. `across` are the columns
+ * of a tile that is being dragged: where the quiet tile does not cover them the dragged one can stand beside it, so for the
+ * pointer that row has its whole height.
+ */
+export function lineRows(
+	layout: readonly Placement[],
+	cols: number,
+	quiet: (p: Placement) => boolean,
+	across?: { x: number; w: number },
+): Set<number> {
+	const lines = new Set<number>();
+	for (const p of layout) {
+		const { w, h } = sizeCells(p.size, cols);
+		if (!quiet(p) || h !== 1) continue;
+		if (across && (across.x >= p.x + w || across.x + across.w <= p.x)) continue;
+		const beside = layout.some(
+			(q) => q !== p && q.y <= p.y && p.y < q.y + sizeCells(q.size, cols).h,
+		);
+		if (!beside) lines.add(p.y);
+	}
+	return lines;
 }
 
 /** The pixel box of a tile: `colW` and `rowH` are the cell size, `gap` the space between cells. */
@@ -430,18 +609,18 @@ export function sameLayout(a: Placement[], b: Placement[]): boolean {
  * that direction, or null when the tile has none. Shift and the arrow keys use it.
  */
 export function stepSize(
-	sizes: readonly TileSize[],
+	sizes: readonly PlacementSize[],
 	cols: number,
-	current: TileSize,
+	current: PlacementSize,
 	dw: number,
 	dh: number,
-): TileSize | null {
+): PlacementSize | null {
 	const here = sizeCells(current, cols);
 	const wantW = Math.min(cols, Math.max(1, here.w + dw));
 	const wantH = Math.max(1, here.h + dh);
 	const toward = (now: number, then: number, d: number) =>
 		d > 0 ? then > now : d < 0 ? then < now : true;
-	let best: TileSize | null = null;
+	let best: PlacementSize | null = null;
 	let bestDistance = Number.POSITIVE_INFINITY;
 	for (const size of sizes) {
 		const cells = sizeCells(size, cols);

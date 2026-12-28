@@ -24,7 +24,7 @@ import {
 import type { DrawFail, DrawModel } from "./model.js";
 import { createPending } from "./pending.js";
 import { createDrawQueue } from "./queue.js";
-import { writeDrawSettings } from "./settings.js";
+import { readDrawSettings, writeDrawSettings } from "./settings.js";
 import type { DrawCall, DrawnFact } from "./types.js";
 
 // A fake model and made-up rows only.
@@ -62,6 +62,8 @@ function setup() {
 	const state = {
 		ready: "ready" as ReturnType<DrawModel["ready"]>,
 		fail: null as DrawFail | null,
+		/** Stands for the API key in use. */
+		key: "one",
 		affords: true,
 		/** Rows that hold this cost more than is left of the month. */
 		dear: "zz-nothing",
@@ -77,6 +79,7 @@ function setup() {
 	const model: DrawModel = {
 		ready: () => state.ready,
 		keyed: () => state.ready !== "no-key",
+		keyTag: () => state.key,
 		affords: (calls) =>
 			state.affords &&
 			!calls.some((c) => c.rows.some((r) => r.text.includes(state.dear))),
@@ -84,12 +87,17 @@ function setup() {
 			// as the real one does: asked right before anything goes
 			if (!still()) return { ok: false, code: "held" };
 			calls.push(call);
+			// what the request goes out with
+			const { model: name } = readDrawSettings(h.db);
+			const key = state.key;
 			await state.during();
 			if (state.retry) {
 				state.retry();
 				state.retry = null;
 				if (!still()) return { ok: false, code: "held" };
 			}
+			if (state.fail === "retention")
+				return { ok: false, code: state.fail, model: name, key };
 			return state.fail
 				? { ok: false, code: state.fail }
 				: { ok: true, facts: state.answer(call) };
@@ -508,6 +516,28 @@ describe("only-facts sessions that wait", () => {
 			said(`u${i}`, `${i} ${"the shed door sticks ".repeat(2_400)}`),
 		);
 
+	test("refused for data retention: the text still goes after its day, and Try now says why", async () => {
+		const s = setup();
+		writeDrawSettings(
+			h.db,
+			MemoryDrawSettings.parse({ on: true, model: "claude-opus-5-6" }),
+			NOW - HOUR,
+		);
+		const id = await wait(s, [said("u1", "We deploy with make release")]);
+		s.state.fail = "retention";
+		await s.quiet();
+		expect(s.calls).toHaveLength(1);
+		// the owner asked: it is tried, and the refusal is said
+		await expect(s.queue.tryNow(id)).rejects.toThrow(
+			"Opus 5.6 needs Anthropic to keep what you send for 30 days",
+		);
+		expect(s.calls).toHaveLength(2);
+		h.now.value += DAY;
+		await s.queue.tick();
+		expect(s.queue.status()).toMatchObject({ waiting: 0, lost: 1 });
+		expect(await waitingFiles()).toEqual([]);
+	});
+
 	test("a long one is drawn in four calls", async () => {
 		const s = setup();
 		await wait(s, long());
@@ -766,6 +796,87 @@ describe("failures", () => {
 		h.now.value += 1;
 		await s.queue.tick();
 		expect(s.texts()).toHaveLength(4);
+	});
+
+	const opus = (model: "claude-opus-5-6" | "claude-sonnet-5-6") =>
+		writeDrawSettings(
+			h.db,
+			MemoryDrawSettings.parse({ on: true, model }),
+			NOW - HOUR,
+		);
+
+	test("refused for data retention: no quick tries, one a day, and no session is set aside", async () => {
+		const s = setup();
+		opus("claude-opus-5-6");
+		for (const id of ["p1", "p2", "p3", "p4"])
+			await s.session(id, [said("u1", `A sentence of ${id} here`)]);
+		s.state.fail = "retention";
+		await s.quiet();
+		expect(s.calls).toHaveLength(1);
+		const refusedAt = h.now.value;
+		expect(s.queue.status()).toMatchObject({
+			waiting: 4,
+			setAside: 0,
+			failing: false,
+			refusedUntil: refusedAt + 24 * HOUR,
+		});
+		h.now.value += 24 * HOUR - 1;
+		await s.queue.tick();
+		expect(s.calls).toHaveLength(1);
+		h.now.value += 1;
+		await s.queue.tick();
+		expect(s.calls).toHaveLength(2);
+		for (let day = 0; day < 5; day++) {
+			h.now.value += 24 * HOUR;
+			await s.queue.tick();
+		}
+		expect(s.calls).toHaveLength(7);
+		expect(s.queue.status()).toMatchObject({ waiting: 4, setAside: 0 });
+	});
+
+	test("refused for data retention: another model is tried at once", async () => {
+		const s = setup();
+		opus("claude-opus-5-6");
+		await s.session("p1", [said("u1", "We deploy with make")]);
+		s.state.fail = "retention";
+		await s.quiet();
+		await s.queue.tick();
+		expect(s.calls).toHaveLength(1);
+		opus("claude-sonnet-5-6");
+		s.state.fail = null;
+		await s.queue.tick();
+		expect(s.texts()).toHaveLength(1);
+		expect(s.queue.status().refusedUntil).toBeNull();
+	});
+
+	test("a refusal counts for the model that was called, not for one picked while it was out", async () => {
+		const s = setup();
+		opus("claude-opus-5-6");
+		await s.session("p1", [said("u1", "We deploy with make")]);
+		s.state.fail = "retention";
+		s.state.during = async () => {
+			opus("claude-sonnet-5-6");
+		};
+		await s.quiet();
+		expect(s.queue.status().refusedUntil).toBeNull();
+		s.state.fail = null;
+		s.state.during = async () => {};
+		await s.queue.tick();
+		expect(s.texts()).toHaveLength(1);
+	});
+
+	test("a refusal is forgotten when the key changes", async () => {
+		const s = setup();
+		opus("claude-opus-5-6");
+		await s.session("p1", [said("u1", "We deploy with make")]);
+		s.state.fail = "retention";
+		await s.quiet();
+		await s.queue.tick();
+		expect(s.calls).toHaveLength(1);
+		s.state.key = "two";
+		s.state.fail = null;
+		await s.queue.tick();
+		expect(s.texts()).toHaveLength(1);
 	});
 
 	test("a crash after the model's answer and before the facts are in draws again and stores no double", async () => {

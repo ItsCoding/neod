@@ -1,7 +1,9 @@
+import { createHmac, randomBytes } from "node:crypto";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import type { MemoryDrawSettings } from "@neo/shared";
 import { generateText, jsonSchema, Output } from "ai";
 import { anthropicBaseURL } from "../../assistant/runner.js";
+import { isRetentionRefusal } from "../../assistant/thinking.js";
 import {
 	type CountedTokens,
 	costMicros,
@@ -18,7 +20,16 @@ import type { DrawCall, DrawnFact } from "./types.js";
 // here and, for the pages, as batches (`pages/batches.ts`), nowhere else.
 
 export type DrawFail =
-	"off" | "no-key" | "limit" | "held" | "refused" | "cut" | "invalid" | "api";
+	| "off"
+	| "no-key"
+	| "limit"
+	| "held"
+	| "refused"
+	| "cut"
+	| "invalid"
+	| "api"
+	/** The account keeps too little for the model: asking again changes nothing until one of the two changes. */
+	| "retention";
 
 /**
  * Whether what a call holds may still go: the project's answer, its block, and that it is all still there. Every call takes
@@ -28,10 +39,28 @@ export type DrawFail =
  */
 export type Still = (away?: boolean) => boolean;
 
+/** A call that gave nothing to use. With `retention`: the model it called and the tag of the key it went with. */
+export type DrawFailed = {
+	ok: false;
+	code: DrawFail;
+	model?: string;
+	key?: string;
+};
+
+/**
+ * A key as something to compare, which is not the key. Its secret is this process's own, so a tag means nothing outside it:
+ * never store one, or compare it with one of an earlier run.
+ */
+const TAG_SECRET = randomBytes(32);
+const tagOf = (key: string) =>
+	createHmac("sha256", TAG_SECRET).update(key).digest("hex");
+
 export interface DrawModel {
 	ready(): "ready" | "no-key" | "limit" | "off";
 	/** Whether there is an API key, switched on or not. */
 	keyed(): boolean;
+	/** Tells one key from another, to notice that it changed. Kept in memory only, never stored or logged. */
+	keyTag?(): string | undefined;
 	/** Whether all of these calls still fit below the limit: none of them is made for nothing then. */
 	affords(calls: DrawCall[]): boolean;
 	/** `notes`, `summary`: what the answer holds of them, when the call asked (`acceptNotes`). */
@@ -41,14 +70,14 @@ export interface DrawModel {
 		signal?: AbortSignal,
 	): Promise<
 		| { ok: true; facts: DrawnFact[]; notes?: unknown; summary?: unknown }
-		| { ok: false; code: DrawFail }
+		| DrawFailed
 	>;
 	/** Writes from data in a fixed shape (the answer about a week), under the same switch, key, limit and meter. */
 	write?(
 		request: WriteRequest,
 		still: Still,
 		signal?: AbortSignal,
-	): Promise<{ ok: true; output: unknown } | { ok: false; code: DrawFail }>;
+	): Promise<{ ok: true; output: unknown } | DrawFailed>;
 }
 
 export interface WriteRequest {
@@ -120,7 +149,7 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 		still: Still,
 		signal?: AbortSignal,
 		output_ = MAX_OUTPUT,
-	): Promise<{ ok: true; output: unknown } | { ok: false; code: DrawFail }> {
+	): Promise<{ ok: true; output: unknown } | DrawFailed> {
 		const code = blocked(system.length + prompt.length, output_);
 		if (code) return { ok: false, code };
 		const withdrawn = new AbortController();
@@ -137,9 +166,11 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 		};
 		if (!may()) return { ok: false, code: "held" };
 		const { model } = deps.settings();
+		const key = deps.apiKey() as string;
 		let tokens: CountedTokens | undefined;
 		let stop: unknown;
 		let past: "limit" | null = null;
+		let retention = false;
 		const base = deps.fetch ?? fetch;
 		const chars = system.length + prompt.length;
 		/** Where this cannot be written, the worst case stays, which is the safe side. */
@@ -185,10 +216,19 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 			// what the API turns away is not billed; after its own error the request may have been worked on
 			else if (response.status < 500 || response.status === 529)
 				note(paid.drop);
+			if (response.status === 400)
+				try {
+					const body = (await response.clone().json()) as {
+						error?: { message?: unknown };
+					};
+					retention = isRetentionRefusal(model, 400, body.error?.message);
+				} catch {
+					// not an answer of the API: an ordinary failure
+				}
 			return response;
 		};
 		const provider = createAnthropic({
-			apiKey: deps.apiKey() as string,
+			apiKey: key,
 			baseURL: anthropicBaseURL(deps.baseURL),
 			fetch: metered,
 		});
@@ -224,9 +264,17 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 		if (failed !== null && withdrawn.signal.aborted)
 			return { ok: false, code: "held" };
 		if (failed !== null && past) return { ok: false, code: past };
+		if (failed !== null && retention)
+			return { ok: false, code: "retention", model, key: tagOf(key) };
 		if (stop === "refusal") return { ok: false, code: "refused" };
 		if (stop === "max_tokens") return { ok: false, code: "cut" };
-		if (failed === null && typeof output === "object" && output !== null)
+		// the API says the answer does not fit the schema: nothing of it is used, whatever its text reads as
+		if (
+			stop !== "schema_enforcement_failed" &&
+			failed === null &&
+			typeof output === "object" &&
+			output !== null
+		)
 			return { ok: true, output };
 		const fail = tokens ? "invalid" : "api";
 		log?.("memory: a model call gave nothing to use", {
@@ -272,6 +320,10 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 			return blocked(DRAW_CHARS) ?? "ready";
 		},
 		keyed: () => !!deps.apiKey(),
+		keyTag() {
+			const key = deps.apiKey();
+			return key ? tagOf(key) : undefined;
+		},
 		affords(calls) {
 			const settings = deps.settings();
 			const worst = calls.reduce(
