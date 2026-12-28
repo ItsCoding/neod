@@ -80,6 +80,9 @@ export const PowerAction = z.enum([
 ]);
 export type PowerAction = z.infer<typeof PowerAction>;
 
+export const OffReason = z.enum(["failed", "crashed"]);
+export type OffReason = z.infer<typeof OffReason>;
+
 export const MachineOp = z.enum([
 	...PowerAction.options,
 	"create",
@@ -300,6 +303,8 @@ export const Machine = z.object({
 	os: z.object({ family: OsFamily, label: z.string() }),
 	state: MachineState,
 	pausedReason: PausedReason.nullable(),
+	/** Why libvirt says it is off, where nobody turned it off: a start that failed, or a crash. Absent for anything else. */
+	offReason: OffReason.optional(),
 	busy: z.object({ op: MachineOp, since: EpochMs }).nullable(),
 	vcpus: count,
 	memoryMiB: count,

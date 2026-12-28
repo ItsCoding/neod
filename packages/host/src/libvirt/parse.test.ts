@@ -225,6 +225,18 @@ describe("parseDomstate", () => {
 		});
 	});
 
+	test("says when a machine is off without anybody having turned it off", () => {
+		expect(parseDomstate("shut off (failed)").offReason).toBe("failed");
+		expect(parseDomstate("shut off (crashed)").offReason).toBe("crashed");
+		for (const line of [
+			"shut off (shutdown)",
+			"shut off (destroyed)",
+			"shut off (unknown)",
+			"running (booted)",
+		])
+			expect(parseDomstate(line).offReason).toBeUndefined();
+	});
+
 	test("the fixture lines all parse", () => {
 		for (const line of fixture("domstate.txt").trim().split("\n"))
 			expect(parseDomstate(line).state).toBeDefined();

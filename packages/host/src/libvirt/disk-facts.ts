@@ -34,8 +34,19 @@ function pathsIn(el: El, into: Set<string>): Set<string> {
 	return into;
 }
 
+const diskOf = (domain: El, target: string): El | undefined =>
+	kids(domain, "devices")
+		.flatMap((devices) => kids(devices, "disk"))
+		.find(
+			(d) =>
+				(d.attrs.device ?? "disk") === "disk" &&
+				kids(d, "target")[0]?.attrs.dev === target,
+		);
+
 const rootOf = (def: KeptDefinition): El =>
 	parseXml(def.xml, def.kind === "snapshot" ? "domainsnapshot" : "domain");
+
+const NO_DISK: El = { name: "disk", attrs: {}, children: [] };
 
 const notFound = (error: unknown): boolean =>
 	error instanceof NeoError && error.code === "NOT_FOUND";
@@ -50,15 +61,11 @@ export async function diskFactsOf(
 	const defs = await readKeptDefinitions(virsh, name);
 	const domain = parseXml(defs.find((d) => d.kind === "persistent")?.xml ?? "");
 	const uuid = kids(domain, "uuid")[0]?.children[0];
-	const disk = kids(domain, "devices")
-		.flatMap((devices) => kids(devices, "disk"))
-		.find(
-			(d) =>
-				(d.attrs.device ?? "disk") === "disk" &&
-				kids(d, "target")[0]?.attrs.dev === target,
-		);
+	const disk = diskOf(domain, target);
 	if (!disk) throw new NeoError("NOT_FOUND", `${name} has no disk ${target}`);
-	const path = pathOf(kids(disk, "source")[0]);
+	const [source] = kids(disk, "source");
+	const path = pathOf(source);
+	const live = defs.find((d) => d.kind === "live");
 	const others: string[] = [];
 	// a machine that cannot be read stops the answer: it may be the one that has the file
 	if (path)
@@ -77,6 +84,14 @@ export async function diskFactsOf(
 		uuid: typeof uuid === "string" ? uuid.trim() : "",
 		running: defs.some((d) => d.kind === "live"),
 		path,
+		livePath: live
+			? pathOf(kids(diskOf(rootOf(live), target) ?? NO_DISK, "source")[0])
+			: null,
+		// libvirt takes `<encryption>` beside the source too
+		sourceParts: [
+			...(source?.children ?? []),
+			...kids(disk, "encryption"),
+		].flatMap((c) => (typeof c === "string" ? [] : [c.name])),
 		type: disk.attrs.type ?? "file",
 		format: kids(disk, "driver")[0]?.attrs.type ?? "",
 		readonly: kids(disk, "readonly").length > 0,

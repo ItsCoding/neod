@@ -31,6 +31,7 @@ import {
 	type NasPoolName,
 	NeoError,
 	NormalisedAbsolutePath,
+	type OffReason,
 	PoolName,
 	type PowerAction,
 	type Snapshot,
@@ -163,6 +164,8 @@ interface Rec {
 			overlay: string;
 		}[];
 	} | null;
+	/** The files it has open, by disk, since its definition was changed while it ran. */
+	live?: Map<string, string>;
 	/** Its memory was saved when it was stopped. */
 	savedState?: boolean;
 	/** What its definition says of the UEFI variables and the TPM that the builder would not (see `MockVm.setFirmwarePlace`). */
@@ -392,6 +395,8 @@ export interface MockVm extends VmDriver, VmKeptDefinitions, VmLayerFacts {
 	hostFiles: Map<string, Buffer>;
 	/** What the file of a volume holds; a volume that is not there is made (what the helper writes into a pool). */
 	putVolume(pool: VmPoolName, name: string, data: Buffer): void;
+	/** The machine goes off without anybody turning it off: its start failed, or it crashed. */
+	goesOff(name: string, reason: OffReason): void;
 	/** Gives a machine that is off a saved state, as `libvirt-guests` makes one when the host shuts down. */
 	setSavedState(name: string, saved: boolean): void;
 	/** Somebody else merges the backup layer of one disk (a `blockcommit` by hand) while the machine is on the layers. */
@@ -737,6 +742,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		d.ipSource = null;
 		d.startedAt = null;
 		d.stoppedAt = clock();
+		delete r.live;
 		d.cpuPercent = null;
 		d.memoryUsedMiB = null;
 		r.moving = false;
@@ -746,6 +752,8 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		const d = r.detail;
 		d.state = "running";
 		d.pausedReason = null;
+		delete d.offReason;
+		delete r.live;
 		d.startedAt = clock();
 		d.stoppedAt = null;
 		d.cpuPercent = 1;
@@ -956,6 +964,16 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			else agentDown.add(name);
 		},
 		hostFiles,
+		goesOff(name, reason) {
+			const r = recOf(name);
+			setStopped(r);
+			r.detail.offReason = reason;
+			emit(
+				name,
+				"lifecycle",
+				reason === "crashed" ? "Stopped Crashed" : "Stopped Failed",
+			);
+		},
 		setDiskPath(name, target, path, data) {
 			const disk = diskFor(recOf(name), target);
 			if (disk.pool && disk.volume)
@@ -1413,6 +1431,11 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				uuid: r.detail.id,
 				running: r.detail.state !== "stopped",
 				path: disk.path,
+				livePath:
+					r.detail.state === "stopped"
+						? null
+						: (r.live?.get(disk.target) ?? disk.path),
+				sourceParts: [],
 				type: "file",
 				format: disk.format,
 				readonly: disk.readonly,
@@ -2471,6 +2494,11 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				});
 			}
 			next.savedState = previous.savedState;
+			// a running machine keeps the files it has open
+			if (previous.detail.state !== "stopped")
+				next.live =
+					previous.live ??
+					new Map(previous.detail.disks.map((d) => [d.target, d.path]));
 			next.detail = {
 				...next.detail,
 				autostart: previous.detail.autostart,

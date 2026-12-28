@@ -20,6 +20,10 @@ interface Machine {
 	snapshots?: string[];
 	/** The files behind the first disk while it runs. */
 	backing?: string;
+	/** The file the first disk has open, when the definition names another by now. */
+	open?: string;
+	/** What is in the `<source>` of the first disk. */
+	inSource?: string;
 }
 
 const uuidOf = (n: number) =>
@@ -41,7 +45,7 @@ ${m.disks
 			i,
 		) => `    <disk type='${d.file.startsWith("/dev/") ? "block" : "file"}' device='disk'>
       <driver name='qemu' type='${d.format ?? "qcow2"}'/>
-      <source ${d.file.startsWith("/dev/") ? "dev" : "file"}='${d.file}'/>${
+      <source ${d.file.startsWith("/dev/") ? "dev" : "file"}='${live && i === 0 && m.open ? m.open : d.file}'${i === 0 && m.inSource ? `>${m.inSource}</source>` : "/>"}${
 				live && i === 0 && m.backing
 					? `\n      <backingStore type='file'><format type='qcow2'/><source file='${m.backing}'/><backingStore/></backingStore>`
 					: ""
@@ -417,6 +421,8 @@ describe("diskFacts", () => {
 			uuid: uuidOf(1),
 			running: false,
 			path: at,
+			livePath: null,
+			sourceParts: [],
 			type: "file",
 			format: "raw",
 			readonly: false,
@@ -425,6 +431,45 @@ describe("diskFacts", () => {
 			snapshots: 1,
 			others: ["vm-3"],
 		});
+	});
+
+	test("a machine that runs has the file open it was started with, whatever its definition says by now", async () => {
+		const r = rig({
+			machines: {
+				"vm-1": vm1({
+					state: "running",
+					disks: [{ target: "vda", file: `${VMS}/vm-1.qcow2` }],
+					open: at,
+				}),
+			},
+		});
+		expect(await r.vm.diskFacts("vm-1", "vda")).toMatchObject({
+			path: `${VMS}/vm-1.qcow2`,
+			livePath: at,
+		});
+	});
+
+	test("what else the definition says of the file is named, wherever the encryption is written", async () => {
+		const r = rig({
+			machines: {
+				"vm-1": vm1({
+					disks: [
+						{
+							target: "vda",
+							file: at,
+							format: "raw",
+							extra: "<encryption format='luks'/>",
+						},
+					],
+					inSource:
+						"<slices><slice type='storage' offset='0' size='9'/></slices>",
+				}),
+			},
+		});
+		expect((await r.vm.diskFacts("vm-1", "vda")).sourceParts).toEqual([
+			"slices",
+			"encryption",
+		]);
 	});
 
 	test("a device is a device, and a disk that is not there is said so", async () => {

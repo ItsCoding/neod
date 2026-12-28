@@ -9,6 +9,7 @@ import {
 	type MachineState,
 	NeoError,
 	type NetworkSource,
+	type OffReason,
 	type PausedReason,
 	type PoolName,
 	Preset,
@@ -424,6 +425,7 @@ export function parseDomainXml(xml: string): ParsedDomain {
 export function parseDomstate(output: string): {
 	state: MachineState;
 	pausedReason: PausedReason | null;
+	offReason?: OffReason;
 } {
 	const line = output.trim().split("\n")[0]?.trim() ?? "";
 	const match = /^([a-z ]+?)(?:\s*\(([^)]*)\))?$/.exec(line);
@@ -452,6 +454,12 @@ export function parseDomstate(output: string): {
 		case "pmsuspended":
 			return { state: "suspended", pausedReason: null };
 		default:
-			return { state: "stopped", pausedReason: null };
+			return {
+				state: "stopped",
+				pausedReason: null,
+				...(reason === "failed" || reason === "crashed"
+					? { offReason: reason }
+					: {}),
+			};
 	}
 }

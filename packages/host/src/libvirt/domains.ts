@@ -4,6 +4,7 @@ import {
 	type MachineDetail,
 	type MachineState,
 	NeoError,
+	type OffReason,
 	type OsFamily,
 	type PausedReason,
 	type PowerAction,
@@ -120,6 +121,7 @@ export interface DomainSnapshotData {
 	parsed: ParsedDomain;
 	state: MachineState;
 	pausedReason: PausedReason | null;
+	offReason?: OffReason;
 	autostart: boolean;
 	disks: Disk[];
 }
@@ -143,6 +145,7 @@ export function toMachine(data: DomainSnapshotData): Machine {
 		os: osOf(parsed),
 		state: data.state,
 		pausedReason: data.pausedReason,
+		...(data.offReason ? { offReason: data.offReason } : {}),
 		busy: null,
 		vcpus: parsed.vcpus,
 		memoryMiB: Math.round(parsed.currentMemoryKiB / 1024),
@@ -342,12 +345,13 @@ export function createDomains(
 			definition(name, ref, fresh),
 			virsh.run(["dominfo", "--domain", ref]),
 		]);
-		const { state: s, pausedReason } = parseDomstate(state);
+		const { state: s, pausedReason, offReason } = parseDomstate(state);
 		const disks = await readDisks(parsed, ref, s !== "stopped");
 		return {
 			parsed,
 			state: s,
 			pausedReason,
+			...(offReason ? { offReason } : {}),
 			autostart: /^Autostart:\s+enable/m.test(info),
 			disks,
 		};
@@ -441,12 +445,13 @@ export function createDomains(
 							definition(row.name, ref, false),
 							virsh.run(["dominfo", "--domain", ref]),
 						]);
-						const { state: s, pausedReason } = parseDomstate(state);
+						const { state: s, pausedReason, offReason } = parseDomstate(state);
 						const disks = await readDisks(parsed, ref, s !== "stopped");
 						machines[i] = toMachine({
 							parsed,
 							state: s,
 							pausedReason,
+							...(offReason ? { offReason } : {}),
 							autostart: /^Autostart:\s+enable/m.test(info),
 							disks,
 						});

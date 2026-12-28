@@ -814,6 +814,10 @@ export interface DiskFacts {
 	running: boolean;
 	/** The file, from the definition as libvirt gives it; "" for a source that is no path. */
 	path: string;
+	/** The file the machine has open now, which a change of its definition does not move; null while it is off, "" when not known. */
+	livePath: string | null;
+	/** What the definition says of the file besides its name (`encryption`, `slices`, ...): a change of the file would lose it. */
+	sourceParts: string[];
 	/** `file`, `block`, `volume`, `network`, ... */
 	type: string;
 	/** What the definition says the format is, never what the file looks like. */
