@@ -1540,7 +1540,7 @@ export interface ComposeRunner {
 			builds?: ComposeBuilds;
 			/** A missing image is not built: the start then fails on it (`--no-build`). */
 			noBuild?: boolean;
-			/** The containers are made (anew where something of them changed) and none is started (`--no-start`). It waits for nothing. */
+			/** Every container is made anew and none is started (`--no-start --force-recreate`). It waits for nothing. */
 			noStart?: boolean;
 			onLine(line: string): void;
 			signal?: AbortSignal;

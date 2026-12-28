@@ -257,6 +257,7 @@ describe("the runner", () => {
 			"--pull",
 			"never",
 			"--no-start",
+			"--force-recreate",
 		]);
 	});
 

@@ -188,7 +188,7 @@ export function createComposeRunner(
 					opts.pull,
 					...(opts.build ? ["--build"] : []),
 					...(opts.noBuild ? ["--no-build"] : []),
-					...(opts.noStart ? ["--no-start"] : []),
+					...(opts.noStart ? ["--no-start", "--force-recreate"] : []),
 					...(opts.wait && !opts.noStart
 						? [
 								"--wait",
