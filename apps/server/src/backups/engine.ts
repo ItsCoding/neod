@@ -59,6 +59,7 @@ import {
 import { type JobService, newJobId } from "../jobs/service.js";
 import { isFinal } from "../jobs/store.js";
 import { holdUntilEnded } from "../machines/create-claims.js";
+import { DiskMoveNotes } from "../machines/disk-move-notes.js";
 import { boxNeed, poolNeed } from "../machines/guard.js";
 import { poolsOf } from "../machines/places.js";
 import type { MachineService } from "../machines/service.js";
@@ -2239,6 +2240,11 @@ export class BackupService {
 					"CONFLICT",
 					`${holders.join(", ")} still uses this disk: remove the machine, or its snapshots, first`,
 				);
+			if (this.moving(asked))
+				throw new NeoError(
+					"CONFLICT",
+					"A move of a machine's disk still needs this file. Try again when it is over",
+				);
 			await vm.deleteVolume(pool as never, volume);
 		}
 		this.dropOldDisks([asked]);
@@ -2281,7 +2287,13 @@ export class BackupService {
 				const now = readOldDisks(this.deps.db).find((d) =>
 					sameOldDisk(d, disk),
 				);
-				if (holders.length === 0 && same && now && !now.manual) {
+				if (
+					holders.length === 0 &&
+					same &&
+					now &&
+					!now.manual &&
+					!this.moving(disk)
+				) {
 					await vm.deleteVolume(disk.pool as never, disk.volume);
 					gone.push(disk);
 				}
@@ -2298,6 +2310,23 @@ export class BackupService {
 			}
 		}
 		this.dropOldDisks(gone);
+	}
+
+	/** A move of a machine's disk is not over and may still need this file. */
+	private moving(at: Pick<OldDisk, "box" | "pool" | "volume">): boolean {
+		return (
+			at.box === "local" &&
+			new DiskMoveNotes(this.deps.db, this.deps.clock).names(at)
+		);
+	}
+
+	/** Makes an entry of the list one that only the owner removes. A file that is not on it is not put there. */
+	keepOldDisk(box: BoxId, pool: string, volume: string): void {
+		const list = readOldDisks(this.deps.db);
+		const at = list.find((d) => sameOldDisk(d, { box, pool, volume }));
+		if (!at || at.manual) return;
+		at.manual = true;
+		writeOldDisks(this.deps.db, list, this.deps.clock());
 	}
 
 	/** Takes these off the list as it is now; what was put there in the meantime stays. */

@@ -52,6 +52,13 @@ export class DiskMoveNotes {
 		private readonly clock: () => number,
 	) {}
 
+	/** A move that is not over works on this file: nobody else removes it. */
+	names(at: { pool: string; volume: string }): boolean {
+		return this.list().some(({ from, to }) =>
+			[from, to].some((f) => f?.pool === at.pool && f.volume === at.volume),
+		);
+	}
+
 	/** One that cannot be read is left out here and kept by `write`. */
 	list(): DiskMoveNote[] {
 		return this.raw().flatMap((value) => {

@@ -248,7 +248,8 @@ look). You choose the place when you make a machine or add a disk to one. Each d
   in the middle, the machine stays on its old disk and the unfinished copy is removed.
 - From the switch on neod never deletes the new file by itself. A machine that does not start on it goes back to the old file only
   when nothing was written to the new one; otherwise it stays on the new one and the job says so. A new file that no machine uses in
-  the end is on the list of old disks.
+  the end is on the list of old disks. When a cut leaves the machine on its old file although the new one was written to later, neod
+  starts nothing, says so in the machine's log and leaves the choice to you.
 - neod does not move a disk whose definition says more of its file than where it is (encryption by libvirt, a part of a file).
 - The old file is kept. Remove it on the machine's page in **Backups** when everything works.
 - A machine with snapshots has to lose them first: they belong to where the disk lies now. The same goes for a saved state.

@@ -3716,6 +3716,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				helper: deps.host.helper,
 				machines,
 				jobs,
+				keepOldDisk: async ({ pool, volume }) =>
+					backups?.keepOldDisk("local", pool, volume),
 				recordOldDisks: async (machine, disks) => {
 					if (!backups) return false;
 					await backups.recordOldDisks("local", machine, disks, {

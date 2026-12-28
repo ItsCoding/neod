@@ -49,6 +49,8 @@ export interface DiskMoveDeps {
 	helper: Pick<HelperClient, "call">;
 	machines: MachineService;
 	jobs: JobService;
+	/** A file that is on that list as one that goes by itself: from now on only the owner removes it. */
+	keepOldDisk: (at: { pool: VmPoolName; volume: string }) => Promise<void>;
 	/** Puts a disk neod keeps on the list of old disks, where the owner sees it and removes it. False when there is no such list. */
 	recordOldDisks: (
 		machine: { name: string; uuid: string },
@@ -317,15 +319,23 @@ export class DiskMoves {
 		opts: { own?: boolean } = {},
 	): Promise<Ended> {
 		const name = await this.nameNow(found);
-		const note = { ...found, name: name ?? found.name };
-		const facts = name ? await this.factsOf(note) : null;
+		let note = { ...found, name: name ?? found.name };
+		let facts = name ? await this.factsOf(note) : null;
 		if (note.done) return this.startsLater(note, facts);
 		if (!note.switched || !note.to) return this.cutBefore(note, facts);
 		const path = pathOf(note.to);
+		if (facts?.running && facts.livePath === path && facts.path !== path) {
+			// cut while it went back, and started on the new file in that moment: that is the one it writes to
+			if (facts.path !== note.from.path) throw this.notKnown(note);
+			await this.pointAt(note, path);
+			facts = await this.factsOf(note);
+		}
 		const live = facts?.running ? facts.livePath : null;
 		if (facts?.path !== path) {
 			// it runs on the new file, whatever its definition says: that is no copy to put on a list
 			if (live === path || live === "") throw this.notKnown(note);
+			if (facts?.path === note.from.path && !(await this.unwritten(note)))
+				return this.newerFile(note, facts);
 			const start = await this.runsAgain(note, facts);
 			const unlisted = await this.keepUnused(note);
 			this.close(note, start);
@@ -347,6 +357,11 @@ export class DiskMoves {
 		let said: string | null = null;
 		if (!facts.running && note.start) {
 			start = await this.starts(note.name, note.to.pool);
+			// it runs: when it is off later, that is its owner's doing
+			if (start.ran === "yes") {
+				note = { ...note, start: false };
+				this.notes.put(note);
+			}
 			if (start.ran === "not-tried")
 				said = `${note.name} is not started yet: ${start.why}. neod starts it when that is over`;
 			else if (start.ran === "no") {
@@ -362,6 +377,29 @@ export class DiskMoves {
 		if (said) this.say(note.name, "warn", said);
 		this.close(note, start);
 		return { end: "moved", said, unlisted };
+	}
+
+	/**
+	 * The definition names the old file, but the new one was written to since the switch: the machine ran on it. Starting it now would go
+	 * on from an older state, so that is left to the owner, who sees both.
+	 */
+	private async newerFile(
+		note: DiskMoveNote,
+		facts: DiskFacts,
+	): Promise<Ended> {
+		const unlisted = await this.keepUnused(
+			note,
+			`${note.name} may have written to it last, though its disk ${note.target} is on the old file`,
+		);
+		this.close(note, null);
+		const now = facts.running
+			? "runs on the old one"
+			: "is on the old one and is not started";
+		return {
+			end: "undone",
+			said: `The new file of the disk ${note.target} was written to after the switch, or is gone, and ${note.name} ${now}. Look at both files first`,
+			unlisted,
+		};
 	}
 
 	/** By its UUID: a machine may have another name by now. Null when it does not exist any more. */
@@ -447,23 +485,31 @@ export class DiskMoves {
 
 	/** Nothing was written to the new file since it was compared with the old one. What cannot be looked at is not known to be so. */
 	private async untouched(note: DiskMoveNote): Promise<boolean> {
-		if (!note.to || note.picture === null) return false;
 		const machine = await this.vm.get(note.name).catch(() => null);
 		if (machine?.state !== "stopped") return false;
-		const now = await volumePicture(
-			this.vm,
-			note.to.pool,
-			note.to.volume,
-		).catch(() => null);
-		return now === note.picture;
+		return this.unwritten(note).catch(() => false);
+	}
+
+	/** The new file is as it was when it was compared. Throws when it cannot be looked at now. */
+	private async unwritten(note: DiskMoveNote): Promise<boolean> {
+		if (!note.to || note.picture === null) return false;
+		const { pool, volume } = note.to;
+		return (await volumePicture(this.vm, pool, volume)) === note.picture;
 	}
 
 	/** Back to the old file, where it is certain that nothing was written to the new one. That one is kept and shown all the same. */
 	private async goBack(note: DiskMoveNote, why: string): Promise<Ended> {
 		await this.pointAt(note, note.from.path);
 		const facts = await this.factsOf(note);
-		if (facts?.running && note.to && facts.livePath === pathOf(note.to)) {
-			// started on the new file in the moment before this: that is the one it writes to
+		const wrote =
+			facts?.running === false &&
+			note.picture !== null &&
+			!(await this.unwritten(note));
+		if (
+			note.to &&
+			(wrote || (facts?.running && facts.livePath === pathOf(note.to)))
+		) {
+			// started on the new file in the moment before this: that is the one it wrote to
 			await this.pointAt(note, pathOf(note.to));
 			throw this.notKnown(note);
 		}
@@ -539,7 +585,10 @@ export class DiskMoves {
 	}
 
 	/** Shows the files of a move that did not end and that no machine uses: the new one, and the old one when the machine left that too. */
-	private async keepUnused(note: DiskMoveNote): Promise<string | null> {
+	private async keepUnused(
+		note: DiskMoveNote,
+		why = `a move of the disk ${note.target} did not end, and no machine uses this file`,
+	): Promise<string | null> {
 		const { pool, volume } = note.from;
 		const files = [note.to, pool && volume ? { pool, volume } : null];
 		const paths: string[] = [];
@@ -552,7 +601,7 @@ export class DiskMoves {
 			const path = await this.list(
 				note,
 				{ pool: at.pool, volume: at.volume },
-				`a move of the disk ${note.target} did not end, and no machine uses this file`,
+				why,
 			);
 			if (path) paths.push(path);
 		}

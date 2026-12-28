@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { DiskMoveNotes } from "../machines/disk-move-notes.js";
 import { type RigDisks, rigDisks } from "../machines/places-rig.js";
 import { makeRig, type Rig } from "./test-rig.js";
 
@@ -93,6 +94,55 @@ test("one that becomes the owner's while the list is worked off is not removed",
 	await rig.backups.sweepOldDisks();
 	expect(await names()).toEqual([FILE.volume]);
 	expect(rig.backups.oldDisks()).toHaveLength(1);
+});
+
+describe("a file a move of a disk works on", () => {
+	const note = (side: "from" | "to") => {
+		const at = { pool: FILE.pool, volume: FILE.volume };
+		const none = { pool: "neo-vms" as const, volume: "x.qcow2" };
+		const notes = new DiskMoveNotes(rig.db, () => 1);
+		notes.put({
+			jobId: "move",
+			...VM,
+			target: "vda",
+			from: {
+				path: "/x",
+				format: "qcow2",
+				...(side === "from" ? at : none),
+			},
+			to: { made: true, ...(side === "to" ? at : none) },
+			start: false,
+			switched: true,
+			picture: null,
+			done: false,
+			since: 1,
+		});
+		return notes;
+	};
+
+	test.each(["from", "to"] as const)("is not removed (%s)", async (side) => {
+		await record(false);
+		const notes = note(side);
+		await rig.backups.sweepOldDisks();
+		expect(await names()).toEqual([FILE.volume]);
+		await expect(
+			rig.backups.removeOldDisk("local", FILE.pool, FILE.volume),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(await names()).toEqual([FILE.volume]);
+		notes.drop("move");
+		await rig.backups.sweepOldDisks();
+		expect(await names()).toEqual([]);
+	});
+
+	test("becomes the owner's where it is on the list, and is not put there", async () => {
+		rig.backups.keepOldDisk("local", FILE.pool, FILE.volume);
+		expect(rig.backups.oldDisks()).toEqual([]);
+		await record(false);
+		rig.backups.keepOldDisk("local", FILE.pool, FILE.volume);
+		await rig.backups.sweepOldDisks();
+		expect(await names()).toEqual([FILE.volume]);
+		expect(rig.backups.oldDisks()[0]?.manual).toBe(true);
+	});
 });
 
 test("a disk whose place is away stays on the list", async () => {

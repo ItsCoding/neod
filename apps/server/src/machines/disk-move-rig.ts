@@ -70,6 +70,8 @@ export interface DiskRig extends Server {
 	said: string[];
 	/** The warnings in the machines' logs. */
 	log: string[];
+	/** Files that only the owner removes from now on, with the file the machine's definition named at that moment. */
+	owned: { volume: string; named: string | null }[];
 	/** Whether there is a list of old disks (a server without the backup service has none). */
 	lists: { on: boolean };
 	old: { machine: string; pool: string; volume: string }[];
@@ -98,6 +100,7 @@ export async function diskRig(
 	const calls: DiskRig["calls"] = [];
 	const old: DiskRig["old"] = [];
 	const lists = { on: true };
+	const owned: DiskRig["owned"] = [];
 	const said: string[] = [];
 	const log: string[] = [];
 	const disks = rigDisks();
@@ -161,6 +164,10 @@ export async function diskRig(
 			helper: help,
 			machines,
 			jobs,
+			keepOldDisk: async (at) => {
+				const named = (await host.get(VM1))?.disks[0]?.path ?? null;
+				owned.push({ volume: `${at.pool}/${at.volume}`, named });
+			},
 			recordOldDisks: async (machine, list) => {
 				for (const d of list)
 					if (!old.some((o) => o.pool === d.pool && o.volume === d.volume))
@@ -205,6 +212,7 @@ export async function diskRig(
 		calls,
 		old,
 		lists,
+		owned,
 		said,
 		log,
 		now,

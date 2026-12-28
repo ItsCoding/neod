@@ -207,6 +207,7 @@ async function moveDisk(
 		ctx.uncancellable?.("The machine is being switched to its new disk now");
 		ctx.progress(null, "Switching over");
 		const path = `${vmPoolDir(pool)}/${volume}`;
+		if (off.from) await deps.keepOldDisk(off.from);
 		// on the disk before the machine is given the file: from here on nobody removes it
 		keep({ switched: true, picture });
 		await moves.pointAt(note, path);
@@ -228,10 +229,17 @@ async function moveDisk(
 	} catch (error) {
 		ctx.step(current, "failed");
 		ctx.progress(null, "Undoing what was done");
+		const failed = ended === null;
 		ended ??= await undo(ctx, moves, note);
 		if (ended?.unlisted)
 			ctx.log(`The copy is kept at ${ended.unlisted}. No machine uses it`);
-		if (ended?.end !== "moved") throw error;
+		if (ended?.end !== "moved") {
+			if (!failed || !ended?.said) throw error;
+			throw new NeoError(
+				"CONFLICT",
+				`${error instanceof Error ? error.message : "The move failed"}. ${ended.said}`,
+			);
+		}
 		ctx.step(current, "done");
 		// the machine is on its new disk: what failed came after that
 		ctx.log(error instanceof Error ? error.message : "a last step failed");

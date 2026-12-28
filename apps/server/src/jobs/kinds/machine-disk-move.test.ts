@@ -418,6 +418,12 @@ describe("a move that fails leaves the machine as it was", () => {
 		expect(server.moves.notes.list()).toEqual([]);
 	});
 
+	test("the old file is the owner's to remove before the machine lets go of it", async () => {
+		rig = await diskRig();
+		await run();
+		expect(rig.owned).toEqual([{ volume: `neo-vms/${VOLUME}`, named: FROM }]);
+	});
+
 	test("without a list of old disks the end says where the old file is", async () => {
 		rig = await diskRig();
 		rig.lists.on = false;
@@ -789,6 +795,117 @@ describe("a cut at any point", () => {
 			{ machine: VM1, pool: "neo-vms", volume: VOLUME },
 		]);
 		expect(next.moves.notes.list()).toEqual([]);
+	});
+
+	test("a machine that ran again before the cut and was turned off by its owner stays off", async () => {
+		rig = await diskRig({ running: true });
+		const gone = new Promise<never>(() => {});
+		let dead = false;
+		let reached: () => void = () => {};
+		const stopped = new Promise<void>((r) => {
+			reached = r;
+		});
+		let started = false;
+		const server = rig.again(
+			front(rig, async (name, next) => {
+				// the first thing after the start that looks at the host again
+				if (dead) return gone;
+				const done = await next();
+				if (name === "power" && (await rig.path()) === TO) started = true;
+				return done;
+			}),
+		);
+		server.moves.deps.recordOldDisks = async () => {
+			expect(started).toBe(true);
+			dead = true;
+			reached();
+			return gone;
+		};
+		await server.machines.refresh();
+		await server.moves.move(request({ shutDown: true }));
+		await stopped;
+		await rig.host.power(VM1, "forceOff");
+		const next = rig.again();
+		await next.jobs.startup();
+		await next.machines.refresh();
+		await next.moves.recover();
+		expect(await state()).toBe("stopped");
+		expect(await rig.path()).toBe(TO);
+		expect(next.moves.notes.list()).toEqual([]);
+	});
+
+	/** The job's own start failed; while it goes back somebody starts the machine on the new file, and the server is gone. */
+	const cutGoingBack = async () => {
+		rig = await diskRig({ running: true });
+		const gone = new Promise<never>(() => {});
+		let dead = false;
+		let tried = false;
+		let reached: () => void = () => {};
+		const stopped = new Promise<void>((r) => {
+			reached = r;
+		});
+		const server = rig.again(
+			front(rig, async (name, next) => {
+				if (dead) return gone;
+				if (name === "power" && (await rig.path()) === TO) {
+					tried = true;
+					throw new Error("no memory");
+				}
+				if (name !== "defineXml" || !tried) return next();
+				await rig.host.power(VM1, "start");
+				await next();
+				dead = true;
+				reached();
+				return gone;
+			}),
+		);
+		await server.machines.refresh();
+		await server.moves.move(request({ shutDown: true }));
+		await stopped;
+		guestWrites("neo-disk1");
+		expect(await rig.path()).toBe(FROM);
+	};
+	const recovered = async () => {
+		const next = rig.again();
+		await next.jobs.startup();
+		await next.machines.refresh();
+		await next.moves.recover();
+		return next;
+	};
+
+	test("a machine that runs on the new file while its definition names the old one gets the new one", async () => {
+		await cutGoingBack();
+		const next = await recovered();
+		expect(await rig.path()).toBe(TO);
+		expect(await state()).toBe("running");
+		expect(rig.old).toEqual([
+			{ machine: VM1, pool: "neo-vms", volume: VOLUME },
+		]);
+		expect(next.moves.notes.list()).toEqual([]);
+	});
+
+	test("one that ran on the new file and is off, with the old one in its definition, is not started", async () => {
+		await cutGoingBack();
+		await rig.host.power(VM1, "forceOff");
+		const next = await recovered();
+		expect(await state()).toBe("stopped");
+		expect(await wrote()).toBe(true);
+		expect(rig.old).toEqual([COPY]);
+		expect(next.moves.notes.list()).toEqual([]);
+		const log = rig.log.join("\n");
+		expect(log).toContain("written to after the switch");
+		expect(log).not.toContain("as it was");
+		await next.moves.recover();
+		expect(await state()).toBe("stopped");
+	});
+
+	test("while the new file cannot be looked at, nothing is started on the old one", async () => {
+		await cutGoingBack();
+		await rig.host.power(VM1, "forceOff");
+		await rig.host.setDiskPool("neo-disk1", false);
+		const next = await recovered();
+		expect(await state()).toBe("stopped");
+		expect(next.moves.notes.list()).toHaveLength(1);
 	});
 
 	test("a machine that was removed from libvirt meanwhile: both files stay and are shown", async () => {
