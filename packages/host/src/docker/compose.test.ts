@@ -236,6 +236,30 @@ describe("the runner", () => {
 		]);
 	});
 
+	test("up can make the containers without starting one, and then waits for nothing", async () => {
+		const calls: string[][] = [];
+		const { spawn } = streamingSpawn(calls, 0);
+		const r = createComposeRunner(
+			createDockerCli(async () => ({ code: 0, stdout: "", stderr: "" }), spawn),
+		);
+		await r.up(project, {
+			pull: "never",
+			build: false,
+			noStart: true,
+			wait: true,
+			waitTimeoutS: 90,
+			onLine: () => {},
+		});
+		expect(calls[0]?.slice(calls[0].indexOf("up"))).toEqual([
+			"up",
+			"--detach",
+			"--remove-orphans",
+			"--pull",
+			"never",
+			"--no-start",
+		]);
+	});
+
 	test("down maps --volumes and a failure to the mapped error", async () => {
 		const calls: string[][] = [];
 		const { spawn } = streamingSpawn(

@@ -36,6 +36,28 @@ describe("a confined one-shot container", () => {
 		expect(runOnceArgv(spec).argv.join(" ")).not.toMatch(/read-only|recursive/);
 	});
 
+	it("gets back only the rights about files it is given, and no other right exists", () => {
+		const argv = runOnceArgv({
+			...spec,
+			confined: { ...confined, rights: ["CHOWN", "FOWNER"] },
+		}).argv;
+		const drop = argv.indexOf("--cap-drop=ALL");
+		expect(argv.slice(drop, drop + 3)).toEqual([
+			"--cap-drop=ALL",
+			"--cap-add=CHOWN",
+			"--cap-add=FOWNER",
+		]);
+		for (const right of ["SYS_ADMIN", "MKNOD", "ALL", "CHOWN --privileged", ""])
+			expect(
+				() =>
+					runOnceArgv({
+						...spec,
+						confined: { ...confined, rights: [right as "CHOWN"] },
+					}),
+				right,
+			).toThrow();
+	});
+
 	it("can join another container's network, never the host's or another namespace", () => {
 		const argv = runOnceArgv({ ...spec, joinNetwork: "immich_default" }).argv;
 		expect(argv[argv.indexOf("--network") + 1]).toBe("immich_default");

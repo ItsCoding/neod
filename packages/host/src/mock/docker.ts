@@ -1010,7 +1010,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 					(c) => c.project === p.name && c.service === n,
 				);
 				if (found && found.configHash === hash) {
-					if (found.state !== "running") startContainer(found);
+					if (found.state !== "running" && !opts.noStart) startContainer(found);
 					opts.onLine(` Container ${found.name}  Running`);
 					continue;
 				}
@@ -1023,7 +1023,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 					service: n,
 					image,
 					imageId,
-					state: transitionMs > 0 ? "created" : "running",
+					state: transitionMs > 0 || opts.noStart ? "created" : "running",
 					health: bad ? "unhealthy" : null,
 					exitCode: null,
 					startedAt: null,
@@ -1048,6 +1048,10 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 				const at = clock();
 				for (const [i, text] of out.lines.entries())
 					c.lines.push({ at: at + i, stream: "stdout", text });
+				if (opts.noStart) {
+					opts.onLine(` Container ${c.name}  Created`);
+					continue;
+				}
 				if (transitionMs > 0) {
 					const timer = setTimeout(() => {
 						timers.delete(timer);
@@ -1084,10 +1088,15 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 					networks.delete(net.name);
 			}
 			if (opts.volumes) {
+				// the volumes the files name now, as Compose does it: one an earlier file named stays
+				const named = new Set(
+					Object.entries(objectOf(model.volumes)).flatMap(([key, def]) =>
+						objectOf(def).external ? [] : [volumeName(model, p.name, key)],
+					),
+				);
 				for (const vol of [...volumes.values()])
 					if (
-						(vol.labels["com.docker.compose.project"] === p.name ||
-							unnamed.has(vol.name)) &&
+						(named.has(vol.name) || unnamed.has(vol.name)) &&
 						!inUseVolume(vol.name)
 					)
 						volumes.delete(vol.name);
