@@ -277,6 +277,7 @@ export const LOOKING: ReadonlySet<string> = new Set([
 	"machines.moveSettlePlan",
 	"machines.originalOnlyOnCopy",
 	"machines.originals",
+	"machines.places",
 	"machines.snapshots.list",
 	"machines.stats",
 	"machines.statsLive",
