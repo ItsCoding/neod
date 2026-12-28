@@ -66,6 +66,10 @@ export interface DiskRig extends Server {
 	uuid: string;
 	disks: RigDisks;
 	calls: { op: string; args: unknown }[];
+	/** What was said in the machines' logs about their start when a disk is back. */
+	said: string[];
+	/** The warnings in the machines' logs. */
+	log: string[];
 	/** Whether there is a list of old disks (a server without the backup service has none). */
 	lists: { on: boolean };
 	old: { machine: string; pool: string; volume: string }[];
@@ -94,6 +98,8 @@ export async function diskRig(
 	const calls: DiskRig["calls"] = [];
 	const old: DiskRig["old"] = [];
 	const lists = { on: true };
+	const said: string[] = [];
+	const log: string[] = [];
 	const disks = rigDisks();
 	const asked: DiskRig["guard"] = { asked: [], full: false };
 	const guard: DiskGuard = {
@@ -133,11 +139,15 @@ export async function diskRig(
 			host: { vm: driver, helper: help } as unknown as HostDrivers,
 		});
 		const places: MachinePlaces = rigPlaces(driver, disks, {
+			clock: () => now.value,
+			say: (name, _level, text) => said.push(`${name}: ${text}`),
 			helper: help,
 			work: () => diskWorkOf(jobs),
-			startAgain: (name) => machines.power(name, "start", randomUUID()),
+			startAgain: (name) =>
+				machines.power(name, "start", randomUUID(), { quiet: true }),
 		});
 		const machines = new MachineService({
+			onLog: (name, _level, text) => log.push(`${name}: ${text}`),
 			driver,
 			db,
 			clock: () => now.value,
@@ -195,6 +205,8 @@ export async function diskRig(
 		calls,
 		old,
 		lists,
+		said,
+		log,
 		now,
 		guard: asked,
 		again: make,

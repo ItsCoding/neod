@@ -42,6 +42,15 @@ describe("a data disk as a place for machines", () => {
 		expect(await pools()).toEqual([["neo-disk1", true]]);
 	});
 
+	test("a pool of that name that points somewhere else is refused, also when it runs", async () => {
+		rig = await diskRig();
+		await rig.places.ready("disk1");
+		rig.host.setDiskPool = async () => {
+			throw new Error("The storage pool neo-disk1 was made by something else");
+		};
+		await expect(rig.places.ready("disk1")).rejects.toThrow(/something else/);
+	});
+
 	test("the pools run once neod has started, and not only at the first look later", async () => {
 		rig = await diskRig();
 		await rig.places.ready("disk1");
@@ -214,8 +223,41 @@ describe("a machine with its disk on a data disk", () => {
 			await rig.places.follow();
 			const release = await rig.machines.hold("vm-2", "disk", "local");
 			expect(await back()).toBe("stopped");
+			rig.now.value += 30_000;
+			expect(await back()).toBe("stopped");
+			expect(rig.said).toEqual([
+				"vm-2: Its data disk is back, but neod cannot start it yet: vm-2 is busy: disk",
+			]);
+			expect(rig.log).toEqual([]);
 			release();
+			rig.now.value += 60_000;
 			expect(await back()).toBe("running");
+			expect(rig.said.at(-1)).toBe(
+				"vm-2: Its data disk is back, so neod started it",
+			);
+		});
+
+		test("a disk that drops right before the start does not use up the try", async () => {
+			await away(true);
+			rig.host.goesOff("vm-2", "failed");
+			await rig.places.follow();
+			const refresh = rig.machines.power.bind(rig.machines);
+			rig.machines.power = async (...args) => {
+				rig.machines.power = refresh;
+				rig.disks.disk1.state = "missing";
+				return refresh(...args);
+			};
+			expect(await back()).toBe("stopped");
+			await rig.places.follow();
+			expect(await back()).toBe("running");
+		});
+
+		test("a machine that was restored meanwhile is left as the restore left it", async () => {
+			await away(true);
+			rig.host.goesOff("vm-2", "failed");
+			await rig.places.follow();
+			rig.places.leaveOff((await rig.host.get("vm-2"))?.id ?? "");
+			expect(await back()).toBe("stopped");
 		});
 	});
 

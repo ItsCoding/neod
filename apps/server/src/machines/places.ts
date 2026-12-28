@@ -109,8 +109,11 @@ export interface MachinePlacesDeps {
 		| undefined;
 	/** The jobs that work on disk files now. */
 	work: () => DiskWork[];
-	/** Starts a machine whose disk is back. CONFLICT: it is busy, and is asked for again. */
+	/** Starts a machine whose disk is back. CONFLICT and UNAVAILABLE: it cannot be tried now, and is asked for again. */
 	startAgain?: (name: string) => Promise<void>;
+	/** Writes a line into the log of a machine. */
+	say?: (name: string, level: "info" | "warn", text: string) => void;
+	clock?: () => number;
 	onError: (error: unknown) => void;
 }
 
@@ -202,7 +205,11 @@ export class MachinePlaces implements DiskUse {
 		const there = await this.vm
 			.volumes(pool, { refresh: true })
 			.catch(() => null);
-		if (there) return pool;
+		if (there) {
+			// refused when somebody else made a pool of this name for another folder
+			await this.vm.setDiskPool(pool, true);
+			return pool;
+		}
 		await this.deps.helper.call("datadisk.folder", {
 			slot: place,
 			folder: "machines",
@@ -256,16 +263,41 @@ export class MachinePlaces implements DiskUse {
 			);
 			found.push({ ...machine, ready });
 		}
-		for (const { id, name } of this.back.look(found)) {
+		const at = (this.deps.clock ?? Date.now)();
+		const say = this.deps.say ?? (() => {});
+		for (const { id, name } of this.back.look(found, at)) {
 			try {
 				await startAgain(name);
+				say(name, "info", "Its data disk is back, so neod started it");
 			} catch (error) {
-				// neod works on it, or is updated: at the next look then
-				if (error instanceof NeoError && error.code === "CONFLICT") continue;
+				const why = error instanceof Error ? error.message : "?";
+				// neod works on it or is updated, or the disk went away again: not tried, so it is asked for later
+				if (
+					error instanceof NeoError &&
+					(error.code === "CONFLICT" || error.code === "UNAVAILABLE")
+				) {
+					if (this.back.refused(id, why, at))
+						say(
+							name,
+							"warn",
+							`Its data disk is back, but neod cannot start it yet: ${why}`,
+						);
+					continue;
+				}
+				say(
+					name,
+					"warn",
+					`Its data disk is back, but it did not start: ${why}`,
+				);
 				this.deps.onError(error);
 			}
 			this.back.started(id);
 		}
+	}
+
+	/** A restore leaves this machine off: it is not started when its disk is back. */
+	leaveOff(id: string): void {
+		this.back.leaveOff(id);
 	}
 
 	/** Every place, with its room; the system disk first. */

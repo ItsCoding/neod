@@ -184,6 +184,19 @@ describe("a machine with a disk on a data disk", () => {
 		expect(rig.machines.isReserved("vm-3")).toBe(false);
 	});
 
+	test("in place it leaves the machine off, also when it had waited for its data disk", async () => {
+		const made = await backup();
+		const left: string[] = [];
+		rig.machines.places.leaveOff = (id) => void left.push(id);
+		await restore({
+			backupId: made.id,
+			mode: "overwrite",
+			confirmName: "vm-1",
+			safetySnapshot: false,
+		});
+		expect(left).toEqual([(await rig.vm.get("vm-1"))?.id]);
+	});
+
 	test("in place it takes the old disks away where they lay", async () => {
 		const made = await backup();
 		rig.vm.putVolume("neo-disk1", "vm-1-vdb.qcow2", SYSTEM);

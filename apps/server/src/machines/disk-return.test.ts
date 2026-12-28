@@ -19,7 +19,7 @@ const OFF = { state: "stopped", offReason: undefined } as const;
 const after = (...looks: Partial<OnDataDisk>[]): string[] => {
 	const it = new DiskReturn();
 	let last: string[] = [];
-	for (const look of looks) last = it.look([vm(look)]).map((m) => m.name);
+	for (const look of looks) last = it.look([vm(look)], 0).map((m) => m.name);
 	return last;
 };
 
@@ -82,15 +82,55 @@ describe("stays off", () => {
 
 	test("after one try, and when it was removed in between", () => {
 		const it = new DiskReturn();
-		it.look([vm()]);
-		expect(it.look([vm({ ready: true })])).toHaveLength(1);
-		// busy: named again until it was tried
-		expect(it.look([vm({ ready: true })])).toHaveLength(1);
+		it.look([vm()], 0);
+		expect(it.look([vm({ ready: true })], 0)).toHaveLength(1);
 		it.started("id-1");
-		expect(it.look([vm({ ready: true })])).toEqual([]);
-		it.look([vm({ ...RUNS, ready: true })]);
-		it.look([vm()]);
-		it.look([]);
-		expect(it.look([vm({ ready: true })])).toEqual([]);
+		expect(it.look([vm({ ready: true })], 0)).toEqual([]);
+		it.look([vm({ ...RUNS, ready: true })], 0);
+		it.look([vm()], 0);
+		it.look([], 0);
+		expect(it.look([vm({ ready: true })], 0)).toEqual([]);
+	});
+
+	test("a machine neod left off on purpose, until it ran again", () => {
+		const it = new DiskReturn();
+		it.look([vm()], 0);
+		it.leaveOff("id-1");
+		expect(it.look([vm({ ready: true })], 0)).toEqual([]);
+		it.look([], 0);
+		it.look([vm()], 0);
+		expect(it.look([vm({ ready: true })], 0)).toEqual([]);
+		it.look([vm({ ...RUNS, ready: true })], 0);
+		it.look([vm()], 0);
+		expect(it.look([vm({ ready: true })], 0)).toHaveLength(1);
+	});
+});
+
+describe("a start that is refused", () => {
+	const S = 1000;
+	test("is asked for again after growing pauses, and its reason is new once", () => {
+		const it = new DiskReturn();
+		it.look([vm()], 0);
+		const at: number[] = [];
+		const news: boolean[] = [];
+		for (let now = 0; now <= 4 * 3600 * S; now += 30 * S)
+			for (const m of it.look([vm({ ready: true })], now)) {
+				at.push(now / S);
+				news.push(it.refused(m.id, "busy", now));
+			}
+		expect(at.slice(0, 5)).toEqual([0, 30, 90, 210, 450]);
+		// never more than an hour apart
+		expect((at.at(-1) ?? 0) - (at.at(-2) ?? 0)).toBe(3600);
+		expect(news.filter(Boolean)).toHaveLength(1);
+		expect(it.refused("id-1", "being moved", 0)).toBe(true);
+	});
+
+	test("starts over when the disk went away once more", () => {
+		const it = new DiskReturn();
+		it.look([vm()], 0);
+		for (let i = 0; i < 5; i++) it.refused("id-1", "busy", 0);
+		expect(it.look([vm({ ready: true })], 60 * S)).toEqual([]);
+		it.look([vm()], 60 * S);
+		expect(it.look([vm({ ready: true })], 61 * S)).toHaveLength(1);
 	});
 });

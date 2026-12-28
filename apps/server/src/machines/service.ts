@@ -114,6 +114,7 @@ export function lifecycleLine(
 const SYSTEM_ONLY: MachineService["places"] = {
 	nameOf: () => SYSTEM_PLACE,
 	list: async () => [],
+	leaveOff: () => {},
 	async ready(place) {
 		if (place === "system") return "neo-vms";
 		throw new NeoError("NOT_FOUND", "There is no disk there");
@@ -349,7 +350,10 @@ export class MachineService {
 		await this.readOne(name);
 	}
 
-	get places(): Pick<MachinePlaces, "ready" | "readyFor" | "list" | "nameOf"> {
+	get places(): Pick<
+		MachinePlaces,
+		"ready" | "readyFor" | "list" | "nameOf" | "leaveOff"
+	> {
 		return this.placesKnown ?? SYSTEM_ONLY;
 	}
 
@@ -359,6 +363,7 @@ export class MachineService {
 		op: MachineOp,
 		opId: string,
 		fn: () => Promise<T>,
+		opts: { quiet?: boolean } = {},
 	): Promise<T> {
 		const held = this.holds.get(name);
 		// A machine that is being created is not the owner's to start or change yet (the job would undo it under them).
@@ -379,7 +384,8 @@ export class MachineService {
 				return result;
 			} catch (error) {
 				const why = error instanceof Error ? error.message : "failed";
-				this.record(name, "warn", "neo", `${OP_LABEL[op]} failed: ${why}`);
+				if (!opts.quiet)
+					this.record(name, "warn", "neo", `${OP_LABEL[op]} failed: ${why}`);
 				throw error;
 			} finally {
 				// No event follows some operations (snapshots, resize), so the machine is read again.
@@ -476,12 +482,18 @@ export class MachineService {
 		return this.reserved.has(name) || this.originals.nameReserved(name);
 	}
 
-	async power(name: string, action: PowerAction, opId: string): Promise<void> {
+	/** `quiet`: a failure is the caller's to log. */
+	async power(
+		name: string,
+		action: PowerAction,
+		opId: string,
+		opts: { quiet?: boolean } = {},
+	): Promise<void> {
 		if (action === "start") {
 			const blocked = this.startBlocked?.();
 			if (blocked) throw new NeoError("CONFLICT", blocked);
 		}
-		await this.run(name, action, opId, async () => {
+		const act = async () => {
 			const current = await this.driver.get(name);
 			if (!current)
 				throw new NeoError("NOT_FOUND", `The machine ${name} does not exist`);
@@ -493,7 +505,8 @@ export class MachineService {
 			}
 			await this.driver.power(name, action);
 			if (action === "shutdown") this.waitForShutdown(name);
-		});
+		};
+		await this.run(name, action, opId, act, opts);
 	}
 
 	/** Changes the hardware of a machine; autostart is not switched on for a copy whose move is not over (libvirt would start it). */

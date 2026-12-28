@@ -308,6 +308,9 @@ export async function startRestore(
 				: elsewhere,
 			...(engine.deps.stagingDir ? { stagingDir: engine.deps.stagingDir } : {}),
 		});
+		// off after this because the restore leaves it so, whatever it was off for before
+		if (input.mode === "overwrite" && box === "local")
+			machines.places.leaveOff(uuid);
 		if (restic) await engine.givePassword(job.id);
 		if (wantsFirmware && manifest.firmwareEncrypted && dataKey)
 			await writeFile(
