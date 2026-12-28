@@ -3,6 +3,7 @@ import { pipeline as pipelineDone } from "node:stream/promises";
 import {
 	type BoxId,
 	formatSize,
+	isVmDiskPool,
 	MachineMoveBackParams,
 	MachineMoveParams,
 	NeoError,
@@ -12,6 +13,7 @@ import { diskCopyBytes } from "../../machines/move.js";
 import {
 	definitionToSend,
 	firmwareNotMoved,
+	MOVED_TO,
 } from "../../machines/move-firmware.js";
 import {
 	assertDefinitionAllowed,
@@ -35,6 +37,7 @@ import {
 } from "../../machines/move-ops.js";
 import { writeSparse } from "../../machines/move-sparse.js";
 import type { OriginalRow, OriginalStore } from "../../machines/originals.js";
+import { poolsOf } from "../../machines/places.js";
 import {
 	DEFAULT_LIMITS,
 	hashing,
@@ -218,19 +221,21 @@ async function moveMachine(
 		);
 	const wasRunning = detail.state === "running";
 	const volumes: OriginalVolume[] = detail.disks.map((d) => {
-		if (d.pool !== "neo-vms" || !d.volume)
+		if (!isVmDiskPool(d.pool) || !d.volume)
 			throw new NeoError(
 				"CONFLICT",
 				`The disk ${d.target} is not in the machine storage`,
 			);
 		return { pool: d.pool, volume: d.volume, bytes: diskCopyBytes(d) };
 	});
+	/** The same disks as the other box gets them. */
+	const there = volumes.map((v) => ({ ...v, pool: MOVED_TO }));
 	/** What each disk may be at most, from what its machine says it is. */
 	const largest = new Map(
 		detail.disks.map((d) => [d.volume, largestFile(d.capacityBytes)]),
 	);
 	// A disk file of that name on the target is found before the machine is shut down, not after (the check of the move may be old).
-	for (const v of volumes)
+	for (const v of there)
 		if (await volumeExists(env, to, v.pool, v.volume))
 			throw new NeoError(
 				"CONFLICT",
@@ -272,7 +277,7 @@ async function moveMachine(
 	});
 	const left = leftoverNotes(ctx, p.to);
 	/** What a definition from another box has to be: this machine and the disks that are copied, nothing else. */
-	const identity = { name: p.name, uuid: p.uuid, volumes };
+	const identity = { name: p.name, uuid: p.uuid, volumes: there };
 	/** Set right before the original is retired: until then it is certain that the other box has no machine of this UUID. */
 	let retireStarted = false;
 	try {
@@ -351,7 +356,7 @@ async function moveMachine(
 			ctx.signal.throwIfAborted();
 			// A volume of this name on the target is not the move's to take over (a stale list, a race with the check of the names): it would
 			// be recorded as the move's own and removed by an undo.
-			if (await volumeExists(env, to, v.pool, v.volume))
+			if (await volumeExists(env, to, MOVED_TO, v.volume))
 				throw new NeoError(
 					"CONFLICT",
 					`${to.label} has a disk file named ${v.volume} already, so the move does not write over it`,
@@ -378,18 +383,18 @@ async function moveMachine(
 						"CONFLICT",
 						`${to.label} has ${formatSize(room)} free in the machine storage and the disk ${v.volume} needs ${formatSize(read.bytes)}. Free some room there, and try again`,
 					);
-				left.note({ kind: "volume", pool: v.pool, name: v.volume });
+				left.note({ kind: "volume", pool: MOVED_TO, name: v.volume });
 				row = {
 					...row,
 					targetCreated: [
 						...row.targetCreated,
-						{ pool: v.pool, volume: v.volume },
+						{ pool: MOVED_TO, volume: v.volume },
 					],
 				};
 				deps.originals.update(p.uuid, { targetCreated: row.targetCreated });
 				await onSide(env, to, () =>
 					to.vm.createVolume(
-						v.pool as never,
+						MOVED_TO,
 						v.volume,
 						Math.max(read.bytes, 1),
 						"raw",
@@ -414,7 +419,7 @@ async function moveMachine(
 				// the empty parts of the disk are left out: the new volume is empty and takes no room for them (and the wire carries none)
 				const sparse = await writeSparse(
 					to.vm,
-					v.pool as never,
+					MOVED_TO,
 					v.volume,
 					hasher.stream,
 					{ signal: ctx.signal },
@@ -430,13 +435,13 @@ async function moveMachine(
 						`${v.volume} was copied as ${hasher.count()} of ${read.bytes} bytes`,
 					);
 				await left.mark(
-					{ kind: "volume", pool: v.pool, name: v.volume },
+					{ kind: "volume", pool: MOVED_TO, name: v.volume },
 					to.vm,
 				);
 				// read back on the target and compared with what was sent
 				ctx.signal.throwIfAborted();
 				const back = await onSide(env, to, () =>
-					to.vm.readVolume(v.pool as never, v.volume, { signal: ctx.signal }),
+					to.vm.readVolume(MOVED_TO, v.volume, { signal: ctx.signal }),
 				);
 				backStream = back.stream;
 				back.stream.on("error", () => {});
@@ -496,7 +501,7 @@ async function moveMachine(
 		// What is copied and what the copy's disks look like now: whoever takes the move back tells a copy that lost nothing from the
 		// only one (`onlyOnTarget`, `copyWrote` in move-ops).
 		const disks: Record<string, string> = {};
-		for (const v of volumes) {
+		for (const v of there) {
 			const seen = await onSide(env, to, () =>
 				volumePicture(to.vm, v.pool, v.volume),
 			);
@@ -531,12 +536,12 @@ async function moveMachine(
 		row = { ...row, xml };
 		// Both boxes say that what was written is on their disks before anything is given up: a copy torn by a power cut right after the
 		// retire would otherwise be the only machine. A box that cannot say so ends the move here, before the retire.
-		await flushBoth(env, sentBytes, deps.flushWaitMs);
+		await flushBoth(env, sentBytes, deps.flushWaitMs, poolsOf(volumes));
 		ctx.signal.throwIfAborted();
 		// On disk before the retire: a row that a power cut takes back would leave a machine that is on no box and no definition of it.
 		deps.originals.update(p.uuid, { xml, state: "moving" });
 		// The point of no return of the target's disks: from here on they are the machine's, not leftovers that a sweep may remove.
-		for (const v of volumes)
+		for (const v of there)
 			left.clear({ kind: "volume", pool: v.pool, name: v.volume });
 		ctx.signal.throwIfAborted();
 		// From here the move finishes whatever is asked: a cancel would only be shown as "Cancelled" while the machine arrives.

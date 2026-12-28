@@ -7,6 +7,7 @@ import {
 	type Firmware,
 	type ImageRef,
 	NeoError,
+	poolOfPlace,
 } from "@neo/shared";
 
 /** The library image whose drivers a Windows installer needs to see its virtio disk. */
@@ -108,6 +109,7 @@ export function specFor(
 			: { kind: "uefi", secureBoot: false };
 	}
 
+	const pool = poolOfPlace(input.place ?? "system");
 	// Drives: the disk(s) first, then CD drives after them (`sda` for a virtio disk, `sdb` after a SATA one).
 	const used = new Set<string>();
 	const disks: DomainSpec["disks"] = clone
@@ -116,7 +118,7 @@ export function specFor(
 				return {
 					target: d.target,
 					bus: d.bus,
-					pool: "neo-vms" as const,
+					pool,
 					volume: clone.volumes[i] as string,
 					format: d.format ?? "qcow2",
 				};
@@ -125,7 +127,7 @@ export function specFor(
 				{
 					target: nextDrive(input.diskBus === "virtio" ? "vd" : "sd", used),
 					bus: input.diskBus,
-					pool: "neo-vms" as const,
+					pool,
 					volume: `${input.name}-disk0.qcow2`,
 					format: "qcow2" as const,
 				},

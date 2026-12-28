@@ -16,6 +16,7 @@ import { HwcheckService, type HwcheckServiceDeps } from "./service.js";
  */
 const BUSY_KINDS: ReadonlyArray<readonly [JobKind, string]> = [
 	["machine.create", "A machine creation"],
+	["machine.disk-move", "A move"],
 	["iso.download", "A download"],
 	["iso.upload", "A download"],
 	["image.pull", "An image job"],

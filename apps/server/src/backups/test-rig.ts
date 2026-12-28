@@ -30,6 +30,7 @@ import { createVmRestoreJob } from "../jobs/kinds/vm-restore.js";
 import { offlineInaccessiblePaths } from "../jobs/offline-paths.js";
 import { type JobImpl, JobService } from "../jobs/service.js";
 import { type DiskGuard, permissiveGuard } from "../machines/guard.js";
+import { type RigDisks, rigPlaces } from "../machines/places-rig.js";
 import { MachineService } from "../machines/service.js";
 import { StorageService } from "../storage/service.js";
 import { FakeRestic, IMAGE } from "./docker/mock-restic.js";
@@ -109,6 +110,8 @@ export async function makeRig(
 		sandbox?: boolean;
 		/** The machines' disk guard (default: one that lets everything through). */
 		guard?: DiskGuard;
+		/** Two data disks next to the system disk (default: a server without any). */
+		disks?: RigDisks;
 		/** How long a backup job waits for a box that is away when it removes its scratch copy there (default: the real wait). */
 		awayWait?: AwayWait;
 		/** How long a backup waits for another copy on a second box, and how long it reads on without a renewed lease. */
@@ -231,6 +234,7 @@ export async function makeRig(
 		db,
 		clock: () => now.value,
 		guard: opts.guard ?? permissiveGuard,
+		...(opts.disks ? { places: rigPlaces(vm, opts.disks) } : {}),
 		pollMs: 3_600_000,
 	});
 	await machines.start();

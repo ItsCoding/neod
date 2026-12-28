@@ -11,6 +11,7 @@ import {
 	NeoError,
 	NormalisedAbsolutePath,
 	PoolName,
+	slotOfPool,
 	VM_EVENT_TOPIC,
 	VmEventWire,
 } from "@neo/shared";
@@ -30,6 +31,8 @@ import { exactly, sendBytes, unavailable, writeSparse } from "./stream-io.js";
 // (`convertImage`, `describeImage`) is done by box 1's own driver. The NAS pools stay on box 1 until phase 5. When the box is away
 // every call fails at once with UNAVAILABLE (the connection says so).
 
+type BoxPool = "neo-vms" | "neo-iso";
+const DATA_DISK_TEXT = "Data disks are not available on a second box";
 const NAS_TEXT = "NAS storage pools are not available on a second box yet";
 
 /** The same names the real driver accepts; anything else is INVALID before a byte moves. */
@@ -40,8 +43,9 @@ function checkVolume(pool: string, name: string): void {
 		throw new NeoError("INVALID", "Invalid volume name");
 }
 
-function refuseNas(pool: string): void {
+function refuseNas(pool: PoolName): asserts pool is BoxPool {
 	if (isNasPool(pool)) throw unavailable(NAS_TEXT);
+	if (slotOfPool(pool)) throw unavailable(DATA_DISK_TEXT);
 }
 
 /** A file of box 1 for an upload or a download: absolute and normalised, never `/` itself (the same rule the real driver has). */
@@ -272,6 +276,12 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 		async setNasPools(dirs) {
 			if (dirs.length > 0) throw unavailable(NAS_TEXT);
 		},
+		async setDiskPool() {
+			throw unavailable(DATA_DISK_TEXT);
+		},
+		async diskFacts() {
+			throw unavailable(DATA_DISK_TEXT);
+		},
 		volumes: async (pool, opts) => {
 			refuseNas(pool);
 			return await conn.request("vm.volumes", {
@@ -303,6 +313,7 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 				.machines;
 		},
 		async flushPool(pool, opts) {
+			if (pool !== "neo-vms") throw unavailable(DATA_DISK_TEXT);
 			await conn.request("vm.pool.flush", { pool, waitMs: opts.waitMs });
 		},
 		async resizeVolume(pool, name, capacityBytes, format) {
@@ -321,7 +332,10 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 		async convertVolume(from, to) {
 			refuseNas(from.pool);
 			refuseNas(to.pool);
-			await conn.call("vm.volume.convert", { from, to });
+			await conn.call("vm.volume.convert", {
+				from: { ...from, pool: from.pool },
+				to: { ...to, pool: to.pool },
+			});
 		},
 		readVolume,
 		writeVolume,
@@ -393,8 +407,11 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 		async expandDisk(name, target, newBytes) {
 			await conn.call("vm.disk.expand", { name, target, newBytes });
 		},
-		addDisk: async (name, sizeBytes, bus) =>
-			(await conn.request("vm.disk.add", { name, sizeBytes, bus })).target,
+		async addDisk(name, sizeBytes, bus, opts) {
+			refuseNas(opts?.pool ?? "neo-vms");
+			return (await conn.request("vm.disk.add", { name, sizeBytes, bus }))
+				.target;
+		},
 		async setCdrom(name, target, image) {
 			if (image) refuseNas(image.pool);
 			await conn.request("vm.cdrom.set", { name, target, image });

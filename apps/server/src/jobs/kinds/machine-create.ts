@@ -19,6 +19,8 @@ import {
 	ISO_UPLOAD,
 	isVmDiskPool,
 	NeoError,
+	poolOfPlace,
+	type VmPoolName,
 } from "@neo/shared";
 import { z } from "zod";
 import { keepFirmware, keptText } from "../../machines/firmware-kept.js";
@@ -374,6 +376,8 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 		async run(ctx) {
 			const p = ctx.params;
 			const vm = vmOfJob(ctx.host, p.box);
+			// where every disk of the machine goes; the server made the place ready before it started the job
+			const pool = poolOfPlace(p.place ?? "system");
 			const stepDelay =
 				deps.stepDelayMs ??
 				(() => Number(process.env.NEO_JOB_STEP_DELAY_MS ?? 0) || 0);
@@ -393,19 +397,16 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 			const created: string[] = [];
 			const make = async (volume: string, create: () => Promise<void>) => {
 				created.push(volume);
-				left.note({ kind: "volume", pool: "neo-vms", name: volume });
+				left.note({ kind: "volume", pool, name: volume });
 				try {
 					await create();
 					// As it is now (a copy is whole, a new disk is empty); a job that writes it more marks it again when it has.
-					await left.mark(
-						{ kind: "volume", pool: "neo-vms", name: volume },
-						vm,
-					);
+					await left.mark({ kind: "volume", pool, name: volume }, vm);
 				} catch (error) {
 					// The name was taken: that volume is someone else's, and the undo must never delete it.
 					if (error instanceof NeoError && error.code === "CONFLICT") {
 						created.splice(created.lastIndexOf(volume), 1);
-						left.clear({ kind: "volume", pool: "neo-vms", name: volume });
+						left.clear({ kind: "volume", pool, name: volume });
 					}
 					throw error;
 				}
@@ -483,8 +484,14 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 							);
 						const target = `${p.name}-disk${i}.${format}`;
 						const from = disk.volume;
+						const fromPool = disk.pool;
 						await make(target, () =>
-							vm.cloneVolume("neo-vms", from, target, format),
+							fromPool === pool
+								? vm.cloneVolume(pool, from, target, format)
+								: vm.convertVolume(
+										{ pool: fromPool, volume: from, format },
+										{ pool, volume: target, format },
+									),
 						);
 						volumes.push(target);
 						check();
@@ -544,17 +551,17 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 						runTool,
 						ctx,
 						p.source.image,
+						pool,
 						volume,
 						diskBytes,
 						make,
-						(made) =>
-							left.mark({ kind: "volume", pool: "neo-vms", name: made }, vm),
+						(made) => left.mark({ kind: "volume", pool, name: made }, vm),
 						deps.stagingDir,
 					);
 				} else if (p.source.kind !== "clone") {
 					ctx.progress(null, "Creating the disk");
 					await make(volume, () =>
-						vm.createVolume("neo-vms", volume, diskBytes, "qcow2"),
+						vm.createVolume(pool, volume, diskBytes, "qcow2"),
 					);
 				}
 				check();
@@ -636,7 +643,7 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 				// must not make the finished machine look like a failed create).
 				left.clear({ kind: "machine", name: p.name });
 				for (const made of created)
-					left.clear({ kind: "volume", pool: "neo-vms", name: made });
+					left.clear({ kind: "volume", pool, name: made });
 				return { name: p.name, uuid: p.uuid };
 			} catch (error) {
 				if (!(error instanceof Cancelled)) ctx.step(step, "failed");
@@ -662,6 +669,7 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 					vm,
 					keep,
 					p.name,
+					pool,
 					created,
 					machineThere,
 					undoWait,
@@ -689,6 +697,7 @@ async function undo(
 	/** Copies the machine's UEFI and TPM files aside, before it is deleted with them; a failure leaves the machine. */
 	keep: () => Promise<void>,
 	name: string,
+	pool: VmPoolName,
 	created: string[],
 	defined: boolean,
 	wait: NonNullable<MachineCreateDeps["undoWait"]>,
@@ -711,15 +720,15 @@ async function undo(
 		// (a delete that was found done may have left a disk behind: each one is tried below)
 		if (!gone) {
 			for (const volume of created)
-				left.clear({ kind: "volume", pool: "neo-vms", name: volume });
+				left.clear({ kind: "volume", pool, name: volume });
 			return;
 		}
 	}
 	let failure: unknown = null;
 	for (const volume of [...created].reverse()) {
 		try {
-			await deleteVolumeWhenFree(vm, volume, wait, onBox);
-			left.clear({ kind: "volume", pool: "neo-vms", name: volume });
+			await deleteVolumeWhenFree(vm, pool, volume, wait, onBox);
+			left.clear({ kind: "volume", pool, name: volume });
 		} catch (error) {
 			failure ??= error;
 		}
@@ -734,6 +743,7 @@ async function undo(
  */
 async function deleteVolumeWhenFree(
 	vm: VmDriver,
+	pool: VmPoolName,
 	volume: string,
 	wait: NonNullable<MachineCreateDeps["undoWait"]>,
 	onBox = false,
@@ -743,7 +753,7 @@ async function deleteVolumeWhenFree(
 	const until = now() + wait.maxMs;
 	for (;;) {
 		try {
-			await vm.deleteVolume("neo-vms", volume);
+			await vm.deleteVolume(pool, volume);
 			return;
 		} catch (error) {
 			if (error instanceof NeoError && error.code === "NOT_FOUND") return;
@@ -828,7 +838,7 @@ export function assertSelfContained(
 }
 
 /**
- * Brings a disk image of the library into `neo-vms` as qcow2, always through a staging directory owned by neo: the
+ * Brings a disk image of the library into the pool of the new disk as qcow2, always through a staging directory owned by neo: the
  * bytes of the one file are copied out (`vol-download`), looked at (`qemu-img info`, refused if the image points at
  * other files), converted by `qemu-img` as neo (the format named, never guessed) and uploaded into a fresh volume.
  * libvirtd never runs `qemu-img` on an image of unknown origin: it runs as root and would read any file on the host.
@@ -846,6 +856,7 @@ async function importImage(
 		progress(p: number | null, m: string): void;
 	},
 	image: ImageRef,
+	pool: VmPoolName,
 	volume: string,
 	diskBytes: number,
 	make: (volume: string, create: () => Promise<void>) => Promise<void>,
@@ -927,8 +938,8 @@ async function importImage(
 		// lands on zeros. A qcow2 volume made by libvirt has its metadata laid out across the full size, and a sparse
 		// upload of a compact file over it keeps the old tables wherever the new file has holes.
 		const size = statSync(out).size;
-		await make(volume, () => vm.createVolume("neo-vms", volume, size, "raw"));
-		await vm.uploadVolume("neo-vms", volume, out);
+		await make(volume, () => vm.createVolume(pool, volume, size, "raw"));
+		await vm.uploadVolume(pool, volume, out);
 		await written(volume);
 		return dir;
 	} catch (error) {

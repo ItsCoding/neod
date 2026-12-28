@@ -296,6 +296,7 @@ export type {
 	ContainerRecord,
 	ContainerSecurity,
 	ContainerStats,
+	DiskFacts,
 	DockerDriver,
 	DockerEvent,
 	DockerInfo,
@@ -641,6 +642,7 @@ export function createHost(
 		helper: createMockHelper({
 			...options.mockHelper,
 			processes,
+			vm,
 			// After the spread: an explicit `undefined` in the options must not split the store from the mock Tailscale.
 			tailscaleRoutes: advertisedRoutes,
 			hostSettings,

@@ -1,5 +1,11 @@
 import { z } from "zod";
 import { Color } from "./colors.js";
+import {
+	DATA_DISK_FOLDER,
+	DATA_SLOTS,
+	DataSlot,
+	dataDiskPath,
+} from "./data-disks.js";
 import { BoxId, ResourceName } from "./ids.js";
 import {
 	CONTROL_MESSAGE,
@@ -156,20 +162,104 @@ export const NasPoolName = z.custom<NasPoolName>(
 	{ message: "not a NAS pool name" },
 );
 
-export const PoolName = z.union([z.enum(["neo-vms", "neo-iso"]), NasPoolName]);
-export type PoolName = "neo-vms" | "neo-iso" | NasPoolName;
+/** The libvirt pool of the machine disks on a data disk, named after the place of the disk (`neo-disk1`). */
+export type DiskPoolName = `neo-${DataSlot}`;
+const DISK_POOLS = DATA_SLOTS.map((slot): DiskPoolName => `neo-${slot}`);
+
+/** A pool that holds the disks of machines: on the system disk or on a data disk. */
+export type VmPoolName = "neo-vms" | DiskPoolName;
+/** The pools that hold machine disks. NAS pools and the image library are never among them. */
+export const VM_DISK_POOLS: readonly VmPoolName[] = ["neo-vms", ...DISK_POOLS];
+export const isVmDiskPool = (
+	pool: PoolName | string | null,
+): pool is VmPoolName =>
+	pool !== null && (VM_DISK_POOLS as readonly string[]).includes(pool);
+export const VmPoolName = z.custom<VmPoolName>(
+	(value) => typeof value === "string" && isVmDiskPool(value),
+	{ message: "not a pool of machine disks" },
+);
+
+export const PoolName = z.union([
+	z.enum(["neo-vms", "neo-iso"]),
+	NasPoolName,
+	VmPoolName,
+]);
+export type PoolName = VmPoolName | "neo-iso" | NasPoolName;
 
 export const isNasPool = (pool: string): pool is NasPoolName =>
 	NAS_POOL.test(pool);
 
+/** Where a machine's disk lies: the system disk, or a data disk by its place. */
+export const MachinePlace = z.union([z.literal("system"), DataSlot]);
+export type MachinePlace = z.infer<typeof MachinePlace>;
+
+/** A place as a choice: what the owner calls it and the room there. */
+export const MachinePlaceView = z.strictObject({
+	place: MachinePlace,
+	name: z.string(),
+	/** It is connected and takes new files. */
+	ready: z.boolean(),
+	totalBytes: z.number().nonnegative().nullable(),
+	freeBytes: z.number().nonnegative().nullable(),
+});
+export type MachinePlaceView = z.infer<typeof MachinePlaceView>;
+
+export const poolOfPlace = (place: MachinePlace): VmPoolName =>
+	place === "system" ? "neo-vms" : `neo-${place}`;
+/** The place of a pool of machine disks; null for any other pool and for a disk in no pool. */
+export const placeOfPool = (pool: string | null): MachinePlace | null =>
+	pool === "neo-vms"
+		? "system"
+		: (DATA_SLOTS.find((slot) => `neo-${slot}` === pool) ?? null);
+/** The data disk a pool lies on; null for a pool on the system disk. */
+export const slotOfPool = (pool: string | null): DataSlot | null => {
+	const place = placeOfPool(pool);
+	return place === "system" ? null : place;
+};
+
+/** The folder of the machine disks on a data disk, inside neod's own (`DATA_DISK_SUBFOLDERS`). */
+export const MACHINES_FOLDER = "machines";
+export const VM_POOL_DIR = "/var/lib/libvirt/images/neo-vms";
+/** The folder of a pool of machine disks. */
+export const vmPoolDir = (pool: VmPoolName): string => {
+	const slot = slotOfPool(pool);
+	return slot
+		? `${dataDiskPath(slot)}/${DATA_DISK_FOLDER}/${MACHINES_FOLDER}`
+		: VM_POOL_DIR;
+};
+
 /**
- * The pools that hold VM disks (R-B5 hook of the block-storage add-on, which appends `"neo-block"`). NAS pools are
- * never among them: deleteMachine's volume collection, the disk listing, the export source check and the "VM disks
- * never on NAS pools" rule use this list instead of a literal `"neo-vms"`.
+ * Which pool of machine disks a path lies in, and which file of it: the one answer to "does neod keep this disk". Null for a path
+ * anywhere else, also in a folder below that of a pool. The name is as it is there: `IsoName` says whether neod works with it.
  */
-export const VM_DISK_POOLS: readonly PoolName[] = ["neo-vms"];
-export const isVmDiskPool = (pool: PoolName | string | null): boolean =>
-	pool !== null && (VM_DISK_POOLS as readonly string[]).includes(pool);
+export function vmFileAt(
+	path: string,
+): { pool: VmPoolName; volume: string } | null {
+	for (const pool of VM_DISK_POOLS) {
+		const dir = `${vmPoolDir(pool)}/`;
+		if (!path.startsWith(dir)) continue;
+		const volume = path.slice(dir.length);
+		return volume !== "" && !volume.includes("/") ? { pool, volume } : null;
+	}
+	return null;
+}
+
+/**
+ * One name for a file of a pool of machine disks, for lists and maps over all of them: the bare name in `neo-vms`, `<pool>/<name>` on
+ * a data disk (a volume name has no `/`). Two disks of the same name in two places are two files.
+ */
+export const vmVolumeRef = (pool: VmPoolName, volume: string): string =>
+	pool === "neo-vms" ? volume : `${pool}/${volume}`;
+export function vmVolumeOfRef(ref: string): {
+	pool: VmPoolName;
+	volume: string;
+} {
+	const at = ref.indexOf("/");
+	const pool = ref.slice(0, Math.max(at, 0));
+	return at > 0 && isVmDiskPool(pool)
+		? { pool, volume: ref.slice(at + 1) }
+		: { pool: "neo-vms", volume: ref };
+}
 
 /** A library image file name, for example `Win11_24H2_English_x64.iso`. */
 export const IsoName = z
@@ -215,6 +305,8 @@ export const Machine = z.object({
 	memoryMiB: count,
 	maxMemoryMiB: count,
 	diskCapacityBytes: count,
+	/** The part of `diskCapacityBytes` that lies on data disks; absent when there is none. */
+	dataDiskBytes: count.optional(),
 	diskAllocationBytes: count,
 	ip: z.string().nullable(),
 	ipSource: z.enum(["agent", "lease", "arp"]).nullable(),
@@ -408,6 +500,8 @@ export const CreateMachineInput = z.object({
 	startAfter: z.boolean(),
 	/** The box the machine is made on; absent means this server. */
 	box: BoxId.optional(),
+	/** Where the machine's disks lie on this server; absent means the system disk. */
+	place: MachinePlace.optional(),
 });
 export type CreateMachineInput = z.infer<typeof CreateMachineInput>;
 
@@ -465,9 +559,22 @@ export const AddDiskInput = z.object({
 	name: DomainName,
 	sizeGiB: z.number().int().min(1).max(4096),
 	bus: DiskBus,
+	/** Where the new disk lies on this server; absent means the system disk. */
+	place: MachinePlace.optional(),
 	opId: OpId,
 });
 export type AddDiskInput = z.infer<typeof AddDiskInput>;
+
+/** Moves one disk of a machine to another place of this server. No path: where the disk lies now is libvirt's to say. */
+export const MoveDiskInput = z.strictObject({
+	name: DomainName,
+	target: DiskTarget,
+	to: MachinePlace,
+	/** The owner's word that a running machine may be shut down for this; it is started again afterwards. */
+	shutDown: z.boolean().default(false),
+	opId: OpId,
+});
+export type MoveDiskInput = z.infer<typeof MoveDiskInput>;
 
 export const SetCdromInput = z.object({
 	name: DomainName,

@@ -1870,6 +1870,17 @@ describe("datadisk.folder", () => {
 		expect(r.world.childCalls.at(-1)).toMatchObject({ uid: 995, gid: 994 });
 	});
 
+	it("gives the folder of machine disks to root alone", async () => {
+		const r = rig();
+		await r.attach();
+		await r.call("datadisk.folder", { slot: "disk1", folder: "machines" });
+		expect(r.world.childCalls.at(-1)).toMatchObject({
+			folder: "machines",
+			uid: UID,
+			gid: UID,
+		});
+	});
+
 	it("makes nothing when the disk is not there", async () => {
 		const r = rig();
 		await r.attach();

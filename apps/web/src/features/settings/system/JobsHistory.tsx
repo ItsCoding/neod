@@ -47,7 +47,7 @@ const byName: Names = (target) => (machine) => machine.name === target;
 /** The folder of a machine's backups: `<name>-<first eight of its id>` (the server's `machineDirName`). */
 const byBackupFolder: Names = (target) => (machine) =>
 	target.endsWith(`-${machine.id.slice(0, 8).toLowerCase()}`);
-/** A disk export: `<name> <disk>`. */
+/** A disk's export or move: `<name> <disk>`. */
 const byNameAndDisk: Names = (target) =>
 	byName(target.slice(0, target.lastIndexOf(" ")));
 
@@ -62,6 +62,7 @@ const MACHINE_JOBS: Partial<Record<JobView["kind"], Names>> = {
 	"vm.backup.folder": byBackupFolder,
 	"vm.backup.prune": byBackupFolder,
 	"disk.export": byNameAndDisk,
+	"machine.disk-move": byNameAndDisk,
 };
 
 /** A job's target, with the machine's colour in front when the job is about one. */

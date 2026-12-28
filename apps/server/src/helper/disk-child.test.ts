@@ -321,8 +321,8 @@ describe("preparing a disk", () => {
 	});
 });
 
-describe("folders for apps and Drop", () => {
-	const folder = (which: "apps" | "drop") =>
+describe("folders for apps, Drop and machines", () => {
+	const folder = (which: "apps" | "drop" | "machines") =>
 		run({
 			action: "folder",
 			root: disk,
@@ -332,14 +332,16 @@ describe("folders for apps and Drop", () => {
 			gid: GID,
 		});
 
-	it("makes apps for the stacks group and drop for neod alone", async () => {
+	it("makes apps for the stacks group, drop for neod alone and machines like a pool's folder", async () => {
 		await prepare();
 		owners = [];
 		expect(await folder("apps")).toEqual({ ok: true });
 		expect(await folder("drop")).toEqual({ ok: true });
+		expect(await folder("machines")).toEqual({ ok: true });
 		expect(owners).toEqual([
 			`/neod/apps ${UID}:${GID} 2775`,
 			`/neod/drop ${UID}:${GID} 700`,
+			`/neod/machines ${UID}:${GID} 711`,
 		]);
 	});
 

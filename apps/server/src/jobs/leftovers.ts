@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import type { VmDriver } from "@neo/host";
-import { BoxId } from "@neo/shared";
+import { BoxId, isVmDiskPool } from "@neo/shared";
 import { z } from "zod";
 
 // What a job leaves on another box when its connection breaks (I-3). A job that makes things on box 2 writes each of them down in
@@ -131,7 +131,7 @@ export async function volumePicture(
 	pool: string,
 	name: string,
 ): Promise<string | null> {
-	if (pool !== "neo-vms" && pool !== "neo-iso") return null;
+	if (!isVmDiskPool(pool) && pool !== "neo-iso") return null;
 	const found = (await vm.volumes(pool, { refresh: true })).find(
 		(v) => v.name === name,
 	);

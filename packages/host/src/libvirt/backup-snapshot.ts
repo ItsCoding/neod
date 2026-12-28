@@ -1,5 +1,15 @@
 import { basename, dirname, resolve } from "node:path";
-import { IsoName, NeoError } from "@neo/shared";
+import {
+	IsoName,
+	isVmDiskPool,
+	NeoError,
+	VM_DISK_POOLS,
+	type VmPoolName,
+	vmFileAt,
+	vmPoolDir,
+	vmVolumeOfRef,
+	vmVolumeRef,
+} from "@neo/shared";
 import type { BackupSnapshot, VmDriver, VmLayerFacts } from "../ports.js";
 import {
 	checkBackupTargets as checkTargets,
@@ -18,7 +28,6 @@ import { isNeoOverlay, overlayIdOf, overlayName } from "./overlay-name.js";
 import {
 	type ParsedDisk,
 	type ParsedDomain,
-	POOL_DIRS,
 	parseDomainXml,
 	parseDomstate,
 } from "./parse.js";
@@ -49,8 +58,8 @@ type Methods = Pick<
 	VmLayerFacts;
 
 export interface BackupSnapshotDeps {
-	/** The first bytes of a volume of the machine pool: whether anything was written into a layer is in them. */
-	readHead: (volume: string) => Promise<Buffer>;
+	/** The first bytes of a volume of a pool of machine disks: whether anything was written into a layer is in them. */
+	readHead: (pool: VmPoolName, volume: string) => Promise<Buffer>;
 	/** Waits between two looks for a snapshot whose answer never came (a seam: tests do not wait). */
 	wait?: (ms: number) => Promise<void>;
 }
@@ -231,7 +240,7 @@ export function createBackupSnapshot(
 				return no(`The disk ${disk.target} of ${name} is read-only`);
 			if (disk.format !== "qcow2")
 				return no(`The disk ${disk.target} of ${name} is not a qcow2 image`);
-			if (disk.pool !== "neo-vms" || disk.volume === null)
+			if (!isVmDiskPool(disk.pool) || disk.volume === null)
 				return no(
 					`The disk ${disk.target} of ${name} is not in neod's machine storage (a NAS share or another place)`,
 				);
@@ -242,31 +251,67 @@ export function createBackupSnapshot(
 		return { ok: true, ref, parsed, disks: picked };
 	}
 
-	const dir = POOL_DIRS["neo-vms"];
+	// A layer lies next to its disk, so in any pool of machine disks. Outside this file and in the lists below it goes by `vmVolumeRef`:
+	// the bare name in `neo-vms`, the pool before it on a data disk.
 
-	/** The layers of one run that are volumes of the machine pool now, and whether the pool could look at its folder again. */
+	/** The pools of machine disks that run now. The one of a data disk that is away does not, and nothing in it can be asked or merged. */
+	async function diskPools(): Promise<VmPoolName[]> {
+		const list = await virsh.run(["pool-list", "--name"]);
+		const running = new Set(list.split("\n").map((l) => l.trim()));
+		return VM_DISK_POOLS.filter((p) => p === "neo-vms" || running.has(p));
+	}
+
+	/** What a pool of machine disks holds, after it looked at its folder again (`refreshed`: whether it could). */
+	async function filesOf(
+		pool: VmPoolName,
+	): Promise<{ refreshed: boolean; files: string[] }> {
+		const refresh = await virsh.raw(["pool-refresh", "--pool", pool]);
+		const list = ["vol-list", "--pool", pool];
+		if (pool === "neo-vms")
+			return {
+				refreshed: refresh.code === 0,
+				files: parseVolumeNames(await virsh.run(list)),
+			};
+		// a data disk that has just gone holds nothing anybody can work on; the other pools are answered all the same
+		const raw = await virsh.raw(list);
+		return {
+			refreshed: refresh.code === 0,
+			files:
+				raw.code === 0
+					? parseVolumeNames(raw.stdout).map((v) => vmVolumeRef(pool, v))
+					: [],
+		};
+	}
+
+	const deleteLayer = (ref: string) => {
+		const { pool, volume } = vmVolumeOfRef(ref);
+		return virsh.run(["vol-delete", "--pool", pool, "--vol", volume]);
+	};
+
+	/** The layers of one run that are volumes of a pool now, and whether the pools could look at their folders again. */
 	async function overlaysOf(
 		id: string,
 	): Promise<{ refreshed: boolean; files: string[] }> {
-		const refresh = await virsh.raw(["pool-refresh", "--pool", "neo-vms"]);
 		const suffix = `${MARKER}${id}.qcow2`;
-		const files = parseVolumeNames(
-			await virsh.run(["vol-list", "--pool", "neo-vms"]),
-		).filter((n) => n.endsWith(suffix));
-		return { refreshed: refresh.code === 0, files };
+		let refreshed = true;
+		const files: string[] = [];
+		for (const pool of await diskPools()) {
+			const found = await filesOf(pool);
+			refreshed &&= found.refreshed;
+			files.push(...found.files.filter((n) => n.endsWith(suffix)));
+		}
+		return { refreshed, files };
 	}
 
-	/** Every volume of the machine pool that is exactly a backup layer, with its run id. */
+	/** Every volume of the machine pools that is exactly a backup layer, with its run id. */
 	async function overlaysOfAll(): Promise<{ id: string; volume: string }[]> {
-		await virsh.raw(["pool-refresh", "--pool", "neo-vms"]);
 		const out: { id: string; volume: string }[] = [];
-		for (const volume of parseVolumeNames(
-			await virsh.run(["vol-list", "--pool", "neo-vms"]),
-		)) {
-			const found = overlayIdOf(volume);
-			if (found?.marker === MARKER && JOB_ID.test(found.id))
-				out.push({ id: found.id, volume });
-		}
+		for (const pool of await diskPools())
+			for (const volume of (await filesOf(pool)).files) {
+				const found = overlayIdOf(volume);
+				if (found?.marker === MARKER && JOB_ID.test(found.id))
+					out.push({ id: found.id, volume });
+			}
 		return out;
 	}
 
@@ -276,19 +321,20 @@ export function createBackupSnapshot(
 	 * any pool that holds it answers.
 	 */
 	async function fileUnder(path: string): Promise<string | null | undefined> {
-		const at = path.startsWith(`${dir}/`)
-			? ["--pool", "neo-vms", "--vol", basename(path)]
+		const own = vmFileAt(path);
+		const at = own
+			? ["--pool", own.pool, "--vol", own.volume]
 			: ["--vol", path];
 		const dump = () => virsh.raw(["vol-dumpxml", ...at]);
 		let raw = await dump();
 		if (raw.code !== 0) {
 			// a file made by hand is new to its pool until that is refreshed
-			await virsh.raw(["pool-refresh", "--pool", "neo-vms"]);
+			await virsh.raw(["pool-refresh", "--pool", own?.pool ?? "neo-vms"]);
 			raw = await dump();
 		}
 		if (raw.code !== 0) {
-			// outside the machine pool no error stops the other layers: the machine that uses the file is named as unread
-			if (NO_VOLUME.test(raw.stderr) || !path.startsWith(`${dir}/`))
+			// outside the pool of the system disk no error stops the other layers: the machine that uses the file is named as unread
+			if (NO_VOLUME.test(raw.stderr) || own?.pool !== "neo-vms")
 				return undefined;
 			throw new NeoError(
 				"UNAVAILABLE",
@@ -333,16 +379,15 @@ export function createBackupSnapshot(
 					);
 				}
 				for (const d of parseDomainXml(raw.stdout).disks) {
-					if (d.pool === "neo-vms" && d.volume)
-						files.set(`${dir}/${d.volume}`, name);
-					if (d.path.startsWith(`${dir}/`)) files.set(d.path, name);
+					if (isVmDiskPool(d.pool) && d.volume)
+						files.set(`${vmPoolDir(d.pool)}/${d.volume}`, name);
+					if (vmFileAt(d.path)) files.set(d.path, name);
 					// a file elsewhere may lean on one of the pool; a raw disk leans on nothing
 					else if (!d.readonly && d.format !== "raw" && !d.backing.length) {
 						if (d.path) files.set(d.path, name);
-						else if (d.pool !== "neo-vms") unread.add(name);
+						else if (!isVmDiskPool(d.pool)) unread.add(name);
 					}
-					for (const b of d.backing)
-						if (b.startsWith(`${dir}/`)) files.set(b, name);
+					for (const b of d.backing) if (vmFileAt(b)) files.set(b, name);
 				}
 				const mark = inactive ? mergeMarkOf(raw.stdout) : null;
 				if (mark) marked.push({ id: mark, machine: name });
@@ -352,7 +397,8 @@ export function createBackupSnapshot(
 		// is looked at by this loop too (a Map is walked with what is added meanwhile).
 		const users = new Map<string, string>();
 		for (const [path, machine] of files) {
-			if (path.startsWith(`${dir}/`)) users.set(basename(path), machine);
+			const own = vmFileAt(path);
+			if (own) users.set(vmVolumeRef(own.pool, own.volume), machine);
 			const under = await fileUnder(path);
 			if (under === undefined) unread.add(machine);
 			else if (under && !files.has(under)) files.set(under, machine);
@@ -365,8 +411,7 @@ export function createBackupSnapshot(
 		if (volumes.length === 0) return;
 		const { users } = await poolUse();
 		for (const volume of volumes)
-			if (!users.has(volume))
-				await virsh.run(["vol-delete", "--pool", "neo-vms", "--vol", volume]);
+			if (!users.has(volume)) await deleteLayer(volume);
 	}
 
 	/**
@@ -571,8 +616,8 @@ export function createBackupSnapshot(
 			if (!base && state === "stopped")
 				base = (await fileUnder(disk.path).catch(() => null)) ?? undefined;
 			const expected =
-				base && !isNeoOverlay(basename(base))
-					? `${dir}/${overlayName(basename(base), id, MARKER)}`
+				base && vmFileAt(base) && !isNeoOverlay(basename(base))
+					? `${dirname(base)}/${overlayName(basename(base), id, MARKER)}`
 					: null;
 			if (expected === null || disk.path !== expected)
 				throw new MergeRefused(
@@ -713,11 +758,12 @@ export function createBackupSnapshot(
 				basePath: disk.path,
 				overlay: overlayName(disk.volume as string, id, MARKER),
 			}));
+			const pools = new Set(found.disks.map((disk) => disk.pool));
 			const specs: string[] = [];
 			for (const disk of disks)
 				specs.push(
 					"--diskspec",
-					`${disk.target},snapshot=external,file=${dir}/${disk.overlay}`,
+					`${disk.target},snapshot=external,file=${dirname(disk.basePath)}/${disk.overlay}`,
 				);
 			// every other drive (CDs, disks that are not read) is left out, or libvirt tries to snapshot it too
 			for (const d of found.parsed.disks)
@@ -761,7 +807,8 @@ export function createBackupSnapshot(
 				throw made.error;
 			}
 			// the overlays are new files in the pool
-			await virsh.raw(["pool-refresh", "--pool", "neo-vms"]);
+			for (const pool of pools)
+				if (pool) await virsh.raw(["pool-refresh", "--pool", pool]);
 			return { id, disks };
 		},
 
@@ -868,11 +915,15 @@ export function createBackupSnapshot(
 			await assertDefinitionLetGo(name, ref, id);
 			// the merge is done, whatever the clean-up meets (another machine libvirt cannot describe): a file that stays is the
 			// recovery's
-			const theirs = elsewhere.map((disk) => basename(disk.path));
+			const refOf = (disk: ParsedDisk): string => {
+				const at = vmFileAt(disk.path);
+				return at ? vmVolumeRef(at.pool, at.volume) : basename(disk.path);
+			};
+			const theirs = elsewhere.map(refOf);
 			await dropMerged(
 				id,
 				layers
-					.map(({ disk }) => basename(disk.path))
+					.map(({ disk }) => refOf(disk))
 					.filter((file) => !theirs.includes(file)),
 				theirs,
 				opts?.giveUp,
@@ -921,13 +972,14 @@ export function createBackupSnapshot(
 			const sizes = await Promise.all(
 				(await overlaysOfAll()).map(async ({ volume }) => {
 					const unread = { volume, allocationBytes: null };
+					const at = vmVolumeOfRef(volume);
 					try {
 						const raw = await virsh.raw([
 							"vol-dumpxml",
 							"--pool",
-							"neo-vms",
+							at.pool,
 							"--vol",
-							volume,
+							at.volume,
 						]);
 						if (raw.code !== 0)
 							return NO_VOLUME.test(raw.stderr) ? null : unread;
@@ -943,14 +995,15 @@ export function createBackupSnapshot(
 
 		async removeBackupLayer(volume, opts) {
 			const found = overlayIdOf(volume);
+			const at = vmVolumeOfRef(volume);
 			if (
 				found?.marker !== MARKER ||
 				!JOB_ID.test(found.id) ||
-				!IsoName.safeParse(volume).success
+				!IsoName.safeParse(at.volume).success
 			)
 				throw new NeoError("INVALID", "That is not the layer of a backup");
-			await virsh.raw(["pool-refresh", "--pool", "neo-vms"]);
-			const empty = isEmptyLayer(await deps.readHead(volume));
+			await virsh.raw(["pool-refresh", "--pool", at.pool]);
+			const empty = isEmptyLayer(await deps.readHead(at.pool, at.volume));
 			// asked in this order: a call that switches a disk to the file is either still at work, or a definition names it
 			if (empty && (await libvirtBusy())) return "busy";
 			const { users, unread } = await poolUse();
@@ -959,7 +1012,7 @@ export function createBackupSnapshot(
 			if (unread.length) return { unread };
 			if (!empty) return "data";
 			if (!opts.remove) return "empty";
-			await virsh.run(["vol-delete", "--pool", "neo-vms", "--vol", volume]);
+			await deleteLayer(volume);
 			return "removed";
 		},
 	};

@@ -16,6 +16,8 @@ import {
 type Props = {
 	state: WizardState;
 	capacity: HostCapacity;
+	/** The data disk the machine\'s disk lies on; left out for the machine storage. */
+	placeName?: string;
 	/** The box the machine will run on; only with a second box. */
 	boxName?: string;
 	/** What the box says now about this machine ("Fits. 20 GB of memory ... stay free."); only with a second box. */
@@ -33,7 +35,14 @@ const SOURCE_TEXT = (state: WizardState) =>
 				: "Blank disk";
 
 /** Step 6: the summary, the impact on the host, and "Start after creation". Create is the footer button. */
-export function StepReview({ state, capacity, boxName, fit, onChange }: Props) {
+export function StepReview({
+	state,
+	capacity,
+	placeName,
+	boxName,
+	fit,
+	onChange,
+}: Props) {
 	const os = OS_DEFAULTS[state.os];
 	const threadsAfter = capacity.assignedVcpus + state.vcpus;
 	const memoryAfter = capacity.assignedMemoryMiB + state.memoryMiB;
@@ -56,7 +65,7 @@ export function StepReview({ state, capacity, boxName, fit, onChange }: Props) {
 						},
 						{
 							k: "Disk",
-							value: `${formatGiB(state.diskGiB)} ${state.diskBus} · qcow2 thin · neo-vms`,
+							value: `${formatGiB(state.diskGiB)} ${state.diskBus} · qcow2 thin · ${placeName ?? "neo-vms"}`,
 						},
 						{
 							k: "Network",
@@ -100,7 +109,11 @@ export function StepReview({ state, capacity, boxName, fit, onChange }: Props) {
 					</div>
 					<div className="mch-imp">
 						<div className="row between">
-							<span>Disk in machine storage (neo-vms, thin)</span>
+							<span>
+								{placeName
+									? `Disk on ${placeName} (thin)`
+									: "Disk in machine storage (neo-vms, thin)"}
+							</span>
 							<b className="mono">
 								{formatGiB(state.diskGiB)} of{" "}
 								{formatBytes(capacity.pool.availableBytes)} free

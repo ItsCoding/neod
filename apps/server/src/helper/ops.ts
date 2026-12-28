@@ -6,6 +6,7 @@ import {
 	isHelperOp,
 	NeoError,
 	QemuImgInfo,
+	vmPoolDir,
 } from "@neo/shared";
 import { z } from "zod";
 import { redact } from "../jobs/redact.js";
@@ -52,6 +53,11 @@ import {
 	type HwcheckDeps,
 } from "./hwcheck.js";
 import { FIXED, LIMITS, runChild } from "./limits.js";
+import {
+	createMachineDiskFetchModule,
+	defaultMachineDiskFetchDeps,
+	type MachineDiskFetchDeps,
+} from "./machine-disk-fetch.js";
 import {
 	createMemoryBindModule,
 	defaultMemoryBindDeps,
@@ -202,6 +208,8 @@ export interface OpsDeps {
 	/** `drive.mount`, `drive.unmount`, `drive.eject`, `drive.format`, `drive.partition` (Disk > Drives); tests replace the programs and the host. */
 	driveOps?: DriveOpsDeps;
 	dataDisks?: DataDiskDeps;
+	/** `machine.disk.look`, `machine.disk.fetch` (a machine's disk outside neod's folders); tests replace libvirt's files. */
+	machineDiskFetch?: MachineDiskFetchDeps;
 	/** `system-move.erase-plan`, `system-move.erase-old` (the old system disk after a move); tests replace the programs, the record and the drives. */
 	systemMoveErase?: EraseDeps;
 	/** `hwcheck.*` and `smart.read` (the hardware check); tests replace systemd, the folder and the tools. */
@@ -368,7 +376,7 @@ export function createOps(
 
 		async "qemu-img.info"(args) {
 			const { handle } = await openConfined(
-				deps.imageRoot,
+				args.pool === "neo-vms" ? deps.imageRoot : vmPoolDir(args.pool),
 				args.volume,
 				"",
 				deps.resolveFd,
@@ -509,10 +517,16 @@ export function createOps(
 		handlers,
 		createDriveOpsModule(driveDeps, createDriveKit(driveDeps, busyDrives)),
 	);
-	const dataDisks = createDataDiskOpsModule(
-		dataDiskDeps,
-		createDriveKit(dataDiskDeps, busyDrives),
+	const dataDiskKit = createDriveKit(dataDiskDeps, busyDrives);
+	registerOps(
+		handlers,
+		createMachineDiskFetchModule(
+			dataDiskKit,
+			deps.machineDiskFetch ??
+				defaultMachineDiskFetchDeps(dataDiskDeps.hostBusy),
+		),
 	);
+	const dataDisks = createDataDiskOpsModule(dataDiskDeps, dataDiskKit);
 	registerOps(handlers, dataDisks);
 	atStart.push(dataDisks.atStart);
 	registerOps(

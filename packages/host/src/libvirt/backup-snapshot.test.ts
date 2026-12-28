@@ -123,6 +123,7 @@ function rig(
 		"vol-dumpxml --pool neo-vms --vol fx-linux-disk1.qcow2": {
 			stdout: "<volume/>",
 		},
+		"pool-list --name": { stdout: "neo-iso\nneo-vms\n" },
 		"vol-list --pool neo-vms": {
 			stdout:
 				opts.volList ??

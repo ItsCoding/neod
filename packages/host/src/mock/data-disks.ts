@@ -5,13 +5,13 @@ import {
 	type DataDiskEjectArgs,
 	type DataDiskEraseArgs,
 	type DataDiskEraseResult,
+	type DataDiskFolderArgs,
 	type DataDiskFs,
 	type DataDiskHeaderArgs,
 	type DataDiskHeaderResult,
 	type DataDiskPeekArgs,
 	type DataDiskPeekResult,
 	type DataDiskRestoreArgs,
-	type DataDiskSlotStatus,
 	type DataDiskStatus,
 	type DataDiskUnlockArgs,
 	type DataDiskUnlockResult,
@@ -88,7 +88,7 @@ export interface MockDataDisks {
 	eject(args: DataDiskEjectArgs): { poweredOff: boolean };
 	detach(args: { slot: DataSlot }): { ok: true };
 	restore(args: DataDiskRestoreArgs): { ok: true; mounted: boolean };
-	folder(args: { slot: DataSlot; folder: "apps" | "drop" }): { ok: true };
+	folder(args: DataDiskFolderArgs): { ok: true };
 	header(args: DataDiskHeaderArgs): DataDiskHeaderResult;
 	status(): DataDiskStatus;
 }

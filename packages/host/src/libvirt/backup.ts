@@ -1,7 +1,13 @@
-import { DiskTarget, IsoName, NeoError } from "@neo/shared";
+import {
+	DiskTarget,
+	IsoName,
+	NeoError,
+	VM_DISK_POOLS,
+	type VmPoolName,
+	vmPoolDir,
+} from "@neo/shared";
 import type { VmDriver } from "../ports.js";
 import { type Domains, domainRef } from "./domains.js";
-import { POOL_DIRS } from "./parse.js";
 import type { Virsh } from "./virsh.js";
 import { escapeXml } from "./xml/escape.js";
 
@@ -116,20 +122,18 @@ export function createBackup(deps: BackupDeps): BackupMethods {
 	const pollMs = deps.pollMs ?? POLL_MS;
 
 	/** The scratch volume, whether or not libvirt has noticed it yet. Never throws. */
-	async function discard(name: string): Promise<void> {
+	async function discard(pool: VmPoolName, name: string): Promise<void> {
 		try {
-			await virsh.raw(["pool-refresh", "--pool", "neo-vms"]);
-			if ((await storage.volumes("neo-vms")).some((v) => v.name === name))
-				await storage.deleteVolume("neo-vms", name);
+			await virsh.raw(["pool-refresh", "--pool", pool]);
+			if ((await storage.volumes(pool)).some((v) => v.name === name))
+				await storage.deleteVolume(pool, name);
 		} catch {
 			// What cannot be removed here is reported by the caller's own cleanup; the original error matters more.
 		}
 	}
 
-	async function sizeOf(name: string): Promise<number> {
-		const found = (await storage.volumes("neo-vms")).find(
-			(v) => v.name === name,
-		);
+	async function sizeOf(pool: VmPoolName, name: string): Promise<number> {
+		const found = (await storage.volumes(pool)).find((v) => v.name === name);
 		if (!found)
 			throw new NeoError(
 				"INTERNAL",
@@ -143,8 +147,10 @@ export function createBackup(deps: BackupDeps): BackupMethods {
 			if (!DiskTarget.safeParse(target).success) invalid("Invalid disk name");
 			if (!JOB_ID.test(opts.id)) invalid("Invalid backup id");
 			// The scratch directory is a pool directory of neo's: QEMU may write there and libvirt sees the file.
-			if (opts.scratchDir !== POOL_DIRS["neo-vms"])
-				invalid("The copy goes into the machine pool directory");
+			const scratch = VM_DISK_POOLS.find(
+				(pool) => vmPoolDir(pool) === opts.scratchDir,
+			);
+			if (!scratch) invalid("The copy goes into the machine pool directory");
 			const ref = await domainRef(virsh, name);
 			const data = await domains.getDomain(name);
 			if (!data)
@@ -156,12 +162,12 @@ export function createBackup(deps: BackupDeps): BackupMethods {
 			const volumeName = backupVolumeName(opts.id, target);
 			if (!IsoName.safeParse(volumeName).success)
 				invalid("Invalid backup name");
-			const file = `${POOL_DIRS["neo-vms"]}/${volumeName}`;
+			const file = `${vmPoolDir(scratch)}/${volumeName}`;
 			opts.signal?.throwIfAborted();
 			// the copy goes into a file libvirt makes now, never into one that is there already (whoever wrote it); nobody else
 			// writes it until the copy is done
 			await opts.claim?.([volumeName]);
-			if ((await storage.volumes("neo-vms")).some((v) => v.name === volumeName))
+			if ((await storage.volumes(scratch)).some((v) => v.name === volumeName))
 				throw new NeoError(
 					"CONFLICT",
 					"The copy of this disk is already there; remove it before a new one is made",
@@ -183,17 +189,17 @@ export function createBackup(deps: BackupDeps): BackupMethods {
 				try {
 					await storage.convertVolume(
 						{ pool: disk.pool, volume: disk.volume, format },
-						{ pool: "neo-vms", volume: volumeName, format: "qcow2" },
+						{ pool: scratch, volume: volumeName, format: "qcow2" },
 					);
 					opts.onProgress?.(100);
 					return {
 						file,
 						format: "qcow2" as const,
-						bytes: await sizeOf(volumeName),
+						bytes: await sizeOf(scratch, volumeName),
 						quiesced: false,
 					};
 				} catch (error) {
-					await discard(volumeName);
+					await discard(scratch, volumeName);
 					throw error;
 				}
 			}
@@ -217,17 +223,17 @@ export function createBackup(deps: BackupDeps): BackupMethods {
 				begun = true;
 				await opts.onBegun?.();
 				await waitForJob(ref, opts);
-				await virsh.run(["pool-refresh", "--pool", "neo-vms"]);
+				await virsh.run(["pool-refresh", "--pool", scratch]);
 				opts.onProgress?.(100);
 				return {
 					file,
 					format: "qcow2" as const,
-					bytes: await sizeOf(volumeName),
+					bytes: await sizeOf(scratch, volumeName),
 					quiesced: false,
 				};
 			} catch (error) {
 				if (begun) await abort(ref);
-				await discard(volumeName);
+				await discard(scratch, volumeName);
 				throw error;
 			}
 		},

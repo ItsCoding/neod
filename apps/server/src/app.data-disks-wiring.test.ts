@@ -242,6 +242,84 @@ describe("data disks in the app", () => {
 		release();
 	}, 30_000);
 
+	test("a machine lies on a data disk: it holds the disk while it runs, and does not start while the disk is stopped", async () => {
+		const t = await setup({ features: ["settings", "machines"] });
+		expect((await t.erase()).statusCode).toBe(200);
+		const disks = async () =>
+			(await t.query("disk.data.list")).json().result.data.disks;
+		await vi.waitFor(
+			async () => expect(await disks()).toMatchObject([{ state: "ready" }]),
+			{ timeout: 20_000 },
+		);
+		expect((await t.query("machines.places")).json().result.data).toMatchObject(
+			[
+				{ place: "system", ready: true },
+				{ place: "disk1", name: "Archive", ready: true },
+			],
+		);
+		let n = 0;
+		const opId = () => {
+			n += 1;
+			return `0f0f0f0f-0000-4000-8000-00000000010${n}`;
+		};
+		const made = await t.mutate("machines.create", {
+			opId: opId(),
+			name: "vm-1",
+			preset: "linux",
+			source: { kind: "blank" },
+			vcpus: 1,
+			memoryMiB: 1024,
+			diskGiB: 8,
+			diskBus: "virtio",
+			network: { kind: "nat" },
+			startAfter: true,
+			place: "disk1",
+		});
+		expect(made.statusCode).toBe(200);
+		const get = async () =>
+			(
+				await t.query(
+					`machines.get?input=${encodeURIComponent(JSON.stringify({ name: "vm-1" }))}`,
+				)
+			).json().result?.data;
+		await vi.waitFor(
+			async () => {
+				expect(await get()).toMatchObject({ state: "running", busy: null });
+			},
+			{ timeout: 20_000 },
+		);
+		expect((await get()).disks).toMatchObject([
+			{
+				pool: "neo-disk1",
+				path: "/srv/disks/disk1/neod/machines/vm-1-disk0.qcow2",
+			},
+		]);
+		expect(messageOf(await t.mutate("disk.data.stop", { slot: "disk1" }))).toBe(
+			"Archive is in use by vm-1. Stop that first.",
+		);
+		expect(
+			(
+				await t.mutate("machines.power", {
+					name: "vm-1",
+					action: "forceOff",
+					opId: opId(),
+				})
+			).statusCode,
+		).toBe(200);
+		expect(
+			(await t.mutate("disk.data.stop", { slot: "disk1" })).statusCode,
+		).toBe(200);
+		expect(
+			messageOf(
+				await t.mutate("machines.power", {
+					name: "vm-1",
+					action: "start",
+					opId: opId(),
+				}),
+			),
+		).toBe("The disk Archive is not connected");
+	}, 60_000);
+
 	const COMPOSE =
 		"services:\n  web:\n    image: busybox:1.36\n    command: sleep 3600\n    volumes:\n      - /srv/disks/disk1/films:/data\n";
 

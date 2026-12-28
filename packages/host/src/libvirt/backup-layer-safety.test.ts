@@ -165,6 +165,7 @@ function libvirtd() {
 			hidden.clear();
 			return reply();
 		}
+		if (command === "pool-list") return reply("neo-iso\nneo-vms\n");
 		if (command === "vol-list")
 			return reply(
 				` Name   Path\n-----------\n${[...volumes.keys()]
@@ -263,7 +264,7 @@ function libvirtd() {
 	};
 	const virsh = createVirsh(exec);
 	const backup = createBackupSnapshot(virsh, createDomains(virsh), {
-		readHead: async (volume) => {
+		readHead: async (_pool, volume) => {
 			const found = volumes.get(volume);
 			if (!found) throw new Error("no such volume");
 			return found.head;

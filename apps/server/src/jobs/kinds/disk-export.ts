@@ -1,7 +1,6 @@
 import { constants } from "node:fs";
 import { chmod, copyFile, link, mkdir, rm, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { POOL_DIRS } from "@neo/host";
 import {
 	DiskTarget,
 	DomainName,
@@ -9,6 +8,8 @@ import {
 	IsoName,
 	NeoError,
 	NormalisedAbsolutePath,
+	VmPoolName,
+	vmPoolDir,
 } from "@neo/shared";
 import { z } from "zod";
 import type { ResticSetup } from "../../backups/docker/restic.js";
@@ -34,7 +35,7 @@ export const DiskExportParams = z.object({
 	/** The box the machine is on (absent: this server): its disk is copied there and streamed here. */
 	box: JobBox,
 	target: DiskTarget,
-	pool: z.literal("neo-vms"),
+	pool: VmPoolName,
 	volume: IsoName,
 	/** The format the volume is read as; named by the router from what libvirt says about the disk. */
 	sourceFormat: z.enum(["qcow2", "raw"]),
@@ -228,7 +229,7 @@ export function createDiskExportJob(
 						// Asked for, but backupDisk cannot quiesce yet (libvirt's backup-begin has no --quiesce): the copy is
 						// crash-consistent, as the export dialog says.
 						quiesce: true,
-						scratchDir: POOL_DIRS["neo-vms"],
+						scratchDir: vmPoolDir(p.pool),
 						signal: ctx.signal,
 						onProgress: (percent) =>
 							ctx.progress(

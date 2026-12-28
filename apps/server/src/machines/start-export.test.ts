@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { createHost, createMockHelperHandle, createMockVm } from "@neo/host";
 import { type NasSetting, NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { minimalSpec } from "../../../../packages/host/src/contract/vm.contract.js";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
@@ -24,6 +25,7 @@ import { appRouter } from "../routers/index.js";
 import { UnlockLog } from "../statelock/log.js";
 import { StorageService } from "../storage/service.js";
 import { permissiveGuard } from "./guard.js";
+import { type RigDisks, rigDisks, rigPlaces } from "./places-rig.js";
 import { MachineService } from "./service.js";
 import { exportStamp, startExport } from "./start-export.js";
 
@@ -36,6 +38,7 @@ let nas: NasService;
 let vm: ReturnType<typeof createMockVm>;
 let guardCalls: Array<{ bytes: number; purpose: string }> = [];
 let reserved = 0;
+let disks: RigDisks;
 let features: string[] = [];
 let gate: Promise<void> | null = null;
 
@@ -45,6 +48,7 @@ beforeEach(async () => {
 	db = openDb(":memory:");
 	runMigrations(db);
 	vm = createMockVm();
+	disks = rigDisks();
 	const host = createHost({ NEO_HOST: "mock" });
 	guardCalls = [];
 	reserved = 0;
@@ -54,6 +58,7 @@ beforeEach(async () => {
 		driver: vm,
 		db,
 		clock: () => T0,
+		places: rigPlaces(vm, disks),
 		guard: {
 			check: async (need) => {
 				guardCalls.push(need);
@@ -189,6 +194,36 @@ describe("exportStamp", () => {
 });
 
 describe("machines.export", () => {
+	test("exports a disk that lies on a data disk, and refuses with the disk's name while that is away", async () => {
+		await machines.places.ready("disk1");
+		await vm.createVolume("neo-disk1", "vm-1-disk0.qcow2", 2 ** 30, "qcow2");
+		const spec = minimalSpec("vm-1", await vm.capabilities());
+		await vm.define({
+			...spec,
+			disks: spec.disks.map((d) => ({
+				...d,
+				pool: "neo-disk1" as const,
+				volume: "vm-1-disk0.qcow2",
+			})),
+		});
+		await machines.refresh();
+		const { jobId } = await caller().machines.export(input({ name: "vm-1" }));
+		const view = await settle(jobId);
+		expect(view.state, view.message).toBe("succeeded");
+		expect((await caller().machines.exports.list()).map((e) => e.file)).toEqual(
+			["vm-1-vda-20261030-1432.vmdk"],
+		);
+		disks.disk1.state = "away";
+		await expect(
+			caller().machines.export(
+				input({
+					name: "vm-1",
+					opId: "22222222-2222-4222-8222-222222222222",
+				}),
+			),
+		).rejects.toThrow("The disk Films is not connected");
+	});
+
 	test("exports a stopped machine's disk: the job succeeds, the file is listed, the machine is free again", async () => {
 		const { jobId } = await caller().machines.export(input());
 		const view = await settle(jobId);

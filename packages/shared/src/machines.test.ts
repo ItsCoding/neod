@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { DATA_SLOTS } from "./data-disks.js";
 import { FeatureId } from "./features.js";
 import {
 	CONSOLE_CLOSE,
@@ -15,12 +16,20 @@ import {
 	isVmDiskPool,
 	MacAddress,
 	MachineName,
+	type MachinePlace,
 	MachinesEvent,
 	PoolName,
+	placeOfPool,
+	poolOfPlace,
 	SnapshotCreateInput,
+	slotOfPool,
 	TerminalEnrollInput,
 	TerminalInstallTmuxInput,
 	VM_DISK_POOLS,
+	vmFileAt,
+	vmPoolDir,
+	vmVolumeOfRef,
+	vmVolumeRef,
 } from "./machines.js";
 
 const OP = "3f2b8c1e-6d3a-4c58-9a57-0d6b1d1c8e11";
@@ -179,8 +188,16 @@ describe("PoolName and VM_DISK_POOLS", () => {
 		for (const pool of ["neo-vms", "neo-iso", "neo-nas", "neo-nas-0a1b2c3d"])
 			expect(PoolName.safeParse(pool).success, pool).toBe(true);
 		expect(PoolName.safeParse("neo-other").success).toBe(false);
-		expect(VM_DISK_POOLS).toEqual(["neo-vms"]);
-		expect(isVmDiskPool("neo-vms")).toBe(true);
+		expect(VM_DISK_POOLS).toEqual([
+			"neo-vms",
+			...DATA_SLOTS.map((slot) => `neo-${slot}`),
+		]);
+		for (const pool of VM_DISK_POOLS) {
+			expect(isVmDiskPool(pool), pool).toBe(true);
+			expect(PoolName.safeParse(pool).success, pool).toBe(true);
+		}
+		for (const pool of ["neo-disk0", "neo-disk9", "neo-disk1/..", "disk1"])
+			expect(PoolName.safeParse(pool).success, pool).toBe(false);
 		for (const pool of ["neo-iso", "neo-nas", "neo-nas-0a1b2c3d", null])
 			expect(isVmDiskPool(pool), String(pool)).toBe(false);
 		expect(isNasPool("neo-nas-0a1b2c3d")).toBe(true);
@@ -396,5 +413,52 @@ describe("ExportFileName", () => {
 			"",
 		])
 			expect(ok(bad), JSON.stringify(bad)).toBe(false);
+	});
+});
+
+describe("where a machine disk lies", () => {
+	test("a place, its pool and its folder belong together", () => {
+		expect(poolOfPlace("system")).toBe("neo-vms");
+		expect(poolOfPlace("disk2")).toBe("neo-disk2");
+		for (const pool of VM_DISK_POOLS)
+			expect(poolOfPlace(placeOfPool(pool) as MachinePlace)).toBe(pool);
+		expect(slotOfPool("neo-disk2")).toBe("disk2");
+		for (const pool of ["neo-vms", "neo-iso", "neo-nas", null])
+			expect(slotOfPool(pool), String(pool)).toBeNull();
+		expect(placeOfPool("neo-iso")).toBeNull();
+		expect(vmPoolDir("neo-vms")).toBe("/var/lib/libvirt/images/neo-vms");
+		expect(vmPoolDir("neo-disk1")).toBe("/srv/disks/disk1/neod/machines");
+	});
+
+	test("a path is in a pool only when it is a file right in its folder", () => {
+		expect(
+			vmFileAt("/var/lib/libvirt/images/neo-vms/vm-1-disk0.qcow2"),
+		).toEqual({ pool: "neo-vms", volume: "vm-1-disk0.qcow2" });
+		expect(vmFileAt("/srv/disks/disk3/neod/machines/vm-1.raw")).toEqual({
+			pool: "neo-disk3",
+			volume: "vm-1.raw",
+		});
+		for (const path of [
+			"/mnt/ssd/vm-1.qcow2",
+			"/srv/disks/disk1/vm-1.qcow2",
+			"/srv/disks/disk1/neod/apps/vm-1.qcow2",
+			"/srv/disks/disk1/neod/machines/",
+			"/srv/disks/disk1/neod/machines/sub/vm-1.qcow2",
+			"/srv/disks/disk1/neod/machines/../drop/vm-1.qcow2",
+			"/srv/disks/disk9/neod/machines/vm-1.qcow2",
+			"/var/lib/libvirt/images/vm-1.qcow2",
+			"",
+		])
+			expect(vmFileAt(path), path).toBeNull();
+	});
+
+	test("one string names a file in any pool, and the ones of the system disk keep their bare name", () => {
+		expect(vmVolumeRef("neo-vms", "vm-1.qcow2")).toBe("vm-1.qcow2");
+		expect(vmVolumeRef("neo-disk2", "vm-1.qcow2")).toBe("neo-disk2/vm-1.qcow2");
+		for (const pool of VM_DISK_POOLS)
+			expect(vmVolumeOfRef(vmVolumeRef(pool, "vm-1.qcow2"))).toEqual({
+				pool,
+				volume: "vm-1.qcow2",
+			});
 	});
 });

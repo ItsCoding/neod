@@ -6,7 +6,7 @@ import {
 	holdUntilEnded,
 	reportWritten,
 } from "./create-claims.js";
-import { boxNeed } from "./guard.js";
+import { boxNeed, poolNeed } from "./guard.js";
 import type { MachineService } from "./service.js";
 
 /** `yyyymmdd-hhmm` in UTC: a file name has no time zone, and UTC does not repeat an hour when the clocks change. */
@@ -110,6 +110,7 @@ export async function startExport(
 			);
 	}
 
+	await machines.places.readyFor([disk]);
 	const release = await machines.hold(input.name, "export", box);
 	try {
 		// A running machine's copy is written into the machine pool first (and removed before the conversion starts):
@@ -121,6 +122,7 @@ export async function startExport(
 					bytes: scratchBytes,
 					purpose: "disk",
 					...boxNeed(box),
+					...poolNeed(disk.pool),
 				})
 			: () => {};
 		try {
@@ -139,7 +141,7 @@ export async function startExport(
 					name: input.name,
 					...(box === "local" ? {} : { box }),
 					target: input.target,
-					pool: "neo-vms",
+					pool: disk.pool,
 					volume: disk.volume,
 					sourceFormat: disk.format,
 					format: input.format,

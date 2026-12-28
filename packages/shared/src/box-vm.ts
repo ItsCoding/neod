@@ -19,7 +19,7 @@ import {
 	Machine,
 	MachineDetail,
 	MachineUuid,
-	PoolName,
+	NasPoolName,
 	PowerAction,
 	Preset,
 	Snapshot,
@@ -47,7 +47,8 @@ const Bytes = z
 const Volume = IsoName;
 
 /** The files of a pool: the NAS pools stay on box 1 until phase 5, so the agent answers them with an error and never reads them. */
-const Pool = PoolName;
+/** Data disks are on this server only: no pool of one goes to another box or comes from it. */
+const Pool = z.union([z.enum(["neo-vms", "neo-iso"]), NasPoolName]);
 const DiskFormatWire = z.enum(["qcow2", "raw"]);
 
 const Name = z.strictObject({ name: DomainName });
