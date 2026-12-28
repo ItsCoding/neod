@@ -27,6 +27,7 @@ import {
 
 const VOLUME = "aaaaaaaa-1111-4222-8333-444455556666";
 const OTHER = "bbbbbbbb-1111-4222-8333-444455556666";
+const THIRD = "cccccccc-1111-4222-8333-444455556666";
 const DEVICE = "/dev/sdb1";
 
 let base = "";
@@ -153,6 +154,62 @@ describe("making the keys", () => {
 		expect(readdirSync(at("recovery"))).toEqual([]);
 	});
 
+	it("puts back what it moved aside when the set up is taken back", async () => {
+		await make(OTHER);
+		const files = () =>
+			[
+				"disk1.key",
+				"disk1.volume",
+				"recovery/disk1",
+				"recovery/disk1.unseen",
+			].map((name) => readFileSync(at(name)).toString("hex"));
+		const before = files();
+		await make();
+		expect(files()).not.toEqual(before);
+		await run({ action: "drop", slot: "disk1", volume: VOLUME });
+		expect(files()).toEqual(before);
+		expect(readdirSync(deps.dir).sort()).toEqual([
+			"disk1.key",
+			"disk1.volume",
+			"old",
+			"recovery",
+		]);
+		expect(readdirSync(at("old"))).toEqual([]);
+		// the set up of the disk whose keys these are is another one: they are not taken back with it
+		await run({ action: "drop", slot: "disk1", volume: VOLUME });
+		expect(files()).toEqual(before);
+	});
+
+	it("puts back only what this set up moved, not what is older", async () => {
+		await make(OTHER);
+		await make(THIRD);
+		await make();
+		await run({ action: "drop", slot: "disk1", volume: VOLUME });
+		expect(readFileSync(at("disk1.volume"), "utf8")).toBe(`${THIRD}\n`);
+		expect(
+			readdirSync(at("old")).filter((n) => n.endsWith(".key")),
+		).toHaveLength(1);
+	});
+
+	it("puts them back also when the new ones cannot be written", async () => {
+		await make(OTHER);
+		const key = readFileSync(at("disk1.key"));
+		// a volume id that cannot be a file's text stands in for a full disk
+		await expect(
+			run({ action: "make", slot: "disk1", volume: Symbol("x") as never }),
+		).rejects.toThrow();
+		expect(readFileSync(at("disk1.key")).equals(key)).toBe(true);
+		expect(readFileSync(at("disk1.volume"), "utf8")).toBe(`${OTHER}\n`);
+	});
+
+	it("keeps with a key that its recovery key was never shown", async () => {
+		await make(OTHER);
+		await make();
+		expect(
+			readdirSync(at("old")).filter((n) => n.endsWith(".unseen")),
+		).toHaveLength(1);
+	});
+
 	it("does not count keys that were not finished", async () => {
 		await make();
 		rmSync(at("disk1.volume"));
@@ -160,6 +217,58 @@ describe("making the keys", () => {
 			ok: true,
 			volume: null,
 		});
+	});
+});
+
+describe("finding the key of a disk", () => {
+	const fetch = (slot: "disk1" | "disk2" = "disk1") =>
+		run({ action: "fetch", slot, volume: VOLUME, device: DEVICE });
+	const volumeAt = async (slot: "disk1" | "disk2") =>
+		(await run({ action: "volume", slot })) as { volume: string | null };
+
+	it("takes the one of the place when it opens the disk", async () => {
+		await make();
+		expect(await fetch()).toEqual({ ok: true, volume: VOLUME, moved: false });
+		expect(calls.map((c) => c.args.at(-3))).toEqual([at("disk1.key")]);
+		expect(calls[0]?.args).toContain("--test-passphrase");
+	});
+
+	it("finds it at another place, and among the old ones", async () => {
+		await make();
+		const key = readFileSync(at("disk1.key"));
+		expect(await fetch("disk2")).toEqual({
+			ok: true,
+			volume: VOLUME,
+			moved: true,
+		});
+		expect(readFileSync(at("disk2.key")).equals(key)).toBe(true);
+		expect((await volumeAt("disk1")).volume).toBe(VOLUME);
+
+		await make(OTHER);
+		await run({ action: "make", slot: "disk2", volume: THIRD });
+		expect(await fetch()).toEqual({ ok: true, volume: VOLUME, moved: true });
+		expect(readFileSync(at("disk1.key")).equals(key)).toBe(true);
+		// the disk that had the place still has its key, and gets the place back when this set up is refused
+		await run({ action: "drop", slot: "disk1", volume: VOLUME });
+		expect((await volumeAt("disk1")).volume).toBe(OTHER);
+		expect(await fetch()).toMatchObject({ volume: VOLUME });
+	});
+
+	it("moves nothing for a key that does not open the disk", async () => {
+		await make();
+		await make(OTHER);
+		exit.set("open 0", 2);
+		expect(await fetch()).toEqual({ ok: true, volume: null, moved: false });
+		expect((await volumeAt("disk1")).volume).toBe(OTHER);
+	});
+
+	it("does not count an old key without the id of its volume", async () => {
+		await make();
+		await make(OTHER);
+		for (const name of readdirSync(at("old")))
+			if (name.endsWith(".volume")) rmSync(at("old", name));
+		expect(await fetch()).toMatchObject({ volume: null });
+		expect(calls).toEqual([]);
 	});
 });
 

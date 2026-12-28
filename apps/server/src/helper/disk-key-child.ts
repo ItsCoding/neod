@@ -3,15 +3,16 @@ import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import {
 	type FileHandle,
+	link,
 	lstat,
 	mkdir,
 	open,
-	rename,
+	readdir,
 	unlink,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DataFsUuid, DataSlot } from "@neo/shared";
+import { DATA_SLOTS, DataFsUuid, DataSlot } from "@neo/shared";
 import { z } from "zod";
 import {
 	formatRecoveryKey,
@@ -28,9 +29,10 @@ import {
 // What it keeps, all root's, in folders only root can open:
 //   <slot>.key       64 random bytes, keyslot 0: what opens the disk at every start
 //   <slot>.volume    the id of the encrypted volume that key is for, written last: without it the rest is not finished
+//   <slot>.aside     which files of old/ made room for these: they come back when this set up is taken back
 //   recovery/<slot>  the recovery key, keyslot 1, as the owner writes it down; <slot>.unseen beside it until it was shown
-//   old/             the files of an earlier disk of that place. neod never removes them: without its key only the recovery
-//                    key opens that disk
+//   old/             the files of earlier disks, as <slot>-<ms>.<kind>. neod never removes them: without its key only the
+//                    recovery key opens a disk. A disk that comes back is found here by the id of its volume
 
 export const DISK_KEYS_DIR = "/etc/neo/disk-keys";
 /** Where `sudo neo disks use-again` leaves the recovery key it was given, for one call: memory only, root only. */
@@ -70,8 +72,35 @@ export const diskRecoveryUnseenPath = (
 	slot: DataSlot,
 	dir = DISK_KEYS_DIR,
 ): string => join(dir, "recovery", `${slot}.unseen`);
-const volumePath = (slot: DataSlot, dir: string): string =>
-	join(dir, `${slot}.volume`);
+
+/** The files of the keys of one disk. */
+export interface KeySet {
+	/** The id of its volume. In place last and gone first, so a set that has it is whole. */
+	volume: string;
+	key: string;
+	recovery: string;
+	unseen: string;
+}
+const PARTS = ["key", "recovery", "unseen"] as const;
+
+const placeSet = (slot: DataSlot, dir: string): KeySet => ({
+	volume: join(dir, `${slot}.volume`),
+	key: diskKeyPath(slot, dir),
+	recovery: diskRecoveryPath(slot, dir),
+	unseen: diskRecoveryUnseenPath(slot, dir),
+});
+const OLD_SET = /^(disk[1-8])-(\d{1,16})$/;
+const oldSet = (name: string, dir: string): KeySet => {
+	const path = (kind: string) => join(dir, "old", `${name}.${kind}`);
+	return {
+		volume: path("volume"),
+		key: path("key"),
+		recovery: path("recovery"),
+		unseen: path("unseen"),
+	};
+};
+const asidePath = (slot: DataSlot, dir: string): string =>
+	join(dir, `${slot}.aside`);
 
 const Device = z.string().regex(/^\/dev\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);
 const which = { slot: DataSlot, volume: DataFsUuid };
@@ -83,6 +112,8 @@ export const DiskKeyRequest = z.discriminatedUnion("action", [
 	z.strictObject({ action: z.literal("drop"), ...which }),
 	/** Which volume the keys of a slot are for. */
 	z.strictObject({ action: z.literal("volume"), slot: DataSlot }),
+	/** Puts the key that opens a volume at a slot, from wherever this system has it. */
+	z.strictObject({ action: z.literal("fetch"), ...which, device: Device }),
 	/** Puts the recovery key into keyslot 1 of the volume that was just made. */
 	z.strictObject({ action: z.literal("recovery"), ...which, device: Device }),
 	/** Gives a volume of an earlier system a key of this one, with the recovery key that was left for it. */
@@ -102,6 +133,8 @@ export const DiskKeyAnswer = z.union([
 	z.strictObject({
 		ok: z.literal(true),
 		volume: DataFsUuid.nullable().optional(),
+		/** The keys were somewhere else and are at the slot now; `drop` puts back what was there. */
+		moved: z.boolean().optional(),
 	}),
 	z.strictObject({ ok: z.literal(false), refusal: DiskKeyRefusal }),
 ]);
@@ -127,9 +160,14 @@ const isThere = (path: string): Promise<boolean> =>
 
 /** The folder, made when it is missing; one that is not root's alone is refused. */
 async function ownFolder(path: string, rootUid: number): Promise<void> {
-	await mkdir(path, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
-		if (error.code !== "EEXIST") throw error;
-	});
+	const made = await mkdir(path, { mode: 0o700 }).then(
+		() => true,
+		(error: NodeJS.ErrnoException) => {
+			if (error.code !== "EEXIST") throw error;
+			return false;
+		},
+	);
+	if (made) await syncFolder(dirname(path));
 	const info = await lstat(path);
 	if (!info.isDirectory() || info.uid !== rootUid || (info.mode & 0o077) !== 0)
 		throw new Error("the folder of the keys is not root's alone");
@@ -192,70 +230,153 @@ const removeFile = (path: string): Promise<void> =>
 		if (error.code !== "ENOENT") throw error;
 	});
 
-/** The volume the keys of a slot are for; null when there are none, or when they were not finished. */
-async function volumeOf(
+/** The volume a set is for; null when there is none, or when it was not finished. */
+async function volumeOfSet(
+	set: KeySet,
+	rootUid: number,
+): Promise<string | null> {
+	const found = DataFsUuid.safeParse(await readText(set.volume, rootUid));
+	return found.success && (await isThere(set.key)) ? found.data : null;
+}
+const volumeOf = (slot: DataSlot, deps: DiskKeyDeps): Promise<string | null> =>
+	volumeOfSet(placeSet(slot, deps.dir), deps.rootUid);
+
+async function syncSet(set: KeySet): Promise<void> {
+	await syncFolder(dirname(set.recovery));
+	if (dirname(set.volume) !== dirname(set.recovery))
+		await syncFolder(dirname(set.volume));
+}
+
+/** The same files under other names. Whatever cuts it off, the set it came from is still whole. */
+async function linkSet(from: KeySet, to: KeySet): Promise<void> {
+	for (const part of [...PARTS, "volume"] as const)
+		if (await isThere(from[part])) await link(from[part], to[part]);
+	await syncSet(to);
+}
+
+async function removeSet(set: KeySet): Promise<void> {
+	await removeFile(set.volume);
+	for (const part of PARTS) await removeFile(set[part]);
+	await syncSet(set);
+}
+
+/** Every finished set this system has: the places first, then the old ones, the newest first. */
+export async function keySets(
+	dir: string,
+	rootUid: number,
+): Promise<
+	{ slot: DataSlot; volume: string; since: number | null; set: KeySet }[]
+> {
+	const old = (await readdir(join(dir, "old")).catch(() => [] as string[]))
+		.map((name) => OLD_SET.exec(name.replace(/\.volume$/, "")))
+		.filter((m) => m !== null)
+		.map((m) => ({
+			slot: DataSlot.parse(m[1]),
+			since: Number(m[2]),
+			set: oldSet(m[0], dir),
+		}))
+		.sort((a, b) => b.since - a.since);
+	const all = [
+		...DATA_SLOTS.map((slot) => ({
+			slot,
+			since: null,
+			set: placeSet(slot, dir),
+		})),
+		...old,
+	];
+	const out = [];
+	for (const one of all) {
+		const volume = await volumeOfSet(one.set, rootUid);
+		if (volume !== null) out.push({ ...one, volume });
+	}
+	return out;
+}
+
+/** The files at this place go aside, never away. Answers the name they have there; null when there were none. */
+async function setAside(
 	slot: DataSlot,
 	deps: DiskKeyDeps,
 ): Promise<string | null> {
-	const found = DataFsUuid.safeParse(
-		await readText(volumePath(slot, deps.dir), deps.rootUid),
-	);
-	return found.success && (await isThere(diskKeyPath(slot, deps.dir)))
-		? found.data
-		: null;
-}
-
-/** Files of an earlier disk at this place go aside, never away. */
-async function setAside(slot: DataSlot, deps: DiskKeyDeps): Promise<void> {
+	const here = placeSet(slot, deps.dir);
+	await removeFile(asidePath(slot, deps.dir));
+	const there = [];
+	for (const part of [...PARTS, "volume"] as const)
+		there.push(await isThere(here[part]));
+	if (!there.includes(true)) return null;
 	const old = join(deps.dir, "old");
-	const files = [
-		[volumePath(slot, deps.dir), "volume"],
-		[diskKeyPath(slot, deps.dir), "key"],
-		[diskRecoveryPath(slot, deps.dir), "recovery"],
-	] as const;
-	for (const [path, kind] of files) {
-		if (!(await isThere(path))) continue;
-		await ownFolder(old, deps.rootUid);
-		await rename(path, join(old, `${slot}-${deps.now()}.${kind}`));
-	}
-	await removeFile(diskRecoveryUnseenPath(slot, deps.dir));
+	await ownFolder(old, deps.rootUid);
+	const taken = await readdir(old);
+	let at = deps.now();
+	while (taken.some((name) => name.startsWith(`${slot}-${at}.`))) at += 1;
+	const name = `${slot}-${at}`;
+	await linkSet(here, oldSet(name, deps.dir));
+	await removeSet(here);
+	return name;
 }
 
-async function removeKeys(slot: DataSlot, deps: DiskKeyDeps): Promise<void> {
-	await removeFile(volumePath(slot, deps.dir));
-	await removeFile(diskKeyPath(slot, deps.dir));
-	await removeFile(diskRecoveryUnseenPath(slot, deps.dir));
-	await removeFile(diskRecoveryPath(slot, deps.dir));
-	await syncFolder(join(deps.dir, "recovery"));
+/** Fills a place: what was there goes aside, and comes back when `fill` fails. */
+async function replace(
+	slot: DataSlot,
+	deps: DiskKeyDeps,
+	fill: (here: KeySet) => Promise<void>,
+): Promise<void> {
+	await ownFolder(deps.dir, deps.rootUid);
+	await ownFolder(join(deps.dir, "recovery"), deps.rootUid);
+	const aside = await setAside(slot, deps);
+	try {
+		if (aside !== null) await writeNew(asidePath(slot, deps.dir), aside);
+		const here = placeSet(slot, deps.dir);
+		await fill(here);
+		await syncSet(here);
+	} catch (error) {
+		await putBack(slot, aside, deps).catch(() => {});
+		throw error;
+	}
+}
+
+/** Takes the keys of a place away and puts back the ones that made room for them. */
+async function putBack(
+	slot: DataSlot,
+	aside: string | null,
+	deps: DiskKeyDeps,
+): Promise<void> {
+	const here = placeSet(slot, deps.dir);
+	await removeSet(here);
+	if (aside !== null) {
+		const old = oldSet(aside, deps.dir);
+		await linkSet(old, here);
+		await removeSet(old);
+	}
+	await removeFile(asidePath(slot, deps.dir));
 	await syncFolder(deps.dir);
 }
 
+/** The same for keys that were put there earlier. */
+async function takeBack(slot: DataSlot, deps: DiskKeyDeps): Promise<void> {
+	const name = await readText(asidePath(slot, deps.dir), deps.rootUid);
+	await putBack(
+		slot,
+		name !== null && OLD_SET.exec(name)?.[1] === slot ? name : null,
+		deps,
+	);
+}
+
 /** Writes the keys of a volume; `recovery` is the one the owner typed, null makes a new one. */
-async function make(
+const make = (
 	slot: DataSlot,
 	volume: string,
 	recovery: Buffer | null,
 	deps: DiskKeyDeps,
-): Promise<void> {
-	await ownFolder(deps.dir, deps.rootUid);
-	await ownFolder(join(deps.dir, "recovery"), deps.rootUid);
-	await setAside(slot, deps);
-	try {
-		await writeNew(diskKeyPath(slot, deps.dir), randomBytes(KEY_BYTES));
+): Promise<void> =>
+	replace(slot, deps, async (here) => {
+		await writeNew(here.key, randomBytes(KEY_BYTES));
 		await writeNew(
-			diskRecoveryPath(slot, deps.dir),
+			here.recovery,
 			`${formatRecoveryKey(recovery ?? newRecoveryKey())}\n`,
 		);
-		if (recovery === null)
-			await writeNew(diskRecoveryUnseenPath(slot, deps.dir), "");
-		await writeNew(volumePath(slot, deps.dir), `${volume}\n`);
-		await syncFolder(join(deps.dir, "recovery"));
-		await syncFolder(deps.dir);
-	} catch (error) {
-		await removeKeys(slot, deps).catch(() => {});
-		throw error;
-	}
-}
+		if (recovery === null) await writeNew(here.unseen, "");
+		await writeNew(here.volume, `${volume}\n`);
+	});
 
 const failed: DiskKeyAnswer = { ok: false, refusal: "failed" };
 const opens = (slot: number): string[] => [
@@ -266,6 +387,39 @@ const opens = (slot: number): string[] => [
 	"--key-slot",
 	String(slot),
 ];
+
+/** Whether a key file is what opens the volume at a start. */
+const isKeyOf = async (
+	key: string,
+	device: string,
+	deps: DiskKeyDeps,
+): Promise<boolean> =>
+	(await deps.cryptsetup([...opens(0), "--key-file", key, "--", device])) === 0;
+
+/**
+ * The key is looked for by the volume, not by the place: a disk that was forgotten, or set up at another place before, still has
+ * its key here. It is copied, so the set it came from stays.
+ */
+async function fetch(
+	{ slot, volume, device }: Extract<DiskKeyRequest, { action: "fetch" }>,
+	deps: DiskKeyDeps,
+): Promise<DiskKeyAnswer> {
+	const here = placeSet(slot, deps.dir);
+	const sets = (await keySets(deps.dir, deps.rootUid)).filter(
+		(s) => s.volume === volume,
+	);
+	// the one of the place itself first
+	sets.sort(
+		(a, b) => Number(b.set.key === here.key) - Number(a.set.key === here.key),
+	);
+	for (const { set } of sets) {
+		if (!(await isKeyOf(set.key, device, deps))) continue;
+		const moved = set.key !== here.key;
+		if (moved) await replace(slot, deps, () => linkSet(set, here));
+		return { ok: true, volume, moved };
+	}
+	return { ok: true, volume: null, moved: false };
+}
 
 async function addRecovery(
 	{ slot, volume, device }: Extract<DiskKeyRequest, { action: "recovery" }>,
@@ -346,7 +500,7 @@ async function adopt(
 			0
 	)
 		return { ok: true };
-	await removeKeys(slot, deps);
+	await takeBack(slot, deps);
 	return failed;
 }
 
@@ -360,10 +514,12 @@ export async function runDiskKeyChild(
 			return { ok: true };
 		case "drop":
 			if ((await volumeOf(request.slot, deps)) === request.volume)
-				await removeKeys(request.slot, deps);
+				await takeBack(request.slot, deps);
 			return { ok: true };
 		case "volume":
 			return { ok: true, volume: await volumeOf(request.slot, deps) };
+		case "fetch":
+			return fetch(request, deps);
 		case "recovery":
 			return addRecovery(request, deps);
 		case "adopt":
