@@ -1,0 +1,171 @@
+import { randomBytes } from "node:crypto";
+import {
+	type DataSlot,
+	StackDataId,
+	StackDataKind,
+	StackDataPlace,
+} from "@neo/shared";
+import { and, eq } from "drizzle-orm";
+import { durably } from "../../db/durably.js";
+import type { Db } from "../../db/open.js";
+import { stackData, stackDataOld, stackDataPlace } from "../../db/schema.js";
+
+// The rows about where apps' data lies. No rules here: those are in `placing.ts` (a deploy), `move.ts` (a move) and `service.ts`.
+
+/** Where neod has put one piece of an app's data. A piece without one is where the compose file puts it. */
+export interface PlacedRow {
+	stackId: string;
+	item: StackDataId;
+	kind: StackDataKind;
+	key: string;
+	place: StackDataPlace;
+	/** The Docker volume it is; null: as the compose file has it. */
+	volume: string | null;
+	/** Its folder on the data disk; null on the system disk. */
+	path: string | null;
+	at: number;
+}
+
+/** A copy no app uses any more. */
+export interface OldRow extends Omit<PlacedRow, "at"> {
+	id: string;
+	stackName: string;
+	bytes: number;
+	at: number;
+	why: "moved" | "kept";
+}
+
+const toPlaced = (r: typeof stackData.$inferSelect): PlacedRow => ({
+	...r,
+	item: StackDataId.parse(r.item),
+	kind: StackDataKind.parse(r.kind),
+	place: StackDataPlace.parse(r.place),
+});
+const toOld = (r: typeof stackDataOld.$inferSelect): OldRow => ({
+	...r,
+	item: StackDataId.parse(r.item),
+	kind: StackDataKind.parse(r.kind),
+	place: StackDataPlace.parse(r.place),
+	why: r.why === "kept" ? "kept" : "moved",
+});
+
+export const newOldId = (): string => randomBytes(6).toString("hex");
+
+export class StackDataStore {
+	constructor(private readonly db: Db) {}
+
+	/** Where new data of the app goes. */
+	place(stackId: string): StackDataPlace {
+		const row = this.db
+			.select()
+			.from(stackDataPlace)
+			.where(eq(stackDataPlace.stackId, stackId))
+			.get();
+		return row ? StackDataPlace.parse(row.place) : "system";
+	}
+
+	setPlace(stackId: string, place: StackDataPlace): void {
+		if (place === "system")
+			this.db
+				.delete(stackDataPlace)
+				.where(eq(stackDataPlace.stackId, stackId))
+				.run();
+		else
+			this.db
+				.insert(stackDataPlace)
+				.values({ stackId, place })
+				.onConflictDoUpdate({
+					target: stackDataPlace.stackId,
+					set: { place },
+				})
+				.run();
+	}
+
+	rows(stackId: string): PlacedRow[] {
+		return this.db
+			.select()
+			.from(stackData)
+			.where(eq(stackData.stackId, stackId))
+			.all()
+			.map(toPlaced);
+	}
+
+	allRows(): PlacedRow[] {
+		return this.db.select().from(stackData).all().map(toPlaced);
+	}
+
+	put(row: PlacedRow): void {
+		const { stackId, item, ...set } = row;
+		this.db
+			.insert(stackData)
+			.values(row)
+			.onConflictDoUpdate({
+				target: [stackData.stackId, stackData.item],
+				set,
+			})
+			.run();
+	}
+
+	drop(stackId: string, item: StackDataId): void {
+		this.db
+			.delete(stackData)
+			.where(and(eq(stackData.stackId, stackId), eq(stackData.item, item)))
+			.run();
+	}
+
+	olds(): OldRow[] {
+		return this.db.select().from(stackDataOld).all().map(toOld);
+	}
+
+	old(id: string): OldRow | null {
+		const row = this.db
+			.select()
+			.from(stackDataOld)
+			.where(eq(stackDataOld.id, id))
+			.get();
+		return row ? toOld(row) : null;
+	}
+
+	putOld(row: OldRow): void {
+		this.db.insert(stackDataOld).values(row).onConflictDoNothing().run();
+	}
+
+	dropOld(id: string): void {
+		this.db.delete(stackDataOld).where(eq(stackDataOld.id, id)).run();
+	}
+
+	/** Several changes that count together or not at all, on the disk before this returns. */
+	together(work: () => void): void {
+		durably(this.db, () => this.db.transaction(() => work()));
+	}
+
+	/** Every Docker volume neod has a row for, used or old. */
+	knownVolumes(): Set<string> {
+		return new Set(
+			[...this.allRows(), ...this.olds()].flatMap((r) =>
+				r.volume === null ? [] : [r.volume],
+			),
+		);
+	}
+
+	/** The ids of the stacks with data on the disk at `slot`, or whose new data goes there. */
+	stacksOn(slot: DataSlot): Set<string> {
+		return new Set([
+			...this.allRows()
+				.filter((r) => r.place === slot)
+				.map((r) => r.stackId),
+			...this.db
+				.select()
+				.from(stackDataPlace)
+				.where(eq(stackDataPlace.place, slot))
+				.all()
+				.map((r) => r.stackId),
+		]);
+	}
+
+	/** The app is gone. What was not deleted with it is on the list of old copies by then. */
+	forget(stackId: string): void {
+		this.setPlace(stackId, "system");
+		this.db.delete(stackData).where(eq(stackData.stackId, stackId)).run();
+	}
+}
