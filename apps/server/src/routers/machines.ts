@@ -859,11 +859,16 @@ export const machinesRouter = router({
 		.mutation(async ({ ctx, input }) => {
 			const machines = machinesOf(ctx);
 			const gone = machines.list().find((m) => m.name === input.name);
-			await machines.run(input.name, "delete", input.opId, () => {
+			await machines.run(input.name, "delete", input.opId, async () => {
+				// a file on a data disk that is not there cannot be deleted: said with the disk's name, before anything is gone
+				if (input.deleteDisks)
+					await machines.places.readyFor(
+						(await machines.driver.get(input.name))?.disks ?? [],
+					);
 				// a machine that was moved here: its move cannot count on it any more, also when the answer to this is lost
 				if (gone && machines.originals.get(gone.id)?.state === "kept")
 					machines.originals.setFacts(gone.id, { copyGone: true });
-				return machines.driver.deleteMachine(input.name, {
+				return await machines.driver.deleteMachine(input.name, {
 					deleteDisks: input.deleteDisks,
 				});
 			});

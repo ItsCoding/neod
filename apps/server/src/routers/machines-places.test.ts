@@ -239,6 +239,35 @@ describe("the disks of a machine", () => {
 		});
 		expect(await names("neo-disk1")).toEqual([]);
 	});
+
+	test("with a disk on a data disk that is not there the machine is not deleted, and the disk is named", async () => {
+		await create({ place: "disk1" });
+		rig.disks.disk1.state = "missing";
+		const remove = (deleteDisks: boolean) =>
+			caller().machines.delete({
+				name: "vm-2",
+				deleteDisks,
+				opId: randomUUID(),
+			});
+		await expect(remove(true)).rejects.toThrow(
+			"The disk Films is not connected",
+		);
+		expect(await rig.host.get("vm-2")).not.toBeNull();
+		// without its files it can go
+		await remove(false);
+		expect(await rig.host.get("vm-2")).toBeNull();
+	});
+
+	test("a pool that was stopped is started for the delete", async () => {
+		await create({ place: "disk1" });
+		await rig.host.setDiskPool("neo-disk1", false);
+		await caller().machines.delete({
+			name: "vm-2",
+			deleteDisks: true,
+			opId: randomUUID(),
+		});
+		expect(await names("neo-disk1")).toEqual([]);
+	});
 });
 
 describe("moving a disk", () => {
