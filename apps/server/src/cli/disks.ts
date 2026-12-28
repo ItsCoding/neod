@@ -1,4 +1,4 @@
-import type { HelperClient } from "@neo/host";
+import type { DockerDriver, HelperClient } from "@neo/host";
 import {
 	DataSlot,
 	DriveDevicePath,
@@ -15,6 +15,7 @@ import { DataDisks } from "../disk/data-disks/service.js";
 import { DataDiskStore } from "../disk/data-disks/store.js";
 import { DISK_KEYS_DIR } from "../helper/disk-key-child.js";
 import { JobStore } from "../jobs/store.js";
+import { appsOnDisk } from "../stacks/data/disk-use.js";
 import { fitsText } from "./disk-keys.js";
 import { EXIT } from "./exit.js";
 
@@ -24,7 +25,9 @@ import { EXIT } from "./exit.js";
 export type DisksCommand =
 	| { sub: "list" }
 	| { sub: "repair" }
-	| { sub: "forget" | "header-backup"; slot: DataSlot }
+	| { sub: "header-backup"; slot: DataSlot }
+	/** `yes`: also when something that is off has its data there. */
+	| { sub: "forget"; slot: DataSlot; yes: boolean }
 	/** Before and after `use-again` (cli/disk-keys.ts), as the service user: may the disk go there, and connect it. */
 	| { sub: "fits" | "connect"; slot: DataSlot; partition: string };
 
@@ -40,9 +43,14 @@ export function parseDisks(
 			? { sub, slot: slot.data, partition: partition.data }
 			: null;
 	}
-	if ((sub !== "forget" && sub !== "header-backup") || rest.length !== 1)
-		return null;
-	return slot.success ? { sub, slot: slot.data } : null;
+	if (!slot.success) return null;
+	if (sub === "forget") {
+		const yes = rest[1] === "--yes";
+		return rest.length === (yes ? 2 : 1) ? { sub, slot: slot.data, yes } : null;
+	}
+	return sub === "header-backup" && rest.length === 1
+		? { sub, slot: slot.data }
+		: null;
 }
 
 export async function disksCommand(
@@ -50,6 +58,8 @@ export async function disksCommand(
 	deps: {
 		db: Db;
 		helper: HelperClient;
+		/** The apps of this server, asked before a disk is forgotten. */
+		docker: Pick<DockerDriver, "containers">;
 		out: (line: string) => void;
 		err: (line: string) => void;
 		now: () => number;
@@ -147,9 +157,10 @@ export async function disksCommand(
 		audit("disk.data.use-again", command.slot);
 		return EXIT.done;
 	}
+	disks.registerUser(appsOnDisk(db, deps.docker));
 	const row = new DataDiskStore(db).get(command.slot);
 	if (row) {
-		await disks.forget(command.slot);
+		await disks.forget(command.slot, { leave: command.yes });
 		const name = `${escapeUnsafeNameChars(row.name)} (${command.slot})`;
 		out(
 			row.finished
@@ -166,7 +177,7 @@ export async function disksCommand(
 			![...leftovers.map((l) => l.slot), ...unreadable].includes(command.slot)
 		)
 			throw new NeoError("NOT_FOUND", "There is no disk there");
-		await disks.clear(command.slot);
+		await disks.clear(command.slot, { leave: command.yes });
 		out(`neod took away what was left at ${command.slot}.`);
 	}
 	audit("disk.data.forget", command.slot);

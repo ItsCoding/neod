@@ -1,12 +1,16 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createMockHelper, type HelperClient } from "@neo/host";
+import {
+	type ContainerRecord,
+	createMockHelper,
+	type HelperClient,
+} from "@neo/host";
 import { driveLayoutDigest } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
-import { audit, dataDisk } from "../db/schema.js";
+import { audit, dataDisk, stack, stackData } from "../db/schema.js";
 import { listDrives } from "../disk/drives.js";
 import { type CliIo, runNeo } from "./neo.js";
 
@@ -27,6 +31,10 @@ async function fixture(encryptedSystem = false) {
 	runMigrations(db);
 	cleanup.push(() => db.$client.close());
 	const mock = createMockHelper({ dataStepMs: 0, encryptedSystem });
+	const running: ContainerRecord[] = [];
+	const docker = {
+		containers: async (): Promise<ContainerRecord[]> => running,
+	};
 	const calls: string[] = [];
 	const helper: HelperClient = {
 		...mock,
@@ -47,7 +55,10 @@ async function fixture(encryptedSystem = false) {
 		out.length = 0;
 		err.length = 0;
 		calls.length = 0;
-		return runNeo(argv, { NEO_DB: path }, io, () => 5, { helper });
+		return runNeo(argv, { NEO_DB: path }, io, () => 5, {
+			helper,
+			docker,
+		});
 	};
 	/** A disk as the server leaves it: the unit of the helper and the row. */
 	const setUp = async (slot: "disk1" | "disk2", name: string) => {
@@ -84,7 +95,7 @@ async function fixture(encryptedSystem = false) {
 			.from(audit)
 			.all()
 			.map((a) => [a.action, a.target]);
-	return { db, mock, run, setUp, out, err, calls, actions };
+	return { db, mock, docker, running, run, setUp, out, err, calls, actions };
 }
 
 describe("neo disks", () => {
@@ -135,6 +146,102 @@ describe("neo disks", () => {
 		expect(f.db.select().from(dataDisk).all()).toEqual([]);
 		expect(f.actions()).toEqual([["disk.data.forget", "disk1"]]);
 		expect((await f.mock.call("datadisk.status", {})).slots).toEqual([]);
+	});
+
+	describe("with an app that has data there", () => {
+		const container = (over: Partial<ContainerRecord>) =>
+			({ name: "shop-web-1", project: null, ...over }) as ContainerRecord;
+		const withApp = async () => {
+			const f = await fixture();
+			await f.setUp("disk1", "Archive");
+			f.db
+				.insert(stack)
+				.values({
+					id: "s1",
+					name: "shop",
+					sourceKind: "inline",
+					source: {},
+					tags: [],
+					autoDeploy: {},
+					restartPolicy: "unless-stopped",
+					hooks: [],
+					limits: {},
+					createdAt: 1,
+					updatedAt: 1,
+				})
+				.run();
+			f.db
+				.insert(stackData)
+				.values({
+					stackId: "s1",
+					item: "vol-db-00000001",
+					kind: "volume",
+					key: "db",
+					place: "disk1",
+					volume: "shop_db.disk1.1",
+					path: "/srv/disks/disk1/neod/apps/shop/db.1",
+					at: 1,
+				})
+				.run();
+			return f;
+		};
+
+		test("forget names it and does nothing without --yes", async () => {
+			const f = await withApp();
+			expect(await f.run("disks", "forget", "disk1")).toBe(1);
+			expect(f.err).toEqual([
+				"Archive holds data of stack shop, which will not start without it. To take it off all the same: sudo neo disks forget disk1 --yes",
+			]);
+			expect(f.calls).not.toContain("datadisk.detach");
+			expect(f.db.select().from(dataDisk).all()).toHaveLength(1);
+			expect(f.actions()).toEqual([]);
+			expect(await f.run("disks", "forget", "disk1", "--yes")).toBe(0);
+			expect(f.db.select().from(dataDisk).all()).toEqual([]);
+			// where the data lies is still known: the app goes on waiting for the disk
+			expect(f.db.select().from(stackData).all()).toHaveLength(1);
+		});
+
+		test("an app that runs has to be stopped, also with --yes, and also at a disk neod has no record of", async () => {
+			const f = await withApp();
+			f.running.push(container({ project: "shop" }));
+			expect(await f.run("disks", "forget", "disk1", "--yes")).toBe(1);
+			expect(f.err.join(" ")).toContain("Archive is in use by stack shop");
+			f.db.delete(dataDisk).run();
+			expect(await f.run("disks", "forget", "disk1", "--yes")).toBe(1);
+			expect(f.err.join(" ")).toContain("in use by stack shop");
+			expect(f.calls).not.toContain("datadisk.detach");
+			f.running.length = 0;
+			expect(await f.run("disks", "forget", "disk1")).toBe(1);
+			expect(f.err.join(" ")).toContain(
+				"the disk at disk1 holds data of stack shop",
+			);
+			expect(await f.run("disks", "forget", "disk1", "--yes")).toBe(0);
+		});
+
+		test("a container that has any folder of the disk counts too, and nothing of another disk", async () => {
+			const f = await fixture();
+			await f.setUp("disk1", "Archive");
+			const at = (source: string) =>
+				container({
+					mounts: [
+						{ type: "bind", source, target: "/x", rw: true, volume: null },
+					],
+				});
+			f.running.push(at("/srv/disks/disk1/films"));
+			expect(await f.run("disks", "forget", "disk1", "--yes")).toBe(1);
+			expect(f.err.join(" ")).toContain("in use by shop-web-1");
+			f.running.splice(0, 1, at("/srv/disks/disk10/films"));
+			expect(await f.run("disks", "forget", "disk1")).toBe(0);
+		});
+
+		test("without Docker nothing runs that could be named: --yes still works", async () => {
+			const f = await withApp();
+			f.docker.containers = async () => {
+				throw new Error("Docker is not there");
+			};
+			expect(await f.run("disks", "forget", "disk1")).toBe(1);
+			expect(await f.run("disks", "forget", "disk1", "--yes")).toBe(0);
+		});
 	});
 
 	test("a place whose unit cannot be read is listed with what to do by hand", async () => {

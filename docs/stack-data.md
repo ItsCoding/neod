@@ -61,7 +61,8 @@ hand on the shell does take an old volume of the system disk: Docker does not kn
 ## When the disk is away
 
 The app does not start and says which disk it waits for; it starts when the disk is back. Docker makes no empty folder in its place. While
-the app runs or waits, the disk cannot be stopped or ejected, and a connected disk with data of any app cannot be forgotten.
+the app runs or waits, the disk cannot be stopped, ejected or forgotten. Forgetting a disk with data of an app that is off names the app
+and asks for `--yes`.
 
 If the disk is **broken for good**, the app goes on waiting: neod does not start it empty. Delete the app (its data stays listed), make it
 again under the same name without the disk, and restore its backup in place: its volumes go into the volumes of the new app.

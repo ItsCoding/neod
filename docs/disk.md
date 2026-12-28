@@ -258,9 +258,9 @@ is not there. A machine that moves to another box gets its disks in the machine 
 ### Apps on a data disk
 
 Docker stacks can keep their data on a data disk too (in its folder `neod/apps`). You choose the disk when you make the app and move
-the data later on the app's **Storage** tab. While such an app runs or waits, the disk cannot be stopped or ejected; a connected disk
-with data of an app, also of one that is off, cannot be forgotten. A disk that is broken for good can. All of it is in
-[stack-data.md](stack-data.md).
+the data later on the app's **Storage** tab. While such an app runs or waits, the disk cannot be stopped, ejected or forgotten.
+`sudo neo disks forget disk1` names the apps that are off and have data there; with `--yes` it takes the disk off all the same, and
+those apps go on waiting for it. All of it is in [stack-data.md](stack-data.md).
 
 ### An encrypted data disk
 

@@ -201,7 +201,7 @@ describe("the app is deleted", () => {
 
 test("a disk is held by the apps with data there, also those that are off", async () => {
 	await app({ place: "disk1", running: false });
-	expect(data.keptOn("disk1")).toEqual([APP]);
-	expect(data.keptOn("disk2")).toEqual([]);
+	expect(await data.keptOn("disk1")).toEqual([`stack ${APP}`]);
+	expect(await data.keptOn("disk2")).toEqual([]);
 	expect(data.usedBy("disk1")).toEqual([]);
 });

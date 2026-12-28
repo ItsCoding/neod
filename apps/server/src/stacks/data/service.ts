@@ -303,17 +303,8 @@ export class StackData {
 	}
 
 	/** The apps with data on this disk, also those that are off. */
-	keptOn(slot: DataSlot): string[] {
-		const ids = new Set(
-			this.store
-				.allRows()
-				.filter((r) => r.place === slot)
-				.map((r) => r.stackId),
-		);
-		return this.stacks.store
-			.list()
-			.filter((s) => ids.has(s.id))
-			.map((s) => s.name);
+	async keptOn(slot: DataSlot): Promise<string[]> {
+		return this.store.appsOn(slot);
 	}
 
 	/**

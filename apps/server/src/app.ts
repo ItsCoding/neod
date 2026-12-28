@@ -1381,7 +1381,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					...(data?.usedBy(slot) ?? []),
 				]),
 			],
-			keptOn: (slot) => data?.keptOn(slot) ?? [],
+			keptOn: async (slot) => (await data?.keptOn(slot)) ?? [],
 		};
 		const watch = new NasWatch({
 			gates,

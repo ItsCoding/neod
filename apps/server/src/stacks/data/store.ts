@@ -8,7 +8,12 @@ import {
 import { and, eq } from "drizzle-orm";
 import { durably } from "../../db/durably.js";
 import type { Db } from "../../db/open.js";
-import { stackData, stackDataOld, stackDataPlace } from "../../db/schema.js";
+import {
+	stack,
+	stackData,
+	stackDataOld,
+	stackDataPlace,
+} from "../../db/schema.js";
 
 // The rows about where apps' data lies. No rules here: those are in `placing.ts` (a deploy), `move.ts` (a move) and `service.ts`.
 
@@ -151,6 +156,18 @@ export class StackDataStore {
 				r.volume === null ? [] : [r.volume],
 			),
 		);
+	}
+
+	/** The apps with data on the disk at `slot`, on or off, by the name the owner knows. */
+	appsOn(slot: DataSlot): string[] {
+		return this.db
+			.selectDistinct({ name: stack.name })
+			.from(stackData)
+			.innerJoin(stack, eq(stack.id, stackData.stackId))
+			.where(eq(stackData.place, slot))
+			.orderBy(stack.name)
+			.all()
+			.map((s) => `stack ${s.name}`);
 	}
 
 	/** The ids of the stacks with data on the disk at `slot`, or whose new data goes there. */

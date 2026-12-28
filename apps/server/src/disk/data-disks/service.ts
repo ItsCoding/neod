@@ -29,6 +29,7 @@ import {
 	NeoError,
 } from "@neo/shared";
 import type { JobService } from "../../jobs/service.js";
+import { UNSEEN_MACHINES } from "../../machines/places.js";
 import { listDrives } from "../drives.js";
 import { DiskAttachParams } from "./attach-job.js";
 import { keepHeader, NO_COPIES } from "./header-copy.js";
@@ -42,8 +43,8 @@ import type { DataDiskRow, DataDiskStore } from "./store.js";
 export interface DiskUse {
 	/** The names of what uses the disk at `slot` now, as the owner knows them. */
 	usedBy(slot: DataSlot): Promise<string[]>;
-	/** What keeps its data there, also while it is off: a connected disk is not forgotten under it. */
-	keptOn?(slot: DataSlot): string[];
+	/** What does not use the disk now and still needs it: a machine or an app that is off with files there. */
+	keptOn?(slot: DataSlot): Promise<string[]>;
 }
 
 /** Whether the id of a drive is its own for good: not made of the kernel's name, and no other drive answers to it. */
@@ -654,7 +655,9 @@ export class DataDisks {
 		this.deps.store.update(slot, { ejected: false });
 	}
 
-	private async requireUnused(row: DataDiskRow): Promise<void> {
+	private async requireUnused(
+		row: Pick<DataDiskRow, "slot" | "name">,
+	): Promise<void> {
 		const names = await this.usersOf(row.slot);
 		if (names.length > 0)
 			throw new NeoError(
@@ -873,11 +876,42 @@ export class DataDisks {
 		return name;
 	}
 
-	/** Takes away a set up that was not finished, or a unit neod does not remember. */
-	async clear(slot: DataSlot): Promise<void> {
+	/** Refuses to let go of a disk something needs that is off now. It is named, and the owner says it once more. */
+	private async requireUnneeded(slot: DataSlot, name: string): Promise<void> {
+		const names = (
+			await Promise.all([...this.users].map((u) => u.keptOn?.(slot) ?? []))
+		).flat();
+		const known = names.filter((n) => n !== UNSEEN_MACHINES);
+		const why = [
+			...(known.length < names.length
+				? [`neod cannot see now which machines have a disk on ${name}`]
+				: []),
+			...(known.length > 0
+				? [
+						`${name} holds data of ${known.join(", ")}, which will not start without it`,
+					]
+				: []),
+		].join(". ");
+		if (names.length > 0)
+			throw new NeoError(
+				"CONFLICT",
+				`${why}. To take it off all the same: sudo neo disks forget ${slot} --yes`,
+			);
+	}
+
+	/**
+	 * Takes away a set up that was not finished, or a unit neod does not remember. `leave`: the owner knows what lies there and does
+	 * not start without it.
+	 */
+	async clear(slot: DataSlot, opts: { leave?: boolean } = {}): Promise<void> {
 		if (this.preparing().some((p) => p.slot === slot))
 			throw new NeoError("CONFLICT", "A disk is being set up there");
 		const row = this.deps.store.get(slot);
+		if (!row) {
+			const name = `the disk at ${slot}`;
+			await this.requireUnused({ slot, name });
+			if (!opts.leave) await this.requireUnneeded(slot, name);
+		}
 		if (row?.finished)
 			throw new NeoError("CONFLICT", "neod remembers a disk there");
 		// Asked again after each answer of the helper: a set up may have taken the row up meanwhile.
@@ -904,21 +938,15 @@ export class DataDisks {
 		this.deps.store.remove(slot);
 	}
 
-	/** Forgets a disk: its unit and its row go. What is on the disk stays. */
-	async forget(slot: DataSlot): Promise<void> {
+	/** Forgets a disk: its unit and its row go. What is on the disk stays. `leave` as for `clear`. */
+	async forget(slot: DataSlot, opts: { leave?: boolean } = {}): Promise<void> {
 		const row = this.row(slot);
 		if (!row.finished) return this.clear(slot);
 		await this.requireUnused(row);
+		if (!opts.leave) await this.requireUnneeded(slot, row.name);
 		const { slots, unreadable } = await this.status();
 		if (unreadable.includes(slot))
 			throw new NeoError("CONFLICT", dataDiskByHand(slot));
-		// a disk that is broken or gone for good can be forgotten all the same: what waits for it goes on waiting
-		const kept = [...this.users].flatMap((u) => u.keptOn?.(slot) ?? []);
-		if (kept.length > 0 && slots.some((s) => s.slot === slot && s.mounted))
-			throw new NeoError(
-				"CONFLICT",
-				`${row.name} holds the data of ${kept.join(", ")}. Move that to another disk first, or eject the disk and then forget it`,
-			);
 		if (slots.some((s) => s.slot === slot && s.uuid === row.fsUuid))
 			await this.deps.helper.call("datadisk.detach", { slot });
 		this.deps.store.remove(slot);
