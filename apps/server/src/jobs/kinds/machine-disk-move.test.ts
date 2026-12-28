@@ -73,6 +73,8 @@ describe("a disk neod keeps", () => {
 		expect((await run({ to: "system" }))?.state).toBe("succeeded");
 		expect(await rig.path()).toBe(pathIn("system", "vm-1-disk1.qcow2"));
 		expect(await files("neo-vms")).toEqual([VOLUME, "vm-1-disk1.qcow2"]);
+		// it is still as large as it was for the guest
+		expect((await rig.host.get(VM1))?.disks[0]?.capacityBytes).toBe(64 * MIB);
 	});
 
 	test("a machine that runs is shut down only on the owner's word, and runs again", async () => {
