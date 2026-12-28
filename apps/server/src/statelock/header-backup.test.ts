@@ -10,6 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
+	DATA_HEADER_INFO,
+	dataHeader,
 	decryptHeader,
 	encryptHeader,
 	HEADER_FILE,
@@ -17,6 +19,8 @@ import {
 	headerBackupName,
 	makePrivateDir,
 	removeOtherHeaderBackups,
+	SYSTEM_HEADER,
+	storeHeader,
 	wipeFile,
 	writeHeaderBackup,
 } from "./header-backup.js";
@@ -239,6 +243,39 @@ describe("writing a header backup", () => {
 		).rejects.toThrow(/exit code 4/);
 		expect(readdirSync(shareDir)).toEqual([]);
 		expect(readdirSync(join(base, "run"))).toEqual([]);
+	});
+});
+
+describe("the copies of the data disks' headers", () => {
+	const A = "aaaaaaaa-1111-4222-8333-444455556666";
+	const B = "bbbbbbbb-1111-4222-8333-444455556666";
+
+	test("never meet the system's: another name, another key, and each tidies only its own", async () => {
+		const store = fakeStore(base);
+		const at = Date.UTC(2026, 10, 27, 9, 5, 3);
+		const names = [
+			await storeHeader(store, HEADER, KEY, dataHeader(A), at),
+			await storeHeader(store, HEADER, KEY, dataHeader(A), at + 1000),
+			await storeHeader(store, HEADER, KEY, dataHeader(B), at),
+			await storeHeader(store, HEADER, KEY, SYSTEM_HEADER, at),
+		];
+		expect(names[0]).toBe(`neo-disk-header-${A}-20261127-090503.bin.enc`);
+		expect(names.map((n) => HEADER_FILE.test(n))).toEqual([
+			false,
+			false,
+			false,
+			true,
+		]);
+		const file = readFileSync(join(base, names[0] ?? ""));
+		expect(() => decryptHeader(file, KEY)).toThrow(/does not open this file/);
+		expect(decryptHeader(file, KEY, DATA_HEADER_INFO).equals(HEADER)).toBe(
+			true,
+		);
+		expect(
+			await removeOtherHeaderBackups(store, names[1] ?? "", dataHeader(A)),
+		).toEqual([names[0]]);
+		await removeOtherHeaderBackups(store, names[3] ?? "");
+		expect(readdirSync(base).sort()).toEqual(names.slice(1).sort());
 	});
 });
 
