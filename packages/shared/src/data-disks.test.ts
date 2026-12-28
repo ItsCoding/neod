@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+	DataDiskEraseArgs,
 	DataDiskName,
+	DataDiskUnlockArgs,
 	DataFsUuid,
 	DataSlot,
 	dataDiskPath,
@@ -48,6 +50,32 @@ describe("data disk shapes", () => {
 		expect(
 			erasePhrase({ path: "/dev/nvme1n1", table: null, partitions: [] }),
 		).toBe("nvme1n1");
+	});
+});
+
+describe("an encrypted data disk", () => {
+	const at = {
+		driveId: "ATA_ST4000-ZW60",
+		expect: "0".repeat(32),
+		slot: "disk1",
+	};
+
+	it("is not something the caller can ask for or against", () => {
+		const args = { ...at, holdsFiles: true, label: "" };
+		expect(DataDiskEraseArgs.safeParse(args).success).toBe(true);
+		for (const encrypted of [true, false])
+			expect(DataDiskEraseArgs.safeParse({ ...args, encrypted }).success).toBe(
+				false,
+			);
+	});
+
+	it("is unlocked without a key in the request", () => {
+		const args = { ...at, partition: "/dev/sdb1" };
+		expect(DataDiskUnlockArgs.safeParse(args).success).toBe(true);
+		for (const more of [{ key: "x" }, { recoveryKey: "x" }])
+			expect(DataDiskUnlockArgs.safeParse({ ...args, ...more }).success).toBe(
+				false,
+			);
 	});
 });
 
