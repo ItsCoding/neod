@@ -145,6 +145,7 @@ const REBOOT_BLOCKING_JOBS = new Set([
 	"stack.action",
 	"stack.delete",
 	"machine.create",
+	"machine.disk-move",
 	"disk.export",
 	"maintenance.vm.upgrade",
 ]);
