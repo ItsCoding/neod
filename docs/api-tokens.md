@@ -45,7 +45,7 @@ Always. A call is judged on its real input, so a tool that is harmless for one i
 | Read | Look only: lists, status, logs, files. Nothing changes. |
 | Safe | Also create and edit: stack files, new stacks (not deployed, with no name or route), stack drafts, notes, snapshots, small settings, and a private name or web address that needs a neod sign-in (`auth: neo`). It cannot deploy, start, stop, remove or expose anything, or set a stack to deploy by itself. |
 | Control | Also deploy (and roll back) stacks, start and stop stacks, containers and machines, create machines and change their hardware or disk, build and pull images, and revert snapshots; set a stack to deploy by polling or change its git branch or compose path; remove private names, web addresses and custom apps; serve a custom app through neod; and open a private name or web address that needs no neod sign-in, or a direct LAN port. A deployed container runs any code with network access, including its own tunnels to the internet. This is the default. |
-| Always | Also delete, prune, move a machine to another box or one of its disks to another place, make things public (a public hostname, an Access policy, a tunnel route, and a stack's webhook deploy, which opens the public `hooks` name), and restore a stack's files in a rollback: everything the Assistant can do. |
+| Always | Also delete, prune, move a machine to another box or one of its disks to another place, move the data of an app, make things public (a public hostname, an Access policy, a tunnel route, and a stack's webhook deploy, which opens the public `hooks` name), and restore a stack's files in a rollback: everything the Assistant can do. |
 
 The tools that are Control for a token although the Assistant classes them Safe are:
 
