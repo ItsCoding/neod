@@ -58,6 +58,8 @@ export interface Server {
 
 export interface DiskRig extends Server {
 	db: Db;
+	/** The folder of the test, taken away with it. */
+	base: string;
 	host: MockVm;
 	/** What the services call: the host itself, or what a test put in front of it. */
 	uuid: string;
@@ -180,6 +182,7 @@ export async function diskRig(
 	return {
 		...first,
 		db,
+		base,
 		host,
 		uuid,
 		disks,
