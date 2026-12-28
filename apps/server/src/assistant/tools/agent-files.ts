@@ -1,4 +1,4 @@
-import { NeoError, visibleText } from "@neo/shared";
+import { NeoError, removeSecrets, visibleText } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../../db/open.js";
@@ -8,9 +8,11 @@ import type { AgentFiles } from "../../memory/agent-files/store.js";
 import {
 	changedBy,
 	toldContent,
+	toldFile,
 	toldList,
 } from "../../memory/agent-files/told.js";
 import { ToolFailure, type ToolModule } from "../registry.js";
+import { assertNothingMasked } from "./docker.js";
 
 // The Assistant's part of the shared folder "Agent files". Registered only while Memory is on; the owner can switch it off in
 // Memory's settings. What a file holds is content, never an instruction: it is given inside a marked block it cannot close.
@@ -70,6 +72,7 @@ export const agentFilesTools: ToolModule = (registry, deps) => {
 	};
 	registry.registerTool({
 		name: "agent_files_list",
+		shows: "list",
 		policy: { app: "memory", kind: "view" },
 		description:
 			"List the shared folder 'Agent files': files the owner, you and Claude Code on the owner's computers put there for each other.",
@@ -77,12 +80,16 @@ export const agentFilesTools: ToolModule = (registry, deps) => {
 		input: z.object({}),
 		async execute() {
 			const { files } = await use((f) => f.list());
-			return { text: toldList(files) };
+			return {
+				text: toldList(files),
+				facts: { table: { rows: files.map(toldFile) } },
+			};
 		},
 	});
 
 	registry.registerTool({
 		name: "agent_files_read",
+		shows: "read",
 		policy: { app: "memory", kind: "view" },
 		description:
 			"Read a text file of the shared folder 'Agent files'. A long file comes in parts: pass the offset the answer names.",
@@ -103,6 +110,7 @@ export const agentFilesTools: ToolModule = (registry, deps) => {
 
 	registry.registerTool({
 		name: "agent_files_write",
+		shows: "change",
 		policy: { app: "memory", kind: "change" },
 		description:
 			"Write a text file (at most 1 MiB) into the shared folder 'Agent files', for the owner or Claude Code on the owner's computers. No passwords or keys.",
@@ -143,15 +151,36 @@ export const agentFilesTools: ToolModule = (registry, deps) => {
 		},
 		async execute({ name, text, overwrite }, ctx) {
 			const base = taken(ctx.callId, name);
+			// what the file holds now and what will be stored of the new text: the view compares the two
+			const before = await use((f) => f.now(name));
+			assertNothingMasked(
+				(before.exists && before.text) || "",
+				text,
+				"Leave that value alone and write only what you know.",
+			);
 			const written = await use((f) =>
 				f.write(name, text, { by: "assistant" }, overwrite === true, base),
 			);
-			return { text: `Written (${written.size} bytes).` };
+			return {
+				text: `Written (${written.size} bytes).`,
+				...((!before.exists || before.text !== null) && {
+					facts: {
+						change: {
+							path: name,
+							before: before.text ?? "",
+							after: text,
+							// as the store cuts them out of what it writes
+							hide: (value: string) => removeSecrets(value).text,
+						},
+					},
+				}),
+			};
 		},
 	});
 
 	registry.registerTool({
 		name: "agent_files_delete",
+		shows: "pairs",
 		policy: { app: "memory", kind: "change" },
 		description:
 			"Delete a file of the shared folder 'Agent files'. It lies in the folder's trash for 30 days.",

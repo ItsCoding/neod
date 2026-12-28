@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { visible } from "@/features/memory/safe-text";
 import { ApprovalChange } from "./ApprovalChange";
 import { ApprovalDetails, parseFileCall } from "./ApprovalDetails";
 import { parseRollbackCall, RollbackApproval } from "./RollbackApproval";
+import { visibleRaw } from "./results/text";
 import type { ApprovalAccess } from "./slot";
 import type { ApprovalStatus, ApprovalView } from "./tools";
 
@@ -51,9 +52,12 @@ export function ApprovalCard({
 	view,
 	access,
 	onAnswer,
+	result,
 }: {
 	view: ApprovalView;
 	access: ApprovalAccess;
+	/** What came of the call, once it ran and has a view; a host command's output is shown so instead of as plain text. */
+	result?: ReactNode;
 	/** `grantWeb` is passed only for "Allow for this conversation" on the web card. */
 	onAnswer(
 		decision: "allow" | "deny",
@@ -118,7 +122,7 @@ export function ApprovalCard({
 					{stale ? "Not answered, the run ended" : head.text}
 				</span>
 			</div>
-			<div className="asst-ap-t">{view.title}</div>
+			<div className="asst-ap-t">{visible(view.title)}</div>
 			{view.lines ? (
 				<dl className="asst-ap-rows">
 					{view.lines.map((line) => (
@@ -137,11 +141,15 @@ export function ApprovalCard({
 					{view.command !== null ? (
 						<pre className="asst-cmd">
 							<i>$ </i>
-							{view.command}
+							{visibleRaw(view.command)}
 						</pre>
 					) : null}
-					{view.details ? <pre className="asst-cmd">{view.details}</pre> : null}
-					{view.output ? <pre className="is-out">{view.output}</pre> : null}
+					{view.details ? (
+						<pre className="asst-cmd">{visibleRaw(view.details)}</pre>
+					) : null}
+					{view.output && !result ? (
+						<pre className="is-out">{visible(view.output)}</pre>
+					) : null}
 				</div>
 			) : view.web ? (
 				<div className="asst-sh">
@@ -150,13 +158,13 @@ export function ApprovalCard({
 						Looks things up on the web
 					</div>
 					{view.web.reason ? (
-						<div className="asst-web-why">{view.web.reason}</div>
+						<div className="asst-web-why">{visible(view.web.reason)}</div>
 					) : null}
 					{view.web.queries.length > 0 ? (
 						<ul className="asst-web-q" aria-label="Planned searches">
 							{view.web.queries.map((query, i) => (
 								// biome-ignore lint/suspicious/noArrayIndexKey: the same query may be planned twice; the order is fixed
-								<li key={i}>{query}</li>
+								<li key={i}>{visible(query)}</li>
 							))}
 						</ul>
 					) : null}
@@ -169,9 +177,9 @@ export function ApprovalCard({
 				<div className="asst-sh">
 					<div className="asst-sh-h">
 						<Icon name="wrench" />
-						{view.machine ? `On ${view.machine}` : "Input"}
+						{view.machine ? `On ${visible(view.machine)}` : "Input"}
 					</div>
-					<pre className="asst-cmd">{view.details}</pre>
+					<pre className="asst-cmd">{visibleRaw(view.details)}</pre>
 				</div>
 			) : null}
 			{/* below neod's lines too: a card that has both must not hide what changes */}
@@ -181,8 +189,9 @@ export function ApprovalCard({
 					{...(view.heading && { heading: view.heading })}
 				/>
 			) : null}
+			{result}
 			{view.failure ? (
-				<div className="asst-ap-n is-bad">{view.failure}</div>
+				<div className="asst-ap-n is-bad">{visible(view.failure)}</div>
 			) : null}
 			{waiting && !stale ? (
 				<>

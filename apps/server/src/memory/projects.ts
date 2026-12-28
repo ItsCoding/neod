@@ -30,6 +30,7 @@ import {
 	memoryProject,
 	memorySession,
 } from "../db/schema.js";
+import type { ApartList } from "./apart-list.js";
 import type { Decision } from "./decisions.js";
 import {
 	answerInForce,
@@ -81,6 +82,8 @@ export const ON_JOIN = {
 	memory_flag: "goes",
 	memory_grant: "goes",
 	memory_map_place: "goes",
+	// its own topics, while it is kept to itself: a project with facts is not joined
+	memory_topic: "goes",
 	// only of a project with notes or summaries, which is not joined
 	memory_note_counter: "goes",
 	memory_note_number: "goes",
@@ -185,6 +188,10 @@ export interface Projects {
 	enforce(decisions: Decision[]): void;
 	/** "No on all computers", and taking it back. */
 	block(projectId: string, blocked: boolean): void;
+	/** "Keep to itself": nothing of the project reaches another. */
+	keepApart(projectId: string, apart: boolean): void;
+	/** Makes the switches hold, where the database is older than one of them. */
+	enforceApart(): void;
 	/** "Keep" after a computer stopped sending. Deleting is not done here. */
 	keep(projectId: string, deviceId: string): void;
 	grant(deviceId: string, projectId: string, granted: boolean): void;
@@ -201,6 +208,10 @@ export function createProjects(deps: {
 	takesFacts?: () => boolean;
 	/** `Activity.move`: what was reported for a project that is joined into another is sealed, so its store moves it. */
 	moveActivity: (from: string, into: string) => void;
+	/** The switches "Keep to itself", which a restore does not bring back. */
+	apart?: ApartList;
+	/** A project was kept to itself or let go again: its topics and pages follow. */
+	apartChanged?: (projectId: string, apart: boolean) => void;
 }): Projects {
 	const { db, clock } = deps;
 
@@ -540,6 +551,8 @@ export function createProjects(deps: {
 			const entries = entriesIn(other.id);
 			return (
 				!other.blocked &&
+				// one kept to itself takes nothing with it into one that is not
+				(other.apart || !own.apart) &&
 				!entries.some((e) => e.deviceId !== deviceId && e.answer === "no") &&
 				// two Yes make one project; before that they stay apart
 				(entries.some((e) => e.answer === "yes") ||
@@ -623,6 +636,80 @@ export function createProjects(deps: {
 				if (answer === "yes" && now)
 					tryJoin(now.projectId, deviceId, undefined, "app");
 			}
+	}
+
+	function setApart(project: Project, apart: boolean) {
+		if (project.apart === apart) return;
+		db.update(memoryProject)
+			.set({ apart })
+			.where(eq(memoryProject.id, project.id))
+			.run();
+		deps.apartChanged?.(project.id, apart);
+	}
+
+	/** A project is kept to itself where another of its repository is, or where a restore forgot that its folder was. */
+	function keptTogether(projectId: string, deviceId: string, localId: string) {
+		const project = projectOf(projectId) as Project;
+		const all = [project, ...siblings(project)];
+		if (
+			!all.some((p) => p.apart) &&
+			deps.apart?.folder(deviceId, localId) !== true
+		)
+			return;
+		for (const each of all) {
+			if (each.apart) continue;
+			// noted, so that it holds after a restore also for this folder; it only tightens, so a failure stops nothing
+			deps.apart?.record({
+				project: each.id,
+				folders: [{ device: deviceId, folder: localId }],
+				apart: true,
+				at: clock(),
+			});
+			setApart(each, true);
+		}
+	}
+
+	/** "Keep to itself" for a project and every other of its repository; noted before anything changes. */
+	function keepApart(projectId: string, apart: boolean) {
+		const project = projectOf(projectId);
+		if (!project) throw new NeoError("NOT_FOUND", "No such project");
+		const all = [project, ...siblings(project)];
+		const folders = all.flatMap((each) =>
+			entriesIn(each.id).map((e) => ({
+				device: e.deviceId,
+				folder: e.localId,
+			})),
+		);
+		const at = clock();
+		for (const each of all)
+			if (
+				deps.apart &&
+				!deps.apart.record({ project: each.id, folders, apart, at })
+			)
+				throw new NeoError(
+					"UNAVAILABLE",
+					"This cannot be noted down, so nothing was changed",
+				);
+		for (const each of all) setApart(each, apart);
+	}
+
+	/** After a restore: what was kept to itself is so again. It only ever tightens. */
+	function enforceApart() {
+		for (const entry of deps.apart?.last() ?? []) {
+			if (!entry.apart) continue;
+			const ids = new Set([entry.project]);
+			for (const { device, folder } of entry.folders) {
+				const found = entryOf(device, folder);
+				if (found && deps.apart?.folder(device, folder) === true)
+					ids.add(found.projectId);
+			}
+			for (const id of ids) {
+				const project = projectOf(id);
+				if (!project) continue;
+				for (const each of [project, ...siblings(project)])
+					setApart(projectOf(each.id) as Project, true);
+			}
+		}
 	}
 
 	/** What a computer last said of some of its folders. */
@@ -882,6 +969,8 @@ export function createProjects(deps: {
 					if (now.blocked || siblings(now).some((other) => other.blocked))
 						block(own.id, true, true);
 				}
+				// before a join: a folder that was kept to itself moves into no project that is not
+				keptTogether(own.id, deviceId, localId);
 				apply(own.id, deviceId, answer, request.older, "device");
 				if (request.folder !== undefined)
 					db.update(memoryAnswer)
@@ -1124,6 +1213,11 @@ export function createProjects(deps: {
 				block(projectId, blocked, true);
 				settleHolds(db, clock());
 			}),
+
+		keepApart: (projectId, apart) =>
+			db.transaction(() => keepApart(projectId, apart)),
+
+		enforceApart: () => db.transaction(() => enforceApart()),
 
 		keep(projectId, deviceId) {
 			db.update(memoryAnswer)

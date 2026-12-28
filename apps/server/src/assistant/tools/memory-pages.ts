@@ -65,6 +65,7 @@ export const memoryPagesTools: ToolModule = (registry, deps) => {
 
 	registry.registerTool({
 		name: "memory_page_read",
+		shows: "read",
 		policy: { app: "memory", kind: "view" },
 		description:
 			"Memory's pages in Notes. Without `page`: the list of pages with their ids. With it: the page, with the id of each paragraph neod wrote and the facts behind it, and the owner's own words.",
@@ -79,6 +80,7 @@ export const memoryPagesTools: ToolModule = (registry, deps) => {
 
 	registry.registerTool({
 		name: "memory_page_write",
+		shows: "change",
 		policy: { app: "memory", kind: "change" },
 		description:
 			"Write a Memory page, only when the owner asked for it in this conversation. Name `page` to change one, `title` for a new topic page, or `project` for that project's own page. Every paragraph is one or two plain sentences and rests on `facts` (ids from memory_search, of one project). `replaces` rewrites one of neod's paragraphs, `remove` takes neod's paragraphs off. The owner's own paragraphs and the rules cannot be changed. The owner sees the change and allows it once.",
@@ -93,12 +95,28 @@ export const memoryPagesTools: ToolModule = (registry, deps) => {
 		},
 		async execute(input, ctx) {
 			const plan = taken(ctx.callId, input);
-			return { text: use(() => assist.write(input as PageWrite, plan)).text };
+			const { text, compared } = use(() =>
+				assist.write(input as PageWrite, plan),
+			);
+			const { title, before, after, facts, projects } = compared;
+			return {
+				text,
+				projects,
+				facts: {
+					change: {
+						path: title,
+						before,
+						after,
+						refs: facts,
+					},
+				},
+			};
 		},
 	});
 
 	registry.registerTool({
 		name: "memory_page_delete",
+		shows: "pairs",
 		policy: { app: "memory", kind: "change" },
 		description:
 			"Put a Memory page in the trash of Notes, only when the owner asked for it in this conversation. The owner sees what goes and which pages link to it, and allows it once.",

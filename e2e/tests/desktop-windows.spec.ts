@@ -878,3 +878,97 @@ test.describe("with a finger", () => {
 		await expect(dock(page).locator(".dk.min")).toHaveCount(24);
 	});
 });
+
+/** Drags a window by a part of its title bar that is no button and no tab. */
+async function dragBar(page: Page, win: Locator, x: number, y: number) {
+	const bar = await box(win.locator(".wm-bar"));
+	const middleY = bar.y + bar.height / 2;
+	const grab = await page.evaluate(
+		({ left, right, top }) => {
+			for (let at = right - 8; at > left + 80; at -= 6) {
+				const under = document.elementFromPoint(at, top);
+				if (
+					under?.closest(".wm-bar") &&
+					!under.closest("button, a, input, [data-no-drag], [role=tab]")
+				)
+					return at;
+			}
+			return null;
+		},
+		{ left: bar.x, right: bar.x + bar.width, top: middleY },
+	);
+	if (grab === null) throw new Error("no free spot on the title bar");
+	await page.mouse.move(grab, middleY);
+	await page.mouse.down();
+	await page.mouse.move(x, y, { steps: 12 });
+	await page.mouse.up();
+}
+
+test("a window dragged from one place to the next takes the whole of the new place, and the terminal's text follows", async ({
+	page,
+	server,
+}) => {
+	await openTwo(page, server);
+	await dockIcon(page, "Terminal").click();
+	const terminal = appWin(page, "terminal");
+	await terminal
+		.getByRole("link", { name: /New session/ })
+		.first()
+		.click();
+	await page.getByLabel("Session name").fill("work");
+	await page.getByRole("button", { name: "Create session" }).click();
+	await expect(terminal.locator(".trm-status")).toContainText("Controller");
+	const layer = await box(page.getByTestId("window-layer"));
+	const whole = async () => {
+		const at = await box(terminal);
+		return [at.x, at.y, at.width, at.height].map(Math.round);
+	};
+	/** How far the text area ends from the window's right and bottom edge; it grows in whole cells. */
+	const gaps = async () => {
+		const win = await box(terminal);
+		const text = await box(terminal.locator(".xterm-screen"));
+		return {
+			right: win.x + win.width - (text.x + text.width),
+			bottom: win.y + win.height - (text.y + text.height),
+		};
+	};
+	const follows = async (first: { right: number; bottom: number }) => {
+		await expect
+			.poll(async () => {
+				const now = await gaps();
+				return Math.max(
+					Math.abs(now.right - first.right),
+					Math.abs(now.bottom - first.bottom),
+				);
+			})
+			.toBeLessThan(24);
+	};
+
+	await dragBar(page, terminal, layer.x + 1, layer.y + layer.height / 2);
+	await expect(terminal).toHaveAttribute("data-state", "tiled");
+	const left = await box(terminal);
+	expect(left.x).toBeCloseTo(layer.x, 0);
+	expect(left.width).toBeCloseTo(layer.width / 2, 0);
+	// The text takes the window's new size a moment later.
+	await expect.poll(async () => (await gaps()).bottom).toBeLessThan(80);
+	const first = await gaps();
+
+	await dragBar(
+		page,
+		terminal,
+		layer.x + layer.width - 1,
+		layer.y + layer.height / 2,
+	);
+	await expect
+		.poll(whole)
+		.toEqual(
+			[left.x + left.width, left.y, left.width, left.height].map(Math.round),
+		);
+	await follows(first);
+
+	await dragBar(page, terminal, layer.x + 1, layer.y + 1);
+	await expect
+		.poll(whole)
+		.toEqual([left.x, left.y, left.width, left.height / 2].map(Math.round));
+	await follows(first);
+});

@@ -48,7 +48,7 @@ function ConnectionsBody({ size }: { size: TileSize }) {
 									{r.peerName || r.peerIp}
 									<span className="dim"> {r.ownerLabel}</span>
 								</span>
-								<span className="hm-rs">
+								<span className="hm-rs hm-proto">
 									{r.proto}/{r.port}
 								</span>
 								{size === "2x1" ? null : (

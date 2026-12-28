@@ -103,7 +103,8 @@ export async function createAppHarness(options: AppHarnessOptions = {}) {
 			},
 			toolModules: [
 				(registry) => {
-					for (const tool of options.tools ?? []) registry.registerTool(tool);
+					for (const tool of options.tools ?? [])
+						registry.registerTool({ shows: "none", ...tool });
 				},
 				...(options.modules ?? []),
 			],

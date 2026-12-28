@@ -68,9 +68,23 @@ function setup(
 	const clock = mock.clock(on);
 	const sent: Sent[] = [];
 	const asked: string[] = [];
+	/** The texts of each row added for a person to open: the line, then what Claude is given. */
+	const rows: string[][] = [];
 	const bytes = new TextEncoder().encode(TRANSCRIPT);
 	const answers = new Map<string, unknown>();
 	mock.store(on);
+	on(
+		"session.append",
+		(
+			_$: unknown,
+			e: { message: { name?: string; content: { text: string }[] } },
+			next: (event: unknown) => unknown,
+		) => {
+			if (e.message.name === "neo.memory")
+				rows.push(e.message.content.map((block) => block.text));
+			return next(e);
+		},
+	);
 	on("env.get", (_$: unknown, e: { name: string }) => ({
 		value: e.name === "HOME" ? "/home/user" : undefined,
 	}));
@@ -209,7 +223,7 @@ function setup(
 		},
 	);
 	on("session.start", () => ({ cwd: ROOT }));
-	return { clock, sent, asked };
+	return { clock, sent, asked, rows };
 }
 
 const start = { surface: "terminal", isInteractive: true, cwd: ROOT } as const;
@@ -272,15 +286,18 @@ test(
 	"after a Yes: the summary comes with the first prompt, the tools answer, and only typed commands remember",
 	{ options: OPTIONS },
 	async ($, on) => {
-		const { clock, sent } = setup(on, "Yes");
+		const { clock, sent, rows } = setup(on, "Yes");
 		await $.session.start(start);
 		await clock.settle();
 		await clock.advance(70_000);
 		const typed = { wait: false, origin: { kind: "composer" as const } };
+		const given = () => rows.filter((row) => row[1] === SUMMARY).length;
 		const first = await $.prompt.submit({ ...typed, text: "hello" });
-		expect(first.context).toContain(SUMMARY);
-		const second = await $.prompt.submit({ ...typed, text: "again" });
-		expect((second.context ?? []).includes(SUMMARY)).toBe(false);
+		// as a row a person can open, not beside the prompt as well
+		expect(given()).toBe(1);
+		expect((first.context ?? []).includes(SUMMARY)).toBe(false);
+		await $.prompt.submit({ ...typed, text: "again" });
+		expect(given()).toBe(1);
 		const found = await $.tool.call({
 			tool: "mcp__neo__memory_search",
 			query: "hose",

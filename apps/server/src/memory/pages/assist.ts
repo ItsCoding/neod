@@ -62,7 +62,21 @@ export interface PageAssist {
 	read(page: string): string;
 	planWrite(input: PageWrite): PagePlan;
 	/** Refused unless it is still what `shown` showed. */
-	write(input: PageWrite, shown: PagePlan): { page: string; text: string };
+	write(
+		input: PageWrite,
+		shown: PagePlan,
+	): {
+		page: string;
+		text: string;
+		/** The page as the card compared it, for the view of the change. */
+		compared: {
+			title: string;
+			before: string;
+			after: string;
+			facts: string[];
+			projects: string[];
+		};
+	};
 	planDelete(page: string): PagePlan;
 	delete(page: string, shown: PagePlan): void;
 }
@@ -501,7 +515,16 @@ export function createPageAssist(deps: PageAssistDeps): PageAssist {
 			change: diff.lines,
 			base: to.row ? baseOf(to.row, to.title) : hashOf([to.project, to.title]),
 		};
-		return { plan, changes, to };
+		const both = [...before, ...after];
+		const compared = {
+			title: to.title,
+			before: shownLines(before),
+			after: shownLines(after),
+			// whose facts and projects these texts are: what a chat keeps of them goes with a deletion of either
+			facts: [...new Set(both.flatMap((line) => line.facts ?? []))],
+			projects: [...new Set(both.flatMap((line) => line.project ?? []))],
+		};
+		return { plan, changes, to, compared };
 	}
 
 	const unchanged = (now: PagePlan, shown: PagePlan) =>
@@ -586,7 +609,7 @@ export function createPageAssist(deps: PageAssistDeps): PageAssist {
 		planWrite: (input) => compose(input).plan,
 
 		write(input, shown) {
-			const { plan, changes, to } = compose(input);
+			const { plan, changes, to, compared } = compose(input);
 			if (!unchanged(plan, shown)) throw new NeoError("CONFLICT", CHANGED);
 			const touched = db.transaction(() =>
 				section.apply(changes, "assistant", "assistant"),
@@ -596,11 +619,13 @@ export function createPageAssist(deps: PageAssistDeps): PageAssist {
 			if (touched.length === 0 || !page)
 				throw new NeoError("CONFLICT", CHANGED);
 			for (const changed of touched) deps.sync(changed);
+			// what the page rests on now; the projects of what was taken off are in `compared`
 			const projects = [
 				...new Set(pages.paragraphs({ page }).map((p) => p.project)),
 			];
 			return {
 				page,
+				compared,
 				text: fencedMemory(randomBytes(6).toString("hex"), projects, [
 					`Written on page ${page}.`,
 				]),

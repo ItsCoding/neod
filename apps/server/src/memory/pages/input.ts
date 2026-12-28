@@ -14,6 +14,7 @@ import {
 import { eq } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import { memoryAnswer, memoryProject } from "../../db/schema.js";
+import { apartUnknown } from "../apart-list.js";
 import { heldBack } from "../facts/permission.js";
 import { type Facts, factDevice } from "../facts/store.js";
 import { answersFor, saidByComputer } from "../installation.js";
@@ -133,9 +134,20 @@ export function mayWriteFrom(db: Db, project: string, device: string): boolean {
 	);
 }
 
+/** "Keep to itself": nothing of the project goes into another project's request. */
+export const isApart = (db: Db, project: string): boolean =>
+	apartUnknown(db) ||
+	db
+		.select({ apart: memoryProject.apart })
+		.from(memoryProject)
+		.where(eq(memoryProject.id, project))
+		.get()?.apart === true;
+
 export interface CollectDeps {
 	/** `mayWrite`, and no deletion of the project noted. */
 	allowed(project: string): boolean;
+	/** `isApart`. */
+	apart(project: string): boolean;
 	/** `mayWriteFrom`. */
 	allowedFrom(project: string, device: string): boolean;
 	facts: Pick<Facts, "get" | "changed">;
@@ -173,10 +185,16 @@ function listPages(
 			renamable: false,
 		});
 
+	const alone = deps.apart(project);
 	const topics = deps.pages.rows().flatMap((page) => {
 		if (page.kind !== "topic") return [];
+		const maker = page.madeBy;
+		// a project kept to itself writes on pages of its own alone, and nobody else on a page it made: an answer that was
+		// sent such a page is thrown away, so sending one would be paid for every night
+		if (maker !== project && (alone || (maker !== null && deps.apart(maker))))
+			return [];
 		// a title can say what a project is about: it goes only while the project whose run made the page may be sent
-		const told = page.madeBy !== null && deps.allowed(page.madeBy);
+		const told = maker !== null && deps.allowed(maker);
 		if (!told && !written.has(page.id)) return [];
 		const note = deps.note(page.noteId);
 		return note ? [{ page, title: note.title, told }] : [];

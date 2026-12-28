@@ -1,4 +1,5 @@
 import type { AutonomyLevel, StoredToolOutcome, ToolRisk } from "@neo/shared";
+import { TOOL_NAMES } from "./tool-names";
 import type { PendingApproval } from "./watch";
 
 // Tool calls and approval cards as the thread shows them, read from the message's tool parts (`tool-<name>` and `dynamic-tool`).
@@ -118,26 +119,41 @@ export function humanizeTool(name: string): string {
 }
 
 /** The two tools that change a fact of Memory: named in words, and their input is never on the page. */
-const MEMORY_CHANGES: Record<string, string> = {
-	memory_correct: "Correct a fact",
-	memory_delete: "Delete a fact",
-};
+const MEMORY_CHANGES = new Map([
+	["memory_correct", "Correct a fact"],
+	["memory_delete", "Delete a fact"],
+]);
 
-const WEB_VERB: Record<string, { verb: string; key: string }> = {
-	web_search: { verb: "Searched:", key: "query" },
-	web_fetch: { verb: "Fetched:", key: "url" },
-};
+/** The input a web tool was aimed at. */
+const WEB_TARGET = new Map([
+	["web_search", "query"],
+	["web_fetch", "url"],
+]);
 
-/** The one-line label of a tool row: what the tool is, and what it was aimed at (the first named field of its input). */
+/** `toolLabel` with the plain name of the tool, as a row and its open part say it. */
+export function rowLabel(view: Pick<ToolView, "name" | "title" | "input">): {
+	verb: string;
+	target: string;
+} {
+	const label = toolLabel(view);
+	return Object.hasOwn(TOOL_NAMES, view.name)
+		? { ...label, verb: TOOL_NAMES[view.name] as string }
+		: label;
+}
+
+/** What a tool is and what it was aimed at (the first named field of its input), as an approval card asks about it. */
 export function toolLabel(view: Pick<ToolView, "name" | "title" | "input">): {
 	verb: string;
 	target: string;
 } {
 	const input = asRecord(view.input);
-	// The server tools of web access read as what they did: "Searched: <query>", "Fetched: <address>".
-	const web = WEB_VERB[view.name];
-	if (web) return { verb: web.verb, target: asString(input?.[web.key]) ?? "" };
-	const change = MEMORY_CHANGES[view.name];
+	const webTarget = WEB_TARGET.get(view.name);
+	if (webTarget)
+		return {
+			verb: TOOL_NAMES[view.name] as string,
+			target: asString(input?.[webTarget]) ?? "",
+		};
+	const change = MEMORY_CHANGES.get(view.name);
 	if (change) return { verb: change, target: "" };
 	let target = "";
 	if (input) {
@@ -214,7 +230,7 @@ function webFound(view: Pick<ToolView, "name" | "output">): {
 	return { summary: "", lines: [] };
 }
 
-const isWebTool = (name: string) => name in WEB_VERB;
+const isWebTool = (name: string) => WEB_TARGET.has(name);
 
 /** The short result of a finished call: its error sentence, or the first line of its output. */
 export function toolResult(view: ToolView): string {
@@ -374,7 +390,7 @@ export function approvalView(
 		// The web card shows the reason and the queries in their own form, not the input's JSON.
 		// a change of a fact that waits without neod's lines shows the input, so that nothing is allowed unseen
 		details:
-			info?.card || (name in MEMORY_CHANGES && status !== "wait")
+			info?.card || (MEMORY_CHANGES.has(name) && status !== "wait")
 				? null
 				: !gate && detailText && detailText !== "{}"
 					? detailText
@@ -395,4 +411,26 @@ export function approvalView(
 		failure:
 			status === "failed" ? (view?.errorText ?? "The tool failed.") : null,
 	};
+}
+
+/** The tools whose steps show a machine's screen. */
+const SCREEN_TOOLS = new Set(["computer", "machine_wait"]);
+
+/** Whether the run that answers the owner's last message has used a machine's screen. */
+export function screenStep(
+	messages: readonly { role: string; parts: unknown[] }[],
+): boolean {
+	for (let at = messages.length - 1; at >= 0; at--) {
+		const message = messages[at] as (typeof messages)[number];
+		if (message.role === "user") return false;
+		if (
+			message.parts.some((part) =>
+				SCREEN_TOOLS.has(
+					toolView(part as Parameters<typeof toolView>[0])?.name ?? "",
+				),
+			)
+		)
+			return true;
+	}
+	return false;
 }

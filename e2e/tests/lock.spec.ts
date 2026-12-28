@@ -26,9 +26,8 @@ test("a session that was revoked: the sign-in over the desktop says why, and the
 	await firstRunSetup(page, server);
 	await expect(page).toHaveURL(/\/home$/);
 	const status = page.getByRole("region", { name: "System status" });
-	await expect(status.getByRole("heading")).toHaveText(
-		/All systems operational|Needs attention|Checking/,
-	);
+	// connected: the uptime stands alone behind the host's name
+	await expect(status.locator(".hm-host")).toHaveText(/^up /);
 
 	// The owner ran `sudo neo sessions revoke`: the socket is gone, and the next call that is made finds out.
 	neoCli(server, "sessions", "revoke");
@@ -70,10 +69,9 @@ test("a session that was revoked: the sign-in over the desktop says why, and the
 	await cover.getByLabel("Password", { exact: true }).fill(PASSWORD);
 	await cover.getByRole("button", { name: "Sign in" }).click();
 	await expect(cover).toHaveCount(0);
-	await expect(status.getByRole("heading")).toHaveText(
-		/All systems operational|Needs attention|Checking/,
-		{ timeout: 3_500 },
-	);
+	await expect(status.locator(".hm-host")).toHaveText(/^up /, {
+		timeout: 3_500,
+	});
 	await expect(status.getByText("Reconnecting")).toHaveCount(0);
 });
 

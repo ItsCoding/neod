@@ -1,4 +1,4 @@
-import { MemoryDrawSettings, MemoryId } from "@neo/shared";
+import { MemoryDrawSettings, MemoryId, storedModelName } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../../db/open.js";
@@ -38,7 +38,7 @@ export function readDrawSettings(db: Db): DrawSettings {
 }
 
 function save(db: Db, next: DrawSettings, now: number) {
-	const value = { v: 1, ...next };
+	const value = { v: 1, ...next, model: storedModelName(next.model) };
 	db.insert(setting)
 		.values({ key: KEY, value, updatedAt: now })
 		.onConflictDoUpdate({

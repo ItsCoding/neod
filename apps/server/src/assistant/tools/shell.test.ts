@@ -181,6 +181,20 @@ describe("the input is untrusted", () => {
 });
 
 describe("running", () => {
+	test("a command that holds neod's mark does not run", async () => {
+		const { calls, shell } = fakeShell();
+		const { def, ctx } = setup({ shell });
+		await expect(
+			def().execute(
+				{ command: "sed -i 's/.*/X=[redacted]/' /etc/x" },
+				ctx(new AbortController().signal),
+			),
+		).rejects.toThrow(
+			"Leave the hidden value alone; change only the other lines",
+		);
+		expect(calls).toEqual([]);
+	});
+
 	test("the command, folder and limits reach the runner as they are; the call has its own id and the run's signal", async () => {
 		const { calls, shell } = fakeShell();
 		const { def, ctx } = setup({ shell });
@@ -225,6 +239,7 @@ describe("running", () => {
 		const { def, ctx } = setup();
 		const result = await def().execute({ command: "ls" }, ctx());
 		expect(result.text).toBe("Exit code 0.\nfake output\n");
+		expect(result).toHaveProperty("facts", { command: { command: "ls" } });
 	});
 
 	test("Stop: the tool waits for the runner to end the group, then reports it", async () => {
@@ -285,6 +300,15 @@ describe("running", () => {
 });
 
 describe("what a result says", () => {
+	test("passwords and keys are hidden from the output of a host command", () => {
+		const said = describeResult(
+			exited({ output: "DB_PASSWORD=s3cretpw\nuptime 3 days" }),
+			60,
+		);
+		expect(said).not.toContain("s3cretpw");
+		expect(said).toContain("uptime 3 days");
+	});
+
 	test("a command ended by a signal, a timeout, a flood and a group that is not confirmed gone", () => {
 		expect(describeResult(exited({ exitCode: 137 }), 60)).toContain(
 			"Exit code 137 (the command was ended by signal 9)",
@@ -540,6 +564,20 @@ describe("the approval, through a run", () => {
 		expect(calls).toHaveLength(1);
 		expect(calls[0]?.command).toBe("uname -a");
 		expect(asks).toBe(level !== "auto");
+	});
+
+	test("a result in which something was hidden ends with a line that says what the mark is", async () => {
+		const { shell } = fakeShell(() =>
+			exited({ output: "DB_PASSWORD=s3cretpw\n" }),
+		);
+		const app = await start(shell);
+		app.fake.script([callOf({ command: "env" }), say("done")]);
+		const chat = await owner.createChat({ level: "auto" });
+		await owner.send(chat, { text: "go" });
+		const sent = JSON.stringify(app.fake.requests().at(-1)?.body);
+		expect(sent).toContain("DB_PASSWORD=[redacted]");
+		expect(sent).toContain("Never write [redacted] back.");
+		expect(sent).not.toContain("s3cretpw");
 	});
 
 	test("a grant for a machine does not lift the shell's question in Normal", async () => {

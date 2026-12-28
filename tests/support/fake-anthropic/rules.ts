@@ -546,18 +546,19 @@ export class PromptCache {
 	}
 }
 
+/** A call the API ran itself, or its result. */
+const isServerBlock = (block: Block) =>
+	block.type === "server_tool_use" ||
+	block.type === "web_search_tool_result" ||
+	block.type === "web_fetch_tool_result";
+
 /** What an assistant turn says, without presentation: adjacent text joined, empty text dropped. */
 function meaning(content: unknown): string {
 	const out: Block[] = [];
 	for (const block of asBlocks(content)) {
 		// What the API ran itself (a web search or fetch and its result) may be left out of the history the client sends back: the
 		// real API takes it either way, and a client that does not store the provider's encrypted results cannot send them.
-		if (
-			block.type === "server_tool_use" ||
-			block.type === "web_search_tool_result" ||
-			block.type === "web_fetch_tool_result"
-		)
-			continue;
+		if (isServerBlock(block)) continue;
 		if (block.type === "text") {
 			const text = String(block.text ?? "");
 			if (!text) continue;
@@ -636,10 +637,15 @@ export class History {
 			canonical({
 				system: asBlocks(body.system),
 				tools,
-				messages: messages.map((message) => ({
-					...message,
-					content: asBlocks(message.content),
-				})),
+				// What the API ran itself may be left out of the history (`meaning`), so it does not tell two histories apart.
+				messages: messages
+					.map((message) => ({
+						...message,
+						content: asBlocks(message.content).filter(
+							(block) => !isServerBlock(block),
+						),
+					}))
+					.filter((message) => message.content.length > 0),
 			}),
 		);
 	}
@@ -662,7 +668,9 @@ export class History {
 				? before
 				: [...before, { role: "assistant", content: sent.slice(0, from) }];
 		for (const answer of this.answers.get(this.keyOf(body, asked)) ?? []) {
-			const blocks = asBlocks(answer.content);
+			const blocks = asBlocks(answer.content).filter(
+				(block) => !isServerBlock(block),
+			);
 			if (blocks.length === 0 || from + blocks.length > sent.length) continue;
 			if (meaning(sent.slice(from, from + blocks.length)) !== meaning(blocks))
 				continue;
@@ -683,7 +691,8 @@ export class History {
 		const sent = body.messages[last]?.content;
 		if (answers.some((answer) => meaning(sent) === meaning(answer.content)))
 			return undefined;
-		if (this.continues(body, body.messages.slice(0, last), asBlocks(sent)))
+		const said = asBlocks(sent).filter((block) => !isServerBlock(block));
+		if (this.continues(body, body.messages.slice(0, last), said))
 			return undefined;
 		// A stopped turn comes back as the start of its text, and only when the caller really stopped the stream.
 		// The whole text without its other blocks is not that.

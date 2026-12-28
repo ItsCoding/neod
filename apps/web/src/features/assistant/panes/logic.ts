@@ -22,8 +22,8 @@ export const MEMORY_LIMITS = { ownerChars: 2_000 } as const;
 export const DELETE_ALL_PHRASE = "delete all chats";
 
 const MODEL_IDS: readonly AssistantModel[] = [
-	"claude-sonnet-5-5",
-	"claude-opus-5-5",
+	"claude-sonnet-5-6",
+	"claude-opus-5-6",
 	"claude-haiku-5-5",
 ];
 
@@ -106,12 +106,14 @@ function usdProblem(text: string, what: string): string | null {
 	return null;
 }
 
-/** What is wrong with the form, field by field. Empty means the form can be saved. */
+/** What is wrong with the form, field by field. Empty means the form can be saved. `saved`: the model the server holds now. */
 export function settingsProblems(
 	form: SettingsForm,
+	saved?: string,
 ): Partial<Record<SettingsField, string>> {
 	const problems: Partial<Record<SettingsField, string>> = {};
-	if (!MODEL_IDS.includes(form.model))
+	// an unchanged model is not written, also one this page does not know
+	if (form.model !== saved && !MODEL_IDS.includes(form.model))
 		problems.model = "Pick one of the models.";
 	if (!AutonomyLevel.safeParse(form.defaultLevel).success) {
 		problems.defaultLevel = "Pick Ask, Normal or Auto.";

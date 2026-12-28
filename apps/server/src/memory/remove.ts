@@ -131,6 +131,8 @@ export function createRemoval(deps: {
 	drawn?: Drawn;
 	/** The shared folder: what computers wrote there goes like what they reported. */
 	agentFiles?: Pick<AgentFiles, "erase">;
+	/** Topics left without a fact go with their names. */
+	topics?: { sweep(): void };
 	/** Notes and summaries imported from claude-mem. */
 	imported?: Imported;
 	/** Memory's pages: how much of them goes with whole projects, and what is noted for them beside the deletion. */
@@ -448,6 +450,7 @@ export function createRemoval(deps: {
 		await erase(projectId, null, () => {
 			db.delete(memoryProject).where(eq(memoryProject.id, projectId)).run();
 		});
+		deps.topics?.sweep();
 		checkpoint();
 		// once more: rows that arrived between the first telling and the project's end
 		await tell({ projects: [projectId], sessions: [] });

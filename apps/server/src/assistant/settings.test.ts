@@ -19,7 +19,7 @@ function setup() {
 }
 
 const DEFAULTS = {
-	defaultModel: "claude-sonnet-5-5",
+	defaultModel: "claude-sonnet-5-6",
 	defaultLevel: "normal",
 	warnChatUsd: 5,
 	warnMonthUsd: 100,
@@ -54,7 +54,14 @@ describe("assistant settings", () => {
 				.from(setting)
 				.all()
 				.filter((row) => row.key.startsWith("assistant.")),
-		).toEqual([{ key: ASSISTANT_SETTINGS_KEY, value: next, updatedAt: 20 }]);
+		).toEqual([
+			{
+				key: ASSISTANT_SETTINGS_KEY,
+				// the model under the name an older neod knows
+				value: { ...next, defaultModel: "claude-sonnet-5-5" },
+				updatedAt: 20,
+			},
+		]);
 	});
 
 	test("every field can be changed to a valid value", () => {

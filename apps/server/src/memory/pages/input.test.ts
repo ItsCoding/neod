@@ -12,6 +12,7 @@ import {
 	type CollectDeps,
 	type Cursor,
 	collectWrite,
+	isApart,
 	mayWrite,
 	mayWriteFrom,
 } from "./input.js";
@@ -43,6 +44,7 @@ beforeEach(() => {
 const deps = (): CollectDeps => ({
 	allowed: (project) => !going.has(project) && mayWrite(h.db, project),
 	allowedFrom: (project, device) => mayWriteFrom(h.db, project, device),
+	apart: (project) => isApart(h.db, project),
 	facts: h.facts,
 	pages: h.pages,
 	note: (id) => {
@@ -368,6 +370,15 @@ describe("the titles of other projects' topic pages", () => {
 		["answered No", () => answered("d9", "no", "p2")],
 		["being deleted", () => void going.add("p2")],
 		[
+			"kept to itself",
+			() =>
+				void h.db
+					.update(memoryProject)
+					.set({ apart: true })
+					.where(eq(memoryProject.id, "p2"))
+					.run(),
+		],
+		[
 			"gone",
 			() =>
 				void h.db.delete(memoryProject).where(eq(memoryProject.id, "p2")).run(),
@@ -382,6 +393,20 @@ describe("the titles of other projects' topic pages", () => {
 			expect(input.pages.map((p) => p.n)).toEqual([0]);
 			expect(JSON.stringify(input)).not.toContain("zzmarker");
 		});
+
+	test("a project kept to itself is offered its own pages alone", () => {
+		topic("a", "zzmarker plans", "p2");
+		const own = topic("b", "Pond", "p1");
+		h.fact("p1", "The pond is filled in May");
+		h.db
+			.update(memoryProject)
+			.set({ apart: true })
+			.where(eq(memoryProject.id, "p1"))
+			.run();
+		const { input } = must();
+		expect(input.pages.map((p) => p.id).slice(1)).toEqual([own.id]);
+		expect(JSON.stringify(input)).not.toContain("zzmarker");
+	});
 
 	test("such a page this project writes on is listed without its title", () => {
 		const page = topic("a", "zzmarker plans", "p2");

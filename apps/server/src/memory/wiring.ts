@@ -33,7 +33,9 @@ import {
 } from "./after-restore.js";
 import { type AgentRights, createAgentRights } from "./agent-files/rights.js";
 import { type AgentFiles, createAgentFiles } from "./agent-files/store.js";
+import { createApartList, noteApartUnknown } from "./apart-list.js";
 import { createMemoryChanges, type MemoryChanges } from "./changes.js";
+import { type CliFiles, readCli } from "./cli.js";
 import { type ComputerLinks, createComputerLinks } from "./computer-links.js";
 import {
 	applyDecisions,
@@ -41,7 +43,7 @@ import {
 	type DecisionLog,
 } from "./decisions.js";
 import { createDevices, type Devices } from "./devices.js";
-import { createIndexDocs } from "./docs.js";
+import { createIndexDocs, docId, FACT_DOCS } from "./docs.js";
 import { createDrawModel, type DrawModel } from "./draw/model.js";
 import { createPending, type Pending } from "./draw/pending.js";
 import { createDrawQueue, type DrawQueue } from "./draw/queue.js";
@@ -49,12 +51,14 @@ import { readDrawSettings } from "./draw/settings.js";
 import { MemoryLater } from "./errors.js";
 import { createExport, type MemoryExport } from "./export.js";
 import { createFactsApp, type FactsApp } from "./facts/app.js";
+import { createLinksView, type LinksView } from "./facts/links-view.js";
 import {
 	createNoteMirror,
 	createNotes,
 	type FactNotes,
 } from "./facts/notes.js";
 import { createFacts, type Facts, factDevice } from "./facts/store.js";
+import { createTopics, type Topics } from "./facts/topics.js";
 import { createGithub, type Github } from "./github/sync.js";
 import {
 	type ClaudeMemImport,
@@ -79,7 +83,9 @@ import {
 	createFactKeys,
 	createNoteKeys,
 	createProjectKeys,
+	createTopicKey,
 } from "./keys.js";
+import { createLists, type Lists } from "./lists.js";
 import {
 	createLocations,
 	type LocationDeps,
@@ -91,7 +97,8 @@ import { createMemoryMachines, type MemoryMachines } from "./machines.js";
 import { createMemoryMcp } from "./mcp.js";
 import { createMoveJob } from "./move-job.js";
 import type { MemoryNasBind } from "./nas-bind.js";
-import { mayWriteFrom } from "./pages/input.js";
+import { createBatches } from "./pages/batches.js";
+import { mayWrite, mayWriteFrom } from "./pages/input.js";
 import { createMemoryMap } from "./pages/map.js";
 import { pageRecords } from "./pages/remove.js";
 import {
@@ -115,6 +122,7 @@ import {
 	type MemoryLimits,
 	type MemoryRouteDeps,
 	registerMemoryRoute,
+	startListNotes,
 } from "./route.js";
 import { createRunningApp, type RunningApp } from "./running/app.js";
 import { notesBy, notesSince, readNotesSettings } from "./running/settings.js";
@@ -124,7 +132,14 @@ import {
 	type RunningNotes,
 	skipNoteNumbers,
 } from "./running/store.js";
-import { createSearch, type Search } from "./search.js";
+import {
+	createSearch,
+	deviceScope,
+	type Search,
+	topicSight,
+} from "./search.js";
+import { createSortRecord } from "./sort/record.js";
+import { createSorting, holdSorting, type Sorting } from "./sort/run.js";
 import { createMemoryTools, type MemoryTools } from "./tools.js";
 import { createViews, type MemoryViews } from "./views.js";
 
@@ -193,7 +208,7 @@ export interface MemoryDeps {
 		apiKey(): string | undefined;
 		usage: Pick<Usage, "reserveMemory" | "sourceMonthMicros"> &
 			/** Without it no page is written: nothing is sent that cannot be counted. */
-			Partial<Pick<Usage, "recordPages">>;
+			Partial<Pick<Usage, "recordPages" | "recordSort">>;
 		baseURL?: string;
 		fetch?: typeof fetch;
 		model?: DrawModel;
@@ -212,6 +227,18 @@ function pageSender(drawing: MemoryDeps["draw"]) {
 		baseURL,
 		fetch,
 		usage: { recordPages, sourceMonthMicros: usage.sourceMonthMicros },
+	};
+}
+
+/** What sorting in is sent with; nothing where the model is a stand-in or its cost cannot be counted. */
+function sortSender(drawing: MemoryDeps["draw"]) {
+	const recordSort = drawing?.usage.recordSort;
+	if (!drawing || drawing.model || !recordSort) return undefined;
+	const { apiKey, baseURL, fetch } = drawing;
+	return {
+		keyed: () => apiKey() !== undefined,
+		batches: createBatches({ apiKey, baseURL, fetch }),
+		usage: { recordSort },
 	};
 }
 
@@ -244,6 +271,8 @@ export interface Memory {
 	raw: RawStore;
 	/** The short facts neod keeps, with their history. */
 	facts: Facts;
+	/** The subjects facts are about, across projects. */
+	topics: Topics;
 	/** After a step of the Assistant was stored: what was deleted while it was made goes from it too. */
 	scrubAgain(): void;
 	activity: Activity;
@@ -255,6 +284,10 @@ export interface Memory {
 	/** Pull requests asked from GitHub. */
 	github: Github;
 	/** The line about a Claude limit, as the settings ask for it. */
+	/** What the screens about topics ask. */
+	links: LinksView;
+	/** "Sort in what is there". Absent: this server cannot send to Claude. */
+	sorting?: Sorting;
 	attention: () => AttentionItem[];
 	agentFiles?: AgentFiles;
 	agentRights: AgentRights;
@@ -272,6 +305,10 @@ export interface Memory {
 	claudeMem: ClaudeMemImport;
 	/** The computers the owner named the same, and what a change would do. */
 	computerLinks: ComputerLinks;
+	/** The lists ticked with the `neod` command that wait for the owner. */
+	lists: Lists;
+	/** Starts the import of the notes a confirmed list asked for, where the computer can. */
+	startListNotes(device: string): void;
 	/** The Assistant's notes, kept as facts of no project. */
 	notes: FactNotes;
 	/** What the memory tools answer. */
@@ -311,6 +348,8 @@ export interface Memory {
 	startMove(to: MemoryLocation): Promise<string>;
 	/** Ends a move: everything stays where it was. */
 	stopMove(): Promise<void>;
+	/** The neod command as neod hands it out, looked at when neod started. */
+	cli: CliFiles | undefined;
 	receiving: {
 		/** Whether the device routes take anything at all: false while the list of decisions is not to be trusted. */
 		open(): boolean;
@@ -337,6 +376,22 @@ export function createMemory(deps: MemoryDeps): Memory {
 	const { db, tokens, clock, log } = deps;
 	const dirs = memoryDirs(deps.dir);
 	const decisions = createDecisionLog(dirs.deletions, log);
+	/** The switches "Keep to itself". Where they cannot be read, nothing is shared until the owner saw it. */
+	const apartList = createApartList(dirs.deletions, log);
+	noteApartUnknown(db, apartList.damaged(), clock());
+	const apartAttention = (): AttentionItem[] =>
+		apartList.damaged()
+			? [
+					{
+						id: "memory-apart-unknown",
+						level: "warn",
+						title: "Memory keeps every project to itself",
+						detail:
+							"The list of what you kept to itself cannot be read, so no project shares anything with another. Open Memory to start the list anew, then check the switch on your projects.",
+						href: "/memory",
+					},
+				]
+			: [];
 	const note = (decision: Parameters<DecisionLog["record"]>[0]) =>
 		void decisions.record(decision);
 	const record = createKeptRecord({
@@ -396,8 +451,13 @@ export function createMemory(deps: MemoryDeps): Memory {
 			}
 		},
 	});
+	const lists = createLists({ db, clock });
+	// the neod command is looked at once: what is offered and what is handed out are the same
+	const cli = readCli();
 	/** Whether rows of "Only facts" folders are taken: decided once the drawing below is put together. */
 	let takesFacts = () => false;
+	/** And the topics and pages of a project that was kept to itself; set once there are any. */
+	let apartChanged = (_project: string, _apart: boolean) => {};
 	const projects = createProjects({
 		db,
 		clock,
@@ -405,6 +465,13 @@ export function createMemory(deps: MemoryDeps): Memory {
 		takesFacts: () => takesFacts(),
 		// the store is made below; a join only happens once all of this stands
 		moveActivity: (from, into) => activity.move(from, into),
+		apart: apartList,
+		apartChanged: (project, apart) => apartChanged(project, apart),
+	});
+	const topics = createTopics({
+		db,
+		key: createTopicKey(deps.secrets),
+		clock,
 	});
 	const factKeys = createFactKeys(deps.secrets);
 	/** A deleted fact leaves the search index at once; set once there is one. */
@@ -505,8 +572,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 	const failed = (what: string) => (error: unknown) =>
 		log?.(what, { code: (error as Error).name });
 	let applied = true;
-	const apply = () =>
-		applyDecisions({
+	const apply = () => {
+		const done = applyDecisions({
 			db,
 			raw,
 			decisions: decisions.read().decisions,
@@ -518,6 +585,10 @@ export function createMemory(deps: MemoryDeps): Memory {
 			unquote: facts.unquote,
 			dropNotes: (ids) => running.drop(ids),
 		});
+		// all in the database is done by now: the names of what went go too
+		topics.sweep();
+		return done;
+	};
 	const pending = createPending({
 		db,
 		keys: createFactKeys(deps.secrets),
@@ -544,6 +615,12 @@ export function createMemory(deps: MemoryDeps): Memory {
 	/** A fact that went takes its paragraphs' text along at once. */
 	const offPages = (ids?: string[]) => pages?.removal.reconcile(ids);
 	factsGone = offPages;
+	apartChanged = (project, apart) => {
+		topics.setApart(project);
+		if (apart) pages?.keptApart(project);
+	};
+	// a database a restore brought back keeps to itself what was, before anything is asked of it
+	projects.enforceApart();
 	/** What a deletion takes besides the conversations. */
 	const drawn: Drawn = {
 		matching: facts.matching,
@@ -582,6 +659,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		noteStatus,
 		drawn,
 		agentFiles,
+		topics,
 		imported: {
 			going: running.imported.going,
 			marks: running.imported.marks,
@@ -647,6 +725,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 	if (indexer) removal.onRemove(indexer.remove);
 	// a corrected or deleted fact leaves the index at once
 	if (indexer) facts.onChange(() => indexer.changed());
+	// and a topic that is left with no fact goes with its name
+	facts.onChange(() => topics.sweep());
 	if (indexer) running.onChange(() => indexer.changed());
 	// and a paragraph written anew is indexed anew
 	if (indexer) pages?.pages.onChange(() => indexer.changed());
@@ -708,6 +788,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		keepMonths: keep.months,
 		gone: decisions.gone,
 		deleteNotes: (ids) => deleteNotes(ids),
+		lists,
 	});
 	removal.onDelete(claudeMem.deleted);
 	const views = createViews({
@@ -767,8 +848,11 @@ export function createMemory(deps: MemoryDeps): Memory {
 		const list = decisions.read().decisions;
 		const named = decisions.state() === "ok" ? namedTogether(list) : null;
 		db.transaction(() => {
+			lists.clear();
 			startAnewAfterRestore(db, at, named);
 			skipNoteNumbers(db);
+			// sorting in that was going waits for a click: nothing goes to Anthropic by itself
+			holdSorting(db, at);
 		});
 	});
 	removal.after(deleted);
@@ -776,7 +860,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 	void deleted.then(() => restore.run());
 	deps.nas?.registerUser?.(async (share) => places.usersOf(share));
 	const listed = () =>
-		applied && (!devices.known() || decisions.state() === "ok");
+		applied &&
+		(!devices.known() || (decisions.state() === "ok" && !apartList.damaged()));
 	const open = () => listed() && !restore.pending();
 	const drawing = deps.draw;
 	const drawModel: DrawModel = !drawing
@@ -790,6 +875,19 @@ export function createMemory(deps: MemoryDeps): Memory {
 				fetch: drawing.fetch,
 				log,
 			}));
+	/** The facts the search index finds for some words, closest first. */
+	const factHits = client
+		? async (words: string) => {
+				const found = await client.call({
+					op: "search",
+					q: words,
+					filter: { projects: [FACT_DOCS] },
+				});
+				return [
+					...new Set((found.hits ?? []).map((hit) => docId(hit.session))),
+				];
+			}
+		: undefined;
 	const queue = createDrawQueue({
 		db,
 		raw,
@@ -799,11 +897,51 @@ export function createMemory(deps: MemoryDeps): Memory {
 		pending,
 		running,
 		imported: importedDraw,
+		topics,
+		// the projects the computer may see, and its own session's even where that is kept to itself
+		sight: (device, project) =>
+			topicSight(deviceScope(db, projects, device, project ?? undefined)) ?? [],
+		sendable: () => {
+			const gone = deletedOf(decisions).projects;
+			return db
+				.select({ id: memoryProject.id })
+				.from(memoryProject)
+				.all()
+				.map((project) => project.id)
+				.filter((id) => mayWrite(db, id) && !gone.has(id));
+		},
+		closest: factHits
+			? async (project, words) => {
+					const ids = await factHits(words);
+					const own = new Set(
+						facts
+							.list({ projects: [project], everywhere: false, ids, limit: 200 })
+							.facts.map((fact) => fact.id),
+					);
+					// closest first, as the index ranks them
+					return ids.filter((id) => own.has(id));
+				}
+			: undefined,
 		open,
 		deleted: () => deletedOf(decisions),
 		log,
 	});
 	takesFacts = () => drawModel.ready() === "ready" && !queue.failing();
+	const sender = sortSender(drawing);
+	const sorting =
+		sender &&
+		createSorting({
+			db,
+			facts,
+			topics,
+			clock,
+			...sender,
+			record: createSortRecord(dirs.deletions),
+			open,
+			deleted: (project) => deletedOf(decisions).projects.has(project),
+			similar: factHits,
+			log,
+		});
 	let retry: ReturnType<typeof setTimeout> | undefined;
 	let stopped = false;
 	let started = false;
@@ -875,6 +1013,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 				applied = true;
 			}
 			decisions.begin(clock());
+			apartList.begin();
+			noteApartUnknown(db, false, clock());
 		},
 		putBack(yes) {
 			restore.answer(yes);
@@ -932,7 +1072,19 @@ export function createMemory(deps: MemoryDeps): Memory {
 		facts,
 		views,
 		search,
+		similar: factHits
+			? async (query, also) => {
+					// the index is down: the newest facts are searched alone
+					const found = await Promise.all(
+						[query, also].map((words) =>
+							words ? factHits(words).catch(() => []) : [],
+						),
+					);
+					return found.flat();
+				}
+			: undefined,
 		running,
+		topics,
 		timeline: activityViews.timeline,
 		days: () => ({
 			zone: activityViews.zone(),
@@ -978,6 +1130,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		map: createMemoryMap({
 			db,
 			facts,
+			topics,
 			pages: pages
 				? { rows: pages.pages.rows, paragraphs: pages.section.shown }
 				: { rows: () => [], paragraphs: () => [] },
@@ -994,6 +1147,9 @@ export function createMemory(deps: MemoryDeps): Memory {
 		projects,
 		raw,
 		facts,
+		topics,
+		links: createLinksView({ db, facts, topics, rows: factsApp }),
+		sorting,
 		scrubAgain: () => void scrubFacts(db, lately.splice(0)),
 		activity,
 		activityViews,
@@ -1004,6 +1160,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 				...limits(),
 				...(pages?.attention() ?? []),
 				...heldAttention(db),
+				...apartAttention(),
 				...chatReminder.attention(),
 			],
 			restore,
@@ -1014,6 +1171,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 		deleteNotes,
 		claudeMem,
 		// what is only looked at writes nothing to the list of decisions: it would come back after a restore
+		lists,
+		startListNotes: (device) => startListNotes({ lists, claudeMem }, device),
 		computerLinks: createComputerLinks({
 			db,
 			devices: createDevices({ db, tokens, clock }),
@@ -1063,11 +1222,15 @@ export function createMemory(deps: MemoryDeps): Memory {
 			await raw.stopMove();
 		},
 		receiving,
+		cli,
 		invite(origin) {
 			const { code, expiresAt } = devices.invite();
 			return {
 				command: `curl -fsS ${origin}/memory/connect/${code} | sh`,
 				expiresAt,
+				...(cli
+					? { cliCommand: `curl -fsS ${origin}/memory/connect/cli | sh` }
+					: {}),
 			};
 		},
 		onStored(listener) {
@@ -1098,6 +1261,12 @@ export function createMemory(deps: MemoryDeps): Memory {
 			void deleted.then(goOn).catch(failed("memory: a move could not go on"));
 			queue.start();
 			pages?.start();
+			sorting?.startTimer();
+			// facts from before are marked whether they read like a permission, a few hundred at a time
+			const mark = () => {
+				if (!stopped && facts.backfill(500) === 500) setImmediate(mark);
+			};
+			setImmediate(mark);
 		},
 		stop() {
 			stopped = true;
@@ -1106,6 +1275,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			clearTimeout(retry);
 			queue.stop();
 			pages?.stop();
+			sorting?.stopTimer();
 			keep.stop();
 			void imports.stop();
 			indexer?.stop();
@@ -1118,6 +1288,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			tokens,
 			devices,
 			projects,
+			lists,
 			activity,
 			counts,
 			collect: () => activityViews.settings().collect,
@@ -1167,6 +1338,7 @@ export function registerMemory(
 	const { origin = () => undefined, ...device } = http;
 	registerMemoryRoute(app, { ...memory.route, ...device });
 	registerMemoryPluginRoute(app, {
+		cli: memory.cli ?? null,
 		devices: memory.devices,
 		origin,
 		originAllowed: http.originAllowed,

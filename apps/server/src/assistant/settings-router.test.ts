@@ -81,7 +81,7 @@ describe("settings", () => {
 	test("defaults, then a change that merges and is returned by get and by config", async () => {
 		await start();
 		expect(await settings()).toEqual({
-			defaultModel: "claude-sonnet-5-5",
+			defaultModel: "claude-sonnet-5-6",
 			defaultLevel: "normal",
 			warnChatUsd: 5,
 			warnMonthUsd: 100,

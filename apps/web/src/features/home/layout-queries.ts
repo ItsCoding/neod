@@ -1,4 +1,6 @@
 import {
+	emptyHomeLayout,
+	HOME_LAYOUT_VERSION,
 	type HomeLayout,
 	type HomePlacement,
 	lenientHomeLayout,
@@ -21,8 +23,6 @@ export function useHomeLayout(enabled = true) {
 	});
 }
 
-const empty = (): HomeLayout => ({ version: 1, classes: {} });
-
 /**
  * Saving and resetting one width class. The cache is updated at once (the grid does not wait for the server); when the server
  * refuses, the cache goes back to what it was, a toast says so, and `false` is returned so the editor can drop its draft.
@@ -37,13 +37,14 @@ export function useLayoutSaver() {
 			placements: HomePlacement[],
 		): Promise<boolean> => {
 			const previous = queryClient.getQueryData<HomeLayout>(homeLayoutKey);
-			const next = previous ?? empty();
+			const next = previous ?? emptyHomeLayout();
 			queryClient.setQueryData<HomeLayout>(homeLayoutKey, {
 				...next,
 				classes: { ...next.classes, [widthClass]: { placements } },
 			});
 			try {
 				const stored = await trpcClient.home.layout.set.mutate({
+					version: HOME_LAYOUT_VERSION,
 					widthClass,
 					placements,
 				});
@@ -61,7 +62,7 @@ export function useLayoutSaver() {
 	const reset = useCallback(
 		async (widthClass: WidthClass): Promise<boolean> => {
 			const previous = queryClient.getQueryData<HomeLayout>(homeLayoutKey);
-			const next = previous ?? empty();
+			const next = previous ?? emptyHomeLayout();
 			const { [widthClass]: _gone, ...rest } = next.classes;
 			queryClient.setQueryData<HomeLayout>(homeLayoutKey, {
 				...next,
@@ -69,6 +70,7 @@ export function useLayoutSaver() {
 			});
 			try {
 				const stored = await trpcClient.home.layout.reset.mutate({
+					version: HOME_LAYOUT_VERSION,
 					widthClass,
 				});
 				queryClient.setQueryData(homeLayoutKey, lenientHomeLayout(stored));

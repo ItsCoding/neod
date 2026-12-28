@@ -47,3 +47,5 @@ jobs:
       - run: pnpm exec tsc -p apps/server/tsconfig.test.json
         env:
           NODE_OPTIONS: --max-old-space-size=6144
+      # The neod command is Go, which Biome and tsc do not see. The version is the release build's (install/release/Dockerfile).
+      - run: docker run --rm -v "$PWD/apps/cli:/src" -w /src golang:1.27.3 sh -c 'test -z "$(gofmt -l .)" && go vet ./... && go test ./...'

@@ -274,6 +274,46 @@ describe("edit", () => {
 		expect(await t.text("notes_search", { query: "only" })).toContain(id);
 	});
 
+	test("the view of a written page compares its text as notes_read gives it", async () => {
+		const t = await setup();
+		const made = await t.run("notes_create", {
+			title: "Doc",
+			text: "first line",
+		});
+		expect(made.result.facts).toEqual({
+			change: { path: "Doc", before: "", after: "first line" },
+		});
+		// all of a long page is compared, not only what notes_read gives at once
+		const long = await t.run("notes_create", {
+			title: "Long",
+			text: "a line of the long page\n".repeat(400),
+		});
+		const longId = t.idOf(long.result.text);
+		for (let i = 0; i < 3; i++)
+			await t.run("notes_edit", {
+				id: longId,
+				text: "another line\n".repeat(1500),
+			});
+		const last = await t.run("notes_edit", { id: longId, text: "the end" });
+		expect(last.result.facts?.change?.after.endsWith("the end")).toBe(true);
+		const id = t.idOf(made.result.text);
+		const edited = await t.run("notes_edit", { id, text: "# second" });
+		expect(edited.result.facts).toEqual({
+			change: {
+				path: "Doc",
+				before: "first line",
+				after: "first line\n# second",
+			},
+		});
+		expect(
+			(await t.run("notes_edit", { id, title: "New" })).result.facts,
+		).toBeUndefined();
+		expect(
+			(await t.run("notes_create", { title: "F", kind: "folder" })).result
+				.facts,
+		).toBeUndefined();
+	});
+
 	test("title and tags change through the router; nothing changes when the title is the same", async () => {
 		const t = await setup();
 		const id = await t.page("Old");
@@ -418,5 +458,39 @@ describe("errors and Stop", () => {
 		const t = await setup();
 		await t.page("A", "b");
 		expect(t.ctx.audits).toEqual([]);
+	});
+});
+
+// Pinned byte for byte, as beta.10 wrote them (the ids are random).
+describe("the sentences of notes_create and notes_edit", () => {
+	test("are these, to the byte", async () => {
+		const t = await setup();
+		const made = await t.text("notes_create", {
+			title: "Plan",
+			text: "# Steps\n- one",
+			tags: ["home"],
+		});
+		const id = t.idOf(made);
+		const got = [
+			made,
+			await t.text("notes_edit", { id, text: "password: abcdefgh1234" }),
+			await t.text("notes_edit", { id, text: "new body", mode: "replace" }),
+			await t.text("notes_edit", {
+				id,
+				title: "Plan B",
+				tags: ["house"],
+				text: "more",
+			}),
+			await t.text("notes_edit", { id, title: "Plan B" }),
+			await t.text("notes_create", { title: "Box", kind: "folder" }),
+		].map((line) => line?.replace(/\b[a-z0-9]{12}\b/g, "<id>"));
+		expect(got).toEqual([
+			'Created page <id> "Plan".',
+			'Changed text (added) of "Plan" (<id>).',
+			'Changed text (replaced) of "Plan" (<id>).',
+			'Changed title, tags, text (added) of "Plan" (<id>).',
+			'Nothing to change in "Plan B" (<id>).',
+			'Created folder <id> "Box".',
+		]);
 	});
 });

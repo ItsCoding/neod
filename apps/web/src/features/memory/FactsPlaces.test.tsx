@@ -1,3 +1,4 @@
+import { NEEDS_RETENTION } from "@neo/shared";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
@@ -162,6 +163,57 @@ describe("a project's page", () => {
 			await text("Nothing is taken from this project right now"),
 		).toBeTruthy();
 		expect(screen.getByText(/no key/)).toBeTruthy();
+	});
+
+	test("refused for data retention: what waits says why, offers Sonnet and names the day it goes", async () => {
+		api.memory.projects.get.query.mockResolvedValue(onlyFacts);
+		api.memory.draw.status.query.mockResolvedValue(
+			drawStatus({ state: "retention" }),
+		);
+		api.memory.draw.project.query.mockResolvedValue({
+			waiting: { sessions: 1, nextAt: NOW + DAY, deadline: NOW + DAY },
+			lost: null,
+			lastAt: null,
+		});
+		const { container } = renderMemory("/memory/projects/p-invoice");
+		expect(
+			await text("1 session is waiting: it could not be drawn yet"),
+		).toBeTruthy();
+		expect(container.textContent).toContain(
+			`${NEEDS_RETENTION} The text waits on neod, encrypted, and is deleted on`,
+		);
+		expect(container.textContent).not.toContain("Anthropic did not answer");
+		expect(container.textContent).not.toContain("tries again at");
+		const choose = screen.getByRole("link", { name: "Choose Sonnet 5.6" });
+		expect(choose.getAttribute("href")).toContain("/memory/storage");
+		// what helps is the highlighted button; trying again cannot help here
+		expect(choose.className).toContain("btn-primary");
+		expect((await button("Try now")).className).toContain("btn-secondary");
+		expect(await button("Delete the text now")).toBeTruthy();
+	});
+
+	test("refused for data retention with nothing waiting: why nothing is taken", async () => {
+		api.memory.projects.get.query.mockResolvedValue(onlyFacts);
+		api.memory.draw.status.query.mockResolvedValue(
+			drawStatus({ state: "retention" }),
+		);
+		const { container } = renderMemory("/memory/projects/p-invoice");
+		expect(
+			await text("Nothing is taken from this project right now"),
+		).toBeTruthy();
+		expect(container.textContent).toContain(NEEDS_RETENTION);
+		expect(
+			screen.getByRole("link", { name: "Choose Sonnet 5.6" }).className,
+		).toContain("btn-primary");
+		api.memory.draw.tryNow.mutate.mockResolvedValue(undefined);
+		const again = await button("Try now");
+		expect(again.className).toContain("btn-secondary");
+		await userEvent.click(again);
+		await waitFor(() =>
+			expect(api.memory.draw.tryNow.mutate).toHaveBeenCalledWith({
+				project: "p-invoice",
+			}),
+		);
 	});
 
 	test("deleting its data names the facts, also those you wrote", async () => {

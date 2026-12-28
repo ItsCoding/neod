@@ -303,7 +303,7 @@ export const report = (
 	actions: ["Install in the window.", "Reboot."],
 	sources: [{ url: "https://example.org/notes", note: "release notes" }],
 	read: { items: 3, bytes: 4096, notes: [] },
-	model: "claude-sonnet-5-5",
+	model: "claude-sonnet-5-6",
 	inputTokens: 1000,
 	outputTokens: 500,
 	webSearches: 1,
@@ -332,7 +332,7 @@ export const NEW_REPORT = report({
 
 export const changelogStatus = (over: Record<string, unknown> = {}) => ({
 	keyAvailable: true,
-	model: "claude-sonnet-5-5",
+	model: "claude-sonnet-5-6",
 	schedule: { enabled: true, weekday: "sun", time: "06:00" },
 	nextRunAt: Date.now() + 3 * 86_400_000,
 	running: null,

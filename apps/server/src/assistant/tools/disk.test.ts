@@ -7,6 +7,7 @@ import {
 	registerToolModules,
 	type ToolCtx,
 } from "../registry.js";
+import { buildView } from "../views/index.js";
 import { diskTools } from "./disk.js";
 
 // disk_usage over a fake caller: what it asks `disk.*` for, and what it tells the model.
@@ -156,6 +157,26 @@ describe("disk_usage", () => {
 		expect(asked("disk.node")).toEqual([]);
 	});
 
+	test("the overview is a grid: each file system with its space and its last scan", async () => {
+		const def = defOf();
+		const result = await def.execute(def.input.parse({}), toolCtx());
+		const view = buildView("list", "disk_usage", result.text, result.facts);
+		expect(view).toMatchObject({
+			kind: "pairs",
+			pairs: expect.arrayContaining([
+				{
+					name: "/",
+					pairs: [
+						{ name: "Used", value: "90 GB of 100 GB" },
+						{ name: "Free", value: "10 GB" },
+						{ name: "Kind", value: "ext4" },
+						{ name: "Last scan", value: expect.stringContaining("2026-11-") },
+					],
+				},
+			]),
+		});
+	});
+
 	test("a file system that was never scanned is said so", async () => {
 		answers["disk.latest"] = () => null;
 		expect(await run({})).toContain("not scanned yet");
@@ -295,5 +316,25 @@ describe("disk_usage", () => {
 			},
 		});
 		expect(await run({ path: "/var" })).toContain("1234 smaller");
+	});
+});
+
+describe("the table of disk_usage", () => {
+	test("takes a path and its size from the scan, whatever signs the name holds", async () => {
+		answers["disk.node"] = () => ({
+			scan: scanInfo(),
+			node: {
+				...child("var", 60 * GIB),
+				children: [child("a: 1 GiB", 6 * GIB)],
+			},
+		});
+		const def = defOf();
+		const result = await def.execute(
+			def.input.parse({ path: "/var" }),
+			toolCtx(),
+		);
+		expect(
+			buildView("list", "disk_usage", result.text, result.facts),
+		).toMatchObject({ rows: [["/var/a: 1 GiB/", "6 GB"]] });
 	});
 });

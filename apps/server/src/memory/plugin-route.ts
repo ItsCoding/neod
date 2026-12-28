@@ -3,7 +3,12 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Bundle } from "../claude-view/plugin/bundle.js";
 import { ingressOf } from "../ingress/mark.js";
 import { isLoopback, unmapAddress } from "../terminal/transport.js";
-import { connectScript, expiredScript } from "./connect-script.js";
+import { CLI_PATH, type CliFiles, readCli } from "./cli.js";
+import {
+	connectScript,
+	expiredScript,
+	installScript,
+} from "./connect-script.js";
 import type { Devices } from "./devices.js";
 import {
 	createPluginPackage,
@@ -25,6 +30,8 @@ export interface MemoryPluginDeps {
 	originAllowed(origin: string | undefined): boolean;
 	peerAddress?: (request: IncomingMessage) => string | undefined;
 	bundle?: Bundle;
+	/** The `neod` command; null: none is offered. Read from the files beside neod where not given. */
+	cli?: CliFiles | null;
 }
 
 export function registerMemoryPluginRoute(
@@ -32,6 +39,7 @@ export function registerMemoryPluginRoute(
 	deps: MemoryPluginDeps,
 ): void {
 	const plugin = createPluginPackage(deps.bundle);
+	const cli = deps.cli === undefined ? readCli() : (deps.cli ?? undefined);
 
 	/** The address to serve from, or undefined after the request was refused. */
 	const admit = (
@@ -70,13 +78,32 @@ export function registerMemoryPluginRoute(
 			const origin = admit(request, reply);
 			if (!origin) return reply;
 			const code = request.params["*"];
-			return reply
-				.type("text/plain; charset=utf-8")
-				.send(
-					/^[A-Z0-9]{1,64}$/.test(code) && deps.devices.open(code)
-						? connectScript({ origin, code })
-						: expiredScript(),
+			reply.type("text/plain; charset=utf-8");
+			// the command alone, for a computer connected before: no code, and nothing secret
+			if (code === "cli" && cli)
+				return reply.send(installScript({ origin, sums: cli.sums }));
+			return reply.send(
+				/^[A-Z0-9]{1,64}$/.test(code) && deps.devices.open(code)
+					? connectScript({ origin, code, sums: cli?.sums })
+					: expiredScript(),
+			);
+		},
+	);
+
+	app.get<{ Params: { name: string } }>(
+		`${CLI_PATH}/:name`,
+		(request, reply) => {
+			if (!admit(request, reply)) return reply;
+			// the checksums, by which `neod update` knows what it has and what arrived
+			if (request.params.name === "sums" && cli)
+				return reply.type("text/plain; charset=utf-8").send(
+					Object.entries(cli.sums)
+						.map(([name, sum]) => `${sum}  ${name}\n`)
+						.join(""),
 				);
+			const file = cli?.read(request.params.name);
+			if (!file) return reply.code(404).send({ error: "not-found" });
+			return reply.type("application/octet-stream").send(file);
 		},
 	);
 

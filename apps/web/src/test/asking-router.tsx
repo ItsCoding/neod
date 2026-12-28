@@ -14,7 +14,7 @@ export function AskingRouter({
 }: {
 	at: string;
 	page: ReactNode;
-	onRouter?(href: () => string): void;
+	onRouter?(href: () => string, go: (to: string) => void): void;
 }) {
 	const { stay, question } = useLeaveQuestion(
 		() => true,
@@ -27,7 +27,12 @@ export function AskingRouter({
 			{ stay, frame: () => <>{page}</> },
 		),
 	);
-	onRouter?.(() => handle.router.state.location.href);
+	onRouter?.(
+		() => handle.router.state.location.href,
+		(to) => {
+			handle.router.history.push(to);
+		},
+	);
 	return (
 		<>
 			<RouterProvider router={handle.router} />

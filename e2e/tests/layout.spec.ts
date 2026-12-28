@@ -63,9 +63,7 @@ for (const size of SIZES) {
 		}, testInfo) => {
 			await page.setViewportSize(size);
 			await firstRunSetup(page, server);
-			await expect(
-				page.getByRole("heading", { name: "All systems operational" }),
-			).toBeVisible();
+			await expect(page.locator(".hm-host")).toHaveText(/^up /);
 			await expectFullWidthShell(page, size.width);
 			const win = await maximize(page, "home");
 			const frame = await box(page, '[data-app-frame="home"]');

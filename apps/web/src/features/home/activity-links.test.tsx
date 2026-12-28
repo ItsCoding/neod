@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fromOutside } from "@/features/activity/box-context";
 import { attentionMenu } from "@/features/desktop/attention-model";
-import { attentionHref } from "./AttentionCard";
+import { attentionHref } from "./attention";
 import { tileDef } from "./tiles/registry";
 
 // A link from outside Activity names its computer. Activity stays open in the background with whatever computer was last

@@ -16,7 +16,7 @@ import {
 	parseAllDocuments,
 	visit,
 } from "yaml";
-import { hideSecretLines } from "./compose-secret-lines.js";
+import { hideSecretLines, type SecretName } from "./compose-secret-lines.js";
 
 /** Shorter than this, a value is only found by where it stands: replacing it everywhere would shred the text. */
 const MIN_LENGTH = 4;
@@ -113,6 +113,20 @@ function walkValues(
 }
 
 /**
+ * The line pass alone, for a text that is no compose file: a value is hidden where it stands, and nothing that was found is
+ * looked for elsewhere in the text.
+ */
+export const hideSecretsByLine = (text: string, secret: SecretName): string =>
+	hideSecretLines(text, hideOptions, secret);
+
+/** Passwords that are words of everyday text too: hidden where they stand, not looked for elsewhere in a file. */
+const COMMON = new Set(
+	"root admin administrator user guest test password passwd secret changeme postgres mysql mariadb redis example default".split(
+		" ",
+	),
+);
+
+/**
  * `text` with the passwords of the compose file replaced: values under a name of a secret, the password of a share or a
  * URL, hidden mount options and the token of a log address. Read from what the parser makes of the file, so the way it is
  * written (flow maps, quotes, aliases) does not matter, and then line by line, so that a file with a mistake in it says
@@ -128,6 +142,7 @@ export function hideComposeSecrets(
 		// a reference is not the secret, and `[redacted]` read as YAML is a list that holds the word, not a password
 		if (
 			value.length >= MIN_LENGTH &&
+			!COMMON.has(value.toLowerCase()) &&
 			!value.startsWith("$") &&
 			value !== shown &&
 			value !== "redacted"

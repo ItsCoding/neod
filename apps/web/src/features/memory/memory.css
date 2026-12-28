@@ -552,6 +552,26 @@
 	gap: 8px;
 }
 
+.mm-cli {
+	overflow-wrap: anywhere;
+	user-select: all;
+}
+
+/* a list ticked with the neod command, until confirmed */
+.mm-ticked-card {
+	margin-bottom: 16px;
+}
+.mm-ticked {
+	list-style: none;
+	margin: 8px 0 0;
+	padding: 0;
+	display: grid;
+	gap: 4px;
+	max-height: 40vh;
+	overflow: auto;
+	overflow-wrap: anywhere;
+}
+
 /* storage */
 .mm-stats {
 	display: grid;

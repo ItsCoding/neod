@@ -99,18 +99,16 @@ function toolBlock(part: AnyPart, waiting: ReadonlySet<string>): string | null {
 }
 
 /**
- * Whether `turnMarkdown` would write anything for the answer: the same test, without building the text. A Copy button is shown
- * only for such an answer.
+ * Whether the Assistant wrote something in this answer. A Copy button is shown only under such text: the calls of a run stand
+ * close together without one.
  */
 export function hasTurnMarkdown(message: UIMessage): boolean {
 	const parts = message.parts as unknown as AnyPart[];
-	return (
-		sourcesOf(parts).length > 0 ||
-		parts.some((part) =>
-			part.type === "text"
-				? typeof part.text === "string" && part.text.trim() !== ""
-				: failureNotice(part) !== null || toolView(part) !== null,
-		)
+	return parts.some(
+		(part) =>
+			part.type === "text" &&
+			typeof part.text === "string" &&
+			part.text.trim() !== "",
 	);
 }
 

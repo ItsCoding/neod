@@ -17,12 +17,14 @@ import { type Filed, isKind } from "./attach";
 import { CopyTurn } from "./CopyTurn";
 import { failureNotice } from "./failure";
 import { Markdown } from "./Markdown";
+import { resultViewOf } from "./results/outcome";
+import { CardResult } from "./results/ResultRow";
 import { settleSteps } from "./run-view";
 import { Sources, sourcesOf } from "./Sources";
 import { StepCard } from "./StepCard";
 import { type ApprovalAccess, WAIT_WORDS } from "./slot";
 import { ToolRow } from "./ToolRow";
-import { approvalView, toolView } from "./tools";
+import { approvalView, toolView, WEB_GATE } from "./tools";
 import { hasTurnMarkdown, turnMarkdown } from "./transcript";
 import type { Notice } from "./useAssistantChat";
 import type { PendingApproval } from "./watch";
@@ -116,6 +118,8 @@ function Empty({
 	);
 }
 
+const NO_JOBS: Readonly<Record<string, string>> = {};
+
 /**
  * The thread: the stored and streaming messages at the full width of the column. The owner's messages sit in a quiet raised
  * block, the Assistant's are plain text; tool calls are compact rows; screenshots are step cards; questions are approval
@@ -135,9 +139,12 @@ export function Thread({
 	onAnswer,
 	level,
 	noKey = false,
+	jobs = NO_JOBS,
 }: {
 	/** No API key is set: the starter tiles are off (the page's banner says why). */
 	noKey?: boolean;
+	/** The job each call that still waits for one has named, by the call's id. */
+	jobs?: Readonly<Record<string, string>>;
 	chatId: string | null;
 	messages: UIMessage[];
 	notices: Notice[];
@@ -234,6 +241,7 @@ export function Thread({
 							level={level}
 							chatId={chatId}
 							appAsks={appAsks}
+							jobs={jobs}
 						/>
 					))}
 					<Sources sources={sourcesOf(parts)} />
@@ -348,9 +356,12 @@ function PartView({
 	level,
 	chatId,
 	appAsks,
+	jobs,
 }: {
 	part: Part;
 	chatId: string | null;
+	/** The job each waiting call has named, by the call's id. */
+	jobs: Readonly<Record<string, string>>;
 	appAsks: ReadonlyMap<string, AppAsk>;
 	animating: boolean;
 	pendingById: ReadonlyMap<string, PendingApproval>;
@@ -410,10 +421,26 @@ function PartView({
 			level,
 		);
 		if (approval) {
+			// the web gate says on its card what came of it; its result is a sentence for the model
+			const result = tool.name === WEB_GATE ? null : resultViewOf(tool);
+			// an allowed call that still waits for its job is followed here as on a row
+			const waitsFor =
+				tool.state === "running" ? jobs[tool.toolCallId] : undefined;
 			return (
 				<ApprovalCard
 					view={approval}
 					access={access}
+					result={
+						result || waitsFor !== undefined ? (
+							// the card of a host command shows the command itself
+							<CardResult
+								tool={tool}
+								view={result}
+								jobId={waitsFor}
+								hideCommand={tool.name === "host_shell"}
+							/>
+						) : undefined
+					}
 					onAnswer={(decision, grant, grantWeb) =>
 						onAnswer(approval.approvalId, decision, grant, grantWeb)
 					}
@@ -430,7 +457,7 @@ function PartView({
 		const ask = appAsks.get(tool.toolCallId);
 		return (
 			<>
-				<ToolRow view={appToolView(tool)} />
+				<ToolRow view={appToolView(tool)} jobId={jobs[tool.toolCallId]} />
 				{ask && chatId ? <AppAccessCard chatId={chatId} {...ask} /> : null}
 			</>
 		);

@@ -22,6 +22,7 @@ import { MemoryFrame } from "./MemoryFrame";
 import { computerIcon, computerState, nameOf, plural } from "./model";
 import { memoryKeys, useComputers, useNames, useProjects } from "./queries";
 import { visible } from "./safe-text";
+import { TickedLists } from "./TickedLists";
 
 const SUBTITLE = "Each computer sends with its own access";
 
@@ -287,6 +288,7 @@ export function ComputersPage() {
 					: undefined
 			}
 		>
+			<TickedLists />
 			{body}
 			{open?.type === "add" ? (
 				<AddComputerDialog

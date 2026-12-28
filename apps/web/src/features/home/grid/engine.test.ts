@@ -1,4 +1,4 @@
-import type { TileSize } from "@neo/shared";
+import type { PlacementSize, TileSize } from "@neo/shared";
 import { type HomeLayout, lenientHomeLayout } from "@neo/shared";
 import { describe, expect, it } from "vitest";
 import { defaultLayout } from "./defaults";
@@ -11,9 +11,12 @@ import {
 	compact,
 	distinctSizes,
 	firstFree,
+	gridSize,
+	lineRows,
 	move,
 	nearestSize,
 	normalize,
+	nudge,
 	overlapping,
 	type Placement,
 	place,
@@ -25,12 +28,13 @@ import {
 	toColumns,
 	widthClassOf,
 } from "./engine";
+import { nearestRow, rowAt, rowTop } from "./metrics";
 
 const t = (
 	id: string,
 	x: number,
 	y: number,
-	size: TileSize = "1x1",
+	size: PlacementSize = "1x1",
 ): Placement => ({ id, kind: "cpu", x, y, size });
 
 const at = (layout: Placement[], id: string) => {
@@ -42,14 +46,14 @@ const ids = (layout: Placement[]) =>
 	[...layout].sort(byReading).map((p) => p.id);
 
 describe("columns", () => {
-	it("follows the width of the window: 4 from 1100, 3 from 760, 2 from 340, 1 below", () => {
+	it("follows the width of the window: 12 from 1100, 9 from 760, 2 from 340, 1 below", () => {
 		expect([1400, 1100, 1099, 760, 759, 340, 339, 100].map(columnsFor)).toEqual(
-			[4, 4, 3, 3, 2, 2, 1, 1],
+			[12, 12, 9, 9, 2, 2, 1, 1],
 		);
 	});
 
 	it("maps the columns to a width class, 1 column shows the phone layout", () => {
-		expect([4, 3, 2, 1].map(widthClassOf)).toEqual([
+		expect([12, 9, 2, 1].map(widthClassOf)).toEqual([
 			"desktop",
 			"medium",
 			"phone",
@@ -65,6 +69,53 @@ describe("columns", () => {
 		expect(sizeCells("row", 4)).toEqual({ w: 4, h: 1 });
 		expect(sizeCells("row", 2)).toEqual({ w: 2, h: 1 });
 		expect(sizeCells("row", 1)).toEqual({ w: 1, h: 1 });
+		expect(sizeCells("6x2", 12)).toEqual({ w: 6, h: 2 });
+		expect(sizeCells("12x1", 9)).toEqual({ w: 9, h: 1 });
+		expect(sizeCells("row", 12)).toEqual({ w: 12, h: 1 });
+	});
+});
+
+describe("one arrow key press (nudge)", () => {
+	const cols = 12;
+	const row = [t("a", 0, 0, "3x1"), t("b", 3, 0, "3x1"), t("c", 6, 0, "3x1")];
+
+	it("into the neighbour beside it, the two trade places as a whole", () => {
+		const right = nudge(row, cols, "a", 1, 0);
+		expect([at(right, "a"), at(right, "b"), at(right, "c")]).toEqual([
+			[3, 0],
+			[0, 0],
+			[6, 0],
+		]);
+		expect(nudge(right, cols, "a", -1, 0)).toEqual(row);
+	});
+
+	it("tiles of different widths trade places inside the columns they covered", () => {
+		const two = [t("a", 0, 0, "3x1"), t("w", 3, 0, "6x2")];
+		const right = nudge(two, cols, "a", 1, 0);
+		expect([at(right, "w"), at(right, "a")]).toEqual([
+			[0, 0],
+			[6, 0],
+		]);
+		expect(overlapping(right, cols)).toBe(false);
+		expect(nudge(right, cols, "a", -1, 0)).toEqual(two);
+	});
+
+	it("into free columns it moves one column", () => {
+		const out = nudge(row, cols, "c", 1, 0);
+		expect(at(out, "c")).toEqual([7, 0]);
+		expect(at(out, "b")).toEqual([3, 0]);
+	});
+
+	it("at the edge nothing changes, and an unknown id changes nothing", () => {
+		expect(nudge(row, cols, "a", -1, 0)).toEqual(row);
+		expect(nudge(row, cols, "nobody", 1, 0)).toBe(row);
+	});
+
+	it("up and down it is a move by one row", () => {
+		const layout = [t("a", 0, 0, "3x1"), t("b", 0, 1, "3x1")];
+		expect(nudge(layout, cols, "a", 0, 1)).toEqual(
+			move(layout, cols, "a", { x: 0, y: 1 }),
+		);
 	});
 });
 
@@ -162,6 +213,12 @@ describe("move", () => {
 	});
 });
 
+/** The default layout without "Needs attention" across its top: these cases are about the tiles under it. */
+const underAttention = (widthClass: "desktop" | "medium" | "phone") =>
+	defaultLayout(widthClass)
+		.filter((p) => p.kind !== "attention")
+		.map((p) => ({ ...p, y: p.y - 1 }));
+
 describe("move down and across (the default layouts, every width class)", () => {
 	const CLASSES = [
 		["desktop", 4],
@@ -170,27 +227,27 @@ describe("move down and across (the default layouts, every width class)", () => 
 		["phone", 1],
 	] as const;
 	const layoutOf = (widthClass: "desktop" | "medium" | "phone", cols: number) =>
-		toColumns(defaultLayout(widthClass), cols);
+		toColumns(underAttention(widthClass), cols);
 
 	it("ArrowDown on CPU in the default desktop layout puts CPU in row 1 and Machines in row 0", () => {
-		const layout = defaultLayout("desktop");
-		const out = move(layout, 4, "cpu", { x: 0, y: 1 });
+		const layout = underAttention("desktop");
+		const out = move(layout, 12, "cpu", { x: 0, y: 1 });
 		expect(at(out, "cpu")).toEqual([0, 1]);
 		expect(at(out, "machines")).toEqual([0, 0]);
-		expect(overlapping(out, 4)).toBe(false);
+		expect(overlapping(out, 12)).toBe(false);
 	});
 
 	it("dragging a tile onto the tile below swaps them, onto the tile beside swaps them too", () => {
-		const layout = defaultLayout("desktop");
-		const down = move(layout, 4, "network", { x: 3, y: 1 });
-		expect(at(down, "network")).toEqual([3, 1]);
-		expect(at(down, "reachability")).toEqual([3, 0]);
-		const side = move(layout, 4, "cpu", { x: 3, y: 0 });
-		expect(at(side, "cpu")).toEqual([3, 0]);
+		const layout = underAttention("desktop");
+		const down = move(layout, 12, "network", { x: 9, y: 1 });
+		expect(at(down, "network")).toEqual([9, 1]);
+		expect(at(down, "reachability")).toEqual([9, 0]);
+		const side = move(layout, 12, "cpu", { x: 9, y: 0 });
+		expect(at(side, "cpu")).toEqual([9, 0]);
 		expect(at(side, "network")).toEqual([0, 0]);
 		// nothing else moved and no hole was left
 		expect(at(side, "machines")).toEqual([0, 1]);
-		expect(rowsOf(side, 4)).toBe(3);
+		expect(rowsOf(side, 12)).toBe(3);
 	});
 
 	it("a tile dropped under a full-row tile stays under it, however many holes are above", () => {
@@ -406,9 +463,9 @@ describe("toColumns", () => {
 describe("a layout round trip", () => {
 	it("survives lenientHomeLayout, and an unknown kind is dropped", () => {
 		const layout: HomeLayout = {
-			version: 1,
+			version: 2,
 			classes: {
-				desktop: { placements: [t("a", 0, 0), t("b", 1, 0, "2x1")] },
+				desktop: { placements: [t("a", 0, 0, "3x1"), t("b", 3, 0, "6x1")] },
 			},
 		};
 		const stored = JSON.parse(JSON.stringify(layout));
@@ -516,40 +573,42 @@ describe("move down over a hole (a wide tile that rests on one column)", () => {
 	): Placement[] => {
 		// as `useGridEditor` draws it: normalised in the class's own columns, flowed only when the grid has fewer
 		const own = normalize(
-			defaultLayout(widthClass).filter((p) => !off.includes(GATED[p.id] ?? "")),
+			underAttention(widthClass).filter(
+				(p) => !off.includes(GATED[p.id] ?? ""),
+			),
 			columnsOfClass(widthClass),
 		);
 		return cols === columnsOfClass(widthClass) ? own : toColumns(own, cols);
 	};
 
 	it("desktop, Machines off: ArrowDown on CPU puts it below Disks, which rests on Stacks", () => {
-		const layout = withFeatures("desktop", 4, ["machines"]);
-		// the review's case: Disks (2 wide) is in row 2 and the cell under CPU is free
+		const layout = withFeatures("desktop", 12, ["machines"]);
+		// the review's case: Disks (2 tiles wide) is in row 2 and the cell under CPU is free
 		expect(at(layout, "disks")).toEqual([0, 2]);
-		const out = move(layout, 4, "cpu", { x: 0, y: 1 });
+		const out = move(layout, 12, "cpu", { x: 0, y: 1 });
 		expect(at(out, "cpu")).not.toEqual([0, 0]);
 		expect(at(out, "cpu")[1]).toBeGreaterThan(at(out, "disks")[1] ?? 0);
-		expect(overlapping(out, 4)).toBe(false);
-		expect(compact(out, 4)).toEqual(out);
+		expect(overlapping(out, 12)).toBe(false);
+		expect(compact(out, 12)).toEqual(out);
 	});
 
 	it("desktop, Docker off: ArrowDown on Memory moves it", () => {
-		const layout = withFeatures("desktop", 4, ["docker"]);
-		const out = move(layout, 4, "memory", { x: 1, y: 1 });
-		expect(at(out, "memory")).not.toEqual([1, 0]);
-		expect(overlapping(out, 4)).toBe(false);
+		const layout = withFeatures("desktop", 12, ["docker"]);
+		const out = move(layout, 12, "memory", { x: 3, y: 1 });
+		expect(at(out, "memory")).not.toEqual([3, 0]);
+		expect(overlapping(out, 12)).toBe(false);
 	});
 
 	it("medium, Machines off: ArrowDown on Reachability moves it", () => {
-		const layout = withFeatures("medium", 3, ["machines"]);
+		const layout = withFeatures("medium", 9, ["machines"]);
 		const tile = layout.find((p) => p.id === "reachability");
-		const out = move(layout, 3, "reachability", {
+		const out = move(layout, 9, "reachability", {
 			x: tile?.x ?? 0,
 			y: (tile?.y ?? 0) + 1,
 		});
 		expect(at(out, "reachability")).not.toEqual([tile?.x, tile?.y]);
-		expect(overlapping(out, 3)).toBe(false);
-		expect(compact(out, 3)).toEqual(out);
+		expect(overlapping(out, 9)).toBe(false);
+		expect(compact(out, 9)).toEqual(out);
 	});
 
 	it("phone, Machines off and Docker off: ArrowDown on the tile above a hole moves it", () => {
@@ -584,8 +643,8 @@ describe("move down over a hole (a wide tile that rests on one column)", () => {
 	// Property: in every default layout, with each gated feature on and off, a one-row move down changes the tile's cell, unless the
 	// tile is already as low as it can go (nothing under it in its columns).
 	for (const [widthClass, cols] of [
-		["desktop", 4],
-		["medium", 3],
+		["desktop", 12],
+		["medium", 9],
 		["phone", 2],
 		["phone", 1],
 	] as const)
@@ -622,10 +681,14 @@ describe("move down in layouts the owner made", () => {
 	};
 
 	it("after random moves, resizes and arrows, every tile with a tile below it moves down, and nothing overlaps", () => {
-		for (const cols of [2, 3, 4]) {
+		for (const [widthClass, cols] of [
+			["phone", 2],
+			["medium", 9],
+			["desktop", 12],
+		] as const) {
 			const next = random(cols * 7919);
 			for (let session = 0; session < 60; session += 1) {
-				let layout = normalize(defaultLayout("desktop"), cols);
+				let layout = normalize(defaultLayout(widthClass), cols);
 				for (let step = 0; step < 25; step += 1) {
 					const tile = layout[Math.floor(next() * layout.length)] as Placement;
 					const kind = next();
@@ -635,15 +698,19 @@ describe("move down in layouts the owner made", () => {
 							y: Math.floor(next() * 6),
 						});
 					} else if (kind < 0.4) {
-						const sizes: TileSize[] = ["1x1", "2x1", "1x2", "2x2", "row"];
+						const sizes = (["1x1", "2x1", "1x2", "2x2", "row"] as const).map(
+							(shape) => gridSize(shape, cols),
+						);
 						layout =
 							resize(
 								layout,
 								cols,
 								tile.id,
-								sizes[Math.floor(next() * sizes.length)] as TileSize,
+								sizes[Math.floor(next() * sizes.length)] ?? "row",
 								sizes,
 							) ?? layout;
+					} else if (kind < 0.55) {
+						layout = nudge(layout, cols, tile.id, next() < 0.5 ? -1 : 1, 0);
 					} else {
 						layout = expectDown(layout, cols, tile, `session ${session}`);
 					}
@@ -652,5 +719,41 @@ describe("move down in layouts the owner made", () => {
 				}
 			}
 		}
+	});
+});
+
+describe("rows of one line", () => {
+	const quiet = (p: Placement) => p.kind === ("attention" as Placement["kind"]);
+	const note = { ...t("note", 0, 0, "row"), kind: "attention" } as Placement;
+
+	it("a quiet tile one row high and alone in its row makes that row one line; anything beside it does not", () => {
+		expect([...lineRows([note, t("a", 0, 1)], 12, quiet)]).toEqual([0]);
+		const half = { ...note, size: "6x1" } as Placement;
+		expect([...lineRows([half, t("a", 6, 0)], 12, quiet)]).toEqual([]);
+		expect([...lineRows([half, t("a", 0, 1)], 12, quiet)]).toEqual([0]);
+		const high = { ...half, size: "6x2" } as Placement;
+		expect([...lineRows([high], 12, quiet)]).toEqual([]);
+		expect([...lineRows([note], 12, () => false)]).toEqual([]);
+	});
+
+	it("for a tile dragged over columns the quiet one does not cover, the row is a whole row: it can stand beside", () => {
+		const half = { ...note, size: "6x1" } as Placement;
+		expect([...lineRows([half], 12, quiet, { x: 6, w: 3 })]).toEqual([]);
+		expect([...lineRows([half], 12, quiet, { x: 5, w: 3 })]).toEqual([0]);
+		expect([...lineRows([note], 12, quiet, { x: 9, w: 3 })]).toEqual([0]);
+	});
+
+	it("the rows under a line move up with it, and a pointer finds the same rows again", () => {
+		const lines = new Set([0, 2]);
+		expect([0, 1, 2, 3].map((y) => rowTop(y, lines))).toEqual([
+			0, 56, 220, 276,
+		]);
+		expect(
+			[0, 55, 56, 219, 220, 276, 440].map((py) => rowAt(py, lines)),
+		).toEqual([0, 0, 1, 1, 2, 3, 4]);
+		expect(
+			[0, 27, 29, 137, 139, 250].map((py) => nearestRow(py, lines)),
+		).toEqual([0, 0, 1, 1, 2, 3]);
+		expect(rowTop(2, new Set())).toBe(328);
 	});
 });

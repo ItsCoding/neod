@@ -7,6 +7,7 @@ import {
 	type ToolCtx,
 	ToolFailure,
 } from "../registry.js";
+import { buildView } from "../views/index.js";
 import { filesTools } from "./files.js";
 
 // The Assistant's file tools over a fake caller: what they ask the routers for, and what they tell the model.
@@ -841,7 +842,7 @@ describe("files_grep", () => {
 				{
 					path: "notes.txt",
 					line: 1,
-					text: "DB_PASS: not-a-compose-file",
+					text: "PRIVATE_THING: not-a-compose-file",
 					before: null,
 					after: null,
 				},
@@ -859,7 +860,7 @@ describe("files_grep", () => {
 		expect(out).not.toContain("plainvalue");
 		expect(out).toContain("DB_PASS: [redacted]");
 		// other files are searched as they are
-		expect(out).toContain("DB_PASS: not-a-compose-file");
+		expect(out).toContain("PRIVATE_THING: not-a-compose-file");
 	});
 
 	test("a pattern the helper refuses is its message", async () => {
@@ -1048,7 +1049,10 @@ describe("files_write", () => {
 		expect(vfs.get(`${HELLO}/Dockerfile`)?.content).toBe(
 			"FROM debian:13-slim\n",
 		);
-		expect(callsOf("files.stat")).toEqual([]);
+		// the one look is at the file itself, for a link in its place
+		expect(callsOf("files.stat").map((call) => call.input)).toEqual([
+			{ path: `${HELLO}/Dockerfile` },
+		]);
 	});
 
 	test("replaces a file with the token of the read it just made", async () => {
@@ -1220,6 +1224,16 @@ describe("a hidden value and the file tools", () => {
 			}),
 		).rejects.toThrow("Not saved");
 		expect(vfs.get(`${WEB}/a.conf`)?.content).toContain("Zq7secret");
+	});
+
+	test("a new file with the word is told to write it another way, not to edit", async () => {
+		await expect(
+			run("files_write", {
+				scope: { stack: "web" },
+				path: "scrub.sh",
+				content: "sed 's/x/[redacted]/'\n",
+			}),
+		).rejects.toThrow("write the word another way");
 	});
 
 	test("a file that holds the word itself is edited as before", async () => {
@@ -2021,4 +2035,46 @@ test("no files tool can name a terminal session or a saved server (srv-…)", ()
 		expect(Object.keys(shape), name).not.toContain("session");
 		expect(Object.keys(shape), name).not.toContain("server");
 	}
+});
+
+describe("the view of a change holds what a read would show", () => {
+	const before = [
+		"services:",
+		"  web:",
+		"    image: nginx:1.26",
+		"    environment:",
+		"      DB_PASSWORD: hunter2-old-value",
+		// a name a compose file's masking knows and the shape rules do not
+		"      SMTP_PASS: hunter4-mail",
+	].join("\n");
+	const call = async (name: string, raw: unknown) => {
+		const def = defOf(name);
+		return def.execute(def.input.parse(raw), toolCtx());
+	};
+
+	test("the views of files_edit and files_write hide what files_read hides", async () => {
+		dirs.add(`${WEB}/sub`);
+		putFile(`${WEB}/sub/compose.yaml`, before);
+		const scope = { stack: "web" };
+		const edited = await call("files_edit", {
+			scope,
+			path: "sub/compose.yaml",
+			oldString: "nginx:1.26",
+			newString: "nginx:1.27",
+		});
+		const written = await call("files_write", {
+			scope,
+			path: "sub/compose.yaml",
+			content: before.replace("hunter2-old-value", "hunter3-new-value"),
+		});
+		const views = [edited, written].map((result) =>
+			JSON.stringify(
+				buildView("change", "files_edit", result.text, result.facts),
+			),
+		);
+		expect(views[0]).toContain("sub/compose.yaml");
+		expect(views[0]).toContain("nginx:1.27");
+		expect(views[1]).toContain("DB_PASSWORD: [redacted]");
+		for (const found of views) expect(found).not.toMatch(/hunter[234]/);
+	});
 });

@@ -1,12 +1,7 @@
 // Small hooks of the drawn things.
 import { DIFF_KEY } from "@neo/shared";
 import { useEditorRef } from "platejs/react";
-import {
-	type RefObject,
-	useEffect,
-	useState,
-	useSyncExternalStore,
-} from "react";
+import { type RefObject, useEffect, useState } from "react";
 
 /** A comparison of versions shows everything: nothing is folded or behind a tab there. */
 export function useShowsAll(): boolean {
@@ -34,20 +29,7 @@ export function useSeen(ref: RefObject<Element | null>): boolean {
 	return seen;
 }
 
-const themeNow = () =>
-	document.documentElement.getAttribute("data-theme") === "light"
-		? "light"
-		: "dark";
-
-function watchTheme(changed: () => void) {
-	const observer = new MutationObserver(changed);
-	observer.observe(document.documentElement, {
-		attributeFilter: ["data-theme"],
-	});
-	return () => observer.disconnect();
-}
-
-export const useAppliedTheme = () => useSyncExternalStore(watchTheme, themeNow);
+export { useAppliedTheme } from "./applied-theme";
 
 /** Counts up when the browser has a connection again: what could not be loaded without one is asked for again. */
 export function useReconnects() {

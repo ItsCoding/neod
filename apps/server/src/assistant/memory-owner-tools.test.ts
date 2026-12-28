@@ -23,6 +23,7 @@ import { toolModules } from "./tools/index.js";
 const tool = (name: string, more: Partial<ToolDef<unknown>> = {}) => ({
 	name,
 	description: name,
+	shows: "none" as const,
 	risk: "read" as const,
 	input: z.object({}),
 	execute: async () => ({ text: "" }),

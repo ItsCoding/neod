@@ -33,6 +33,7 @@ export function AddComputerDialog({ onClose }: { onClose: () => void }) {
 		queryFn: async ({ queryKey }) => {
 			const had = queryClient.getQueryData<{
 				command: string;
+				cliCommand?: string;
 				known: string[];
 				deadline: number;
 			}>(queryKey);
@@ -42,6 +43,7 @@ export function AddComputerDialog({ onClose }: { onClose: () => void }) {
 			const left = made.expiresAt - Date.now();
 			return {
 				command: made.command,
+				cliCommand: made.cliCommand,
 				known: before.map((c) => c.id),
 				// a browser whose clock is off still counts ten minutes
 				deadline:
@@ -117,8 +119,9 @@ export function AddComputerDialog({ onClose }: { onClose: () => void }) {
 			),
 			children: (
 				<p className="mm-p">
-					Nothing has been sent yet. Open Claude Code in a project on {name}: it
-					asks there whether neod should remember it.
+					{data?.cliCommand
+						? `Nothing has been sent yet. Run neod memory on ${name} to choose its projects, or open Claude Code in one: it asks there whether neod should remember it.`
+						: `Nothing has been sent yet. Open Claude Code in a project on ${name}: it asks there whether neod should remember it.`}
 				</p>
 			),
 		});
@@ -185,6 +188,13 @@ export function AddComputerDialog({ onClose }: { onClose: () => void }) {
 					<p className="mm-p t12 dim">
 						Works once, for <span>{clockText(data.deadline - now)}</span> more.
 						It gives that computer its own access to neod.
+					</p>
+				) : null}
+				{data?.cliCommand ? (
+					<p className="mm-p t12 dim">
+						A computer connected before gets the neod command, which ticks many
+						projects at once, with:{" "}
+						<code className="mm-cli">{data.cliCommand}</code>
 					</p>
 				) : null}
 				{copied === false ? (

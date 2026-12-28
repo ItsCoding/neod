@@ -30,6 +30,7 @@ export function useFactChange() {
 			void queryClient.invalidateQueries({ queryKey: memoryKeys.factLists });
 			void queryClient.invalidateQueries({ queryKey: ["memory", "fact"] });
 			void queryClient.invalidateQueries({ queryKey: ["memory", "told"] });
+			void queryClient.invalidateQueries({ queryKey: ["memory", "topics"] });
 		}
 	};
 	return { busy, run };

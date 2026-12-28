@@ -358,7 +358,15 @@ export const MemoryWeek = z.strictObject({
 		.nullable(),
 	/** Why no model wrote anything; null where one did. */
 	why: z
-		.enum(["empty", "off", "no-key", "limit", "failed", "withheld"])
+		.enum([
+			"empty",
+			"off",
+			"no-key",
+			"limit",
+			"retention",
+			"failed",
+			"withheld",
+		])
 		.nullable(),
 	/** Something of the week was not sent to the model, or not its words: a computer's answer does not allow it now. */
 	leftOut: z.boolean(),

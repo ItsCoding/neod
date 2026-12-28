@@ -48,6 +48,7 @@ import {
 } from "../db/schema.js";
 import { RouteStore } from "../gateway/routes.js";
 import { createIngressApp } from "../ingress/app.js";
+import { CLI_PATH } from "../memory/cli.js";
 import { MEMORY_EXPORT_PATH } from "../memory/export.js";
 import { MARKETPLACE_PATH, zipPath } from "../memory/plugin-package.js";
 import { MEMORY_CONNECT_PATH } from "../memory/plugin-route.js";
@@ -245,6 +246,8 @@ const OPEN_ROUTES = new Map<string, number>([
 		MARKETPLACE_PATH,
 		zipPath(BUNDLE.version),
 	),
+	// the neod command's files are open as the plugin's zip is; a source tree nobody built them in has none
+	...answers("panel", 404, "GET HEAD", `${CLI_PATH}/:name`),
 	// a computer's door takes POST only, with the computer's own token; `connect` takes a one-time code in the body
 	...answers(
 		"panel",

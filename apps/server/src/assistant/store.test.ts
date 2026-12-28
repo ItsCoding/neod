@@ -19,9 +19,9 @@ const text = (value: string) => [{ type: "text", text: value }];
 describe("chats", () => {
 	test("creates, reads, lists newest first, and edits a chat", () => {
 		const { store } = setup();
-		const a = store.createChat({ model: "claude-sonnet-5-5", level: "normal" });
+		const a = store.createChat({ model: "claude-sonnet-5-6", level: "normal" });
 		const b = store.createChat({
-			model: "claude-opus-5-5",
+			model: "claude-opus-5-6",
 			level: "ask",
 			title: "second",
 		});
@@ -57,8 +57,8 @@ describe("chats", () => {
 
 	test("machine grants are kept per chat, without duplicates, and can be revoked", () => {
 		const { store } = setup();
-		const a = store.createChat({ model: "claude-sonnet-5-5", level: "normal" });
-		const b = store.createChat({ model: "claude-sonnet-5-5", level: "normal" });
+		const a = store.createChat({ model: "claude-sonnet-5-6", level: "normal" });
+		const b = store.createChat({ model: "claude-sonnet-5-6", level: "normal" });
 		store.grantMachine(a.id, "vm1");
 		store.grantMachine(a.id, "vm1");
 		store.grantMachine(a.id, "vm2");
@@ -71,7 +71,7 @@ describe("chats", () => {
 	test("deleting a chat removes its messages, runs and usage", () => {
 		const { db, store } = setup();
 		const chat = store.createChat({
-			model: "claude-sonnet-5-5",
+			model: "claude-sonnet-5-6",
 			level: "normal",
 		});
 		store.append(chat.id, null, { role: "user", content: text("hi") });
@@ -91,7 +91,7 @@ describe("runs", () => {
 	test("a run is created running and updated with its steps and end", () => {
 		const { store } = setup();
 		const chat = store.createChat({
-			model: "claude-sonnet-5-5",
+			model: "claude-sonnet-5-6",
 			level: "normal",
 		});
 		const run = store.createRun(chat.id);
@@ -112,7 +112,7 @@ describe("message tree", () => {
 	test("append stores a message under its parent and makes it the chat's leaf", () => {
 		const { store } = setup();
 		const chat = store.createChat({
-			model: "claude-sonnet-5-5",
+			model: "claude-sonnet-5-6",
 			level: "normal",
 		});
 		const first = store.append(chat.id, null, {
@@ -134,7 +134,7 @@ describe("message tree", () => {
 		expect(store.getMessage(chat.id, second.id)?.content).toEqual(text("two"));
 		// Another chat's id does not find the message.
 		const other = store.createChat({
-			model: "claude-sonnet-5-5",
+			model: "claude-sonnet-5-6",
 			level: "normal",
 		});
 		expect(store.getMessage(other.id, second.id)).toBeUndefined();
@@ -143,7 +143,7 @@ describe("message tree", () => {
 	test("path returns the line from the first message to the leaf, oldest first", () => {
 		const { store } = setup();
 		const chat = store.createChat({
-			model: "claude-sonnet-5-5",
+			model: "claude-sonnet-5-6",
 			level: "normal",
 		});
 		const m1 = store.append(chat.id, null, {
@@ -166,7 +166,7 @@ describe("message tree", () => {
 		expect(store.path(chat.id, m2.id).map((m) => m.id)).toEqual([m1.id, m2.id]);
 		expect(store.path(chat.id, "nope")).toEqual([]);
 		const other = store.createChat({
-			model: "claude-sonnet-5-5",
+			model: "claude-sonnet-5-6",
 			level: "normal",
 		});
 		expect(store.path(other.id, m3.id)).toEqual([]);
@@ -175,7 +175,7 @@ describe("message tree", () => {
 	test("a second answer under an earlier message is a branch; each line reads on its own and the leaf follows the last write", () => {
 		const { store } = setup();
 		const chat = store.createChat({
-			model: "claude-sonnet-5-5",
+			model: "claude-sonnet-5-6",
 			level: "normal",
 		});
 		const q = store.append(chat.id, null, { role: "user", content: text("q") });
@@ -202,7 +202,7 @@ describe("message tree", () => {
 	test("appendMany stores a chain under the parent in one go and returns the rows in order", () => {
 		const { store } = setup();
 		const chat = store.createChat({
-			model: "claude-sonnet-5-5",
+			model: "claude-sonnet-5-6",
 			level: "normal",
 		});
 		const q = store.append(chat.id, null, { role: "user", content: text("q") });
@@ -219,7 +219,7 @@ describe("message tree", () => {
 	test("a stored message survives a reload: content parts, status and run come back as written", () => {
 		const { store } = setup();
 		const chat = store.createChat({
-			model: "claude-sonnet-5-5",
+			model: "claude-sonnet-5-6",
 			level: "normal",
 		});
 		const q = store.append(chat.id, null, { role: "user", content: text("q") });
@@ -253,8 +253,8 @@ describe("message tree", () => {
 
 	test("a message in the store is cut off from another chat's path", () => {
 		const { store } = setup();
-		const a = store.createChat({ model: "claude-sonnet-5-5", level: "normal" });
-		const b = store.createChat({ model: "claude-sonnet-5-5", level: "normal" });
+		const a = store.createChat({ model: "claude-sonnet-5-6", level: "normal" });
+		const b = store.createChat({ model: "claude-sonnet-5-6", level: "normal" });
 		const m = store.append(a.id, null, {
 			role: "user",
 			content: text("secret"),

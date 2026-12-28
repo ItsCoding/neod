@@ -217,11 +217,19 @@ describe("hasTurnMarkdown: whether an answer has anything to copy", () => {
 		).toBe(false);
 	});
 
-	it("is true for an answer that only calls a tool, or only failed", () => {
-		expect(hasTurnMarkdown(message("assistant", [shell()]))).toBe(true);
+	it("is false for an answer that only calls a tool, or only failed", () => {
+		expect(hasTurnMarkdown(message("assistant", [shell()]))).toBe(false);
 		expect(
 			hasTurnMarkdown(
 				message("assistant", [{ type: "error", message: "The run failed." }]),
+			),
+		).toBe(false);
+	});
+
+	it("is true where the Assistant wrote something", () => {
+		expect(
+			hasTurnMarkdown(
+				message("assistant", [shell(), { type: "text", text: "Done." }]),
 			),
 		).toBe(true);
 	});

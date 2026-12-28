@@ -40,6 +40,7 @@ const APPS_OF_QUERY: Readonly<Record<string, readonly AppId[]>> = {
 	host: [],
 	"icloud-immich": SETTINGS,
 	iso: ["machines"],
+	jobs: SETTINGS,
 	lan: NETWORK,
 	look: ["settings", "machines", "shells"],
 	"machine-files": ["files", "shells"],

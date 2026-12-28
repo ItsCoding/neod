@@ -305,6 +305,24 @@ describe("the check of the owner's paragraphs", () => {
 		expect(JSON.stringify(sent())).not.toContain("zzmarker");
 	});
 
+	test("nor while that one is kept to itself", async () => {
+		h.project("p1", "garden-planner");
+		h.project("p2", "recipe-site");
+		const topic = section.page({ kind: "topic", title: "Soil", madeBy: "p2" });
+		if (!topic) throw new Error("no page");
+		appendBlocks(store, topic.noteId, [p("The zzmarker soil is mostly clay.")]);
+		const fact = h.fact("p1", "The shed is now painted red.");
+		h.paragraph(topic.id, "p1", "Beds are raised.", [fact]);
+		h.db
+			.update(memoryProject)
+			.set({ apart: true })
+			.where(eq(memoryProject.id, "p2"))
+			.run();
+		script();
+		await night();
+		expect(JSON.stringify(sent())).not.toContain("zzmarker");
+	});
+
 	test("a page in the trash is not sent", async () => {
 		const { page } = shed();
 		store.trash(page.noteId);

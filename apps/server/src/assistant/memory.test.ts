@@ -167,7 +167,7 @@ describe("memory entries", () => {
 	test("the source chat is linked with its title; when the chat goes the link is cleared and the title stays", () => {
 		const { db, memory, store } = setup();
 		const chat = store.createChat({
-			model: "claude-sonnet-5-5",
+			model: "claude-sonnet-5-6",
 			level: "normal",
 			title: "Fix the DNS",
 		});

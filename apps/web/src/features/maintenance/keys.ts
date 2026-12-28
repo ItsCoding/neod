@@ -1,5 +1,5 @@
 import type { QueryKey } from "@tanstack/react-query";
-import { attentionKey } from "@/features/home/AttentionCard";
+import { attentionKey } from "@/features/home/attention";
 
 export const overviewKey = ["maintenance", "overview"] as const;
 export const statusKey = ["maintenance", "status"] as const;

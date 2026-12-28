@@ -41,6 +41,18 @@ RUN --mount=type=cache,target=/root/go/pkg/mod \
     go build -trimpath -buildvcs=false -ldflags '-s -w' -o /out/caddy .; \
     test -s /out/caddy
 
+# The `neod` command that neod hands to the owner's computers (Linux and macOS, amd64 and arm64): pure Go, standard library
+# only, so nothing is downloaded and every file is cross-compiled here.
+FROM caddy AS cli
+ARG NEO_VERSION
+WORKDIR /cli
+COPY apps/cli/ ./
+RUN set -eux; export PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local CGO_ENABLED=0; \
+    for os in linux darwin; do for arch in amd64 arm64; do \
+      GOOS=$os GOARCH=$arch go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=${NEO_VERSION}" -o /out/cli/neod-$os-$arch .; \
+      test -s /out/cli/neod-$os-$arch; \
+    done; done
+
 FROM ${DEBIAN_IMAGE} AS build
 ARG TARGETARCH
 ARG NODE_VERSION
@@ -137,3 +149,5 @@ RUN set -eux; \
 FROM scratch AS export
 COPY --from=build /out/ /
 COPY --from=caddy /out/caddy /neo/caddy/caddy
+# beside app/, where the server looks for them (apps/server/src/memory/cli.ts)
+COPY --from=cli /out/cli /neo/cli/dist

@@ -1,4 +1,8 @@
-import { MEMORY_FACT_DRAWN_MAX, MemoryFactKind } from "@neo/shared";
+import {
+	MEMORY_FACT_DRAWN_MAX,
+	MEMORY_FACT_TOPICS,
+	MemoryFactKind,
+} from "@neo/shared";
 import { DRAW_FACTS_PER_CALL } from "./accept.js";
 import { NOTES_PROPERTIES, NOTES_SYSTEM } from "./notes.js";
 import type { DrawCall } from "./types.js";
@@ -21,7 +25,10 @@ For each fact:
 - text: one sentence of at most ${MEMORY_FACT_DRAWN_MAX} characters, in the language of its quote and, as far as it can, in its words.
 - quote: the exact words of one row that the fact rests on, copied character by character, 12 to 200 characters. Prefer a row whose "who" is "owner". null if no row says it.
 - row: the number of the row the quote stands in, or of the row the fact comes from.
-- replaces: the number "n" of a known fact that this fact makes outdated, else null. Do not repeat a known fact.`;
+- replaces: the number "n" of a known fact that this fact makes outdated, else null. Do not repeat a known fact.
+- same: the number "n" of a known fact that says the same as this fact in other words or another language, else null. Never for one that says the opposite or names another value.
+- topics: one to ${MEMORY_FACT_TOPICS} general subjects the fact is about, each one or two plain words in English, such as "Backups" or "Releases". Take a name from "topics" where one fits. Never the name of a project, a product of the owner, a person, an address or a path.
+- lasting: false where the fact only matters for a few days, such as a build that is red or a task that waits today, else true.`;
 
 /** Of the rows of a session. */
 export const DRAW_SYSTEM = drawSystem("rows of one work session as JSON");
@@ -46,13 +53,25 @@ export const DRAW_SCHEMA = {
 			items: {
 				type: "object",
 				additionalProperties: false,
-				required: ["kind", "text", "quote", "row", "replaces"],
+				required: [
+					"kind",
+					"text",
+					"quote",
+					"row",
+					"replaces",
+					"same",
+					"topics",
+					"lasting",
+				],
 				properties: {
 					kind: { type: "string", enum: MemoryFactKind.options },
 					text: { type: "string" },
 					quote: orNull("string"),
 					row: orNull("integer"),
 					replaces: orNull("integer"),
+					same: orNull("integer"),
+					topics: { type: "array", items: { type: "string" } },
+					lasting: { type: "boolean" },
 				},
 			},
 		},
@@ -78,6 +97,7 @@ export const drawRequest = (call: DrawCall) =>
 export const drawPrompt = (call: DrawCall) =>
 	JSON.stringify({
 		known: call.known,
+		...(call.topics?.length && { topics: call.topics }),
 		...(call.notes && { summary_so_far: call.notes.summary }),
 		rows: call.rows,
 	});

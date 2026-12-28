@@ -24,7 +24,6 @@ const OF_DESKTOP_APP: Readonly<Record<string, readonly AppId[]>> = {
 	store: ["docker"],
 	disk: ["activity"],
 	files: ["files"],
-	browser: ["serviceApps"],
 	service: ["serviceApps"],
 	maintenance: ["settings"],
 	settings: ["settings"],

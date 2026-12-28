@@ -149,8 +149,8 @@ function inNeoReason(ctx: Context, machine: VsCodeMachine): string | null {
 
 /**
  * The gate of the ticket for a VS Code route, asked by the Desktop view's generic `desktop.services.open` (the one place a
- * ticket for any route is made, so also the one for deep links, windows restored by a reload, "open in a new tab" and the
- * address bar of the Browser app). It applies what `vscode.open` applies: the feature flags (and `terminal.vms` for a
+ * ticket for any route is made, so also the one for deep links, windows restored by a reload and "open in a new tab").
+ * It applies what `vscode.open` applies: the feature flags (and `terminal.vms` for a
  * machine), the terminal's transport rule (refusals audited), a running server, and the controller rule (the
  * calling device controls a live terminal session on that very machine: a device that only watches cannot open it). The open
  * is audited as `vscode.open`. Returns when the grant may last until: the end of the neo session.

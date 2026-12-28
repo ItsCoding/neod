@@ -31,12 +31,13 @@ async function addTile(page: Page) {
 	await expect(today(page)).toHaveCount(0);
 	await page.getByRole("button", { name: "Edit", exact: true }).first().click();
 	await frameOf(page).getByRole("button", { name: "Add tile" }).click();
-	const gallery = page.getByRole("dialog", { name: "Add tile" });
-	const chip = gallery.getByRole("button", {
-		name: "Add Today, Large (2 × 2)",
-	});
-	await chip.scrollIntoViewIfNeeded();
-	await chip.click();
+	// a panel beside a wide grid, a sheet on a phone
+	const add = page
+		.getByRole("complementary", { name: "Add tile" })
+		.or(page.getByRole("dialog", { name: "Add tile" }));
+	const card = add.getByRole("button", { name: "Add Today", exact: true });
+	await card.scrollIntoViewIfNeeded();
+	await card.click();
 	await frameOf(page)
 		.getByRole("region", { name: "Edit Overview" })
 		.getByRole("button", { name: "Done" })

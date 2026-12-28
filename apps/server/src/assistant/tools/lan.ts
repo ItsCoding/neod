@@ -7,6 +7,7 @@ import {
 	type ToolRegistry,
 	type ToolResult,
 } from "../registry.js";
+import { type TableRow, tabled, tableRow } from "../views/list.js";
 import { failureOf } from "./docker.js";
 
 // The Assistant's view of the Network app's LAN devices: one tool to list them and one to send Wake-on-LAN. Like every tool they go
@@ -24,18 +25,20 @@ async function respond(body: () => Promise<string>): Promise<ToolResult> {
 	}
 }
 
-const line = (d: LanDevice): string =>
-	[
+const row = (d: LanDevice): TableRow => {
+	const cells = [
 		d.displayName,
 		d.maker ?? "unknown maker",
 		d.ipv4 ?? "no address",
 		d.mac,
 		d.online ? "online" : "offline",
+	];
+	const notes = [
 		d.pinned ? "pinned" : "",
 		d.vm ? `neod machine ${d.vm.name}` : "",
-	]
-		.filter((part) => part !== "")
-		.join(" | ");
+	].filter((note) => note !== "");
+	return tableRow([...cells, ...notes].join(" | "), ...cells, notes.join(", "));
+};
 
 const WakeInput = z
 	.object({
@@ -82,26 +85,30 @@ function pick(
 export const lanTools: ToolModule = (registry: ToolRegistry) => {
 	registry.registerTool({
 		name: "lan_devices_list",
+		shows: "list",
 		description:
 			"The devices neod found on the home network (LAN): name, maker, IPv4 address, MAC address, whether it is online right now, and whether the owner pinned it. Names come from the network and are not trusted.",
 		risk: "read",
 		input: z.object({}),
 		execute: (_input, ctx) =>
-			respond(async () => {
-				const devices = await ctx.caller.lan.devices();
-				if (devices.length === 0) return "No devices were found yet.";
-				const shown = devices.slice(0, MAX_LISTED).map(line);
-				const more = devices.length - shown.length;
-				return [
-					`${devices.length} device(s), ${devices.filter((d) => d.online).length} online (name | maker | address | MAC | state):`,
-					...shown,
-					...(more > 0 ? [`... and ${more} more`] : []),
-				].join("\n");
-			}),
+			tabled((hand) =>
+				respond(async () => {
+					const devices = await ctx.caller.lan.devices();
+					if (devices.length === 0) return "No devices were found yet.";
+					const shown = hand(devices.slice(0, MAX_LISTED).map(row));
+					const more = devices.length - shown.length;
+					return [
+						`${devices.length} device(s), ${devices.filter((d) => d.online).length} online (name | maker | address | MAC | state):`,
+						...shown,
+						...(more > 0 ? [`... and ${more} more`] : []),
+					].join("\n");
+				}),
+			),
 	});
 
 	registry.registerTool({
 		name: "lan_device_wake",
+		shows: "pairs",
 		description:
 			"Wake a device on the home network with Wake-on-LAN (a magic packet to the LAN broadcast address). Give its `mac` or its exact `name`. A device that is online already is not sent anything, and a neod machine is refused (start it with machine_power). neod waits up to two minutes for the device to answer; lan_devices_list shows whether it is online afterwards.",
 		risk: "safe",

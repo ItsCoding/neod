@@ -42,6 +42,7 @@ export const memoryNav: AppNav = {
 		{ id: "usage", label: "Usage", href: "/memory/usage", icon: "gauge" },
 		{ id: "search", label: "Search", href: "/memory", icon: "search" },
 		{ id: "facts", label: "Facts", href: "/memory/facts", icon: "diamond" },
+		{ id: "topics", label: "Topics", href: "/memory/topics", icon: "hash" },
 		...(mapSource
 			? [
 					{

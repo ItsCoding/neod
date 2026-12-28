@@ -652,7 +652,7 @@ async function seed() {
 	);
 	const chats = createStore(db);
 	const chat = chats.createChat({
-		model: "claude-sonnet-5-5",
+		model: "claude-sonnet-5-6",
 		level: "normal",
 	});
 	chats.appendMany(chat.id, null, [

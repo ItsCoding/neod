@@ -297,6 +297,11 @@ export async function callTool(
 				return `neod keeps what is learned in a folder with that folder's project (“${projectName}”). Nothing was stored: leave \`project\` out.`;
 			args.project = own;
 		}
+		// the project this session is in: one that is kept to itself is seen from inside it only
+		// never the model's word for it: it would open a project that is kept to itself
+		delete args.from_project;
+		const here = await projectOf($, rt, localId);
+		if (here) args.from_project = here;
 		const reply = await post($, rt, "mcp", {
 			jsonrpc: "2.0",
 			id: 1,

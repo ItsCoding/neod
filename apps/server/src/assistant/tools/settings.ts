@@ -736,6 +736,7 @@ const json = (value: unknown): string =>
 export const settingsTools: ToolModule = (registry, deps) => {
 	registry.registerTool({
 		name: "settings_get",
+		shows: "pairs",
 		description:
 			"Read-only view of the owner's settings: desktop (preferences, Dock, shortcuts, custom apps), network (Tailscale, DNS), storage (NAS mounts), cloudflare (token state, tunnel, public names), gateway, updates (apt, images, neod), backups (defaults) and security (SSH keys, known hosts, two-factor state). Secrets are never shown. Omit section for all of them. Only the desktop, custom apps and publishing can be changed with tools.",
 		risk: "read",
@@ -763,6 +764,7 @@ export const settingsTools: ToolModule = (registry, deps) => {
 
 	registry.registerTool({
 		name: "desktop_prefs_set",
+		shows: "pairs",
 		description:
 			"Change the owner's desktop preferences: Dock (position, size, magnification, auto-hide), a ready-made wallpaper, accent colour, animations, window snapping, Open at start. Only the fields given change.",
 		risk: "safe",
@@ -807,6 +809,7 @@ export const settingsTools: ToolModule = (registry, deps) => {
 
 	registry.registerTool({
 		name: "desktop_layout_set",
+		shows: "pairs",
 		description:
 			"Change the desktop's shortcuts: which apps are in the Dock (a list of refs like builtin:machines, svc:<id>, app:<id>), icons on the desktop (ref, col, row), the order and folders of the app drawer, and per-app overrides (title, icon, hidden). The Overview is the app builtin:home. Lists replace the whole list, so read settings_get desktop first.",
 		risk: "safe",
@@ -835,6 +838,7 @@ export const settingsTools: ToolModule = (registry, deps) => {
 
 	registry.registerTool({
 		name: "custom_app_add",
+		shows: "pairs",
 		description:
 			"Add a custom app to the owner's desktop: a title, an http(s) address and optionally an icon. With route, the address (a device on the home network) is also served through neod under a name of the gateway zone, for LAN or Tailscale only; that needs a signed-in session.",
 		risk: "safe",
@@ -859,6 +863,7 @@ export const settingsTools: ToolModule = (registry, deps) => {
 
 	registry.registerTool({
 		name: "custom_app_edit",
+		shows: "pairs",
 		description:
 			"Change a custom app: title, address, icon, or its route (an object sets or changes it, null removes it). Changing a route needs a signed-in session. Find ids with settings_get desktop.",
 		risk: "safe",
@@ -887,6 +892,7 @@ export const settingsTools: ToolModule = (registry, deps) => {
 
 	registry.registerTool({
 		name: "custom_app_remove",
+		shows: "pairs",
 		description:
 			"Remove a custom app from the owner's desktop, and its route through neod if it has one. An app whose address asks for sign-in with neod is deleted by the owner in the panel, with the password: this tool is refused there.",
 		risk: "safe",
@@ -901,6 +907,7 @@ export const settingsTools: ToolModule = (registry, deps) => {
 
 	registry.registerTool({
 		name: "publishing_get",
+		shows: "pairs",
 		description:
 			"Show how a Docker stack or a machine is published: internal names (id, label, access), the direct LAN port, LAN access, web addresses and public Cloudflare names. Give stack or machine.",
 		risk: "read",
@@ -917,6 +924,7 @@ export const settingsTools: ToolModule = (registry, deps) => {
 
 	registry.registerTool({
 		name: "publishing_set",
+		shows: "pairs",
 		description: `Change how a stack or machine is published. Private actions (${PRIVATE_ACTIONS.join(", ")}) are for the home network only: access is lan (default) or tailnet, and they run like other safe changes (an internal name of a service that is not on neo-proxy yet is served only after stack_deploy; lan matches only clients on the LAN network, a device that reaches neod over Tailscale needs tailnet, and one that does not match gets a 403 page that says who may open the name), except that switching stack_lan_access ON (the stack's containers can then reach the home network, such as the NAS and the router) always asks the owner first; switching it off does not. Public actions (${CLOUDFLARE_ACTIONS.join(", ")}) put a name on the internet through Cloudflare (zone, policy {mode public} or {mode access, emails}); they always ask the owner first. Adding people to a name that exists (an e-mail address more, or access to public) is done by the owner in the panel, with the password: this tool is refused there. Fields: name (stack or machine), id (internal name or public name id), slot (machine web address), label, service, port, containerPort, hostPort, scheme, tlsInsecure, enabled, auth (neod or none), access, zone, policy, target {port, scheme, tlsInsecure}, box (stack_direct and stack_lan_access: the box the app is on, needed when it is not this server). Read publishing_get first.`,
 		risk: publishingRisk,
 		input: PublishingInput,

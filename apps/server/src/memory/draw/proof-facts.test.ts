@@ -89,7 +89,7 @@ beforeEach(async () => {
 	state.fail = false;
 	writeDrawSettings(
 		db,
-		{ on: true, model: "claude-sonnet-5-5", limitUsd: 10, chats: true },
+		{ on: true, model: "claude-sonnet-5-6", limitUsd: 10, chats: true },
 		1,
 	);
 	memory = start();

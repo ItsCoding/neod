@@ -41,7 +41,7 @@ const MINE_LABEL = "Also check my own paragraphs";
 const TIMES = ["01:00", "02:00", "03:00", "04:00", "05:00"];
 const LIMITS = [2, 5, 10, 20];
 const MODELS = [
-	{ value: "claude-sonnet-5-5", label: "Claude Sonnet" },
+	{ value: "claude-sonnet-5-6", label: "Claude Sonnet" },
 	{ value: "claude-haiku-5-5", label: "Claude Haiku (cheaper)" },
 ];
 

@@ -2,7 +2,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHost, createMockVm } from "@neo/host";
-import { type ActivityEvent, NeoError, type VmBackup } from "@neo/shared";
+import {
+	type ActivityEvent,
+	NeoError,
+	type ResultPair,
+	type ToolResultView,
+	type VmBackup,
+} from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import {
@@ -21,9 +27,11 @@ import {
 	registerToolModules,
 	type ToolCtx,
 	ToolFailure,
+	type ToolResult,
 } from "../registry.js";
 import { DENIED_TOOL } from "../runner.js";
 import { createStore } from "../store.js";
+import { buildView, type ViewFacts } from "../views/index.js";
 import { toolModules } from "./index.js";
 import {
 	capOutput,
@@ -224,6 +232,22 @@ async function run(name: string, input: unknown, ctx: ToolCtx = toolCtx()) {
 	return def.execute(def.input.parse(input), ctx);
 }
 
+/** The grid of a result as an object: a name and its value, a section as its own, values without a name as a list. */
+function shown(result: ToolResult): unknown {
+	const view = buildView("pairs", "any", result.text, result.facts);
+	if (view?.kind !== "pairs") return undefined;
+	const plain = (pairs: ResultPair[]): unknown =>
+		pairs.every((pair) => pair.name === undefined)
+			? pairs.map((pair) => pair.value)
+			: Object.fromEntries(
+					pairs.map((pair) => [
+						pair.name,
+						pair.pairs ? plain(pair.pairs) : pair.value,
+					]),
+				);
+	return plain(view.pairs);
+}
+
 /** Polls until the condition holds (a job has started, say). */
 async function until(condition: () => boolean) {
 	for (let i = 0; i < 400; i++) {
@@ -381,6 +405,12 @@ describe("machine tools: reads", () => {
 		const result = await run("host_status", {});
 		expect(result.text).toMatch(/^Host /);
 		expect(result.text).toContain("neod 9.9.9");
+		expect(shown(result)).toMatchObject({
+			Name: expect.any(String),
+			"neod version": "9.9.9",
+			"Operating system": expect.any(String),
+			Up: expect.stringMatching(/^\d+ d \d+ h$/),
+		});
 	});
 
 	test("attention_list answers with the items or that nothing needs the owner", async () => {
@@ -404,6 +434,14 @@ describe("machine tools: reads", () => {
 		expect(result.text).toContain(
 			"network: Bridged LAN (br0) 52:54:00:4a:1c:07",
 		);
+		expect(shown(result)).toMatchObject({
+			State: "running",
+			Memory: expect.stringMatching(/(MB|GB)$/),
+			Networks: ["Bridged LAN (br0) 52:54:00:4a:1c:07"],
+			Disks: expect.objectContaining({
+				vda: expect.stringContaining("GB"),
+			}),
+		});
 		const failure = await failureOf(run("machine_get", { name: "nope-box" }));
 		expect(failure).toBeInstanceOf(ToolFailure);
 		expect((failure as ToolFailure).message).toMatch(/does not exist/);
@@ -475,6 +513,17 @@ describe("machine tools: reads", () => {
 		);
 		expect(result.text).toContain(`${DEV} | manual | succeeded | 3.0 GiB`);
 		expect(result.text).toContain("verified never");
+		expect(shown(result)).toEqual({
+			"Newest backups": {
+				[`${DEV}, 2026-11-20`]: {
+					When: expect.stringMatching(/^2026-11-20T/),
+					Kind: "manual",
+					State: "succeeded",
+					Size: "3 GB",
+					Verified: "never",
+				},
+			},
+		});
 	});
 
 	test("backups_status starts with the items layer's counts when it is there", async () => {
@@ -510,6 +559,13 @@ describe("machine tools: reads", () => {
 			expect(result.text).toBe(
 				"Backups: 3 protected, 1 overdue, 0 failed, 2 never backed up, 1 off.\nNo backups.",
 			);
+			expect(shown(result)).toEqual({
+				Protected: "3",
+				Overdue: "1",
+				"Never backed up": "2",
+				Off: "1",
+				"Newest backups": "No backups.",
+			});
 		} finally {
 			backupItems = undefined;
 		}
@@ -732,7 +788,7 @@ describe("machine tools: machine_create", () => {
 	test("a create that succeeds waits for its job, reports it and grants the machine to the chat", async () => {
 		const store = createStore(db);
 		const chat = store.createChat({
-			model: "claude-sonnet-5-5",
+			model: "claude-sonnet-5-6",
 			level: "normal",
 		});
 		const ctx = toolCtx({
@@ -743,6 +799,14 @@ describe("machine tools: machine_create", () => {
 		expect(result.text).toContain(
 			"Steps: [done] Make the disk; [done] Start the machine.",
 		);
+		expect(result.facts?.job).toMatchObject({
+			state: "done",
+			steps: [
+				{ label: "Make the disk", state: "done" },
+				{ label: "Start the machine", state: "done" },
+			],
+			said: ["This chat controls it without asking."],
+		});
 		expect(store.getChat(chat.id)?.grantedMachines).toEqual(["new-box"]);
 	});
 
@@ -799,6 +863,8 @@ describe("machine tools: machine_create", () => {
 		expect(result.text).toMatch(
 			/^slow-box is still being created after \d+ s \(job [a-z0-9]{12}, /,
 		);
+		expect(result.facts?.job?.state).toMatch(/running|waiting/);
+		expect(result.facts?.job?.said).toEqual(["It goes on in the background."]);
 		expect(result.text).toContain("The chat does not control it yet");
 		expect(created).not.toHaveBeenCalled();
 	});
@@ -807,15 +873,32 @@ describe("machine tools: machine_create", () => {
 		holdCreate();
 		const controller = new AbortController();
 		const created = vi.fn();
-		const pending = run(
-			"machine_create",
-			createInput({ name: "stop-box" }),
-			toolCtx({ created, signal: controller.signal }),
-		);
+		const parts: unknown[] = [];
+		const pending = run("machine_create", createInput({ name: "stop-box" }), {
+			...toolCtx({ created, signal: controller.signal }),
+			callId: "call-9",
+			emit: (part) => parts.push(part),
+		});
 		await until(() => jobs.list({ active: true }).length === 1);
+		// the page can follow the job while the call still waits for it
+		await until(() => parts.length === 1);
+		expect(parts).toEqual([
+			{
+				type: "data-job",
+				transient: true,
+				data: {
+					toolCallId: "call-9",
+					jobId: jobs.list({ active: true })[0]?.id,
+				},
+			},
+		]);
 		controller.abort();
 		const result = await pending;
 		expect(result.text).toMatch(/^Stopped while stop-box was being created/);
+		expect(result.facts?.job).toMatchObject({
+			state: expect.stringMatching(/running|waiting/),
+			said: ["You stopped waiting. The machine is still being made."],
+		});
 		expect(jobs.list({ active: true })).toHaveLength(1);
 		expect(created).not.toHaveBeenCalled();
 	});
@@ -1060,6 +1143,13 @@ describe("machine tools: changes", () => {
 			/^Download of neo-test\.iso started \(job [a-z0-9]{12}\)\./,
 		);
 		expect(result.text).not.toContain("SECRET-TOKEN");
+		expect(result.facts).toEqual({
+			job: {
+				state: "running",
+				id: expect.stringMatching(/^[a-z0-9]{12}$/),
+				said: ["It goes on in the background."],
+			},
+		});
 	});
 
 	test("iso_fetch refuses a LAN address with a ToolFailure that does not repeat the token", async () => {
@@ -1321,5 +1411,127 @@ describe("machine tools: job_get of a finished job", () => {
 		const result = await run("job_get", { id: started.id });
 		expect(result.text).toMatch(/^[a-z0-9]{12} iso\.download: succeeded/);
 		expect(result.text).toContain("Steps: [done] Fetch");
+	});
+});
+
+describe("the tables of the machine lists", () => {
+	const table = (name: string, result: { text: string; facts?: ViewFacts }) =>
+		buildView("list", name, result.text, result.facts) as Extract<
+			ToolResultView,
+			{ kind: "list" }
+		>;
+
+	test("take their cells from the data, not from the signs in a line", async () => {
+		backups.attention.mockReturnValue([
+			{
+				id: "backup-a",
+				level: "warn",
+				title: "Copy of web. Old",
+				detail: "2 days old.",
+				href: "/backups",
+			},
+		] as never);
+		expect(
+			table("attention_list", await run("attention_list", {})).rows,
+		).toContainEqual(["warn", "Copy of web. Old", "2 days old."]);
+
+		for (const name of ["machines_list", "iso_list"]) {
+			const result = await run(name, {});
+			const made = table(name, result);
+			expect(made.rows, name).toHaveLength(result.text.split("\n").length);
+			expect(made.notes, name).toBeUndefined();
+		}
+
+		holdCreate();
+		await jobs.start("machine.create", { name: "held-box" });
+		const listed = await run("jobs_list", { active: true });
+		const made = table("jobs_list", listed);
+		expect(made.rows).toHaveLength(1);
+		expect(made.rows[0]?.[0]).toBe("machine.create");
+		expect(made.rows[0]?.[3]).toBe("held-box");
+	});
+
+	test("hold an event and a sample of activity", async () => {
+		activity.listEvents.mockReturnValueOnce([
+			{
+				id: "e1",
+				at: Date.UTC(2026, 10, 21, 9),
+				kind: "vm",
+				severity: "warn",
+				title: "dev-debian-01 paused: disk",
+				detail: "disk full (a | b)",
+				subjectKind: "vm",
+				subjectKey: DEV,
+				source: "libvirt",
+			},
+		] as never);
+		expect(
+			table(
+				"activity_query",
+				await run("activity_query", { what: "events", limit: 5 }),
+			).rows,
+		).toEqual([
+			[
+				"2026-11-21T09:00:00.000Z",
+				"warn",
+				"vm",
+				"dev-debian-01 paused: disk (disk full (a | b))",
+			],
+		]);
+
+		activity.history.mockReturnValueOnce([
+			{
+				at: Date.UTC(2026, 10, 21, 9),
+				cpuPct: 12.5,
+				memBytes: 512 * 2 ** 20,
+				ioReadBps: 0,
+				ioWriteBps: 100,
+				netRxBps: 0,
+				netTxBps: 0,
+				usedBytes: null,
+				totalBytes: null,
+			},
+		] as never);
+		const metrics = table(
+			"activity_query",
+			await run("activity_query", {
+				what: "metrics",
+				kind: "vm",
+				key: DEV,
+				range: "1h",
+			}),
+		);
+		expect(metrics.columns).toEqual([
+			"time",
+			"cpu %",
+			"memory MiB",
+			"disk read/write B/s",
+			"net rx/tx B/s",
+		]);
+		expect(metrics.rows).toEqual([
+			["2026-11-21T09:00:00.000Z", "12.5", "512", "0/100", "0/0"],
+		]);
+		expect(metrics.notes).toBeUndefined();
+	});
+});
+
+describe("the log of a machine", () => {
+	test("reaches the model with its passwords hidden", async () => {
+		const result = await run(
+			"machine_logs",
+			{ name: DEV, source: "agent", lines: 20 },
+			toolCtx({
+				caller: {
+					machines: {
+						logs: async () => [
+							{ at: 0, level: "info", message: "DB_PASSWORD=s3cretpw" },
+							{ at: 0, level: "info", message: "session opened for user" },
+						],
+					},
+				} as unknown as ToolCtx["caller"],
+			}),
+		);
+		expect(result.text).not.toContain("s3cretpw");
+		expect(result.text).toContain("session opened for user");
 	});
 });

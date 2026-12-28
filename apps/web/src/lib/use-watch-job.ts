@@ -18,6 +18,8 @@ export interface WatchedJob {
 	job: JobView | null;
 	/** Set when the link to the job broke; the job may still finish. Cleared by the next view. */
 	linkError: string | null;
+	/** neod has no such job (any more): there is nothing to wait for. */
+	missing?: boolean;
 }
 
 const NOTHING: WatchedJob = { job: null, linkError: null };
@@ -56,6 +58,7 @@ export function useWatchJob(
 						if (neoCode(error) === "FORBIDDEN") refused();
 						set((previous) => ({
 							job: previous.job,
+							...(neoCode(error) === "NOT_FOUND" && { missing: true }),
 							linkError:
 								error instanceof Error && error.message
 									? error.message

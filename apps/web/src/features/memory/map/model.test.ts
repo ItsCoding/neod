@@ -88,6 +88,7 @@ describe("what an item says about itself", () => {
 		expect(hrefOf(node({ id: "c1", kind: "conversation" }))).toBe(
 			"/memory/c/c1",
 		);
+		expect(hrefOf(node({ id: "t1", kind: "topic" }))).toBe("/memory/topics/t1");
 		expect(hrefOf(node({ id: "p0", kind: "project" }))).toBe(
 			"/memory/projects/p0",
 		);
@@ -125,6 +126,34 @@ describe("the map read as a list", () => {
 		const dates = first?.kinds[1]?.items.map((n) => n.date as number) ?? [];
 		expect(dates).toEqual([...dates].sort((a, b) => b - a));
 		expect(first?.total).toBe(18);
+	});
+
+	test("a topic across projects has a section of its own, before the projects", () => {
+		const topic = (id: string, project: string | null) => ({
+			id,
+			kind: "topic" as const,
+			label: id,
+			project,
+			x: 0,
+			y: 0,
+		});
+		const sections = sectionsOf(
+			indexMap({
+				...index.map,
+				nodes: [
+					topic("t-shared", null),
+					topic("t-own", "p0"),
+					...index.map.nodes,
+				],
+			}),
+		);
+		const holding = (id: string) =>
+			sections.find((s) =>
+				s.kinds.some((k) => k.items.some((n) => n.id === id)),
+			)?.name;
+		expect(holding("t-shared")).toBe("Topics across projects");
+		expect(holding("t-own")).toBe("garden-planner");
+		expect(sections[0]?.name).toBe("Topics across projects");
 	});
 
 	test("the links of an item are the lines of the map", () => {

@@ -1,5 +1,6 @@
 import type { ComponentProps } from "react";
 import { Streamdown } from "streamdown";
+import { AnswerDiagram, AnswerStreams } from "./AnswerDiagram";
 
 // Model output as Markdown. Markup that could run code is never rendered, and no image is drawn: the browser would request
 // the address at once, with whatever the model put in it (a way to send data out). The owner sees the alt text and the
@@ -24,6 +25,11 @@ export const MARKDOWN_COMPONENTS = {
 	source: Nothing,
 };
 
+/** A block in one of these languages is drawn by neod. */
+const DRAWN = {
+	renderers: [{ language: "mermaid", component: AnswerDiagram }],
+};
+
 /** `animating` is true while the message streams: the renderer then closes unfinished markup as it goes. */
 export function Markdown(props: {
 	children: string;
@@ -31,19 +37,22 @@ export function Markdown(props: {
 	className?: string;
 }) {
 	return (
-		<Streamdown
-			className={props.className}
-			mode={props.animating ? "streaming" : "static"}
-			isAnimating={props.animating}
-			components={
-				MARKDOWN_COMPONENTS as unknown as ComponentProps<
-					typeof Streamdown
-				>["components"]
-			}
-			controls={false}
-			linkSafety={{ enabled: true }}
-		>
-			{props.children}
-		</Streamdown>
+		<AnswerStreams.Provider value={props.animating ?? false}>
+			<Streamdown
+				className={props.className}
+				mode={props.animating ? "streaming" : "static"}
+				isAnimating={props.animating}
+				components={
+					MARKDOWN_COMPONENTS as unknown as ComponentProps<
+						typeof Streamdown
+					>["components"]
+				}
+				plugins={DRAWN}
+				controls={false}
+				linkSafety={{ enabled: true }}
+			>
+				{props.children}
+			</Streamdown>
+		</AnswerStreams.Provider>
 	);
 }

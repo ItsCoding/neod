@@ -145,7 +145,6 @@ describe("the App Drawer", () => {
 			"Machines, neod",
 			"Docker, neod",
 			"App Store, neod",
-			"Browser, neod",
 			"Disk, neod",
 			"Drop, neod",
 			"Wiki, Services",

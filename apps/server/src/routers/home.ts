@@ -1,4 +1,6 @@
 import {
+	fitsGrid,
+	HOME_LAYOUT_VERSION,
 	HomeLayout,
 	HomeLayoutResetInput,
 	HomeLayoutSetInput,
@@ -34,6 +36,15 @@ const audit = (ctx: Context, action: string, target: string) =>
 		ip: ctx.ip,
 	});
 
+/** A page opened before an update counts other columns: it may not change the layout. */
+const countsTheSameColumns = (version: number | undefined) => {
+	if (version !== HOME_LAYOUT_VERSION)
+		throw new NeoError(
+			"INVALID",
+			"neod was updated. Reload the page to change the layout.",
+		);
+};
+
 /** The signed-in owner (an authed procedure has a session). */
 const ownerOf = (ctx: Context): string => {
 	if (!ctx.session) throw new NeoError("UNAUTHENTICATED", "Sign in first");
@@ -52,16 +63,19 @@ export const homeRouter = router({
 			return readHomeLayout(ctx.deps.db, ownerOf(ctx));
 		}),
 
-		/** Replaces one width class; a layout needs unique ids. */
+		/** Replaces one width class; a layout needs unique ids and tiles that end inside its columns. */
 		set: authedProcedure
 			.input(HomeLayoutSetInput)
 			.output(HomeLayout)
 			.mutation(({ ctx, input }) => {
 				featureOn(ctx, "home");
 				requireOwnerSession(ctx);
+				countsTheSameColumns(input.version);
 				const ids = input.placements.map((p) => p.id);
 				if (new Set(ids).size !== ids.length)
 					throw new NeoError("INVALID", "Two tiles have the same id");
+				if (!input.placements.every((p) => fitsGrid(input.widthClass, p)))
+					throw new NeoError("INVALID", "A tile does not fit the grid");
 				const next = setHomeLayoutClass(
 					ctx.deps.db,
 					ownerOf(ctx),
@@ -80,6 +94,7 @@ export const homeRouter = router({
 			.mutation(({ ctx, input }) => {
 				featureOn(ctx, "home");
 				requireOwnerSession(ctx);
+				countsTheSameColumns(input.version);
 				const next = resetHomeLayoutClass(
 					ctx.deps.db,
 					ownerOf(ctx),

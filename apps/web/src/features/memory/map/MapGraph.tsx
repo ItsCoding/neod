@@ -9,6 +9,7 @@ const reducedMotion = () =>
 
 const KEY = [
 	{ kind: "project", text: "Project" },
+	{ kind: "topic", text: "Topic" },
 	{ kind: "page", text: "Page" },
 	{ kind: "fact", text: "Fact" },
 	{ kind: "conversation", text: "Conversation" },
@@ -17,6 +18,10 @@ const KEY = [
 	{ kind: "fact", text: "Replaced", node: { replaced: true } },
 	{ kind: "fact", text: "Wrong", node: { replaced: true, wrong: true } },
 ] as const;
+/** The shapes of the map of projects and topics. */
+const TOPICS_KEY = KEY.filter((k) =>
+	["Project", "Topic", "Fact"].includes(k.text),
+);
 
 function Tool({
 	icon,
@@ -48,6 +53,7 @@ export function MapGraph({
 	status,
 	tools,
 	legendOpen,
+	topicsAlone,
 	onPick,
 	onOpen,
 	onOpenBubble,
@@ -61,6 +67,8 @@ export function MapGraph({
 	/** More buttons beside the zoom. */
 	tools?: ReactNode;
 	legendOpen: boolean;
+	/** Only projects and topics are drawn: the key names no other shapes. */
+	topicsAlone?: boolean;
 	onPick: (id: string | null, by: "pointer" | "keys") => void;
 	onOpen: (id: string) => void;
 	onOpenBubble: (id: string) => void;
@@ -177,7 +185,7 @@ export function MapGraph({
 			<details className="mm-glegend" open={legendOpen} data-map-reserve>
 				<summary>What the shapes mean</summary>
 				<ul>
-					{KEY.map((k) => (
+					{(topicsAlone ? TOPICS_KEY : KEY).map((k) => (
 						<li key={k.text}>
 							<Glyph kind={k.kind} node={"node" in k ? k.node : undefined} />
 							{k.text}

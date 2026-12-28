@@ -53,6 +53,8 @@ export interface HarnessOptions {
 	webLimits?: TurnDeps["webLimits"];
 	/** Registers the `web_access` tool (the gate of web access). Default: false. */
 	web?: boolean;
+	/** The fake refuses an assistant turn that comes back other than it was answered. Default: true. */
+	strictHistory?: boolean;
 }
 
 /**
@@ -62,6 +64,7 @@ export interface HarnessOptions {
 export async function createHarness(options: HarnessOptions = {}) {
 	const fake: FakeAnthropic = await startFakeAnthropic(0, {
 		expectKey: TEST_KEY,
+		...(options.strictHistory === false && { strictHistory: false }),
 	});
 	const db = openDb(":memory:");
 	runMigrations(db);
@@ -140,7 +143,7 @@ export async function createHarness(options: HarnessOptions = {}) {
 		...(options.webLimits && { webLimits: options.webLimits }),
 	};
 	const chat = store.createChat({
-		model: options.model ?? "claude-sonnet-5-5",
+		model: options.model ?? "claude-sonnet-5-6",
 		level: options.level ?? "normal",
 	});
 

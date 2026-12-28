@@ -62,7 +62,7 @@ describe("launchOnPhone", () => {
 describe("refOfPhoneApp", () => {
 	it("is the ref the dock and the recents know the app by", () => {
 		expect(refOfPhoneApp("machines")).toBe("builtin:machines");
-		expect(refOfPhoneApp("browser")).toBe("builtin:browser");
+		expect(refOfPhoneApp("network")).toBe("builtin:network");
 		expect(refOfPhoneApp("svc:abcdefabcdef")).toBe("svc:abcdefabcdef");
 	});
 });

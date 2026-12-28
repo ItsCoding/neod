@@ -22,6 +22,7 @@ import { FilesService } from "../../files/service.js";
 import { createAgentRights } from "../../memory/agent-files/rights.js";
 import { createAgentFiles } from "../../memory/agent-files/store.js";
 import { type Registry, ToolFailure } from "../registry.js";
+import { buildView } from "../views/index.js";
 import { agentFilesTools } from "./agent-files.js";
 
 // The Assistant's tools for "Agent files", with the real file helper on a folder of the test. Made-up contents only.
@@ -87,6 +88,38 @@ describe("agent files tools", () => {
 			agent_files_write: "always",
 			agent_files_delete: "always",
 		});
+	});
+
+	test("the view of a write compares what is stored, which holds no secret", async () => {
+		const write = async (input: unknown) => {
+			const id = `call-${++calls}`;
+			await card("agent_files_write", input, id);
+			return (
+				await callTool(
+					registry,
+					"agent_files_write",
+					input,
+					toolCtx(undefined, { callId: id }),
+				)
+			).result;
+		};
+		const key =
+			"-----BEGIN PRIVATE KEY-----\nAAAA1234\n-----END PRIVATE KEY-----";
+		const first = await write({ name: "a.md", text: `${key}\none\n` });
+		expect(first.facts?.change?.before).toBe("");
+		const second = await write({
+			name: "a.md",
+			text: "password: hunter2-value\ntwo\n",
+			overwrite: true,
+		});
+		const views = [first, second].map((result) =>
+			JSON.stringify(
+				buildView("change", "agent_files_write", result.text, result.facts),
+			),
+		);
+		expect(views[1]).toContain('"path":"a.md"');
+		expect(views[1]).toContain("two");
+		expect(views.join()).not.toMatch(/AAAA1234|hunter2-value/);
 	});
 
 	test("the card shows the file, its size and the lines that change", async () => {
@@ -219,5 +252,19 @@ describe("agent files tools", () => {
 			call("agent_files_write", { name: "../up.md", text: "x" }),
 		).rejects.toThrow(ToolFailure);
 		expect(existsSync(join(root, "home", "user", "up.md"))).toBe(false);
+	});
+});
+
+// Pinned byte for byte, as beta.10 wrote them.
+describe("the sentences of agent_files_write", () => {
+	test("are these, to the byte", async () => {
+		expect([
+			await call("agent_files_write", { name: "plan.md", text: "one\ntwo\n" }),
+			await call("agent_files_write", {
+				name: "plan.md",
+				text: "one\nAPI_TOKEN=abcdefgh1234\n",
+				overwrite: true,
+			}),
+		]).toEqual(["Written (8 bytes).", "Written (38 bytes)."]);
 	});
 });

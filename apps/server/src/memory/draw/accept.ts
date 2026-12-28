@@ -1,11 +1,14 @@
 import {
 	MEMORY_FACT_DRAWN_MAX,
 	MEMORY_FACT_QUOTE_MAX,
+	MEMORY_FACT_TOPICS,
 	MemoryFactKind,
 	memoryLine,
 	removeSecrets,
 	saidSentence,
 	standsIn,
+	topicKey,
+	topicName,
 } from "@neo/shared";
 import type { DrawCall, DrawnFact } from "./types.js";
 
@@ -24,6 +27,20 @@ export interface Accepted {
 	row: number;
 	/** The number of a known fact of the call. */
 	replaces: number | null;
+	/** The number of a known fact that says the same. */
+	same?: number;
+	topics?: string[];
+	lasting?: boolean;
+}
+
+/** Names a topic may have, each once. */
+function topicsOf(value: unknown): string[] {
+	const names = new Map<string, string>();
+	for (const item of Array.isArray(value) ? value : []) {
+		const name = topicName(item);
+		if (name !== null) names.set(topicKey(name), name);
+	}
+	return [...names.values()].slice(0, MEMORY_FACT_TOPICS);
 }
 
 const hasSecret = (value: unknown) =>
@@ -58,7 +75,16 @@ function accept(item: DrawnFact, call: DrawCall): Accepted | null {
 	const known = call.known.some((k) => k.n === item.replaces)
 		? item.replaces
 		: null;
-	const of = { kind: kind.data, row: row.number, replaces: known };
+	const same = call.known.find((k) => k.n === item.same && k.n !== known)?.n;
+	const topics = topicsOf(item.topics);
+	const of = {
+		kind: kind.data,
+		row: row.number,
+		replaces: known,
+		...(same !== undefined && { same }),
+		...(topics.length > 0 && { topics }),
+		...(typeof item.lasting === "boolean" && { lasting: item.lasting }),
+	};
 	// the owner's: what they typed, never the model's wording, which is only its title
 	if (typed !== null && !hasSecret(typed.told))
 		return {

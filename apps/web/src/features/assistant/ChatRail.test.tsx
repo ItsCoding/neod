@@ -14,7 +14,7 @@ const NOW = Date.UTC(2026, 10, 23, 12, 0);
 const chat = (id: string, title: string): AssistantChat => ({
 	id,
 	title,
-	model: "claude-sonnet-5-5",
+	model: "claude-sonnet-5-6",
 	level: "normal",
 	state: "idle",
 	costMicros: 0,

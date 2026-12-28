@@ -12,7 +12,7 @@ beforeEach(() => {
 
 const off = {
 	on: false,
-	model: "claude-sonnet-5-5",
+	model: "claude-sonnet-5-6",
 	limitUsd: 10,
 	chats: true,
 } as const;

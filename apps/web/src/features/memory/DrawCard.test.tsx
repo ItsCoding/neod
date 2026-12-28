@@ -1,6 +1,8 @@
+import { NEEDS_RETENTION } from "@neo/shared";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { OPUS_NOTE } from "@/features/assistant/autonomy";
 import { mockViewport } from "@/test/media";
 import { drawStatus, storageInfo } from "./facts-fixtures";
 import { computer, project } from "./fixtures";
@@ -17,7 +19,7 @@ const off = drawStatus({
 	state: "off",
 	settings: {
 		on: false,
-		model: "claude-sonnet-5-5",
+		model: "claude-sonnet-5-6",
 		limitUsd: 10,
 		chats: true,
 	},
@@ -48,6 +50,35 @@ beforeEach(() => {
 });
 
 describe("Draw facts", () => {
+	test("says beside Opus, and only there, what Anthropic keeps", async () => {
+		api.memory.draw.status.query.mockResolvedValue(
+			drawStatus({
+				...off,
+				settings: { ...off.settings, model: "claude-opus-5-6" },
+			}),
+		);
+		renderMemory("/memory/storage");
+		expect(await screen.findByText(OPUS_NOTE)).toBeTruthy();
+	});
+
+	test("says beside Opus that it was refused for data retention, and what to do", async () => {
+		api.memory.draw.status.query.mockResolvedValue(
+			drawStatus({
+				state: "retention",
+				settings: { ...off.settings, on: true, model: "claude-opus-5-6" },
+			}),
+		);
+		renderMemory("/memory/storage");
+		expect(await screen.findByText(NEEDS_RETENTION)).toBeTruthy();
+		expect(screen.queryByText(OPUS_NOTE)).toBeNull();
+	});
+
+	test("says nothing of it beside Sonnet", async () => {
+		renderMemory("/memory/storage");
+		await toggle();
+		expect(screen.queryByText(OPUS_NOTE)).toBeNull();
+	});
+
 	test("names Anthropic, the key and the limit before it can be switched on", async () => {
 		renderMemory("/memory/storage");
 		const sw = (await toggle()) as HTMLInputElement;
@@ -75,7 +106,7 @@ describe("Draw facts", () => {
 		await waitFor(() =>
 			expect(api.memory.draw.set.mutate).toHaveBeenCalledWith({
 				on: true,
-				model: "claude-sonnet-5-5",
+				model: "claude-sonnet-5-6",
 				limitUsd: 10,
 				chats: true,
 			}),

@@ -1,18 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
-import { onBrowserTabRequest } from "./browser-launch";
 import {
 	buildDockModel,
 	dockClickAction,
 	magnifiedSize,
 	newInstance,
 	openApp,
-	refOfWindow,
 } from "./dock-model";
 import { createInitialState, type OpenInput, reduce } from "./reducer";
 import type { AppDef } from "./registry";
 import { PLACEHOLDER_APPS } from "./test-apps";
 import { testController } from "./test-utils";
-import type { DesktopState, Win } from "./types";
+import type { DesktopState } from "./types";
 
 const apps = PLACEHOLDER_APPS;
 const area = { x: 0, y: 0, w: 1200, h: 700 };
@@ -362,131 +360,5 @@ describe("openApp keys", () => {
 		);
 		expect(keys).toHaveLength(2);
 		expect(new Set(keys).size).toBe(2);
-	});
-});
-
-describe("openApp: the Browser is one window", () => {
-	const browser: AppDef = {
-		...(apps.find((a) => a.id === "counter") as AppDef),
-		id: "browser",
-		title: "Browser",
-		single: true,
-	};
-
-	it("a second launch focuses the one window and asks it for a new tab; the first launch asks for nothing", () => {
-		const controller = testController();
-		const asked: number[] = [];
-		const stop = onBrowserTabRequest(() => asked.push(1));
-		const first = openApp(controller, browser);
-		expect(asked).toHaveLength(0);
-		const second = openApp(controller, browser);
-		expect(second).toBe(first);
-		expect(Object.values(controller.store.getState().windows)).toHaveLength(1);
-		expect(asked).toHaveLength(1);
-		stop();
-	});
-
-	it("the launch of another single app asks the Browser for nothing", () => {
-		const controller = testController();
-		const asked: number[] = [];
-		const stop = onBrowserTabRequest(() => asked.push(1));
-		const counter = apps.find((a) => a.id === "counter") as AppDef;
-		openApp(controller, counter);
-		openApp(controller, counter);
-		expect(asked).toHaveLength(0);
-		stop();
-	});
-});
-
-describe("refOfWindow", () => {
-	it("is the ref of the app a window belongs to", () => {
-		const s = open(createInitialState(area), "counter");
-		const win = Object.values(s.windows)[0] as Win;
-		expect(refOfWindow(win, apps)).toBe("builtin:counter");
-	});
-
-	it("is the service's ref for a window of a gateway route, pinned or not", () => {
-		const s = open(createInitialState(area), "notes", "svc:aaaaaaaaaaaa", {
-			svc: "aaaaaaaaaaaa",
-		});
-		const win = Object.values(s.windows)[0] as Win;
-		const wiki: AppDef = {
-			...(apps[0] as AppDef),
-			id: "svc-wiki",
-			ref: "svc:aaaaaaaaaaaa",
-			svc: "aaaaaaaaaaaa",
-		};
-		expect(refOfWindow(win, [...apps, wiki])).toBe("svc:aaaaaaaaaaaa");
-		expect(refOfWindow(win, apps)).toBe("svc:aaaaaaaaaaaa");
-	});
-
-	it("is null for a window whose app is not known", () => {
-		const s = open(createInitialState(area), "gone");
-		expect(refOfWindow(Object.values(s.windows)[0] as Win, apps)).toBeNull();
-	});
-});
-
-describe("the Dock across desktops", () => {
-	/** Notes on desktop 2 (not shown), Counter here. */
-	const spread = () => {
-		let s = open(createInitialState(area), "notes");
-		s = open(s, "counter");
-		s = reduce(s, {
-			type: "moveToDesk",
-			ids: [idOf(s, "notes")],
-			desk: "new",
-		});
-		return s;
-	};
-
-	it("says which desktop an app is on when none of its windows is here", () => {
-		const s = spread();
-		expect([entry(s, "notes").away, entry(s, "notes").here]).toEqual([2, []]);
-		expect(entry(s, "counter").away).toBeNull();
-		expect(entry(s, "list").away).toBeNull();
-	});
-
-	it("goes to a window elsewhere instead of opening or minimizing", () => {
-		const s = spread();
-		expect(dockClickAction(s, entry(s, "notes"))).toEqual({
-			type: "focus",
-			id: idOf(s, "notes"),
-		});
-		// The one here has the focus: a click minimizes it, windows elsewhere do not count.
-		const two = open(s, "counter", "counter:2");
-		const moved = reduce(two, {
-			type: "moveToDesk",
-			ids: [idOf(two, "counter:2")],
-			desk: two.desks[1] as number,
-		});
-		expect(dockClickAction(moved, entry(moved, "counter"))).toEqual({
-			type: "minimize",
-			id: idOf(moved, "counter"),
-		});
-	});
-
-	it("opens a window of an app that opens one per click only where it has one already", () => {
-		const files: AppDef = {
-			...(apps[0] as AppDef),
-			id: "files",
-			single: false,
-			launchHref: "/files",
-		};
-		let s = open(createInitialState(area), "files", "files:1");
-		const found = () => {
-			const e = buildDockModel(s, [files], ["files"]).apps[0];
-			if (!e) throw new Error("no entry");
-			return e;
-		};
-		expect(dockClickAction(s, found()).type).toBe("open");
-		s = reduce(s, {
-			type: "moveToDesk",
-			ids: [idOf(s, "files:1")],
-			desk: "new",
-		});
-		expect(dockClickAction(s, found())).toEqual({
-			type: "focus",
-			id: idOf(s, "files:1"),
-		});
 	});
 });

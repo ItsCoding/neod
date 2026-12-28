@@ -1,4 +1,4 @@
-import type { TileConfig, TileKind, TileSize } from "@neo/shared";
+import type { PlacementSize, TileConfig, TileKind } from "@neo/shared";
 import {
 	type RefObject,
 	useCallback,
@@ -17,10 +17,12 @@ import {
 	columnsFor,
 	columnsOfClass,
 	compact,
+	gridSize,
 	normalize,
 	type Placement,
 	place,
 	resize,
+	supported,
 	toColumns,
 	widthClassOf,
 } from "./engine";
@@ -30,10 +32,10 @@ export const SAVE_DEBOUNCE_MS = 600;
 
 /**
  * The columns of the grid from its own width (the Overview's window, not the screen). Without a measurement (a test, the first
- * paint) a wide frame is 4 columns and a compact one 2.
+ * paint) a wide frame is 12 columns and a compact one 2.
  */
 export function useColumns(ref: RefObject<HTMLElement | null>): number {
-	const fallback = useWideLayout() ? 4 : 2;
+	const fallback = useWideLayout() ? 12 : 2;
 	const [width, setWidth] = useState(0);
 	useLayoutEffect(() => {
 		const el = ref.current;
@@ -47,10 +49,6 @@ export function useColumns(ref: RefObject<HTMLElement | null>): number {
 	}, [ref]);
 	return width > 0 ? columnsFor(width) : fallback;
 }
-
-/** The size of a placement when the tile no longer supports it (another version, or a layout written by hand). */
-const supported = (p: Placement, def: TileDef): Placement =>
-	def.sizes.includes(p.size) ? p : { ...p, size: def.defaultSize };
 
 /** Whether the host has what the tile needs (a tile without a feature always has it; the others wait until the features are known). */
 const available = (def: TileDef, features: readonly string[] | undefined) =>
@@ -86,7 +84,9 @@ export function useGridEditor(columns: number) {
 	const fitted = useMemo(() => {
 		const known = base.flatMap((p) => {
 			const def = tileDef(p.kind);
-			return def && available(def, features) ? [supported(p, def)] : [];
+			return def && available(def, features)
+				? [supported(p, def, classColumns)]
+				: [];
 		});
 		const own = normalize(known, classColumns);
 		return columns === classColumns ? own : toColumns(own, columns);
@@ -137,10 +137,17 @@ export function useGridEditor(columns: number) {
 		return chain.current;
 	}, [saver]);
 
+	// a screen reader hears a live region only when its text changes: the same words again get a space that shows nowhere
+	const say = useCallback(
+		(text: string) =>
+			setAnnouncement((now) => (now === text ? `${text}\u00a0` : text)),
+		[],
+	);
+
 	const commit = useCallback(
-		(next: Placement[], say?: string) => {
+		(next: Placement[], words?: string) => {
 			setDraft(next);
-			if (say) setAnnouncement(say);
+			if (words) say(words);
 			pending.current = {
 				widthClass: latest.current.widthClass,
 				list: next,
@@ -150,7 +157,7 @@ export function useGridEditor(columns: number) {
 			if (timer.current !== null) clearTimeout(timer.current);
 			timer.current = setTimeout(() => void flush(), SAVE_DEBOUNCE_MS);
 		},
-		[flush],
+		[flush, say],
 	);
 
 	// Pending changes are saved when the page goes away.
@@ -196,28 +203,41 @@ export function useGridEditor(columns: number) {
 	);
 
 	const add = useCallback(
-		(kind: TileKind, size?: TileSize, config?: TileConfig) => {
+		(kind: TileKind, config?: TileConfig, at?: { x: number; y: number }) => {
 			const def = tileDef(kind);
 			if (!def) return;
 			const { layout: current, columns: cols } = latest.current;
-			const added = place(current, cols, {
-				id: newTileId(kind, current),
-				kind,
-				size: size ?? def.defaultSize,
-				...(config ? { config } : {}),
-			});
+			const id = newTileId(kind, current);
+			const added = place(
+				current,
+				cols,
+				{
+					id,
+					kind,
+					size: gridSize(def.defaultSize, cols),
+					...(config ? { config } : {}),
+				},
+				at,
+			);
 			commit(added, `${def.title} added`);
+			return id;
 		},
 		[commit],
 	);
 
 	const setSize = useCallback(
-		(id: string, size: TileSize) => {
+		(id: string, size: PlacementSize) => {
 			const { layout: current, columns: cols } = latest.current;
 			const tile = current.find((p) => p.id === id);
 			const def = tile && tileDef(tile.kind);
 			if (!tile || !def) return;
-			const next = resize(current, cols, id, size, def.sizes);
+			const next = resize(
+				current,
+				cols,
+				id,
+				size,
+				def.sizes.map((shape) => gridSize(shape, cols)),
+			);
 			if (next) commit(next, `${def.title} resized`);
 		},
 		[commit],
@@ -257,6 +277,8 @@ export function useGridEditor(columns: number) {
 		setConfig,
 		reset,
 		announcement,
+		/** Reads something out that changes nothing (a tile that is already as narrow as it goes). */
+		say,
 		loading: stored.isPending,
 	};
 }

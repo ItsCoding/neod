@@ -1422,7 +1422,7 @@ describe.skipIf(skipRealHost)(
 			}, 180_000);
 		});
 
-		// ---- (e) the Browser app and a real Chromium ---------------------------------------------------------------
+		// ---- (e) a real Chromium ---------------------------------------------------------------
 
 		describe("in a real Chromium", () => {
 			let browser: Browser;
@@ -1558,52 +1558,6 @@ describe.skipIf(skipRealHost)(
 				const frames = page.frames().map((f) => f.url());
 				expect(frames).toContain(`https://${appHost("lanecho")}/`);
 				expect(violations).toEqual([]);
-				await page.context().close();
-			}, 120_000);
-
-			it("the Browser app opens an external address in a real tab with no opener, and frames nothing outside the zone", async () => {
-				const page = await signedIn();
-				await page.context().route("https://example.org/**", (route) =>
-					route.fulfill({
-						contentType: "text/html",
-						body: "<h1>example</h1>",
-					}),
-				);
-				await page.goto(`${PANEL}/desktop`);
-				await pw(page.getByRole("toolbar", { name: "Menu bar" })).toBeVisible();
-				await page.keyboard.press("ControlOrMeta+k");
-				const search = page.getByRole("combobox", { name: /Search apps/ });
-				await pw(search).toBeFocused();
-				await search.fill("Browser");
-				await page.keyboard.press("Enter");
-				const browserWindow = page
-					.getByRole("region", { name: "Browser", exact: true })
-					.and(page.locator("section.wm-win"));
-				await pw(browserWindow).toBeVisible();
-				const bar = browserWindow.getByRole("textbox", { name: "Address" });
-
-				// an address under the zone is framed (and the start page lists the app)
-				await bar.fill(`https://${appHost("lanecho")}/docs`);
-				await bar.press("Enter");
-				await pw(browserWindow.locator("iframe")).toHaveCount(1);
-				await pw(
-					browserWindow.frameLocator("iframe").locator("body"),
-				).toContainText('"url":"/docs"', { timeout: 30_000 });
-
-				// an external address: a real tab, and never a second frame
-				await browserWindow
-					.getByRole("button", { name: "New tab", exact: true })
-					.click();
-				const popup = page.context().waitForEvent("page");
-				await bar.fill("https://example.org/page");
-				await bar.press("Enter");
-				const tab = await popup;
-				await tab.waitForURL("https://example.org/page");
-				expect(await tab.evaluate(() => window.opener)).toBeNull();
-				await tab.close();
-				await pw(browserWindow.locator("iframe")).toHaveCount(1);
-				for (const f of page.frames())
-					expect(f.url()).not.toContain("example.org");
 				await page.context().close();
 			}, 120_000);
 

@@ -11,7 +11,7 @@
 		}
 	},
 	"dependencies": {
-		"@ai-sdk/anthropic": "4.0.120",
+		"@ai-sdk/anthropic": "4.0.127",
 		"@fastify/static": "11.0.0",
 		"@fastify/websocket": "11.3.8",
 		"@huggingface/tokenizers": "0.3.0",

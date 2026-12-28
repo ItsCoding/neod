@@ -1,4 +1,9 @@
-import { AssistantModel, AssistantSettings, AutonomyLevel } from "@neo/shared";
+import {
+	AssistantSettings,
+	AutonomyLevel,
+	ChosenModel,
+	storedModelName,
+} from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/open.js";
@@ -27,7 +32,7 @@ export const SETTINGS_LIMITS = {
  */
 export const AssistantSettingsChange = z
 	.strictObject({
-		defaultModel: AssistantModel,
+		defaultModel: ChosenModel,
 		defaultLevel: AutonomyLevel,
 		warnChatUsd: z.number().positive().max(SETTINGS_LIMITS.usd),
 		warnMonthUsd: z.number().positive().max(SETTINGS_LIMITS.usd),
@@ -61,11 +66,15 @@ export function writeAssistantSettings(
 		...readAssistantSettings(db),
 		...checked,
 	});
+	const value = {
+		...next,
+		defaultModel: storedModelName(next.defaultModel),
+	};
 	db.insert(setting)
-		.values({ key: ASSISTANT_SETTINGS_KEY, value: next, updatedAt: now })
+		.values({ key: ASSISTANT_SETTINGS_KEY, value, updatedAt: now })
 		.onConflictDoUpdate({
 			target: setting.key,
-			set: { value: next, updatedAt: now },
+			set: { value, updatedAt: now },
 		})
 		.run();
 	return next;

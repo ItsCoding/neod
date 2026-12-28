@@ -7,7 +7,6 @@ import {
 	pickUpRect,
 	resizeRect,
 	type SnapTarget,
-	sameRect,
 	snapAt,
 	targetRect,
 } from "./geometry";
@@ -101,13 +100,11 @@ function drive(
 			target.releasePointerCapture(pointerId);
 		}
 		controller.drag.set({ dragging: false, snap: null });
-		const final = cancel ? null : rect;
-		if (final === null) {
-			// Back to what the store says.
-			const win = controller.store.getState().windows[id];
-			if (win) writeRect(frame, win.bounds);
-		}
-		onEnd(final, event);
+		onEnd(cancel ? null : rect, event);
+		// The drag wrote the style itself, and React only writes the values that differ from its last render. So however the
+		// drag ended, the whole frame is written to the place the store has now.
+		const win = controller.store.getState().windows[id];
+		if (win) writeRect(frame, win.bounds);
 	};
 	// The press is only a drag: it takes the keyboard from nowhere, and selects no text on its way (Safari would).
 	const press = (event: MouseEvent) => event.preventDefault();
@@ -307,7 +304,6 @@ export function startMove(
 			if (over !== null) {
 				// Onto a number: there it goes, where it was; the view stays.
 				moveWindows(controller, [id], over);
-				if (now) writeRect(session.frame, now.bounds);
 				return;
 			}
 			if (target?.kind === "max") {
@@ -319,10 +315,6 @@ export function startMove(
 				return;
 			}
 			controller.store.dispatch({ type: "moveTo", id, bounds: final });
-			const moved = controller.store.getState().windows[id];
-			// A pick-up that ends where the store already says changes nothing in the store: keep the frame in sync.
-			if (moved && !sameRect(moved.bounds, final))
-				writeRect(session.frame, moved.bounds);
 		},
 	);
 }

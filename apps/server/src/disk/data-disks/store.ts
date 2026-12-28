@@ -3,7 +3,7 @@ import { asc, eq } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import { dataDisk } from "../../db/schema.js";
 
-// The data disks neod remembers: one row for each place under /srv/disks (table `data_disk`, 0163).
+// The data disks neod remembers: one row for each place under /srv/disks (table `data_disk`, 0166).
 
 export type DataDiskRow = typeof dataDisk.$inferSelect & { slot: DataSlot };
 export type NewDataDisk = Omit<

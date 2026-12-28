@@ -53,6 +53,8 @@ export interface MemoryChanges {
 
 /** Cards nobody answered are forgotten beyond this. */
 const SHOWN_MAX = 50;
+/** How many of the other wordings a card shows. */
+const ALSO_SHOWN = 8;
 
 const whoSaid = (fact: MemoryFact) =>
 	fact.level === "owner"
@@ -99,11 +101,28 @@ export function createMemoryChanges(deps: {
 		return line;
 	}
 
+	/** The other facts that say the same, which a deletion takes with it. */
+	const alsoSaid = (fact: MemoryFact) =>
+		facts
+			.together([fact.id])
+			.filter((other) => other !== fact.id)
+			.map(factOf);
+
 	function linesOf(change: MemoryChange, fact: MemoryFact) {
 		const lines = [{ label: "Now", text: fact.text }];
 		if (change.type === "delete") {
+			const others = alsoSaid(fact);
 			lines.push(
-				{ label: "Change", text: "It will be deleted for good." },
+				...others
+					.slice(0, ALSO_SHOWN)
+					.map((other) => ({ label: "Also said", text: other.text })),
+				{
+					label: "Change",
+					text:
+						others.length === 0
+							? "It will be deleted for good."
+							: `It was said ${others.length + 1} times; all of them will be deleted for good.`,
+				},
 				{ label: "Kind", text: fact.kind },
 			);
 			if (fact.replaces !== null)
@@ -159,7 +178,10 @@ export function createMemoryChanges(deps: {
 				title: change.type === "delete" ? "Delete a fact" : "Correct a fact",
 				lines: linesOf(change, fact),
 			};
-			shown.set(call, JSON.stringify([change, fact]));
+			shown.set(
+				call,
+				JSON.stringify([change, fact, facts.together([fact.id])]),
+			);
 			for (const old of shown.keys()) {
 				if (shown.size <= SHOWN_MAX) break;
 				shown.delete(old);
@@ -175,13 +197,13 @@ export function createMemoryChanges(deps: {
 					"The owner was not shown this change, so nothing was changed.",
 				);
 			const fact = factOf(change.fact);
-			if (JSON.stringify([change, fact]) !== seen)
+			if (JSON.stringify([change, fact, facts.together([fact.id])]) !== seen)
 				throw new NeoError(
 					"CONFLICT",
 					"The fact changed since it was shown. Nothing was changed; call the tool again to show it as it is now.",
 				);
 			if (change.type === "delete") {
-				facts.delete([fact.id]);
+				facts.delete(facts.together([fact.id]));
 				return fenced(fact.project, `Deleted fact ${fact.id}.`);
 			}
 			const made = facts.correct(

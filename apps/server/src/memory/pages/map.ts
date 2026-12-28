@@ -15,7 +15,8 @@ import {
 	memoryProject,
 	memorySession,
 } from "../../db/schema.js";
-import type { Facts } from "../facts/store.js";
+import type { FactFilter, Facts } from "../facts/store.js";
+import type { Topics } from "../facts/topics.js";
 import type { Pages } from "./store.js";
 
 // The map: what there is as dots and the lines the data give, nothing made up. A dot's place is kept, so that the map looks
@@ -33,6 +34,7 @@ const NONE = "none";
 export interface MapDeps {
 	db: Db;
 	facts: Pick<Facts, "list">;
+	topics: Pick<Topics, "list" | "links">;
 	pages: Pick<Pages, "rows" | "paragraphs">;
 	/** The note of a page; null: it is in the trash or deleted, and not shown. */
 	note(noteId: string): { title: string } | null;
@@ -63,30 +65,61 @@ const monthOf = (at: number) =>
 	new Date(at).toISOString().slice(0, 7).replace("-", "");
 
 export function createMemoryMap(deps: MapDeps) {
-	const { db, facts, pages } = deps;
+	const { db, facts, pages, topics } = deps;
 
-	/** The texts of the facts of one project (null: of none), for the dots that stand on the map. */
-	function labels(project: string | null, items: Map<string, Item>) {
+	/** The facts of one project; null: of none. */
+	function* factsOf(
+		project: string | null,
+		only: Pick<FactFilter, "faded" | "leading"> = {},
+	) {
 		let cursor: string | undefined;
 		do {
 			const page = facts.list({
 				projects: project === null ? [] : [project],
 				everywhere: project === null,
+				...only,
 				cursor,
 				limit: 200,
 			});
-			for (const fact of page.facts) {
-				const item = items.get(fact.id);
-				if (item) item.label = cut(fact.text);
-			}
+			yield* page.facts;
 			cursor = page.cursor;
 		} while (cursor);
+	}
+
+	/** The texts of the facts of one project (null: of none), for the dots that stand on the map. */
+	function labels(project: string | null, items: Map<string, Item>) {
+		for (const fact of factsOf(project)) {
+			const item = items.get(fact.id);
+			if (item) item.label = cut(fact.text);
+		}
+	}
+
+	/** Projects and topics, and of the project asked for the facts on its topics: one of each group, none that faded. */
+	function topicsAlone(
+		items: Map<string, Item>,
+		sorted: Set<string>,
+		project: string | undefined,
+	) {
+		const drawn = new Set<string>();
+		if (project !== undefined)
+			for (const { id } of factsOf(project, { faded: false, leading: true }))
+				if (sorted.has(id)) drawn.add(id);
+		return new Map(
+			[...items].filter(
+				([id, item]) =>
+					item.kind === "project" || item.kind === "topic" || drawn.has(id),
+			),
+		);
 	}
 
 	/** Everything there is, and the lines between it. */
 	function gather() {
 		const items = new Map<string, Item>();
 		const links: [string, string][] = [];
+		/** A topic, a project it is of, and how many of the project's facts are on it. */
+		const homes: [string, string, number][] = [];
+		/** The facts that are on a topic of the map. */
+		const sorted = new Set<string>();
 		const add = (item: Item) => void items.set(item.id, item);
 		const line = (from: string, to: string) => {
 			if (items.has(from) && items.has(to)) links.push([from, to]);
@@ -169,6 +202,40 @@ export function createMemoryMap(deps: MapDeps) {
 			});
 		}
 
+		// a set: a fact may be on two names that were joined into one
+		const onTopic = new Map<string, Set<Item>>();
+		for (const { topic, fact } of topics.links()) {
+			const item = items.get(fact);
+			if (!item) continue;
+			const have = onTopic.get(topic);
+			if (have) have.add(item);
+			else onTopic.set(topic, new Set([item]));
+		}
+		for (const topic of topics.list()) {
+			const its = onTopic.get(topic.id);
+			if (topic.hidden || !its) continue;
+			const of = new Map<string | null, number>();
+			for (const { project } of its)
+				of.set(project, (of.get(project) ?? 0) + 1);
+			const [first = null] = of.keys();
+			const shared = [...of].flatMap(([p, n]) =>
+				p === null ? [] : [[topic.id, p, n] as [string, string, number]],
+			);
+			add({
+				id: topic.id,
+				kind: "topic",
+				label: cut(topic.name),
+				project: of.size === 1 ? first : null,
+				date: [...its].reduce((last, f) => Math.max(last, f.date), 0),
+				near: of.size === 1 ? [] : shared.map(([, p]) => p),
+			});
+			homes.push(...shared);
+			for (const fact of its) {
+				sorted.add(fact.id);
+				line(topic.id, fact.id);
+			}
+		}
+
 		const paragraphs = pages.paragraphs({});
 		for (const page of pages.rows()) {
 			const note = deps.note(page.noteId);
@@ -186,7 +253,9 @@ export function createMemoryMap(deps: MapDeps) {
 		}
 
 		for (const item of items.values()) {
-			if (item.kind !== "project" && item.project) line(item.id, item.project);
+			// a topic's lines to its projects are its homes
+			if (item.kind !== "project" && item.kind !== "topic" && item.project)
+				line(item.id, item.project);
 			if (item.kind === "fact" && item.near[0]) line(item.id, item.near[0]);
 			if (item.kind === "page") for (const f of item.near) line(item.id, f);
 		}
@@ -196,7 +265,7 @@ export function createMemoryMap(deps: MapDeps) {
 				const [a, b] = [paragraph.page, to].sort() as [string, string];
 				if (a !== b) line(a, b);
 			}
-		return { items, links };
+		return { items, links, homes, sorted };
 	}
 
 	/** What stands on the map with these bubbles open, before any filter. */
@@ -210,14 +279,14 @@ export function createMemoryMap(deps: MapDeps) {
 
 		const groups = new Map<string, Item[]>();
 		for (const item of items.values()) {
-			// a topic page is of no project and stays a dot
+			// a topic page, and a topic of several projects, is of no project and stays a dot
 			if (item.kind === "project") groups.set(item.id, []);
 		}
 		const shown: Shown[] = [];
 		const loose: Shown[] = [];
 		for (const item of items.values()) {
 			if (item.kind === "project") continue;
-			if (item.kind === "page" && !item.project) {
+			if ((item.kind === "page" || item.kind === "topic") && !item.project) {
 				loose.push(dot(item));
 				continue;
 			}
@@ -301,7 +370,14 @@ export function createMemoryMap(deps: MapDeps) {
 			for (const item of items.values())
 				if (item.project && item.kind !== "project")
 					sizes.set(item.project, (sizes.get(item.project) ?? 0) + 1);
-			const order = ["project", "group", "conversation", "fact", "page"];
+			const order = [
+				"project",
+				"group",
+				"topic",
+				"conversation",
+				"fact",
+				"page",
+			];
 			const added: NewDot[] = shown
 				.filter((thing) => !known.has(placeId(thing)))
 				.map((thing): NewDot => {
@@ -343,24 +419,28 @@ export function createMemoryMap(deps: MapDeps) {
 
 	return {
 		memoryMap(filter: MemoryMapFilter): MemoryMap {
-			const { items, links } = gather();
-			const shown = arrange(items, new Set(filter.open));
+			const { items, links, homes, sorted } = gather();
+			// the map of topics is small enough to be drawn whole where the map of everything is not
+			const base = filter.topics
+				? topicsAlone(items, sorted, filter.project)
+				: items;
+			const shown = arrange(base, new Set(filter.open));
 			const at = places(items, shown);
 			for (const project of new Set(
 				shown.flatMap((t) => (t.item?.kind === "fact" ? [t.item.project] : [])),
 			))
 				labels(project, items);
 
-			const kinds = new Set(filter.kinds);
+			const kinds = new Set(filter.topics ? ["topic", "fact"] : filter.kinds);
 			const passes = (item: Item) =>
 				item.kind === "project" ||
 				(kinds.has(item.kind) &&
 					(filter.since === undefined || item.date >= filter.since) &&
 					(filter.old || !item.replaced));
-			/** Of one project: its own, and the topic pages linked to what of it is shown. */
+			/** Of one project: its own, and the topics and topic pages linked to what of it is shown. */
 			const linked = new Set<string>();
 			if (filter.project)
-				for (const [a, b] of links)
+				for (const [a, b] of [...links, ...homes])
 					for (const [one, other] of [
 						[a, b],
 						[b, a],
@@ -374,7 +454,7 @@ export function createMemoryMap(deps: MapDeps) {
 				(!filter.project ||
 					item.project === filter.project ||
 					(item.project === null &&
-						item.kind === "page" &&
+						(item.kind === "page" || item.kind === "topic") &&
 						linked.has(item.id)));
 
 			const nodes: MapNode[] = [];
@@ -415,11 +495,17 @@ export function createMemoryMap(deps: MapDeps) {
 				if (have) have[2]++;
 				else counted.set(`${from} ${to}`, [from, to, 1]);
 			}
+			// a topic is linked to its projects also where their facts are not drawn
+			for (const [topic, project, facts] of homes) {
+				const [from, to] = [drawn.get(topic), drawn.get(project)];
+				if (from && to && from !== to && !counted.has(`${from} ${to}`))
+					counted.set(`${from} ${to}`, [from, to, facts]);
+			}
 			return {
 				nodes,
 				lines: [...counted.values()],
-				grouped: items.size > MEMORY_MAP_DOTS,
-				total: items.size,
+				grouped: base.size > MEMORY_MAP_DOTS,
+				total: base.size,
 			};
 		},
 	};

@@ -437,7 +437,9 @@ export async function post(
 		| "counts"
 		| "notes"
 		| "note-status"
-		| "import",
+		| "import"
+		| "list"
+		| "leave",
 	body:
 		| HelloRequest
 		| AnswerRequest
@@ -593,6 +595,7 @@ function adopt(project: Project, server: HelloProject, now: number): void {
 	const answer = server.answer as MemoryAnswer;
 	if (answer !== project.answer) {
 		project.answer = answer;
+		project.answeredAt = now;
 		project.older = null;
 		delete project.taking;
 		delete project.yesAt;
@@ -791,6 +794,8 @@ async function named($: Api, rt: Runtime): Promise<Project[]> {
 				// the folder a tool is called from: neod is asked what stands for it
 				(project.localId === rt.worked && approved(project)) ||
 				(project.pending && project.answer === "no") ||
+				// a Yes or "only facts" neod has not taken yet, also where nothing of it waits to be sent
+				(approved(project) && project.pending) ||
 				// told that something waits, which is over
 				(project.toldWaits && !project.waits) ||
 				(approved(project) &&
@@ -1888,8 +1893,12 @@ async function sendFile(
 	file: LogFile,
 	isLast: boolean,
 	looks: Map<string, Known>,
+	/** Where the caller has only so long: it stops after a part that went, and the next call goes on there. */
+	until?: number,
 ): Promise<Outcome> {
 	const key = cursorKey(localId, file.path);
+	const late = async () =>
+		until !== undefined && (await $.clock.now()) >= until;
 	const cursor = (await $.store.get(key)) as Cursor | undefined;
 	let title = cursor?.title;
 	let at = cursor?.at ?? 0;
@@ -2032,9 +2041,10 @@ async function sendFile(
 			if (index === segments.length - 1) {
 				const outcome = await flush(isLast && !more && waiting === undefined);
 				if (outcome !== "ok") return outcome;
-			}
+			} else if (await late()) return flush(false);
 		}
 		if (!more) return end();
+		if (await late()) return "ok";
 	}
 }
 
@@ -2700,4 +2710,129 @@ export async function later($: Api, rt: Runtime, ms: number): Promise<void> {
 	rt.timer = $.clock.after(Math.max(ms, held), () => {
 		void send($, rt);
 	});
+}
+
+// ------------------------------------------------------------------------------------------------- the `neod` command
+
+/** Tells neod once that claude-mem is here, and about how many notes, so that it can start their import. */
+export async function tellNotes($: Api, rt: Runtime): Promise<void> {
+	if (!(await claim($, rt.owner))) return;
+	try {
+		if ((await sync($, rt)) !== "ok") return;
+		await importStep($, importHost($, rt, new Map()), rt.importing);
+	} finally {
+		await release($, rt.owner);
+	}
+}
+
+/** How far the conversations of one project are, in bytes of its transcripts. */
+export interface Sending {
+	localId: string;
+	name: string;
+	size: number;
+	done: number;
+}
+
+export interface Piece {
+	/** Why the piece ended early; empty: it ran its time, or nothing was left. */
+	why: string;
+	projects: Sending[];
+	/** Projects a file of failed for, and ones that wait for a file of secrets to be readable. */
+	failed: string[];
+	held: string[];
+	/** Ones neod takes nothing of any more. */
+	stopped: string[];
+	/** claude-mem's notes: not asked for in neod, being imported, or nothing left for now. */
+	notes: "off" | "running" | "done";
+}
+
+async function sendingOf($: Api, rt: Runtime): Promise<Sending[]> {
+	const current = await $.session.id();
+	const now = await $.clock.now();
+	const out: Sending[] = [];
+	for (const project of Object.values(await loadProjects($))) {
+		const { localId, name } = project;
+		if (!grantOf(project, rt.server.get(localId), now)) continue;
+		let size = 0;
+		let done = 0;
+		for (const file of await filesOf($, project, current)) {
+			const key = cursorKey(localId, file.path);
+			const cursor = (await $.store.get(key)) as Cursor | undefined;
+			size += file.size;
+			done += Math.min(cursor?.at ?? 0, file.size);
+		}
+		out.push({ localId, name, size, done });
+	}
+	return out;
+}
+
+/**
+ * One piece of `neod memory import`: conversations that wait, until `until`, then claude-mem's notes. A project that fails
+ * does not stop the others; `skip` are those that failed in an earlier piece. How far each file went is kept as ever, so
+ * what is stopped goes on later.
+ */
+export async function sendPiece(
+	$: Api,
+	rt: Runtime,
+	/** For how long, counted from when it is known what waits: looking through many projects sends nothing yet. */
+	forMs: number,
+	skip: ReadonlySet<string>,
+): Promise<Piece> {
+	const piece: Piece = {
+		why: "",
+		projects: [],
+		failed: [],
+		held: [],
+		stopped: [],
+		notes: "off",
+	};
+	if (rt.refused) return { ...piece, why: "refused" };
+	if (!(await claim($, rt.owner))) return { ...piece, why: "busy" };
+	const failed = new Set<string>();
+	const held = new Set<string>();
+	const stopped = new Set<string>();
+	try {
+		const synced = await sync($, rt);
+		if (synced !== "ok") return { ...piece, why: synced };
+		const looks = new Map<string, Known>();
+		const work = (await pending($, rt)).filter((w) => !skip.has(w.localId));
+		const until = (await $.clock.now()) + forMs;
+		for (const [index, { localId, file }] of work.entries()) {
+			if (failed.has(localId) || held.has(localId) || stopped.has(localId))
+				continue;
+			// something goes in every part, however long the look took
+			if (index > 0 && (await $.clock.now()) >= until) break;
+			let outcome: Outcome;
+			try {
+				const last = index === work.length - 1;
+				outcome = await sendFile($, rt, localId, file, last, looks, until);
+			} catch {
+				failed.add(localId);
+				continue;
+			}
+			if (outcome === "held") held.add(localId);
+			else if (outcome === "stop") stopped.add(localId);
+			else if (outcome === "rejected") failed.add(localId);
+			else if (outcome !== "ok") {
+				piece.why = outcome;
+				break;
+			}
+		}
+		// the notes come after the conversations, as in a session
+		while (piece.why === "" && rt.importing.wanted !== null) {
+			const step = await importStep($, importHost($, rt, looks), rt.importing);
+			piece.notes = step === "ok" ? "done" : "running";
+			if (step === "away" || step === "wait") piece.why = step;
+			if (step !== "more" || (await $.clock.now()) >= until) break;
+		}
+		piece.projects = await sendingOf($, rt);
+	} finally {
+		await release($, rt.owner);
+	}
+	return {
+		...piece,
+		failed: [...failed],
+		held: [...held],
+		stopped: [...stopped],
+	};
 }

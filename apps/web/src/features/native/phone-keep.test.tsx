@@ -71,6 +71,7 @@ const FEATURES: FeatureId[] = [
 	"settings",
 	"desktop",
 	"desktop.services",
+	"activity",
 ];
 /** Seven apps besides the Overview: opening them all makes the Overview the oldest of eight. */
 const OTHERS = [
@@ -80,7 +81,7 @@ const OTHERS = [
 	"Notes",
 	"Files",
 	"Settings",
-	"Browser",
+	"Activity",
 ];
 
 beforeEach(() => {
@@ -130,7 +131,7 @@ describe("PhoneShell: an app with unsaved work", () => {
 		renderShell();
 		await user.type(await screen.findByLabelText("note"), "draft");
 		for (const title of OTHERS) await openFromLibrary(user, title);
-		await waitFor(() => expect(mounted()).toContain("browser"));
+		await waitFor(() => expect(mounted()).toContain("activity"));
 		expect(mounted()).toContain("home");
 		// seven others: the oldest of them goes
 		expect(mounted()).not.toContain("machines");
@@ -147,7 +148,7 @@ describe("PhoneShell: an app with unsaved work", () => {
 		await user.type(note, "x");
 		await user.clear(note);
 		for (const title of OTHERS) await openFromLibrary(user, title);
-		await waitFor(() => expect(mounted()).toContain("browser"));
+		await waitFor(() => expect(mounted()).toContain("activity"));
 		expect(mounted()).not.toContain("home");
 	});
 });

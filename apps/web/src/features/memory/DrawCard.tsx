@@ -1,4 +1,8 @@
-import { AssistantModel, type MemoryDrawSettings } from "@neo/shared";
+import {
+	AssistantModel,
+	type MemoryDrawSettings,
+	NEEDS_RETENTION,
+} from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Badge } from "@/components/ui/badge";
@@ -8,7 +12,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Select, Switch } from "@/components/ui/fields";
 import { Progress } from "@/components/ui/progress";
 import { useToast } from "@/components/ui/toast";
-import { MODELS, modelLabel } from "@/features/assistant/autonomy";
+import { MODELS, modelLabel, OPUS_NOTE } from "@/features/assistant/autonomy";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText, isConfirmCancelled } from "@/lib/errors";
 import {
@@ -359,6 +363,15 @@ export function DrawCard() {
 						/>
 					</span>
 				</div>
+				{state === "retention" ? (
+					<div className="mt12">
+						<Banner kind="warn" title="Nothing is drawn with Opus 5.6">
+							{NEEDS_RETENTION}
+						</Banner>
+					</div>
+				) : settings.model === "claude-opus-5-6" ? (
+					<p className="mm-p">{OPUS_NOTE}</p>
+				) : null}
 				<div className="mm-set mt12">
 					<p className="mm-p">Monthly limit for drawing facts</p>
 					<span className="mm-select mf-select">

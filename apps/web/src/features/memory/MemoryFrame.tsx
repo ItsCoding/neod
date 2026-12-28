@@ -23,6 +23,7 @@ export type MemorySection =
 	| "timeline"
 	| "usage"
 	| "facts"
+	| "topics"
 	| "map"
 	| "writing"
 	| "check"

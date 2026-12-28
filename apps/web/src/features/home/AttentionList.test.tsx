@@ -1,10 +1,9 @@
 import type { AttentionItem } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { axe } from "vitest-axe";
-import { AttentionPills } from "./AttentionCard";
 import { AttentionList } from "./AttentionList";
 
 vi.mock("@/lib/trpc", () => ({
@@ -78,9 +77,7 @@ const many = (n: number): AttentionItem[] =>
 describe("AttentionList", () => {
 	it("lists every item with its detail and a link", () => {
 		render(<AttentionList items={[error, warn]} />);
-		expect(
-			screen.getByRole("region", { name: "Needs attention" }),
-		).toBeTruthy();
+		expect(screen.getByRole("list", { name: "Open items" })).toBeTruthy();
 		expect(screen.getByText("Pool below reserve")).toBeTruthy();
 		expect(screen.getByText(warn.detail)).toBeTruthy();
 		const links = screen.getAllByRole("link", { name: /Open/ });
@@ -90,22 +87,54 @@ describe("AttentionList", () => {
 		]);
 	});
 
-	it("shows three rows, then N more opens the rest and Show fewer folds them", async () => {
+	/** Rows of 33 px in a list 100 px high: three of them are in sight. */
+	function measured() {
+		const sizes = {
+			clientHeight: () => 100,
+			scrollHeight: function (this: HTMLElement) {
+				return this.children.length * 33;
+			},
+			offsetHeight: () => 33,
+			offsetTop: function (this: HTMLElement) {
+				return [...(this.parentElement?.children ?? [])].indexOf(this) * 33;
+			},
+		};
+		for (const [name, get] of Object.entries(sizes)) {
+			const spy = vi.spyOn(HTMLElement.prototype, name as never, "get");
+			spy.mockImplementation(get as never);
+		}
+		onTestFinished(() => void vi.restoreAllMocks());
+	}
+
+	it("lists every item and says how many are out of sight below and above", async () => {
+		measured();
+		const scrolled: number[] = [];
+		// a browser stops at the end and says that it scrolled
+		HTMLElement.prototype.scrollTo = function (this: HTMLElement, to: never) {
+			const { top } = to as { top: number };
+			scrolled.push(top);
+			this.scrollTop = Math.min(top, this.scrollHeight - this.clientHeight);
+			fireEvent.scroll(this);
+		} as never;
+		onTestFinished(() => {
+			delete (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo;
+		});
 		const user = userEvent.setup();
 		render(<AttentionList items={many(7)} />);
-		expect(screen.getAllByRole("listitem")).toHaveLength(3);
-		expect(screen.queryByText("vm3 crashed")).toBeNull();
-		const more = screen.getByRole("button", { name: "4 more" });
-		expect(more.getAttribute("aria-expanded")).toBe("false");
-		await user.click(more);
 		expect(screen.getAllByRole("listitem")).toHaveLength(7);
-		expect(screen.getByText("vm6 crashed")).toBeTruthy();
-		await user.click(screen.getByRole("button", { name: "Show fewer" }));
-		expect(screen.getAllByRole("listitem")).toHaveLength(3);
+		expect(screen.queryByRole("button", { name: /above/ })).toBeNull();
+		await user.click(screen.getByRole("button", { name: "4 more" }));
+		// one page down: what was passed is counted too
+		expect(screen.getByRole("button", { name: "3 above" })).toBeTruthy();
+		await user.click(screen.getByRole("button", { name: "1 more" }));
+		expect(screen.queryByRole("button", { name: /more/ })).toBeNull();
+		await user.click(screen.getByRole("button", { name: "4 above" }));
 		expect(screen.getByRole("button", { name: "4 more" })).toBeTruthy();
+		expect(scrolled).toEqual([100, 200, 0]);
 	});
 
-	it("has no more button for three items or fewer", () => {
+	it("has no more button while everything fits", () => {
+		measured();
 		render(<AttentionList items={many(3)} />);
 		expect(screen.queryByRole("button", { name: /more/ })).toBeNull();
 	});
@@ -143,37 +172,23 @@ describe("AttentionList", () => {
 		["assistant-needs-you:c1", "/assistant/c1", "/assistant/c1"],
 		["pool-below-reserve", "/machines", "/machines"],
 		["crashed:my%20vm", "/machines/my%20vm", "/machines/my%20vm"],
-	])(
-		"the item %s opens %s as %s, on the row and on the pill",
-		(id, from, to) => {
-			const item: AttentionItem = {
-				id,
-				level: "error",
-				title: "Something",
-				detail: "Something happened.",
-				href: from,
-			};
-			const { container } = render(
-				<>
-					<AttentionPills items={[item]} />
-					<AttentionList items={[item]} />
-				</>,
-			);
-			expect(
-				screen.getByRole("link", { name: /Open/ }).getAttribute("href"),
-			).toBe(to);
-			// the whole row opens it too (a mouse; the keyboard and screen readers have the Open link)
-			expect(container.querySelector("a.hm-at-hit")?.getAttribute("href")).toBe(
-				to,
-			);
-			expect(
-				screen
-					.getByText("1 needs attention")
-					.closest("a")
-					?.getAttribute("href"),
-			).toBe(to);
-		},
-	);
+	])("the item %s opens %s as %s, on the row and on Open", (id, from, to) => {
+		const item: AttentionItem = {
+			id,
+			level: "error",
+			title: "Something",
+			detail: "Something happened.",
+			href: from,
+		};
+		const { container } = render(<AttentionList items={[item]} />);
+		expect(
+			screen.getByRole("link", { name: /Open/ }).getAttribute("href"),
+		).toBe(to);
+		// the whole row opens it too (a mouse; the keyboard and screen readers have the Open link)
+		expect(container.querySelector("a.hm-at-hit")?.getAttribute("href")).toBe(
+			to,
+		);
+	});
 
 	it("an item that waits for a reboot has a Reboot button that opens the reboot confirmation, and no other item has one", async () => {
 		const user = userEvent.setup();
@@ -262,9 +277,12 @@ describe("AttentionList", () => {
 		expect(screen.queryByRole("link", { name: /Open/ })).toBeNull();
 	});
 
-	it("renders nothing when nothing needs attention", () => {
+	it("renders only what it is given for an empty list", () => {
 		const { container } = render(<AttentionList items={[]} />);
 		expect(container.innerHTML).toBe("");
+		render(<AttentionList items={[]} empty={<p>All quiet</p>} />);
+		expect(screen.getByText("All quiet")).toBeTruthy();
+		expect(screen.queryByRole("list")).toBeNull();
 	});
 
 	it("has no accessibility violations", async () => {

@@ -21,8 +21,10 @@ import { z } from "zod";
 import type { Db } from "../db/open.js";
 import { memoryProject, memorySession } from "../db/schema.js";
 import type { ActivityViews } from "./activity/views.js";
+import { onceEach } from "./facts/once.js";
 import { heldBack } from "./facts/permission.js";
 import { type FactOutcome, type Facts, factDevice } from "./facts/store.js";
+import type { Topics } from "./facts/topics.js";
 import { IndexDown } from "./index/client.js";
 import { wordsForSearch } from "./index/words.js";
 import type { RunningNotes } from "./running/store.js";
@@ -32,6 +34,7 @@ import {
 	type SearchScope,
 	shownName,
 	showsFrom,
+	topicSight,
 } from "./search.js";
 import { BACKGROUND } from "./summary.js";
 import type { MemoryViews } from "./views.js";
@@ -41,6 +44,8 @@ import type { MemoryViews } from "./views.js";
 // projects whose notes stand in it, so that a deletion finds the copies.
 
 const FACTS_FOUND = 10;
+/** How many of the newest facts a search opens; older ones it finds by the search index. */
+const FACT_SCAN = 2000;
 const PER_KIND = 10;
 const CONVERSATIONS = 5;
 const ROWS = 10;
@@ -172,6 +177,10 @@ export interface MemoryToolsDeps {
 	search?: Search;
 	/** The running notes and summaries that `memory_read` opens. */
 	running?: Pick<RunningNotes, "get" | "summary" | "numberOf" | "numbered">;
+	/** The topics a fact is named with. */
+	topics?: Pick<Topics, "about">;
+	/** The facts the search index finds for a query. Absent: only the newest are searched. */
+	similar?: (query: string, also?: string) => Promise<string[]>;
 	/** What the timeline screen shows. Absent: the tool knows of nothing. */
 	timeline?: ActivityViews["timeline"];
 	/** The time zone of the owner's browser, as last told, and when the owner's day ends. */
@@ -279,7 +288,7 @@ const factLine = (
 	zone: string | undefined,
 	more: string[] = [],
 ) =>
-	`- [${[fact.kind, TRUST[fact.level], dayIn(fact.happenedAt, zone ?? "UTC", 0), ...more, `fact ${fact.id}`].join(", ")}] ${fact.text}`;
+	`- [${[fact.kind, TRUST[fact.level], dayIn(fact.happenedAt, zone ?? "UTC", 0), ...(fact.said ? [`said ${fact.said} times`] : []), ...more, `fact ${fact.id}`].join(", ")}] ${fact.text}`;
 
 /** The sentence after a fact was kept, or not. */
 export function rememberedText(
@@ -346,36 +355,56 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 	const named = (names: Map<string, string>, id: string) =>
 		`project "${names.get(id) ?? ""}" (${id})`;
 
-	const current = (scope: ToolScope, kind?: MemoryFactKind): MemoryFact[] => {
-		const all: MemoryFact[] = [];
-		let cursor: string | undefined;
-		do {
-			const page = facts.list({
-				projects: scope.projects,
-				everywhere: scope.everywhere,
-				state: "current",
-				kind,
-				cursor,
-				limit: 200,
-			});
-			all.push(
-				...page.facts.filter((fact) => sees(scope, fact) && !heldBack(fact)),
-			);
-			cursor = page.cursor;
-		} while (cursor);
-		return all;
-	};
+	/** The current facts the scope may be told, picked before any is opened. */
+	const told = (scope: ToolScope) => ({
+		projects: scope.projects,
+		everywhere: scope.everywhere,
+		state: "current" as const,
+		held: false as const,
+		shown: (project: string | null, device: string | undefined) =>
+			project === null
+				? scope.everywhere
+				: showsFrom(scope, project, device, "fact"),
+	});
 
-	/** The facts that hold the most of the words, newest first among equals. */
-	function matching(words: string[], scope: ToolScope) {
-		return current(scope)
+	/**
+	 * The newest facts, and what the search index finds among the older ones: a search opens a bounded number of facts
+	 * however many there are.
+	 */
+	async function candidates(
+		input: { query: string; also?: string },
+		scope: ToolScope,
+	): Promise<MemoryFact[]> {
+		const filter = told(scope);
+		const newest = facts.recent(filter, FACT_SCAN);
+		const found = new Map(newest.map((fact) => [fact.id, fact]));
+		if (newest.length === FACT_SCAN && deps.similar) {
+			const ids = await deps.similar(input.query, input.also);
+			for (const fact of facts.list({ ...filter, ids, limit: 200 }).facts)
+				found.set(fact.id, fact);
+		}
+		return [...found.values()].filter((fact) => !heldBack(fact));
+	}
+
+	/** The facts that hold the most of the words, newest first among equals; faded ones after the rest. */
+	async function matching(
+		input: { query: string; also?: string },
+		words: string[],
+		scope: ToolScope,
+	) {
+		return onceEach(await candidates(input, scope))
 			.map((fact) => {
 				const quote = quotable(scope, fact) ? (fact.quote ?? "") : "";
 				const text = `${fact.text} ${quote}`.toLowerCase();
 				return { fact, hits: words.filter((w) => text.includes(w)).length };
 			})
 			.filter((found) => found.hits > 0)
-			.sort((a, b) => b.hits - a.hits || b.fact.happenedAt - a.fact.happenedAt)
+			.sort(
+				(a, b) =>
+					Number(a.fact.faded ?? false) - Number(b.fact.faded ?? false) ||
+					b.hits - a.hits ||
+					b.fact.happenedAt - a.fact.happenedAt,
+			)
 			.slice(0, FACTS_FOUND)
 			.map((found) => found.fact);
 	}
@@ -613,7 +642,14 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 		const found = seenFact(scope, id);
 		if (!found || heldBack(found.fact)) throw notFound();
 		const { fact } = found;
-		const history = found.history.filter((f) => sees(scope, f) && !heldBack(f));
+		// counts are of what this scope sees
+		const history = found.history
+			.filter((f) => sees(scope, f) && !heldBack(f))
+			.map(({ said: _, ...f }) => f);
+		const said = facts
+			.together([fact.id])
+			.filter((other) => seenFact(scope, other)).length;
+		const about = deps.topics?.about(fact.id, topicSight(scope)) ?? [];
 		const names = namesOf(scope, fact.project ? [fact.project] : []);
 		const words = quotable(scope, fact);
 		const { source } = fact;
@@ -631,7 +667,16 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 		const state = (f: MemoryFact) => (f.state === "current" ? [] : [f.state]);
 		return fence(fact.project ? [fact.project] : [], [
 			fact.project ? named(names, fact.project) : "Of no project",
-			factLine(fact, deps.days?.().zone, state(fact)),
+			factLine(
+				{ ...fact, said: said > 1 ? said : undefined },
+				deps.days?.().zone,
+				state(fact),
+			),
+			...(about.length > 0
+				? [
+						`Topics: ${about.map((t) => (t.others > 0 ? `${t.name} (${t.others} more in other projects)` : t.name)).join(", ")}`,
+					]
+				: []),
 			...(words && fact.quote ? [`In these words: "${fact.quote}"`] : []),
 			...(address ? [`From the conversation at ${address}`] : []),
 			...(fact.contradicts && seenFact(scope, fact.contradicts)
@@ -719,7 +764,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 					),
 				),
 			];
-			const found = matching(words, within);
+			const found = await matching(input, words, within);
 			const names = namesOf(within);
 			const used = new Set<string>();
 			const talks = await conversations(input, within, used, names);
@@ -803,10 +848,11 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 			if (input.project === undefined) {
 				const names = namesOf(scope);
 				if (names.size === 0) return fence([], ["No project has notes yet."]);
-				const count = new Map<string, number>();
-				for (const fact of current({ ...scope, everywhere: false }))
-					if (fact.project)
-						count.set(fact.project, (count.get(fact.project) ?? 0) + 1);
+				const count = facts.perProject({
+					...told({ ...scope, everywhere: false }),
+					leading: true,
+					faded: false,
+				});
 				return fence(names.keys(), [
 					"Projects:",
 					...[...names].map(
@@ -826,7 +872,17 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 					["Lessons", "lesson"],
 				] as const
 			).flatMap(([title, kind]) => {
-				const list = current(within, kind).slice(0, PER_KIND);
+				// more than are shown: one that reads like a permission is not told, and not marked so before the backfill
+				const list = facts
+					.list({
+						...told(within),
+						kind,
+						leading: true,
+						faded: false,
+						limit: PER_KIND * 2,
+					})
+					.facts.filter((fact) => !heldBack(fact))
+					.slice(0, PER_KIND);
 				listed.push(...list);
 				return list.length > 0
 					? [`${title}:`, ...list.map((f) => factLine(f, deps.days?.().zone))]

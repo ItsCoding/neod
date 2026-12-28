@@ -160,6 +160,10 @@ REQUIRED=(
   install/virtio-win.sha256
   install/polkit/50-neo-jobs.rules
   caddy/caddy
+  cli/dist/neod-linux-amd64
+  cli/dist/neod-linux-arm64
+  cli/dist/neod-darwin-amd64
+  cli/dist/neod-darwin-arm64
   install/stages/75-gateway.sh
   install/units/neo-caddy.service
   install/caddy/bootstrap.json

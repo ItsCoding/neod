@@ -1,0 +1,507 @@
+/* The open part of a tool row with a view: one frame for every kind. */
+.asst-m-tool.is-result,
+.asst-res {
+	min-width: 0;
+	max-width: 100%;
+}
+.asst-res {
+	border: 1px solid var(--line);
+	border-top: 0;
+	border-radius: 0 0 6px 6px;
+	background: var(--code-bg);
+}
+.asst-ap .asst-res {
+	margin-top: 9px;
+	border-top: 1px solid var(--line);
+	border-radius: 6px;
+}
+.asst-res-h {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 30px;
+	padding: 4px 6px 4px 10px;
+	border-bottom: 1px solid var(--line);
+}
+.asst-res-m {
+	display: flex;
+	flex: 1 1 0;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 8px;
+	min-width: 0;
+	color: var(--fg-2);
+	font-size: 11.5px;
+	overflow-wrap: anywhere;
+}
+.asst-res-mono,
+.asst-res-plus,
+.asst-res-minus {
+	font-family: var(--font-mono);
+}
+.asst-res-dim {
+	color: var(--fg-3);
+}
+.asst-res-plus {
+	color: var(--ok);
+}
+.asst-res-minus {
+	color: var(--bad);
+}
+.asst-res-btn {
+	flex: none;
+	height: 22px;
+	padding: 0 8px;
+	border: 1px solid var(--line-2);
+	border-radius: 5px;
+	color: var(--fg-2);
+	font-size: 11.5px;
+	white-space: nowrap;
+}
+.asst-res-btn:hover {
+	background: var(--surface-2);
+	color: var(--fg);
+}
+.asst-res-btn.is-more {
+	margin: 6px 10px 8px;
+}
+
+/* command, log and raw text */
+.asst-res pre {
+	margin: 0;
+	padding: 8px 10px;
+	max-height: 320px;
+	overflow: auto;
+	color: var(--fg-2);
+	font: 400 11.5px / 1.6 var(--font-mono);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.asst-res-cmd {
+	color: var(--fg);
+}
+.asst-res-cmd b {
+	color: var(--fg-3);
+	font-weight: 400;
+	user-select: none;
+}
+.asst-res-term .is-warn {
+	color: var(--warn);
+}
+.asst-res-term .is-bad {
+	color: var(--bad);
+}
+/* what is left out above, in sight while the box stands at its end */
+.asst-res-older {
+	position: sticky;
+	top: -8px;
+	display: block;
+	margin: -8px -10px 4px;
+	padding: 4px 10px;
+	border-bottom: 1px dashed var(--line-2);
+	background: var(--code-bg);
+	color: var(--warn);
+	font-family: var(--font-sans);
+	white-space: normal;
+}
+.asst-res-stream {
+	display: block;
+	margin-top: 4px;
+	color: var(--fg-3);
+	font-family: var(--font-sans);
+}
+
+/* a file and a change */
+.asst-res-code {
+	max-height: 320px;
+	padding: 6px 0;
+	overflow: auto;
+	font: 400 11.5px / 1.6 var(--font-mono);
+}
+.asst-res-ln {
+	display: grid;
+	grid-template-columns: 34px minmax(0, 1fr);
+	gap: 8px;
+	padding-right: 10px;
+}
+.asst-res-ln i {
+	color: var(--fg-3);
+	font-style: normal;
+	text-align: right;
+	user-select: none;
+}
+.asst-res-ln code {
+	color: var(--fg);
+	font-family: var(--font-mono);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.asst-res-code.is-diff .asst-res-ln {
+	grid-template-columns: 34px 10px minmax(0, 1fr);
+	gap: 6px;
+}
+.asst-res-ln em {
+	color: var(--fg-3);
+	font-style: normal;
+	user-select: none;
+}
+.asst-res-ln.is-add {
+	background: var(--ok-soft);
+}
+.asst-res-ln.is-add em {
+	color: var(--ok);
+}
+.asst-res-ln.is-del {
+	background: var(--bad-pill);
+}
+.asst-res-ln.is-del em {
+	color: var(--bad);
+}
+.asst-res-code .hljs-keyword,
+.asst-res-code .hljs-literal,
+.asst-res-code .hljs-selector-tag {
+	color: var(--tok-k);
+}
+.asst-res-code .hljs-string,
+.asst-res-code .hljs-regexp {
+	color: var(--tok-s);
+}
+.asst-res-code .hljs-comment,
+.asst-res-code .hljs-quote {
+	color: var(--tok-c);
+}
+.asst-res-code .hljs-number {
+	color: var(--tok-n);
+}
+.asst-res-code .hljs-attr,
+.asst-res-code .hljs-attribute,
+.asst-res-code .hljs-title,
+.asst-res-code .hljs-section {
+	color: var(--tok-p);
+}
+
+/* hits of a search */
+.asst-res-hits {
+	max-height: 320px;
+	margin: 0;
+	padding: 0;
+	overflow: auto;
+	list-style: none;
+}
+.asst-res-hits li {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	min-width: 0;
+	padding: 6px 10px;
+	overflow-wrap: anywhere;
+}
+.asst-res-hits li + li {
+	border-top: 1px solid var(--line);
+}
+.asst-res-hits li > a {
+	color: var(--accent);
+}
+.asst-res-hits li > b {
+	font-weight: 500;
+}
+.asst-res-hits li > span {
+	color: var(--fg-3);
+	font-size: 11.5px;
+}
+.asst-res-hits li > div {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 8px;
+}
+.asst-res-hits li > div b {
+	font-weight: 500;
+}
+.asst-res-hits li > div span {
+	color: var(--fg-3);
+	font-size: 11.5px;
+}
+.asst-res-hits li > div a {
+	margin-left: auto;
+	color: var(--accent);
+	font-size: 12px;
+}
+.asst-res-hits code {
+	color: var(--fg-2);
+	font: 400 11.5px / 1.6 var(--font-mono);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.asst-res-hits li.is-around {
+	opacity: 0.6;
+}
+.asst-res-hits mark {
+	border-radius: 2px;
+	background: var(--warn-soft);
+	color: var(--fg);
+}
+
+/* a list */
+.asst-res-table {
+	overflow-x: auto;
+	overflow-y: hidden;
+}
+.asst-res-table.is-all {
+	max-height: 340px;
+	overflow: auto;
+}
+.asst-res-table table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 12px;
+}
+.asst-res-table th {
+	position: sticky;
+	top: 0;
+	height: 26px;
+	padding: 0 10px;
+	border-bottom: 1px solid var(--line);
+	background: var(--code-bg);
+	color: var(--fg-3);
+	font-weight: 500;
+	text-align: left;
+	white-space: nowrap;
+}
+.asst-res-table td {
+	height: 28px;
+	padding: 0 10px;
+	border-bottom: 1px solid var(--line);
+	white-space: nowrap;
+}
+.asst-res-table td:first-child {
+	font-family: var(--font-mono);
+}
+/* a note wraps, and keeps some width where the table is wider than the page */
+.asst-res-table td.is-note span {
+	display: inline-block;
+	min-width: 18ch;
+	max-width: 40ch;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+.asst-res-table tbody tr:last-child td {
+	border-bottom: 0;
+}
+.asst-res-dot {
+	display: inline-block;
+	width: 6px;
+	height: 6px;
+	margin-right: 6px;
+	border-radius: 99px;
+	background: var(--fg-3);
+	vertical-align: middle;
+}
+.asst-res-dot.is-ok {
+	background: var(--ok);
+}
+.asst-res-dot.is-bad {
+	background: var(--bad);
+}
+/* what is off has a ring, so it is told apart without its colour too */
+.asst-res-dot.is-off {
+	background: none;
+	box-shadow: inset 0 0 0 1.5px var(--fg-3);
+}
+
+/* a job */
+.asst-res-job {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 8px 10px 10px;
+}
+.asst-res-job-h {
+	display: flex;
+	justify-content: space-between;
+	gap: 8px;
+}
+.asst-res-job-h b {
+	min-width: 0;
+	font-weight: 500;
+	overflow-wrap: anywhere;
+}
+.asst-res-job-h span {
+	flex: none;
+	color: var(--fg-3);
+	font-size: 11.5px;
+}
+.asst-res-track {
+	height: 5px;
+	overflow: hidden;
+	border-radius: 99px;
+	background: var(--track);
+}
+.asst-res-track span {
+	display: block;
+	height: 100%;
+	background: var(--accent);
+}
+.asst-res-track span.is-ok {
+	background: var(--ok);
+}
+.asst-res-track span.is-bad {
+	background: var(--bad);
+}
+.asst-res-track span.is-warn {
+	background: var(--warn);
+}
+.asst-res-steps {
+	max-height: 260px;
+	margin: 0;
+	padding: 0;
+	overflow: auto;
+	font-size: 12px;
+	list-style: none;
+}
+.asst-res-steps li {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 22px;
+}
+.asst-res-steps .i {
+	width: 13px;
+	height: 13px;
+}
+.asst-res-steps .is-done .i {
+	color: var(--ok);
+}
+.asst-res-steps .is-running .i {
+	color: var(--accent);
+}
+.asst-res-steps .is-failed {
+	color: var(--bad);
+}
+.asst-res-steps .is-pending,
+.asst-res-steps .is-skipped {
+	color: var(--fg-3);
+}
+.asst-res-joblink {
+	display: inline-flex;
+	align-items: center;
+	align-self: flex-start;
+	gap: 4px;
+	color: var(--accent);
+	font-size: 12px;
+}
+.asst-res-joblink .i {
+	width: 13px;
+	height: 13px;
+}
+
+/* names and values */
+.asst-res > .asst-res-pairs {
+	max-height: 320px;
+	overflow: auto;
+}
+.asst-res-pairs {
+	display: grid;
+	grid-template-columns: minmax(90px, max-content) minmax(0, 1fr);
+	gap: 3px 14px;
+	margin: 0;
+	padding: 8px 10px;
+	font-size: 12px;
+}
+.asst-res-pairs dt {
+	color: var(--fg-3);
+}
+.asst-res-pairs dd {
+	min-width: 0;
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+.asst-res-pairs dd.is-whole {
+	grid-column: 1 / -1;
+}
+.asst-res-pairs summary {
+	color: var(--accent);
+	cursor: pointer;
+}
+.asst-res-pairs .asst-res-pairs {
+	margin-top: 2px;
+	padding: 4px 0 4px 10px;
+	border-left: 1px solid var(--line-2);
+}
+
+/* what is not part of the result, and what is left out of it */
+.asst-res-notes {
+	padding: 6px 10px;
+	border-top: 1px solid var(--line);
+	color: var(--fg-3);
+	font-size: 11.5px;
+	overflow-wrap: anywhere;
+}
+.asst-res-told {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 8px 10px;
+	border-top: 1px solid var(--line);
+	color: var(--fg-2);
+	font-size: 12px;
+	overflow-wrap: anywhere;
+}
+.asst-res-warn {
+	color: var(--warn);
+}
+.asst-res-cut {
+	padding: 4px 10px;
+	border-top: 1px dashed var(--line-2);
+	color: var(--warn);
+	font-size: 11.5px;
+}
+
+/* the phone: the line takes two, the buttons are bigger, bodies never widen the page */
+.asst.is-phone .asst-tool {
+	flex-wrap: wrap;
+	height: auto;
+	min-height: 44px;
+	row-gap: 0;
+}
+.asst.is-phone .asst-tool .asst-tv {
+	flex: none;
+}
+.asst.is-phone .asst-tool .asst-tt {
+	flex: 1 1 0;
+	min-width: 0;
+}
+.asst.is-phone .asst-tool .asst-tr {
+	order: 5;
+	flex: 1 0 100%;
+	padding-left: 22px;
+	white-space: normal;
+}
+.asst.is-phone .asst-tool .asst-tr::before {
+	content: none;
+}
+.asst.is-phone .asst-tool .asst-tc {
+	margin-left: auto;
+}
+.asst.is-phone .asst-res-btn {
+	height: 30px;
+}
+.asst.is-phone .asst-res-pairs {
+	grid-template-columns: minmax(70px, 34%) minmax(0, 1fr);
+	gap: 3px 10px;
+}
+
+/* a diagram of an answer: the frame of a result, standing by itself */
+.asst-res.asst-dia {
+	border-top: 1px solid var(--line);
+	border-radius: 6px;
+}
+.asst-dia-draw {
+	padding: 10px;
+	overflow: auto;
+	text-align: center;
+}
+.asst-dia-draw img {
+	max-width: 100%;
+	height: auto;
+}

@@ -1,8 +1,25 @@
-import type { TileKind, WidthClass } from "@neo/shared";
-import { columnsOfClass, type Placement, toColumns } from "./engine";
+import {
+	type TileKind,
+	type TileSize,
+	upgradeHomeClass,
+	type WidthClass,
+	withAttention,
+} from "@neo/shared";
+import { type Placement, toColumns } from "./engine";
 
-/** The default layout of the Overview (spec section 4): the fixed dashboard, as placements in 4 columns. */
-const DESKTOP: Placement[] = [
+type Default = {
+	id: string;
+	kind: TileKind;
+	x: number;
+	y: number;
+	size: TileSize;
+};
+
+/**
+ * The default layout of the Overview (spec section 4): the fixed dashboard, counted in tiles (four side by side on a wide window,
+ * three on a middle one, two on a phone). `defaultLayout` turns tiles into grid columns.
+ */
+const DESKTOP: Default[] = [
 	{ id: "cpu", kind: "cpu", x: 0, y: 0, size: "1x1" },
 	{ id: "memory", kind: "memory", x: 1, y: 0, size: "1x1" },
 	{ id: "disk-io", kind: "disk-io", x: 2, y: 0, size: "1x1" },
@@ -15,12 +32,23 @@ const DESKTOP: Placement[] = [
 	{ id: "recent-events", kind: "recent-events", x: 2, y: 2, size: "2x1" },
 ];
 
-/** The layout a class shows until the owner edits it: medium and phone are the desktop order flowed into fewer columns. */
+const TILES_WIDE: Record<WidthClass, number> = {
+	desktop: 4,
+	medium: 3,
+	phone: 2,
+};
+
+/**
+ * The layout a class shows until the owner edits it: "Needs attention" across the top, then the dashboard; medium and phone are
+ * the desktop order flowed into fewer tiles.
+ */
 export function defaultLayout(widthClass: WidthClass): Placement[] {
-	const desktop = DESKTOP.map((p) => ({ ...p }));
-	return widthClass === "desktop"
-		? desktop
-		: toColumns(desktop, columnsOfClass(widthClass));
+	const flowed =
+		widthClass === "desktop"
+			? DESKTOP
+			: // flowed while still counted in tiles: a size in tiles reads as a size in columns of the same number
+				(toColumns(DESKTOP, TILES_WIDE[widthClass]) as Default[]);
+	return withAttention(upgradeHomeClass(widthClass, flowed));
 }
 
 const ID = /^[a-z0-9-]{1,40}$/;

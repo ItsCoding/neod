@@ -7,6 +7,8 @@ import {
 	type ToolRegistry,
 	type ToolResult,
 } from "../registry.js";
+import type { ViewFacts } from "../views/index.js";
+import { type TableRow, tabled, tableRow } from "../views/list.js";
 import { failureOf } from "./docker.js";
 
 // The Assistant's image project tools (spec 3.8; docs/assistant-runbook.md, "Stack and image-project files"). An image project is a
@@ -35,15 +37,21 @@ async function respond(body: () => Promise<string>): Promise<ToolResult> {
 export const imageTools: ToolModule = (registry: ToolRegistry) => {
 	registry.registerTool({
 		name: "image_projects_list",
+		shows: "list",
 		description:
 			"List the image projects: folders with a Dockerfile that neod builds into `local/<name>` images. Shows each one's Dockerfile path, the build `:latest` points to, the base image (and whether a newer one is known), and the stacks that run an older build. Change their files with the files_* tools and the scope shown here.",
 		risk: "read",
 		input: z.object({}),
 		execute: (_input, ctx) =>
-			respond(async () => listText(await ctx.caller.imageProjects.list())),
+			tabled((hand) =>
+				respond(async () =>
+					listText(await ctx.caller.imageProjects.list(), hand),
+				),
+			),
 	});
 	registry.registerTool({
 		name: "image_project_create",
+		shows: "pairs",
 		description:
 			"Create an image project `name`, which becomes the image `local/<name>`. It starts with a one-line Dockerfile; edit it with files_edit or files_write (scope `{ imageProject: <name> }`), then build it with image_build.",
 		risk: SAFE,
@@ -58,23 +66,34 @@ export const imageTools: ToolModule = (registry: ToolRegistry) => {
 	});
 	registry.registerTool({
 		name: "image_build",
+		shows: "job",
 		description:
 			"Build the image project `name` into `local/<name>:latest` (and a tag of its own for this build). Starts a job and returns at once; follow the build log with job_get. One build runs at a time, the others wait. Stacks that use `local/<name>:latest` pick the new image up when they are deployed again (stack_deploy).",
 		risk: SAFE,
 		input: z.object({ name: ImageProjectName }),
-		execute: (input, ctx) =>
-			respond(async () => {
+		execute: async (input, ctx) => {
+			let job: ViewFacts["job"];
+			const result = await respond(async () => {
 				const started = await ctx.caller.imageProjects.build({
 					name: input.name,
 				});
+				job = started.jobId
+					? { state: "running", id: started.jobId }
+					: {
+							state: "waiting",
+							said: ["It starts when the build before it is done."],
+						};
 				const tag = localImageRef(input.name, "latest");
 				return started.jobId
 					? `Build #${started.number} of ${input.name} is ${started.state} (job ${started.jobId}). Follow it with job_get ${started.jobId}. When it succeeds, ${tag} points to it.`
 					: `Build #${started.number} of ${input.name} is ${started.state}: it waits for another build to finish, and gets its job then (see image_projects_list or job lists). When it succeeds, ${tag} points to it.`;
-			}),
+			});
+			return job ? { ...result, facts: { job } } : result;
+		},
 	});
 	registry.registerTool({
 		name: "image_use_build",
+		shows: "pairs",
 		description:
 			'Point `local/<name>:latest` at an earlier successful build `number` of the image project, without building again ("Use as latest"). Stacks pick it up when they are deployed again.',
 		risk: SAFE,
@@ -106,25 +125,33 @@ export function listText(
 		baseImage: { ref: string; updateAvailable: boolean } | null;
 		staleStacks: string[];
 	}[],
+	hand: (rows: TableRow[]) => string[],
 ): string {
 	if (projects.length === 0)
 		return "No image projects. Create one with image_project_create.";
 	return [
 		plural(projects.length, "image project"),
-		...projects.map((p) => {
-			const parts = [
-				`Dockerfile ${p.dockerfile}`,
-				p.latest ? `latest is build #${p.latest.number}` : "no build yet",
-				...(p.baseImage
-					? [
-							`base image ${p.baseImage.ref}${p.baseImage.updateAvailable ? " (a newer image is known)" : ""}`,
-						]
-					: []),
-				...(p.staleStacks.length > 0
-					? [`stacks on an older build: ${p.staleStacks.join(", ")}`]
-					: []),
-			];
-			return `- ${p.name}: ${parts.join("; ")}. Scope ${scope(p.name)}.`;
-		}),
+		...hand(
+			projects.map((p) => {
+				const parts = [
+					`Dockerfile ${p.dockerfile}`,
+					p.latest ? `latest is build #${p.latest.number}` : "no build yet",
+					...(p.baseImage
+						? [
+								`base image ${p.baseImage.ref}${p.baseImage.updateAvailable ? " (a newer image is known)" : ""}`,
+							]
+						: []),
+					...(p.staleStacks.length > 0
+						? [`stacks on an older build: ${p.staleStacks.join(", ")}`]
+						: []),
+				];
+				const details = parts.join("; ");
+				return tableRow(
+					`- ${p.name}: ${details}. Scope ${scope(p.name)}.`,
+					p.name,
+					details,
+				);
+			}),
+		),
 	].join("\n");
 }

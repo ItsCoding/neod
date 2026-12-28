@@ -177,5 +177,13 @@ export async function connectComputer(
 				token,
 			);
 		},
+		/** A list ticked with the neod command, which then asks what became of it. */
+		list: async (items: object[]) => {
+			const { id } = (await send("list", { v: 1, items }, token)) as {
+				id: string;
+			};
+			return async () =>
+				((await send("list", { v: 1, id }, token)) as { state: string }).state;
+		},
 	};
 }

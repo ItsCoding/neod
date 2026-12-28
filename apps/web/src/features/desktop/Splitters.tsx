@@ -109,15 +109,17 @@ export function Splitters() {
 			const places = pending.current;
 			pending.current = null;
 			if (cancel || !places) {
-				for (const w of windows) {
-					const el = frame(w.id);
-					if (el) writeRect(el, placeRect(w.place, area));
-				}
 				line.style[border.axis === "v" ? "left" : "top"] =
 					`${start(border) + Math.floor(border.at * total(border))}px`;
-				return;
+			} else {
+				store.dispatch({ type: "places", places });
 			}
-			store.dispatch({ type: "places", places });
+			// As after a window drag: the frames were written by hand, so each is written to the place the store has now.
+			for (const { id } of windows) {
+				const el = frame(id);
+				const win = store.getState().windows[id];
+				if (el && win) writeRect(el, win.bounds);
+			}
 		};
 		const up = (released: globalThis.PointerEvent) => {
 			if (released.pointerId === pointerId) end(false);
