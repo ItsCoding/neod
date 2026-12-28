@@ -1164,9 +1164,11 @@ export class BackupService {
 				...(stream
 					? {
 							route: "stream" as const,
-							...(detail.state !== "stopped" ? {
-									budgetBytes: Math.max(...rooms.map((r) => r.budget)),
-								} : {}),
+							...(detail.state !== "stopped"
+								? {
+										budgetBytes: Math.max(...rooms.map((r) => r.budget)),
+									}
+								: {}),
 						}
 					: {}),
 			});

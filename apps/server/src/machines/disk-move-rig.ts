@@ -10,13 +10,7 @@ import {
 	qcow2Header,
 	type VmDriver,
 } from "@neo/host";
-import {
-	type DataDiskState,
-	NeoError,
-	poolOfPlace,
-	type VmPoolName,
-	vmPoolDir,
-} from "@neo/shared";
+import { NeoError, poolOfPlace, type VmPoolName, vmPoolDir } from "@neo/shared";
 import { minimalSpec } from "../../../../packages/host/src/contract/vm.contract.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
@@ -24,7 +18,8 @@ import { createDiskMoveJob } from "../jobs/kinds/machine-disk-move.js";
 import { type JobImpl, JobService } from "../jobs/service.js";
 import { DiskMoves } from "./disk-move.js";
 import { type DiskGuard, permissiveGuard } from "./guard.js";
-import { diskWorkOf, MachinePlaces } from "./places.js";
+import { diskWorkOf, type MachinePlaces } from "./places.js";
+import { type RigDisks, rigDisks, rigPlaces } from "./places-rig.js";
 import { MachineService } from "./service.js";
 
 // One server with a system disk and the data disks "Films" (disk1) and "Games" (disk2) on the mock host, for the tests of places and of
@@ -66,10 +61,7 @@ export interface DiskRig extends Server {
 	host: MockVm;
 	/** What the services call: the host itself, or what a test put in front of it. */
 	uuid: string;
-	disks: Record<
-		"disk1" | "disk2",
-		{ state: DataDiskState; name: string; files: boolean }
-	>;
+	disks: RigDisks;
 	calls: { op: string; args: unknown }[];
 	old: { machine: string; pool: string; volume: string }[];
 	now: { value: number };
@@ -96,10 +88,7 @@ export async function diskRig(
 	const now = { value: 1_800_000_000_000 };
 	const calls: DiskRig["calls"] = [];
 	const old: DiskRig["old"] = [];
-	const disks: DiskRig["disks"] = {
-		disk1: { state: "ready", name: "Films", files: false },
-		disk2: { state: "ready", name: "Games", files: false },
-	};
+	const disks = rigDisks();
 	const asked: DiskRig["guard"] = { asked: [], full: false };
 	const guard: DiskGuard = {
 		...permissiveGuard,
@@ -137,44 +126,9 @@ export async function diskRig(
 			mode: "in-process",
 			host: { vm: driver, helper: help } as unknown as HostDrivers,
 		});
-		const row = (slot: "disk1" | "disk2") => ({
-			slot,
-			name: disks[slot].name,
-			state: disks[slot].state,
-			removable: false,
-			used: false,
-			readyAt: 0,
-		});
-		const places = new MachinePlaces({
-			driver,
+		const places = rigPlaces(driver, disks, {
 			helper: help,
-			disks: () => ({
-				async ensureMounted(slot) {
-					const at = disks[slot as "disk1"];
-					if (at?.state !== "ready")
-						throw new NeoError(
-							"UNAVAILABLE",
-							`The disk ${at?.name ?? slot} is not connected`,
-						);
-					return `/srv/disks/${slot}`;
-				},
-				seenNow: () => [row("disk1"), row("disk2")],
-				list: async () => ({
-					disks: (["disk1", "disk2"] as const).map((slot) => ({
-						...row(slot),
-						path: `/srv/disks/${slot}`,
-						fsType: "ext4" as const,
-						encrypted: false,
-						locked: false,
-						driveId: null,
-						totalBytes: 1000,
-						freeBytes: 600,
-						lastMountedAt: null,
-					})),
-				}),
-			}),
 			work: () => diskWorkOf(jobs),
-			onError: () => {},
 		});
 		const machines = new MachineService({
 			driver,
