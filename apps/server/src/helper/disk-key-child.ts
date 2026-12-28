@@ -22,7 +22,7 @@ import {
 
 // The only code that reads or writes a key of an encrypted data disk. The helper starts it in a transient unit with the one
 // request as its argument (slot, volume id and device name, nothing secret) and learns from the answer what it did, never a
-// key. A key goes to cryptsetup as the path of its file or through a pipe: never as an argument, in the environment or in
+// key. A key goes to cryptsetup as the path of its file or on its standard input: never as an argument, in the environment or in
 // anything this prints.
 //
 // What it keeps, all root's, in folders only root can open:
@@ -102,11 +102,8 @@ export interface DiskKeyDeps {
 	handoff: string;
 	rootUid: number;
 	now: () => number;
-	/** Runs cryptsetup and answers its exit code. `stdin` and `pipe` (which it reads as `/dev/fd/3`) are the only ways a secret goes in. */
-	cryptsetup: (
-		args: string[],
-		secret?: { stdin?: string; pipe?: string },
-	) => Promise<number>;
+	/** Runs cryptsetup and answers its exit code. Its standard input is the only way a secret goes in. */
+	cryptsetup: (args: string[], stdin?: string) => Promise<number>;
 }
 
 const isThere = (path: string): Promise<boolean> =>
@@ -281,15 +278,15 @@ async function addRecovery(
 			...LUKS_PBKDF,
 			"--",
 			device,
-			"/dev/fd/3",
+			"-",
 		],
-		{ pipe: secret },
+		secret,
 	);
 	if (added !== 0) return failed;
 	// A recovery key that does not open the disk is worse than none: the owner would keep it.
 	const proven = await deps.cryptsetup(
 		[...opens(1), "--key-file=-", "--", device],
-		{ stdin: secret },
+		secret,
 	);
 	return proven === 0 ? { ok: true } : failed;
 }
@@ -307,7 +304,7 @@ async function adopt(
 	const stdin = recoveryPassphrase(key);
 	const fits = await deps.cryptsetup(
 		[...opens(1), "--key-file=-", "--", device],
-		{ stdin },
+		stdin,
 	);
 	if (fits === WRONG_KEY) return { ok: false, refusal: "wrong-key" };
 	if (fits !== 0) return failed;
@@ -316,7 +313,7 @@ async function adopt(
 	// is done again with it. An empty keyslot 0 cannot be emptied: whether it is free shows in the next step.
 	await deps.cryptsetup(
 		["luksKillSlot", "--batch-mode", "--key-file=-", "--", device, "0"],
-		{ stdin },
+		stdin,
 	);
 	const path = diskKeyPath(slot, deps.dir);
 	const added = await deps.cryptsetup(
@@ -331,7 +328,7 @@ async function adopt(
 			device,
 			path,
 		],
-		{ stdin },
+		stdin,
 	);
 	if (
 		added === 0 &&
@@ -366,32 +363,31 @@ export async function runDiskKeyChild(
 
 // ---- the program ------------------------------------------------------------------------------------------------------------
 
-/** cryptsetup with a fixed environment. What it prints goes nowhere. */
-const runCryptsetup: DiskKeyDeps["cryptsetup"] = (args, secret = {}) =>
-	new Promise((resolve, reject) => {
-		const child = spawn(CRYPTSETUP, args, {
-			stdio: ["pipe", "ignore", "ignore", "pipe"],
-			env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL: "C" },
-		});
-		const kill = setTimeout(() => child.kill("SIGKILL"), 2 * 60_000);
-		child.on("error", (error) => {
-			clearTimeout(kill);
-			reject(error);
-		});
-		child.on("close", (code) => {
-			clearTimeout(kill);
-			resolve(code ?? 1);
-		});
-		for (const [at, text] of [
-			[0, secret.stdin],
-			[3, secret.pipe],
-		] as const) {
-			const pipe = child.stdio[at] as NodeJS.WritableStream | null;
+/**
+ * cryptsetup with a fixed environment. What it prints goes nowhere. A secret is only ever its standard input: any other pipe Node
+ * makes is a socket, which a program cannot open by name (`/dev/fd/3`).
+ */
+export const cryptsetupAt =
+	(program: string): DiskKeyDeps["cryptsetup"] =>
+	(args, stdin) =>
+		new Promise((resolve, reject) => {
+			const child = spawn(program, args, {
+				stdio: ["pipe", "ignore", "ignore"],
+				env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL: "C" },
+			});
+			const kill = setTimeout(() => child.kill("SIGKILL"), 2 * 60_000);
+			child.on("error", (error) => {
+				clearTimeout(kill);
+				reject(error);
+			});
+			child.on("close", (code) => {
+				clearTimeout(kill);
+				resolve(code ?? 1);
+			});
 			// It may end before it read everything: its exit code says what happened.
-			pipe?.on("error", () => {});
-			pipe?.end(text ?? "");
-		}
-	});
+			child.stdin.on("error", () => {});
+			child.stdin.end(stdin ?? "");
+		});
 
 async function main(): Promise<void> {
 	const request = DiskKeyRequest.parse(JSON.parse(process.argv[2] ?? ""));
@@ -400,7 +396,7 @@ async function main(): Promise<void> {
 		handoff: DISK_KEY_HANDOFF,
 		rootUid: 0,
 		now: Date.now,
-		cryptsetup: runCryptsetup,
+		cryptsetup: cryptsetupAt(CRYPTSETUP),
 	});
 	process.stdout.write(JSON.stringify(answer));
 }

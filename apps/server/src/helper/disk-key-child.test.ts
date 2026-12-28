@@ -12,9 +12,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseRecoveryKey, recoveryPassphrase } from "../statelock/recovery.js";
+import type { StandinState } from "./cryptsetup-standin.js";
 import {
+	cryptsetupAt,
 	type DiskKeyDeps,
 	DiskKeyRequest,
 	runDiskKeyChild,
@@ -28,7 +31,7 @@ const DEVICE = "/dev/sdb1";
 
 let base = "";
 let deps: DiskKeyDeps;
-let calls: { args: string[]; stdin?: string; pipe?: string }[] = [];
+let calls: { args: string[]; stdin?: string }[] = [];
 /** Exit codes by the first word, or by the word and the keyslot. */
 let exit = new Map<string, number>();
 /** What was in the key folder when cryptsetup ran. */
@@ -46,8 +49,8 @@ beforeEach(() => {
 		handoff: join(base, "run"),
 		rootUid: process.getuid?.() ?? 1000,
 		now: () => clock++,
-		cryptsetup: async (args, secret) => {
-			calls.push({ args, ...secret });
+		cryptsetup: async (args, stdin) => {
+			calls.push(stdin === undefined ? { args } : { args, stdin });
 			there.push(existsSync(deps.dir) ? readdirSync(deps.dir).sort() : []);
 			const slot = args[args.indexOf("--key-slot") + 1];
 			return exit.get(`${args[0]} ${slot}`) ?? exit.get(args[0] ?? "") ?? 0;
@@ -164,15 +167,32 @@ describe("the recovery key in keyslot 1", () => {
 	const add = () =>
 		run({ action: "recovery", slot: "disk1", volume: VOLUME, device: DEVICE });
 
-	it("goes through a pipe, is proven, and is in no argument", async () => {
+	it("goes in through standard input, is proven, and is in no argument", async () => {
 		await make();
 		await add();
 		const secret = recoveryPassphrase(
 			parseRecoveryKey(recoveryText()) as Buffer,
 		);
 		expect(calls.map((c) => c.args[0])).toEqual(["luksAddKey", "open"]);
-		expect(calls[0]?.args.slice(-3)).toEqual(["--", DEVICE, "/dev/fd/3"]);
-		expect(calls[0]?.pipe).toBe(secret);
+		// `-` as the new key is what cryptsetup reads from its standard input; the key that is there goes by the path of its file
+		expect(calls[0]?.args).toEqual([
+			"luksAddKey",
+			"--batch-mode",
+			"--key-slot",
+			"1",
+			"--key-file",
+			at("disk1.key"),
+			"--pbkdf",
+			"argon2id",
+			"--pbkdf-memory",
+			"524288",
+			"--iter-time",
+			"2000",
+			"--",
+			DEVICE,
+			"-",
+		]);
+		expect(calls[0]?.stdin).toBe(secret);
 		expect(calls[1]?.args).toContain("--test-passphrase");
 		expect(calls[1]?.stdin).toBe(secret);
 		const argv = calls.flatMap((c) => c.args).join(" ");
@@ -190,6 +210,60 @@ describe("the recovery key in keyslot 1", () => {
 		await make(OTHER);
 		expect(await add()).toEqual({ ok: false, refusal: "failed" });
 		expect(calls).toEqual([]);
+	});
+});
+
+describe("cryptsetup as it is really started", () => {
+	/** The real spawn, with a program that opens and reads the keys it is given as cryptsetup does. */
+	const really = (slots: Record<string, Buffer | string>) => {
+		const state = join(base, "volume.json");
+		writeFileSync(
+			state,
+			JSON.stringify({
+				volume: VOLUME,
+				slots: Object.fromEntries(
+					Object.entries(slots).map(([n, key]) => [
+						n,
+						Buffer.from(key).toString("base64"),
+					]),
+				),
+				open: [],
+				log: [],
+			} satisfies StandinState),
+		);
+		const program = join(base, "cryptsetup");
+		const script = fileURLToPath(
+			new URL("./cryptsetup-standin.ts", import.meta.url),
+		);
+		writeFileSync(
+			program,
+			`#!/bin/sh\nexec '${process.execPath}' '${script}' '${state}' "$@"\n`,
+			{ mode: 0o755 },
+		);
+		deps.cryptsetup = cryptsetupAt(program);
+		return () => {
+			const now = JSON.parse(readFileSync(state, "utf8")) as StandinState;
+			return {
+				...now,
+				slot: (n: number) => Buffer.from(now.slots[n] ?? "", "base64"),
+			};
+		};
+	};
+
+	it("hands over the recovery key so that the volume opens with it", async () => {
+		await make();
+		const volume = really({ 0: readFileSync(at("disk1.key")) });
+		expect(
+			await run({
+				action: "recovery",
+				slot: "disk1",
+				volume: VOLUME,
+				device: DEVICE,
+			}),
+		).toEqual({ ok: true });
+		expect(volume().slot(1).toString()).toBe(
+			recoveryPassphrase(parseRecoveryKey(recoveryText()) as Buffer),
+		);
 	});
 });
 
