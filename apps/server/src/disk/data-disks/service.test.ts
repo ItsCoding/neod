@@ -1490,6 +1490,23 @@ describe("taking a disk out of use", () => {
 		await s.disks.stop("disk1");
 	});
 
+	test("a connected disk with an app's data is not forgotten, also while the app is off; one that is gone is", async () => {
+		const s = setup();
+		await done(s, await keep(s, SPARE, "Archive"));
+		s.disks.registerUser({
+			usedBy: async () => [],
+			keptOn: (slot) => (slot === "disk1" ? ["shop"] : []),
+		});
+		await expect(s.disks.forget("disk1")).rejects.toThrow(
+			"Archive holds the data of shop. Move that to another disk first",
+		);
+		expect(s.calls).not.toContain("datadisk.detach");
+		// nothing runs on it: it can be stopped, and then forgotten
+		await s.disks.stop("disk1");
+		await s.disks.forget("disk1");
+		expect((await s.disks.list()).disks).toEqual([]);
+	});
+
 	test("a new name, and no name another disk has", async () => {
 		const s = setup();
 		await done(s, await keep(s, SPARE, "Archive"));

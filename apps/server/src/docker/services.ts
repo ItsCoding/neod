@@ -74,6 +74,7 @@ export interface DockerServicesOptions {
 	volumeShares?: () => VolumeShare[];
 	/** 4.4: what the volume list shows about a volume's backup. */
 	backupOf?: VolumeHost["backupOf"];
+	dataOf?: VolumeHost["dataOf"];
 	onError?: (error: unknown) => void;
 	/** Images that a prune leaves alone (see `ImageHost.keepImages`). */
 	keepImages?: ImageHost["keepImages"];
@@ -173,6 +174,7 @@ export class DockerServices {
 			clock: o.clock,
 			nfsVolume: o.nfsVolume,
 			backupOf: o.backupOf,
+			dataOf: o.dataOf,
 		});
 		this.volumePlaces = async () => {
 			const [volumes, containers] = await Promise.all([

@@ -11,6 +11,7 @@ import {
 	FilePath,
 	type MountName,
 	mountPointOf,
+	stackDataAt,
 	unnamedVolumeLabel,
 	type VolumeOwner,
 	type VolumePlace,
@@ -113,6 +114,8 @@ export function volumeFolder(
 	}
 	// a size limit and the like mount nothing: the data is in Docker's own folder
 	if (type === "" && device === "") return ORDINARY;
+	// an app's data neod put on a data disk: neod made that folder, and only the volume leads to it
+	if (type === "none" && o === "bind" && stackDataAt(device)) return ORDINARY;
 	if (bind) {
 		const folder = device.startsWith("/") ? asFolder(device) : null;
 		if (!folder) return shut(CLOSED.odd);

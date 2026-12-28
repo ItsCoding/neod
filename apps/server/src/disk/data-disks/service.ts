@@ -42,6 +42,8 @@ import type { DataDiskRow, DataDiskStore } from "./store.js";
 export interface DiskUse {
 	/** The names of what uses the disk at `slot` now, as the owner knows them. */
 	usedBy(slot: DataSlot): Promise<string[]>;
+	/** What keeps its data there, also while it is off: a connected disk is not forgotten under it. */
+	keptOn?(slot: DataSlot): string[];
 }
 
 /** Whether the id of a drive is its own for good: not made of the kernel's name, and no other drive answers to it. */
@@ -910,6 +912,13 @@ export class DataDisks {
 		const { slots, unreadable } = await this.status();
 		if (unreadable.includes(slot))
 			throw new NeoError("CONFLICT", dataDiskByHand(slot));
+		// a disk that is broken or gone for good can be forgotten all the same: what waits for it goes on waiting
+		const kept = [...this.users].flatMap((u) => u.keptOn?.(slot) ?? []);
+		if (kept.length > 0 && slots.some((s) => s.slot === slot && s.mounted))
+			throw new NeoError(
+				"CONFLICT",
+				`${row.name} holds the data of ${kept.join(", ")}. Move that to another disk first, or eject the disk and then forget it`,
+			);
 		if (slots.some((s) => s.slot === slot && s.uuid === row.fsUuid))
 			await this.deps.helper.call("datadisk.detach", { slot });
 		this.deps.store.remove(slot);

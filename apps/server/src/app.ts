@@ -362,6 +362,9 @@ import type { ServerTerminalTargets } from "./ssh-servers/targets.js";
 import { VsCodeSwitches } from "./ssh-servers/vscode-switch.js";
 import { wireSshServers } from "./ssh-servers/wiring.js";
 import { isElsewhere, type StackBoxes } from "./stacks/boxes.js";
+import { DATA_LABEL } from "./stacks/data/copier.js";
+import { dataPathsFor } from "./stacks/data/placing.js";
+import { createStackData } from "./stacks/data/wire.js";
 import { HomeBinds } from "./stacks/home-binds.js";
 import {
 	LanSubnets,
@@ -1222,6 +1225,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// Docker backups (4.4) need the volume list, and the volume list shows their state: bound after both exist.
 	let dockerBackups: DockerBackupService | undefined =
 		deps.services?.dockerBackups;
+	let stackData = deps.services?.stackData;
 	if (stacks && !dockerServices && !deps.services?.stacks) {
 		dockerServices = new DockerServices({
 			db: deps.db,
@@ -1257,9 +1261,34 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				process.env.NEO_RESTIC_IMAGE ||
 				(process.env.NEO_HOST === "mock" ? MOCK_RESTIC_IMAGE : undefined),
 			backupOf: (volume) => dockerBackups?.volumeInfo(volume) ?? null,
+			dataOf: (name) => stackData?.volumeOf(name) ?? null,
 			onError: failed("docker services failed"),
 		});
 		const docker = dockerServices;
+		// Where apps' data lies, and moving it. A move that was cut off is settled by what the app's containers have mounted.
+		stackData = createStackData({
+			db: deps.db,
+			clock: deps.clock,
+			docker: deps.host.docker,
+			helper: deps.host.helper,
+			stacks,
+			jobs,
+			disks: () => dataDisks,
+			sizes: () => docker.volumes.sizesNow(),
+			...(process.env.NEO_HOST === "mock"
+				? { mockImage: "neo-mock-data-copy", watchMs: 0 }
+				: {}),
+			say: (stack, message) =>
+				writeAudit(deps.db, deps.clock(), {
+					action: "stack.data.settled",
+					target: stack,
+					detail: { message },
+				}),
+			onError: (what, error) => failed(what)(error),
+		});
+		const { moves: dataMoves } = stackData;
+		app.addHook("onReady", async () => dataMoves.start());
+		app.addHook("onClose", async () => dataMoves.stopLooking());
 		app.addHook("onReady", async () => docker.start());
 		app.addHook("onClose", async () => docker.stop());
 	}
@@ -1308,6 +1337,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			composeView: composeViewOf(stacks),
 			composeText: (row) => stacks.composeText(row),
 			projectsRoot: stacks.roots.projects,
+			dataPaths: (row, text) =>
+				stackData ? dataPathsFor(stackData.store, row.id, text) : [],
 			overrideText: (row) => {
 				const file = stacks.layoutOf(row).override;
 				try {
@@ -1326,6 +1357,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			},
 		});
 		stackMounts = mounts;
+		const data = stackData;
 		const gates = new StorageGates();
 		gates.register("nas", createNasGate(nasStorage));
 		// the data disks are built further down: the gate asks for them when it is asked
@@ -1342,7 +1374,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		const wanted = new NasWanted(deps.db, deps.clock);
 		// a data disk is not taken out of use under a stack that runs on it, or waits for it
 		stackDiskUse = {
-			usedBy: (slot) => mounts.usersOfDisk(slot, (id) => wanted.has(id)),
+			usedBy: async (slot) => [
+				...new Set([
+					...(await mounts.usersOfDisk(slot, (id) => wanted.has(id))),
+					...(data?.usedBy(slot) ?? []),
+				]),
+			],
+			keptOn: (slot) => data?.keptOn(slot) ?? [],
 		};
 		const watch = new NasWatch({
 			gates,
@@ -1414,7 +1452,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		const mockRestic =
 			process.env.NEO_HOST === "mock" ? new FakeRestic(deps.clock) : undefined;
 		if (mockRestic) {
-			deps.host.docker.runOnce = mockRestic.runOnce;
+			// the copies of apps' data are the mock Docker's own
+			const own = deps.host.docker.runOnce.bind(deps.host.docker);
+			deps.host.docker.runOnce = (spec) =>
+				spec.labels?.[DATA_LABEL] === "1"
+					? own(spec)
+					: mockRestic.runOnce(spec);
 			deps.host.docker.runOnceStream = mockRestic.runOnceStream;
 			mockRestic.synthVolumes = true;
 			// e2e only (B7): `NEO_MOCK_RESTIC_FAIL=backup` makes every backup of the mock fail, so a spec can see the notification
@@ -4247,6 +4290,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		machines,
 		moves,
 		diskMoves,
+		stackData,
 		uploads,
 		nas,
 		exports: exportsDirs,
