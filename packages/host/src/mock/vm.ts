@@ -2467,6 +2467,17 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				);
 			// In place: the state, the snapshots and the identity stay; the disks and the adapters follow the definition.
 			const spec = specOfParsed(parsed);
+			// all its disks lie outside the pools: one stands in for the definition and goes again below
+			const [first] = parsed.disks;
+			const standsIn = spec.disks.length === 0 && first !== undefined;
+			if (standsIn)
+				spec.disks.push({
+					target: first.target,
+					bus: first.bus as DiskBus,
+					pool: "neo-vms",
+					volume: `${outside(first.target)}.qcow2`,
+					format: "qcow2",
+				});
 			const previous = existing;
 			machines.delete(parsed.name);
 			try {
@@ -2477,6 +2488,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			}
 			const next = machines.get(parsed.name) as Rec;
 			next.place = placeOf(xml, xmlOf(next));
+			if (standsIn) next.detail.disks = [];
 			// a disk outside the pools is not in the spec: it is as the definition says, with the size it had
 			for (const d of parsed.disks) {
 				if (isVmDiskPool(d.pool) || !d.path) continue;
