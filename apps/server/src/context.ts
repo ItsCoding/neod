@@ -83,6 +83,7 @@ import type { NasRules, NasService } from "./iso/nas.js";
 import type { UploadStore } from "./iso/upload.js";
 import type { JobService } from "./jobs/service.js";
 import type { LanOptions, LanParts } from "./lan/wire.js";
+import type { DiskMoves } from "./machines/disk-move.js";
 import type { MachineEventLog } from "./machines/event-log.js";
 import type { DiskGuard } from "./machines/guard.js";
 import type { Moves } from "./machines/move-wiring.js";
@@ -183,6 +184,8 @@ export interface AppServices {
 	machines?: MachineService;
 	/** Moving a machine to the other box (start deps and the recovery); present with `machines` and the boxes. */
 	moves?: Moves;
+	/** Moving one disk of a machine to another place of this server. */
+	diskMoves?: DiskMoves;
 	/** Chunked ISO uploads; present with `machines`. */
 	uploads?: UploadStore;
 	/** Where disk exports are made and kept, and where they are staged; present with `machines`. */

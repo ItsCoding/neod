@@ -268,17 +268,20 @@ import { NasService } from "./iso/nas.js";
 import { registerIsoUpload } from "./iso/route.js";
 import { UploadStore } from "./iso/upload.js";
 import { enabledJobKinds } from "./jobs/kinds/index.js";
+import { createDiskMoveJob } from "./jobs/kinds/machine-disk-move.js";
 import { RemoteJobs } from "./jobs/remote-jobs.js";
-import { JobService } from "./jobs/service.js";
+import { type JobImpl, JobService } from "./jobs/service.js";
 import { createLan } from "./lan/wire.js";
 import { LookStore } from "./look/store.js";
 import { restoreCreateClaims } from "./machines/create-claims.js";
+import { DiskMoves } from "./machines/disk-move.js";
 import { MachineEventLog } from "./machines/event-log.js";
 import { registerExportDownload } from "./machines/exports.js";
 import { keepFirmware } from "./machines/firmware-kept.js";
 import { createDiskGuard, permissiveGuard } from "./machines/guard.js";
 import { imagesAfterJob } from "./machines/image-copies.js";
 import { createMoves, type Moves } from "./machines/move-wiring.js";
+import { diskWorkOf, MachinePlaces } from "./machines/places.js";
 import { MachineRuntime } from "./machines/runtime.js";
 import { MachineService } from "./machines/service.js";
 import { readStorageSettings } from "./machines/storage-settings.js";
@@ -700,10 +703,23 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			: undefined);
 	app.addHook("onReady", async () => vmMetrics?.start());
 	app.addHook("onClose", async () => vmMetrics?.stop());
+	// Where the disks of machines can lie. The data disks are looked for when they are needed: they are put together later.
+	const machinePlaces = machinesOn
+		? new MachinePlaces({
+				driver: deps.host.vm,
+				helper: deps.host.helper,
+				disks: () => dataDisks,
+				work: () => diskWorkOf(jobs),
+				onError: failed("the storage of machines on data disks failed"),
+			})
+		: undefined;
+	app.addHook("onReady", async () => machinePlaces?.start());
+	app.addHook("onClose", async () => machinePlaces?.stop());
 	const machines =
 		deps.services?.machines ??
 		(machinesOn
 			? new MachineService({
+					places: machinePlaces,
 					driver: deps.host.vm,
 					db: deps.db,
 					clock: deps.clock,
@@ -3684,6 +3700,27 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onReady", async () => moves.recovery.start());
 		app.addHook("onClose", async () => moves.recovery.stop());
 	}
+	// Moving one disk of a machine to another place of this server. A move that was cut off is settled by what libvirt says.
+	const diskMoves = machines
+		? new DiskMoves({
+				db: deps.db,
+				clock: deps.clock,
+				driver: deps.host.vm,
+				helper: deps.host.helper,
+				machines,
+				jobs,
+				recordOldDisks: async (machine, disks) =>
+					await backups?.recordOldDisks("local", machine, disks, {
+						manual: true,
+					}),
+				onError: (what, error) => failed(what)(error),
+			})
+		: undefined;
+	if (diskMoves) {
+		jobs.register(createDiskMoveJob(() => diskMoves) as JobImpl<unknown>);
+		app.addHook("onReady", async () => diskMoves.start());
+		app.addHook("onClose", async () => diskMoves.stop());
+	}
 	// The folder walks of the start (not a hook: no request can reach them); `main.ts` calls this once the app listens.
 	app.decorate("runStartup", () =>
 		runStartup({
@@ -3767,6 +3804,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	});
 	dataDisks = disk.parts.data;
 	if (stackDiskUse) dataDisks.registerUser(stackDiskUse);
+	if (machinePlaces) dataDisks.registerUser(machinePlaces);
 	attentionSources.push(() => disk.parts.attention.attention());
 	// A move of the system to another disk: "finish the move", "the old disk can be erased", a record that cannot be read.
 	const systemMove = new SystemMoveWatch({
@@ -4208,6 +4246,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		restart: restartGate,
 		machines,
 		moves,
+		diskMoves,
 		uploads,
 		nas,
 		exports: exportsDirs,
