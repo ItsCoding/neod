@@ -14,7 +14,14 @@ const JOB = "abcdefghij12";
 
 interface Machine {
 	uuid: string;
-	disks: { target: string; file: string; format?: string; extra?: string }[];
+	disks: {
+		target: string;
+		file: string;
+		/** Named as a volume of a pool instead. */
+		volume?: [pool: string, name: string];
+		format?: string;
+		extra?: string;
+	}[];
 	state?: "running" | "shut off";
 	saved?: boolean;
 	snapshots?: string[];
@@ -45,7 +52,7 @@ ${m.disks
 			i,
 		) => `    <disk type='${d.file.startsWith("/dev/") ? "block" : "file"}' device='disk'>
       <driver name='qemu' type='${d.format ?? "qcow2"}'/>
-      <source ${d.file.startsWith("/dev/") ? "dev" : "file"}='${live && i === 0 && m.open ? m.open : d.file}'${i === 0 && m.inSource ? `>${m.inSource}</source>` : "/>"}${
+      <source ${d.volume ? `pool='${d.volume[0]}' volume='${d.volume[1]}'/><x ` : ""}${d.file.startsWith("/dev/") ? "dev" : "file"}='${live && i === 0 && m.open ? m.open : d.file}'${i === 0 && m.inSource ? `>${m.inSource}</source>` : "/>"}${
 				live && i === 0 && m.backing
 					? `\n      <backingStore type='file'><format type='qcow2'/><source file='${m.backing}'/><backingStore/></backingStore>`
 					: ""
@@ -431,6 +438,24 @@ describe("diskFacts", () => {
 			snapshots: 1,
 			others: ["vm-3"],
 		});
+	});
+
+	test("finds the machine that names the file as a volume of a pool somebody else made", async () => {
+		const r = rig({
+			machines: {
+				"vm-1": vm1({ disks: [{ target: "vda", file: at }] }),
+				"vm-2": {
+					uuid: uuidOf(2),
+					disks: [{ target: "vda", file: "", volume: ["ssd", "vm-1.qcow2"] }],
+				},
+				"vm-3": {
+					uuid: uuidOf(3),
+					disks: [{ target: "vda", file: "", volume: ["ssd", "vm-3.qcow2"] }],
+				},
+			},
+			pools: { ssd: { target: "/mnt/ssd/" } },
+		});
+		expect((await r.vm.diskFacts("vm-1", "vda")).others).toEqual(["vm-2"]);
 	});
 
 	test("a machine that runs has the file open it was started with, whatever its definition says by now", async () => {

@@ -21,17 +21,37 @@ function pathOf(source: El | undefined): string {
 		: "";
 }
 
-/** Every path any `<source>` below names: disks, their backing files, the overlays and memory files of snapshots. */
-function pathsIn(el: El, into: Set<string>): Set<string> {
-	for (const child of el.children) {
-		if (typeof child === "string") continue;
-		if (child.name === "source") {
-			const path = pathOf(child);
-			if (path) into.add(path);
+/** Every `<source>` below: disks, their backing files, the overlays and memory files of snapshots. */
+function sourcesIn(el: El): El[] {
+	return el.children.flatMap((child) =>
+		typeof child === "string"
+			? []
+			: [...(child.name === "source" ? [child] : []), ...sourcesIn(child)],
+	);
+}
+
+/** Folders of the pools somebody else made, asked once each; "" for a pool that is not there or has none. */
+function foreignPools(virsh: Virsh): (pool: string) => Promise<string> {
+	const known = new Map<string, Promise<string>>();
+	const ask = async (pool: string): Promise<string> => {
+		try {
+			const dump = parseXml(
+				await virsh.run(["pool-dumpxml", "--pool", pool]),
+				"pool",
+			);
+			const [path] = kids(dump, "target").flatMap((t) => kids(t, "path"));
+			const text = path?.children[0];
+			return typeof text === "string" ? text.trim().replace(/\/+$/, "") : "";
+		} catch (error) {
+			if (notFound(error)) return "";
+			throw error;
 		}
-		pathsIn(child, into);
-	}
-	return into;
+	};
+	return (pool) => {
+		const asked = known.get(pool) ?? ask(pool);
+		known.set(pool, asked);
+		return asked;
+	};
 }
 
 const diskOf = (domain: El, target: string): El | undefined =>
@@ -67,6 +87,13 @@ export async function diskFactsOf(
 	const path = pathOf(source);
 	const live = defs.find((d) => d.kind === "live");
 	const others: string[] = [];
+	const folderOf = foreignPools(virsh);
+	const names = async (source: El): Promise<boolean> => {
+		const { pool, volume } = source.attrs;
+		if (pathOf(source) || !pool || !volume) return pathOf(source) === path;
+		const folder = await folderOf(pool);
+		return folder !== "" && `${folder}/${volume}` === path;
+	};
 	// a machine that cannot be read stops the answer: it may be the one that has the file
 	if (path)
 		for (const row of await listDomainRows(virsh)) {
@@ -77,8 +104,11 @@ export async function diskFactsOf(
 					throw error;
 				},
 			);
-			if (theirs.some((def) => pathsIn(rootOf(def), new Set()).has(path)))
-				others.push(row.name);
+			for (const source of theirs.flatMap((def) => sourcesIn(rootOf(def))))
+				if (await names(source)) {
+					others.push(row.name);
+					break;
+				}
 		}
 	return {
 		uuid: typeof uuid === "string" ? uuid.trim() : "",
