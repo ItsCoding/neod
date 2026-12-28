@@ -81,7 +81,7 @@ export function placeData(
 		if (piece.kind === "volume") continue;
 		for (const use of piece.uses) {
 			const service = mapAt(doc, ["services", use.service]);
-			const list = service.get("volumes", true);
+			const list: unknown = service.get("volumes", true);
 			const seq = isSeq(list) ? list : new YAMLSeq();
 			if (seq !== list) service.set("volumes", seq);
 			seq.items = seq.items.filter((item) => {

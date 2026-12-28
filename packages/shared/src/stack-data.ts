@@ -56,6 +56,11 @@ export function stackDataVolume(
 	return `${`${stack}_${slug}`.slice(0, 44)}.${hash}.${place}.${n}`;
 }
 
+/** The hash of the data a volume named by `stackDataVolume` is, the same in every place; null for any other volume. */
+export const stackDataVolumeHash = (volume: string): string | null =>
+	/\.([0-9a-f]{8})\.(?:system|disk[1-8])\.[1-9][0-9]{0,2}$/.exec(volume)?.[1] ??
+	null;
+
 /** The folder of the apps' data on a data disk (`DATA_DISK_SUBFOLDERS`). */
 export const STACK_DATA_FOLDER = "apps";
 export const stackDataRoot = (slot: DataSlot): string =>
@@ -87,7 +92,10 @@ export const StackDataItem = z.strictObject({
 	/** The volume's name in the compose file, or `./folder`. */
 	name: z.string(),
 	place: StackDataPlace,
-	services: z.array(z.string()),
+	/** Where the app has it: the service, and the path in its container. */
+	uses: z.array(z.strictObject({ service: z.string(), target: z.string() })),
+	/** It lies where the compose file has it; else neod has given it another place, once or more often. */
+	home: z.boolean(),
 	/** What it takes, as far as Docker knows; null when that is not known. */
 	bytes: z.number().nonnegative().nullable(),
 });
@@ -108,12 +116,20 @@ export const StackDataOld = z.strictObject({
 	name: z.string(),
 	place: StackDataPlace,
 	placeName: z.string(),
-	bytes: z.number().nonnegative(),
+	/** What it takes; null where nobody has counted. */
+	bytes: z.number().nonnegative().nullable(),
 	at: z.number(),
 	/** `moved`: the app uses a newer copy. `kept`: the app was deleted and its data was not. */
 	why: z.enum(["moved", "kept"]),
 });
 export type StackDataOld = z.infer<typeof StackDataOld>;
+
+/** An old copy in the list of all of them, with its app; `stackThere`: that app still exists. */
+export const StackOldData = StackDataOld.extend({
+	stack: z.string(),
+	stackThere: z.boolean(),
+});
+export type StackOldData = z.infer<typeof StackOldData>;
 
 export const StackDataView = z.strictObject({
 	/** Where new data of this app goes. */
@@ -123,6 +139,8 @@ export const StackDataView = z.strictObject({
 	fixed: z.array(StackDataFixed),
 	old: z.array(StackDataOld),
 	running: z.boolean(),
+	/** The move that works on it now. */
+	jobId: z.string().nullable(),
 	/** Why nothing can be moved now, or null. */
 	blocked: z.string().nullable(),
 });

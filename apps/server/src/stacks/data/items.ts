@@ -69,6 +69,18 @@ export function lookAtFolder(path: string): FolderLook {
 	}
 }
 
+/** Nothing is in the folder, or there is none. One that cannot be read counts as having something in it. */
+export function folderIsEmpty(
+	path: string,
+	read: (path: string) => string[],
+): boolean {
+	try {
+		return read(path).length === 0;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT";
+	}
+}
+
 /** The name of a piece on screen. */
 export const pieceName = (piece: { kind: StackDataKind; key: string }) =>
 	piece.kind === "folder" ? `./${piece.key}` : piece.key;

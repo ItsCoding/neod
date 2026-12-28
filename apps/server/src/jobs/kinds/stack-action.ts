@@ -14,6 +14,7 @@ import { StackEnv } from "../../stacks/env.js";
 import { HandOverOpen, handOver } from "../../stacks/hand-over.js";
 import { envJobDeps, type StackJobDeps } from "../../stacks/job-deps.js";
 import { stackLayout } from "../../stacks/layout.js";
+import { lifecycleInput } from "../../stacks/lifecycle-input.js";
 import { StackStore } from "../../stacks/store.js";
 import { defineJob } from "../service.js";
 
@@ -113,27 +114,12 @@ export function createStackActionJob(getDeps: () => StackJobDeps) {
 			ctx.step(0, "running");
 			ctx.progress(null, ACTION_LABEL[p.action]);
 			await applyStack(
-				{
-					v: 1,
+				lifecycleInput(row, {
 					jobId: ctx.id,
-					stackId: row.id,
-					name: row.name,
 					action: p.action,
-					revision: null,
-					sourceKind: row.source.kind,
-					commit: null,
-					env: { plain: {}, secret },
-					frozen: { services: {} },
-					frozenEnv: "",
-					override: "",
-					hooks: { pre: "", post: "" },
-					recreateNetworks: false,
-					registryAuth: [],
-					snapshot: null,
-					proxyIps: {},
-					remove: null,
+					secret,
 					service: p.service ?? null,
-				},
+				}),
 				{
 					docker: ctx.host.docker,
 					layout,

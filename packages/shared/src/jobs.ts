@@ -30,6 +30,8 @@ export const JobKind = z.enum([
 	"stack.deploy",
 	"stack.action",
 	"stack.delete",
+	"stack.data-move",
+	"stack.data-delete",
 	// what a second box runs for a deploy of its stacks (no job of this server)
 	"stack.apply",
 	"image.pull",
@@ -105,6 +107,8 @@ export const APPS_OF_JOB: Record<JobKind, readonly [AppId, ...AppId[]]> = {
 	"stack.deploy": ["docker"],
 	"stack.action": ["docker"],
 	"stack.delete": ["docker"],
+	"stack.data-move": ["docker"],
+	"stack.data-delete": ["docker"],
 	"stack.apply": ["docker"],
 	"image.pull": ["docker"],
 	"image.update": ["docker"],

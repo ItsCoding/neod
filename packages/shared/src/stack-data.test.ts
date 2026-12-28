@@ -9,6 +9,7 @@ import {
 	stackDataId,
 	stackDataPath,
 	stackDataVolume,
+	stackDataVolumeHash,
 } from "./stack-data.js";
 
 describe("the names of an app's data", () => {
@@ -34,6 +35,16 @@ describe("the names of an app's data", () => {
 	it("two names that look alike do not share one", () => {
 		expect(stackDataId("volume", "a_b")).not.toBe(stackDataId("volume", "a-b"));
 		expect(stackDataId("volume", "a")).not.toBe(stackDataId("folder", "a"));
+	});
+
+	it("the volume of a place tells which data it is, and no other volume does", () => {
+		const id = stackDataId("volume", "pgdata");
+		for (const place of ["system", "disk1"] as const)
+			expect(stackDataVolumeHash(stackDataVolume("shop", id, place, 2))).toBe(
+				id.slice(-8),
+			);
+		for (const other of ["shop_pgdata", "a.b.disk1.1", "x.12345678.disk9.1"])
+			expect(stackDataVolumeHash(other)).toBeNull();
 	});
 
 	it("a path on a data disk is told back, and nothing beside it", () => {

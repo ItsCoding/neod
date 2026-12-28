@@ -214,6 +214,8 @@ export interface MountsDeps {
 	overrideText: (row: StackRow) => string | null;
 	/** The model of the deploy that runs, as Compose resolved it; null before the first one. */
 	modelText?: (row: StackRow) => string | null;
+	/** Where neod has put the stack's data and would put what `composeText` brings: folders on data disks (`data/placing.ts`). */
+	dataPaths?: (row: StackRow, composeText: string) => string[];
 	/** The projects root (`/srv/stacks`): no panel source may lie inside it. */
 	projectsRoot?: string;
 	/** A folder below the login user's home folder may be a source, looked at through the file helper (never by `realPath`). */
@@ -632,7 +634,7 @@ export class StackMounts {
 		const text = next.composeText;
 		const texts = text === null ? [] : [filled(text, next.env)];
 		const volumes = await this.d.volumes().catch(() => []);
-		const found: string[] = [];
+		const found = text === null ? [] : (this.d.dataPaths?.(row, text) ?? []);
 		const onShare = (mount: string | undefined) => {
 			if (mount) found.push(`${MOUNT_ROOT}/${mount}/`);
 		};

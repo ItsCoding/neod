@@ -30,7 +30,7 @@ export interface PlacedRow {
 export interface OldRow extends Omit<PlacedRow, "at"> {
 	id: string;
 	stackName: string;
-	bytes: number;
+	bytes: number | null;
 	at: number;
 	why: "moved" | "kept";
 }
@@ -114,7 +114,12 @@ export class StackDataStore {
 	}
 
 	olds(): OldRow[] {
-		return this.db.select().from(stackDataOld).all().map(toOld);
+		return this.db
+			.select()
+			.from(stackDataOld)
+			.orderBy(stackDataOld.at, stackDataOld.key)
+			.all()
+			.map(toOld);
 	}
 
 	old(id: string): OldRow | null {

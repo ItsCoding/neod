@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
 	type ComposeModel,
 	type ComposeProject,
@@ -47,6 +47,7 @@ import {
 	type RollbackInput,
 	type Stack,
 	type StackActionInput,
+	type StackDataPlace,
 	type StackDetail,
 	type StackIconRef,
 	type StackName,
@@ -115,6 +116,7 @@ import { listDeployments, pruneDeployments } from "./history.js";
 import type { HomeBinds, HomeReport } from "./home-binds.js";
 import {
 	composeProjectOf,
+	ownsProjectDir,
 	type StackLayout,
 	type StackRoots,
 	stackLayout,
@@ -316,6 +318,8 @@ const PROJECT_KINDS = [
 	"dump.restore",
 	// B4: restored files replace live data in place (with the stack stopped): nothing else may touch the stack meanwhile
 	"files.restore",
+	"stack.data-move",
+	"stack.data-delete",
 ] as const;
 
 export type StackEvents = {
@@ -888,8 +892,7 @@ export class StackService {
 	 * other directory stack is the owner's and is never removed.
 	 */
 	ownsProjectDir(row: StackRow): boolean {
-		if (row.source.kind !== "directory") return true;
-		return resolve(row.source.path) === resolve(this.roots.projects, row.name);
+		return ownsProjectDir(row, this.roots.projects);
 	}
 
 	// ---- views ----
@@ -917,19 +920,32 @@ export class StackService {
 									kind === "dump.restore" ||
 									kind === "files.restore"
 								? "restore"
-								: kind === "stack.action"
-									? ((p.action as StackOp | undefined) ?? "up")
-									: p.trigger === "rollback"
-										? "rollback"
-										: "deploy";
+								: kind === "stack.data-move" || kind === "stack.data-delete"
+									? "data-move"
+									: kind === "stack.action"
+										? ((p.action as StackOp | undefined) ?? "up")
+										: p.trigger === "rollback"
+											? "rollback"
+											: "deploy";
 				const target = j.target as string;
 				const earlier = out.get(target);
 				if (!earlier || earlier.since > j.createdAt)
 					out.set(target, { op, jobId: j.id, since: j.createdAt });
 			}
 		}
+		// a move of the app's data that no job works on any more and that is not settled yet
+		for (const open of this.openMoves?.() ?? [])
+			if (!out.has(open.stack))
+				out.set(open.stack, {
+					op: "data-move",
+					jobId: null,
+					since: open.since,
+				});
 		return out;
 	}
+
+	/** The moves of apps' data that are not settled (`data/move.ts`): the app is busy until they are. */
+	openMoves?: () => { stack: string; since: number }[];
 
 	private async containersByProject(): Promise<Map<string, ContainerRecord[]>> {
 		const out = new Map<string, ContainerRecord[]>();
@@ -1411,6 +1427,17 @@ export class StackService {
 						"CONFLICT",
 						`a compose project named ${input.name} already runs${box ? ` on ${this.opts.boxes?.thisName()}` : ""}; pick another name`,
 					);
+				const { dataPlace = "system" } = input;
+				if (dataPlace !== "system") {
+					if (box)
+						throw new NeoError(
+							"INVALID",
+							"The data of an app on another computer stays on that computer's own disk",
+						);
+					if (!this.dataPlaces)
+						throw new NeoError("UNAVAILABLE", "Data disks are not enabled");
+					await this.dataPlaces.check(dataPlace);
+				}
 				const id = newJobId();
 				const source = await this.checkedSource(input.source, input.name);
 				const layout = stackLayout(this.roots, {
@@ -1458,6 +1485,7 @@ export class StackService {
 					);
 				this.store.insert(row);
 				try {
+					if (dataPlace !== "system") this.dataPlaces?.set(id, dataPlace);
 					if (firstName) this.store.insertExposure(id, firstName, now);
 					if (composeText !== null && !box)
 						writeComposeFile(layout.composeFile, composeText);
@@ -1465,6 +1493,7 @@ export class StackService {
 					await this.afterCreate(row, input);
 				} catch (error) {
 					this.store.delete(id);
+					if (dataPlace !== "system") this.dataPlaces?.set(id, "system");
 					if (this.opts.secrets.available)
 						this.opts.secrets.deletePrefix(`stack/${id}/`);
 					if (composeText !== null && !box)
@@ -2414,7 +2443,9 @@ export class StackService {
 		const unwatch = this.opts.jobs.watch(jobId, (view) => {
 			if (view.state === "succeeded") {
 				queueMicrotask(() => unwatch());
-				void this.finalizeDelete(row.name).catch((e) => this.opts.onError?.(e));
+				void this.finalizeDelete(row.name, jobId).catch((e) =>
+					this.opts.onError?.(e),
+				);
 			} else if (view.state !== "running" && view.state !== "queued") {
 				queueMicrotask(() => unwatch());
 				this.touch(row.name);
@@ -2447,10 +2478,36 @@ export class StackService {
 			if (boxOf(row) === box) await this.finalizeDelete(row.name);
 	}
 
-	/** Removes the rows of a stack whose delete job succeeded; the hooks release what other services hold for it. */
-	async finalizeDelete(name: string): Promise<void> {
+	/** Where the data of a new app goes (`data/service.ts`). */
+	dataPlaces?: {
+		/** Refuses a disk that is not there. */
+		check: (place: StackDataPlace) => Promise<void>;
+		set: (stackId: string, place: StackDataPlace) => void;
+		of: (stackId: string) => StackDataPlace;
+	};
+
+	/** Before the rows of a deleted stack go: its data that neod placed is written down as kept, or deleted (`data/service.ts`). */
+	dataOfDeleted?: (
+		row: StackRow,
+		o: { removeData: boolean; removeFolder: boolean },
+	) => Promise<void>;
+
+	/**
+	 * Removes the rows of a stack whose delete job succeeded; the hooks release what other services hold for it. `jobId`: that job, which
+	 * says what of the stack's data was to go too.
+	 */
+	async finalizeDelete(name: string, jobId?: string): Promise<void> {
 		const row = this.store.byName(name);
 		if (!row) return;
+		const asked = jobId
+			? (this.opts.jobs.row(jobId)?.params as
+					| { removeVolumes?: unknown; removeProjectDir?: unknown }
+					| undefined)
+			: undefined;
+		await this.dataOfDeleted?.(row, {
+			removeData: asked?.removeVolumes === true,
+			removeFolder: asked?.removeProjectDir === true,
+		});
 		this.store.delete(row.id);
 		if (this.opts.secrets.available)
 			this.opts.secrets.deletePrefix(`stack/${row.id}/`);
@@ -2485,7 +2542,7 @@ export class StackService {
 				continue;
 			if (view.state === "succeeded")
 				// the row stays for the next start; what else the start settles goes on
-				await this.finalizeDelete(row.name).catch((error) =>
+				await this.finalizeDelete(row.name, view.id).catch((error) =>
 					this.opts.onError?.(error),
 				);
 			else if (
