@@ -265,7 +265,8 @@ on a disk anyone can read would protect nothing. A disk you keep with its files 
 - **At the start of the system** a missing or broken data disk, encrypted or not, never stops it, but it can hold it up. The wait
   for a disk that is not there ends after ten seconds. A disk that is there and answers badly gets up to a minute to mount; an
   encrypted one gets half a minute to open before that, and up to 20 seconds more when it has to be given up. A disk that only has a
-  long journal to finish goes on after that minute, and is there when it is done.
+  long journal to finish goes on after that minute, and is there when it is done. The same holds when you connect it in the panel: it
+  says that the disk is still being checked.
 
 **Putting the header of a disk back.** Only for an encrypted data disk that does not open although its key is there. A header on
 the wrong partition makes that partition unreadable, so compare the ids first:

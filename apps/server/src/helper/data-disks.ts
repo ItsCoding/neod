@@ -1508,6 +1508,16 @@ export function createDataDiskOpsModule(
 			try {
 				await deps.units.start(dataDiskUnit(slot));
 			} catch {
+				// The wait for the start ends before the mount does. A mount that finishes a long journal is left to it: closing the volume
+				// would break it off.
+				const { ActiveState } = await deps.units
+					.show(dataDiskUnit(slot), ["ActiveState"])
+					.catch(() => ({ ActiveState: "" }));
+				if (ActiveState === "activating")
+					throw new NeoError(
+						"UNAVAILABLE",
+						"The disk is still being checked. That can take a few minutes; it is connected when it is done.",
+					);
 				// Not left open with nothing mounted from it.
 				if (unit.volume !== null)
 					await volumes.close(slot, unit.volume).catch(() => {});

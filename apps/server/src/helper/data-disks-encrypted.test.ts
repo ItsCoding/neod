@@ -437,7 +437,7 @@ describe("an encrypted disk in use", () => {
 		const mount = r.world.mapper("neo-disk1") as N;
 		// another mount namespace still had it: the stop let the folder go, and the unit that opens it failed
 		mount.mountpoints = [null];
-		r.world.failedUnits.add(OPEN);
+		r.world.unitStates.set(OPEN, "failed");
 		r.world.order.length = 0;
 		await r.call("datadisk.start", { slot: "disk1" });
 		expect(steps(r)).toEqual([
@@ -451,7 +451,7 @@ describe("an encrypted disk in use", () => {
 		const held = await connected();
 		const open = held.world.mapper("neo-disk1") as N;
 		open.mountpoints = [null];
-		held.world.failedUnits.add(OPEN);
+		held.world.unitStates.set(OPEN, "failed");
 		held.world.closeVolume = () => false;
 		held.world.order.length = 0;
 		await refused(
@@ -460,6 +460,34 @@ describe("an encrypted disk in use", () => {
 			/still using this disk/,
 		);
 		expect(steps(held)).not.toContain("systemctl start");
+	});
+
+	it("is left alone while its mount still works on it after the wait for the start ended", async () => {
+		const r = await connected();
+		await r.call("datadisk.stop", { slot: "disk1" });
+		// a long journal: the job of the start ends after a minute, the mount goes on
+		r.world.systemctlExit.set("start", 1);
+		r.world.openVolume(
+			(r.world.lsblk[1] as { children: N[] }).children[0],
+			"neo-disk1",
+		);
+		r.world.unitStates.set(MOUNT, "activating");
+		r.world.order.length = 0;
+		await refused(
+			r.call("datadisk.start", { slot: "disk1" }),
+			"UNAVAILABLE",
+			/still being checked/,
+		);
+		expect(steps(r)).toEqual(["systemctl start"]);
+		expect(r.world.mapper("neo-disk1")).toBeDefined();
+		// one that did fail is closed, as before
+		r.world.unitStates.set(MOUNT, "failed");
+		await refused(
+			r.call("datadisk.start", { slot: "disk1" }),
+			"UNAVAILABLE",
+			/did not mount/,
+		);
+		expect(r.world.mapper("neo-disk1")).toBeUndefined();
 	});
 
 	it("is closed by detach; its units go and its keys stay", async () => {

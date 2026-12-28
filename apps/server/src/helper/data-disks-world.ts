@@ -192,8 +192,8 @@ export class World {
 		string,
 		{ code: number; stdout?: string; stderr?: string }[]
 	>();
-	/** Units `systemctl show` calls failed. */
-	failedUnits = new Set<string>();
+	/** What `systemctl show` says of a unit; `active` where nothing is set. */
+	unitStates = new Map<string, string>();
 	/** What is in /run/neo-disk-unlock. */
 	left: string[] = [];
 	/** Holders by the kernel name of a drive or partition, as `/sys/block` lists them. */
@@ -706,11 +706,8 @@ export class World {
 		this.order.push(`systemctl ${verb}`);
 		const code = this.systemctlExit.get(verb) ?? 0;
 		if (verb === "show") {
-			const failed = this.failedUnits.has(args.at(-1) ?? "");
-			return {
-				code,
-				stdout: `ActiveState=${failed ? "failed" : "active"}\nResult=success\n`,
-			};
+			const state = this.unitStates.get(args.at(-1) ?? "") ?? "active";
+			return { code, stdout: `ActiveState=${state}\nResult=success\n` };
 		}
 		if (code !== 0) return { code, stdout: "" };
 		const unit = args.at(-1) ?? "";
