@@ -484,6 +484,84 @@ describe("downloads", () => {
 		expect(disposition).not.toMatch(/[\r\n]/);
 	});
 
+	const JPEG = `${Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString("latin1")}0123456789`;
+	const picture = async (name: string, data: Buffer) => {
+		const item = await h.uploads.ingest("owner", "owner", origin, {
+			name,
+			body: pieces(data),
+			maxBytes: 1000,
+		});
+		const { url, link } = await h.links.create({
+			kind: "download",
+			itemId: item.id,
+		});
+		const reply = ResolveReply.parse((await resolve(tokenOf(url))).json());
+		if (reply.state !== "ok" || reply.view.kind !== "download")
+			throw new Error("no grant");
+		const view = (headers: Record<string, string> = {}) =>
+			app.inject({
+				method: "GET",
+				url: `/item/${item.id}/view`,
+				headers: withGrant(reply.grant, headers),
+			});
+		return { item, link, view, preview: reply.view.item.preview };
+	};
+	const jpeg = Buffer.from(JPEG, "latin1");
+
+	test("a picture is shown by its bytes, in a sandbox, and showing it is no download", async () => {
+		const shown = await picture("notes.txt", jpeg);
+		expect(shown.preview).toBe("image");
+		const res = await shown.view();
+		expect(res.statusCode).toBe(200);
+		expect(res.rawPayload.equals(jpeg)).toBe(true);
+		expect(res.headers).toMatchObject({
+			"content-type": "image/jpeg",
+			"x-content-type-options": "nosniff",
+			"content-security-policy": "default-src 'none'; sandbox",
+			"cache-control": "no-store",
+		});
+		expect(String(res.headers["content-disposition"])).toMatch(/^inline/);
+		await new Promise((r) => setTimeout(r, 20));
+		expect(h.links.get(shown.link.id)?.downloads).toBe(0);
+	});
+
+	test("what is no picture by its bytes is not shown, whatever its name", async () => {
+		for (const [name, data] of [
+			["photo.jpg", "<script>alert(1)</script>"],
+			["photo.svg", '<svg xmlns="http://www.w3.org/2000/svg"/>'],
+			["page.html", "<!doctype html>"],
+		] as const) {
+			const other = await picture(name, Buffer.from(data));
+			expect(other.preview).toBeUndefined();
+			expect((await other.view()).statusCode).toBe(404);
+		}
+	});
+
+	test("one range comes as 206, one outside the file as 416, and several as the whole file", async () => {
+		const { view } = await picture("a.jpg", jpeg);
+		const part = await view({ range: "bytes=4-6" });
+		expect(part.statusCode).toBe(206);
+		expect(part.body).toBe("012");
+		expect(part.headers["content-range"]).toBe(`bytes 4-6/${jpeg.length}`);
+		expect(part.headers["content-length"]).toBe("3");
+		expect((await view({ range: "bytes=-2" })).body).toBe("89");
+		const out = await view({ range: "bytes=500-" });
+		expect(out.statusCode).toBe(416);
+		expect(out.headers["content-range"]).toBe(`bytes */${jpeg.length}`);
+		expect((await view({ range: "bytes=0-1,4-5" })).statusCode).toBe(200);
+	});
+
+	test("the link of another file does not show it", async () => {
+		const mine = await picture("a.jpg", jpeg);
+		const { grant } = await downloadLink("b.txt", "bbb");
+		const res = await app.inject({
+			method: "GET",
+			url: `/item/${mine.item.id}/view`,
+			headers: withGrant(grant),
+		});
+		expect(res.statusCode).toBe(404);
+	});
+
 	test("a folder comes as a zip, and only as a zip", async () => {
 		const folder = await h.uploads.ingestFiles("owner", "owner", origin, {
 			name: "docs",

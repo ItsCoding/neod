@@ -281,9 +281,26 @@ export class DropStorage {
 	 * Opens one regular file below the root for reading. The path may not contain `..`, and not one of its parts may be a
 	 * symlink (the file process opens the file with O_NOFOLLOW).
 	 */
-	async openRead(relPath: string): Promise<{ stream: Readable; size: number }> {
+	async openRead(
+		relPath: string,
+		range?: { start: number; end: number },
+	): Promise<{ stream: Readable; size: number }> {
 		const { client } = await this.files();
-		return client.read("root", relPath);
+		return client.read("root", relPath, range);
+	}
+
+	/** The first bytes of a file, and the size of all of it. */
+	async headOf(
+		relPath: string,
+		bytes: number,
+	): Promise<{ head: Buffer; size: number }> {
+		const { stream, size } = await this.openRead(relPath, {
+			start: 0,
+			end: bytes - 1,
+		});
+		const parts: Buffer[] = [];
+		for await (const part of stream) parts.push(part as Buffer);
+		return { head: Buffer.concat(parts), size };
 	}
 
 	/** The regular files of a folder below the root (paths below it and sizes), at most `limit` of them; `total` counts all. */

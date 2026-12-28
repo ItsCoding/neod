@@ -26,8 +26,15 @@ import { writeAudit } from "../auth/audit.js";
 import { RateLimiter } from "../auth/ratelimit.js";
 import type { Db } from "../db/open.js";
 import { listenOnSocket } from "../desktop/listener.js";
+import { parseRange } from "../files/preview.js";
 import { contentDisposition } from "../files/routes.js";
 import { DropError } from "./errors.js";
+import {
+	type GuestPreview,
+	guestPreview,
+	PREVIEW_HEAD_BYTES,
+	rangeWithin,
+} from "./guest-preview.js";
 import {
 	GRANT_HEADER,
 	GRANT_TTL_MS,
@@ -50,6 +57,9 @@ import type { DropUploads } from "./uploads.js";
 import { liveItem } from "./view.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** Previews one guest of a link has open at once, and all guests together (the public service has 64 connections to neod). */
+const VIEWS_PER_GUEST = 6;
+const VIEWS_ALL = 24;
 /** A folder's file list in the answer of `/resolve`. */
 const LIST_LIMIT = 500;
 /** What may wait unread on a room stream before it is cut (a client that does not read). */
@@ -273,6 +283,23 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 		return reply.header("cache-control", "no-store").send(answer);
 	});
 
+	/** What the page can show of a link's file, with its size; a file that cannot be read has no preview. */
+	async function previewOf(
+		relPath: string,
+	): Promise<(GuestPreview & { size: number }) | undefined> {
+		try {
+			const { head, size } = await deps.storage.headOf(
+				relPath,
+				PREVIEW_HEAD_BYTES,
+			);
+			const preview = guestPreview(head, size);
+			return preview && { ...preview, size };
+		} catch (error) {
+			if (error instanceof DropError) return undefined;
+			throw error;
+		}
+	}
+
 	/** What a guest sees of a link. A download link whose item is gone has no view. */
 	async function viewOf(link: DropLinkView): Promise<LinkView | undefined> {
 		if (link.kind === "upload") {
@@ -297,6 +324,8 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 			row.kind === "folder"
 				? await deps.storage.listFiles(row.relPath, LIST_LIMIT)
 				: undefined;
+		const preview =
+			row.kind === "folder" ? undefined : await previewOf(row.relPath);
 		return {
 			kind: "download",
 			title: link.title,
@@ -311,6 +340,7 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 					path: shownName(file.path),
 				})),
 				moreFiles: listed ? Math.max(0, listed.total - listed.files.length) : 0,
+				...(preview ? { preview: preview.kind } : {}),
 			},
 		};
 	}
@@ -656,6 +686,85 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 					return failure(reply, error);
 				}
 			};
+		/**
+		 * The picture or video of a link's page. Never of a room: what a guest sent there is not shown by neod's page. A player
+		 * keeps requests open as long as it likes, so a guest has a few at a time, and all guests together leave room for others.
+		 */
+		const viewing = new Map<string, number>();
+		let viewers = 0;
+		scope.get("/item/:id/view", async (request, reply) => {
+			const who = principalOf(request);
+			const params = IdParams.safeParse(request.params);
+			if (
+				!params.success ||
+				who.kind !== "link" ||
+				who.link.kind !== "download" ||
+				who.link.itemId !== params.data.id
+			)
+				return neutral(reply);
+			const row = liveItem(deps.db, params.data.id);
+			if (
+				!row ||
+				row.kind === "text" ||
+				row.kind === "folder" ||
+				row.relPath === null
+			)
+				return neutral(reply);
+			const ip = request.headers[IP_HEADER];
+			const guest = `${who.link.id}|${limitKeyOf(typeof ip === "string" ? ip : "")}`;
+			const open = viewing.get(guest) ?? 0;
+			if (open >= VIEWS_PER_GUEST || viewers >= VIEWS_ALL)
+				return reply.code(429).send({ error: "Too many previews" });
+			viewing.set(guest, open + 1);
+			viewers++;
+			reply.raw.once("close", () => {
+				viewers--;
+				const left = (viewing.get(guest) ?? 1) - 1;
+				if (left > 0) viewing.set(guest, left);
+				else viewing.delete(guest);
+			});
+			try {
+				const preview = await previewOf(row.relPath);
+				if (!preview) return neutral(reply);
+				const range = rangeWithin(
+					parseRange(request.headers.range),
+					preview.size,
+				);
+				if (range === null)
+					return reply
+						.code(416)
+						.header("content-range", `bytes */${preview.size}`)
+						.send({ error: "That range is not in the file" });
+				const file = await deps.storage.openRead(row.relPath, range);
+				if (reply.raw.destroyed) file.stream.destroy();
+				reply.raw.once("close", () => file.stream.destroy());
+				if (range)
+					reply
+						.code(206)
+						.header(
+							"content-range",
+							`bytes ${range.start}-${range.end}/${preview.size}`,
+						);
+				return reply
+					.header("accept-ranges", "bytes")
+					.header("x-content-type-options", "nosniff")
+					.header("content-security-policy", "default-src 'none'; sandbox")
+					.header("cross-origin-resource-policy", "same-origin")
+					.header("cache-control", "no-store")
+					.header("referrer-policy", "no-referrer")
+					.header("content-type", preview.contentType)
+					.header(
+						"content-length",
+						String(range ? range.end - range.start + 1 : preview.size),
+					)
+					.header("content-disposition", contentDisposition(row.name, "inline"))
+					.send(file.stream);
+			} catch (error) {
+				if (error instanceof DropError && error.reason === "not-found")
+					return neutral(reply);
+				return failure(reply, error);
+			}
+		});
 		scope.get("/item/:id/content", download(false));
 		scope.get("/item/:id/zip", download(true));
 

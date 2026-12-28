@@ -86,6 +86,24 @@ describe("public Drop pages", () => {
 		expect(linkPage("de", "/l/x", fileView(name))).toContain(`${de} · `);
 	});
 
+	it("show a picture or a video only when neod says so, with the name made safe", () => {
+		const shown = (preview?: "image" | "video") => {
+			const view = fileView('a"b.jpg');
+			return linkPage("en", "/l/x", {
+				...view,
+				item: { ...view.item, preview },
+			});
+		};
+		expect(shown()).not.toContain("/view");
+		expect(shown("image")).toContain(
+			'<img class="preview" src="/l/x/item/i1/view" alt="a&quot;b.jpg">',
+		);
+		expect(shown("video")).toContain(
+			'<video class="preview" src="/l/x/item/i1/view" controls playsinline',
+		);
+		expect(shown("video")).toContain('href="/l/x/item/i1/content"');
+	});
+
 	it("list a folder's files with their sizes, how many more there are, and one button for all", () => {
 		const view: Download = {
 			kind: "download",

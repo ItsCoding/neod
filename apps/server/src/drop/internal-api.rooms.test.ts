@@ -549,6 +549,22 @@ describe("uploads and downloads in a room", () => {
 		expect(gone.statusCode).toBe(404);
 	});
 
+	test("a picture in a room is not shown by the page, only downloaded", async () => {
+		const room = await guestIn();
+		await upload(
+			room.memberGrant,
+			"a.jpg",
+			Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+		);
+		const [item] = h.rooms.feed(room.id);
+		const res = await app.inject({
+			method: "GET",
+			url: `/item/${item?.id}/view`,
+			headers: headers(room.memberGrant),
+		});
+		expect(res.statusCode).toBe(404);
+	});
+
 	const all = (grant: string) =>
 		app.inject({ method: "GET", url: "/room/zip", headers: headers(grant) });
 

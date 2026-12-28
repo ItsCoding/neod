@@ -40,6 +40,8 @@ export const LinkViewSchema = z.discriminatedUnion("kind", [
 			/** A folder's files (names below it, and sizes), the first few hundred. */
 			files: z.array(z.object({ path: z.string(), size: z.number() })),
 			moreFiles: z.number().int().nonnegative(),
+			/** The page can show it: a picture or a video, by its first bytes. */
+			preview: z.enum(["image", "video"]).optional(),
 		}),
 	}),
 	/** A download link whose file is still being uploaded: nothing to take yet. */

@@ -141,11 +141,18 @@ function downloadPage(
 			}</ul>`
 		: "";
 	const href = `${esc(base)}/item/${esc(item.id)}/${folder ? "zip" : "content"}`;
+	const shown = `${esc(base)}/item/${esc(item.id)}/view`;
+	const preview =
+		item.preview === "image"
+			? `<img class="preview" src="${shown}" alt="${esc(item.name)}">\n`
+			: item.preview === "video"
+				? `<video class="preview" src="${shown}" controls playsinline preload="metadata" aria-label="${esc(item.name)}"></video>\n`
+				: "";
 	return layout(
 		lang,
 		item.name,
 		`${head(icon(mark), esc(item.name), `${what} · ${formatSize(item.size, lang)}`)}
-${files}
+${preview}${files}
 <a class="button big" href="${href}">${icon("download")}${folder ? t.downloadAll : t.download}</a>
 ${until(lang, view.expiresAt)}`,
 	);

@@ -172,6 +172,30 @@ export async function startFakeNeo(): Promise<{
 		});
 	}
 
+	// the preview of a link's picture: neod answers one range, and says so
+	app.get("/item/:id/view", async (request, reply) => {
+		const link = linkOfGrant(fake, request.headers[GRANT_HEADER]);
+		const id = (request.params as { id: string }).id;
+		if (!link?.item?.data || link.item.id !== id) return gone(reply);
+		const { data } = link.item;
+		reply.header("x-content-type-options", "nosniff");
+		reply.header("content-security-policy", "default-src 'none'; sandbox");
+		reply.header("accept-ranges", "bytes");
+		const asked = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range ?? "");
+		if (!asked) return reply.type("image/jpeg").send(data);
+		const [from, to] = [Number(asked[1]), Number(asked[2])];
+		if (from >= data.length)
+			return reply
+				.code(416)
+				.header("content-range", `bytes */${data.length}`)
+				.send({ error: "range" });
+		return reply
+			.code(206)
+			.type("image/jpeg")
+			.header("content-range", `bytes ${from}-${to}/${data.length}`)
+			.send(data.subarray(from, to + 1));
+	});
+
 	app.post("/upload/begin", async (request, reply) => {
 		const link = linkOfGrant(fake, request.headers[GRANT_HEADER]);
 		if (link?.kind !== "upload") return gone(reply);

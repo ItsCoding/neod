@@ -295,6 +295,7 @@ input[aria-invalid="true"] { border-color: var(--bad); }
 .files li:last-child { border-bottom: 0; }
 .files span:first-child { min-width: 0; overflow-wrap: anywhere; }
 .line { display: flex; gap: 8px; }
+.preview { display: block; width: 100%; max-height: 60vh; object-fit: contain; border-radius: 10px; background: var(--bg); }
 .line .button { flex: none; font-weight: 500; }
 .feedhead { align-items: center; justify-content: space-between; }
 summary { cursor: pointer; color: var(--accent); min-height: 34px; display: flex; align-items: center; }

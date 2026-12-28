@@ -43,6 +43,7 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const GRANT = /^[A-Za-z0-9_-]{1,400}\.[A-Za-z0-9_-]{1,100}$/;
 const OFFSET = /^[0-9]{1,15}$/;
 const SHA = /^[0-9a-f]{64}$/i;
+const RANGE = /^bytes=[0-9]{0,15}-[0-9]{0,15}$/;
 const LOOPBACK = new Set(["127.0.0.1", "::1"]);
 
 /** What neo may answer on an upload route and the guest gets to see as it is; anything else is the neutral page. */
@@ -85,7 +86,7 @@ export interface PublicDeps {
 /** The headers every response carries. */
 const SECURITY_HEADERS = {
 	"content-security-policy":
-		"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+		"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
 	"referrer-policy": "no-referrer",
 	"x-content-type-options": "nosniff",
 	"cache-control": "no-store",
@@ -583,24 +584,32 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 		return { grant, ip: clientIp(deps, request), params };
 	}
 
+	/** Passes a file through. `view`: the picture or video a page shows, of which a player asks for one range at a time. */
 	const download =
-		(pathOf: (id: string | undefined) => string | undefined) =>
+		(pathOf: (id: string | undefined) => string | undefined, view = false) =>
 		async (request: FastifyRequest, reply: FastifyReply) => {
 			const start = proxied(request);
 			const path = pathOf(start?.params.id);
 			if (!start || !path) return neutral(reply);
+			const { range } = request.headers;
 			try {
 				const up = await deps.api.forward({
 					method: "GET",
 					path,
 					grant: start.grant,
 					ip: start.ip,
-					...(request.method === "HEAD"
-						? { headers: { [PROBE_HEADER]: "1" } }
-						: {}),
+					headers: {
+						...(request.method === "HEAD" ? { [PROBE_HEADER]: "1" } : {}),
+						...(view && range !== undefined && RANGE.test(range)
+							? { range }
+							: {}),
+					},
 				});
-				if (up.statusCode !== 200) {
+				const status = up.statusCode ?? 0;
+				if (status !== 200 && !(view && status === 206)) {
 					up.resume();
+					// nobody reads the answer for a picture: no page
+					if (view) return neutral(reply, status === 416 ? 416 : 404);
 					// the guest is taking the whole room already, and is told so: the page they came from is a room they are in
 					if (up.statusCode === 429)
 						return html(
@@ -609,7 +618,11 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 						);
 					return neutral(reply);
 				}
+				reply.code(status);
 				for (const name of [
+					"content-range",
+					"accept-ranges",
+					"cross-origin-resource-policy",
 					"content-type",
 					"content-length",
 					"content-disposition",
@@ -667,6 +680,11 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 	app.get(
 		"/r/:token/zip",
 		download(() => "/room/zip"),
+	);
+
+	app.get(
+		"/l/:token/item/:id/view",
+		download((id) => id && `/item/${id}/view`, true),
 	);
 
 	// the same upload and download routes serve a link (/l/<token>) and a room (/r/<token>): neo decides by the grant which it is

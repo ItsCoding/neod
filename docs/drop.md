@@ -114,6 +114,10 @@ so when everything has arrived, and offers to send more. In a room a guest sees 
 the password of a room changes while a guest is in it, the page says the room asks for its password again. A room with two or
 more files has **Download all**: one zip of them, one at a time for each guest.
 
+A link to one picture or video shows it above the button: JPEG, PNG, GIF and WebP up to 25 MiB, MP4 and WebM of any size. neod tells
+the type by the first bytes of the file, not by its name. Anything else, such as an SVG, a web page or a PDF, has only the button,
+and so do folders and rooms. Showing a picture or video does not count as a download.
+
 The pages are in German when the browser asks for German first, else in English. They load nothing from outside, and downloads and
 the password form work without scripts.
 
@@ -152,6 +156,7 @@ phone is lost. One request carries at most 2,000,000,000 bytes and 50 files.
 | Live streams | 3 per person (a page, and one that is still dying after a network change), 100 per room |
 | Joins | 60 per address and room in 15 minutes |
 | Room sockets | 60 open per address (an IPv6 guest counts as its whole /64). Each socket takes 10 messages a second, a message is at most 64 KiB, and a socket that is silent for 120 seconds is closed |
+| Pictures and videos shown on a link's page | 6 requests open at once per guest and link, 24 for all guests together |
 | Room feed | the newest 500 items; a room remembers the last 100 "sent directly" entries |
 
 A venue's guests behind one address fit in these limits: the per-address numbers are above the 50 people a room holds.

@@ -90,6 +90,55 @@ describe("a download link", () => {
 		expect(file.headers["referrer-policy"]).toBe("no-referrer");
 	});
 
+	test("passes the preview through, one range at a time, and a file's download never in ranges", async () => {
+		rig.fake.links.push(fileLink());
+		const cookie = cookieOf(await rig.get(`/l/${TOKEN}`));
+		const view = (range?: string) =>
+			rig.get(`/l/${TOKEN}/item/I1/view`, {
+				headers: { cookie, ...(range ? { range } : {}) },
+			});
+		const whole = await view();
+		expect(whole.statusCode).toBe(200);
+		expect(whole.body).toBe("file bytes");
+		expect(whole.headers["content-type"]).toBe("image/jpeg");
+		expect(whole.headers["content-security-policy"]).toBe(
+			"default-src 'none'; sandbox",
+		);
+		expect(whole.headers["x-content-type-options"]).toBe("nosniff");
+		const part = await view("bytes=5-6");
+		expect(part.statusCode).toBe(206);
+		expect(part.body).toBe("by");
+		expect(part.headers["content-range"]).toBe("bytes 5-6/10");
+		expect((await view("bytes=50-60")).statusCode).toBe(416);
+		// anything but one plain range is not passed on
+		await view("bytes=0-1,3-4");
+		expect(
+			rig.fake.calls
+				.filter((c) => c.url === "/item/I1/view")
+				.map((c) => c.headers.range),
+		).toEqual([undefined, "bytes=5-6", "bytes=50-60", undefined]);
+
+		await rig.get(`/l/${TOKEN}/item/I1/content`, {
+			headers: { cookie, range: "bytes=5-6" },
+		});
+		expect(
+			rig.fake.calls.find((c) => c.url === "/item/I1/content")?.headers.range,
+		).toBeUndefined();
+	});
+
+	test("shows no preview without the grant, or of another link's file", async () => {
+		rig.fake.links.push(fileLink());
+		const cookie = cookieOf(await rig.get(`/l/${TOKEN}`));
+		for (const [path, headers] of [
+			[`/l/${TOKEN}/item/I1/view`, {}],
+			[`/l/${TOKEN}/item/I2/view`, { cookie }],
+		] as const) {
+			const res = await rig.get(path, { headers });
+			expect(res.statusCode).toBe(404);
+			expect(res.body).not.toContain("file bytes");
+		}
+	});
+
 	test("asks neod with the guest's address and the grant, nothing else of the guest", async () => {
 		rig.fake.links.push(fileLink());
 		const page = await rig.get(`/l/${TOKEN}`, {
@@ -400,7 +449,7 @@ describe("every response", () => {
 		rig.fake.links.push(fileLink(), uploadLink());
 		const cookie = cookieOf(await rig.get(`/l/${TOKEN}`));
 		const csp =
-			"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+			"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 		for (const res of await Promise.all([
 			rig.get(`/l/${TOKEN}`),
 			rig.get(`/l/${OTHER}`),

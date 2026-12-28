@@ -172,6 +172,38 @@ test.describe("from the Files app", () => {
 		expect(await never?.text()).toBe(goneBody);
 	});
 
+	test("a picture is shown on the page and is not counted as downloaded", async ({
+		page,
+		browser,
+		server,
+	}, testInfo) => {
+		await firstRunSetup(page, server);
+		publish(server);
+		await writeFile(
+			join(server.filesDir, "dot.png"),
+			Buffer.from(
+				"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+				"base64",
+			),
+		);
+		const picture = await shareFromFiles(page, "dot.png");
+		await waitForPublic(server);
+
+		const visitor = await guest(browser, testInfo);
+		await visitor.goto(guestUrl(server, picture));
+		const shown = visitor.getByRole("img", { name: "dot.png" });
+		await expect(shown).toBeVisible();
+		await expect
+			.poll(() =>
+				shown.evaluate((img) => (img as HTMLImageElement).naturalWidth),
+			)
+			.toBe(1);
+		await gotoApp(page, "/drop");
+		await expect(
+			appFrame(page, "drop").locator(".dr-row", { hasText: "dot.png" }),
+		).toContainText("Opened, not downloaded");
+	});
+
 	test("a password link asks first: a wrong password is refused, the right one opens it", async ({
 		page,
 		browser,
