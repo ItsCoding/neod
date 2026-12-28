@@ -9,7 +9,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { DATA_SLOTS, NeoError } from "@neo/shared";
+import { DATA_SLOTS, DataDiskFolderArgs, NeoError } from "@neo/shared";
 import { describe, expect, it } from "vitest";
 import { dropInName, readDataDiskUuids } from "./data-disk-units.js";
 import { DATA_DISK_BINS } from "./data-disks.js";
@@ -1868,6 +1868,29 @@ describe("datadisk.folder", () => {
 		});
 		await r.call("datadisk.folder", { slot: "disk1", folder: "drop" });
 		expect(r.world.childCalls.at(-1)).toMatchObject({ uid: 995, gid: 994 });
+	});
+
+	it("passes on which app and which part of its data, and nothing that is not such a name", async () => {
+		const r = rig();
+		await r.attach();
+		const app = { stack: "demo", data: "vol-pgdata-0a1b2c3d.1" };
+		await r.call("datadisk.folder", { slot: "disk1", folder: "apps", app });
+		expect(r.world.childCalls.at(-1)).toMatchObject({ folder: "apps", app });
+		// what the helper's door lets in, before any of this runs
+		for (const bad of [
+			{ folder: "drop", app },
+			{ folder: "apps", app: { ...app, stack: "../x" } },
+			{ folder: "apps", app: { ...app, data: "/etc" } },
+			{ folder: "apps", app: { ...app, path: "/etc" } },
+		])
+			expect(
+				DataDiskFolderArgs.safeParse({ slot: "disk1", ...bad }).success,
+			).toBe(false);
+		r.world.child.set("folder", { ok: false, refusal: "there" });
+		await refused(
+			r.call("datadisk.folder", { slot: "disk1", folder: "apps", app }),
+			"CONFLICT",
+		);
 	});
 
 	it("gives the folder of machine disks to root alone", async () => {

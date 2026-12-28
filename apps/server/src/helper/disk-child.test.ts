@@ -4,9 +4,11 @@ import {
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	readlinkSync,
 	rmSync,
+	statSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
@@ -16,7 +18,7 @@ import type { DataDiskMarker } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	type DiskChildDeps,
-	type DiskChildRequest,
+	DiskChildRequest,
 	deviceNumber,
 	mountStateAt,
 	openFolder,
@@ -339,7 +341,7 @@ describe("folders for apps, Drop and machines", () => {
 		expect(await folder("drop")).toEqual({ ok: true });
 		expect(await folder("machines")).toEqual({ ok: true });
 		expect(owners).toEqual([
-			`/neod/apps ${UID}:${GID} 2775`,
+			`/neod/apps ${UID}:${GID} 750`,
 			`/neod/drop ${UID}:${GID} 700`,
 			`/neod/machines ${UID}:${GID} 711`,
 		]);
@@ -371,6 +373,83 @@ describe("folders for apps, Drop and machines", () => {
 			refusal: "not-mounted",
 		});
 		expect(existsSync(join(outside, "apps"))).toBe(false);
+	});
+});
+
+describe("the folder of one app's data", () => {
+	const DATA = "vol-pgdata-0a1b2c3d.1";
+	const appData = (over: { stack?: string; data?: string } = {}) =>
+		run({
+			action: "folder",
+			root: disk,
+			device: "8:17",
+			folder: "apps",
+			uid: UID,
+			gid: GID,
+			app: { stack: "demo", data: DATA, ...over },
+		});
+	const at = (...parts: string[]) => join(disk, "neod", "apps", ...parts);
+
+	it("is new, and closed to everybody but root", async () => {
+		await prepare();
+		owners = [];
+		expect(await appData()).toEqual({ ok: true });
+		expect(owners).toEqual([
+			`/neod/apps ${UID}:${GID} 750`,
+			`/neod/apps/demo ${UID}:${GID} 710`,
+		]);
+		expect(statSync(at("demo", DATA)).mode & 0o7777).toBe(0o700);
+	});
+
+	it("is never one that is there already", async () => {
+		await prepare();
+		await appData();
+		writeFileSync(at("demo", DATA, "kept"), "x");
+		expect(await appData()).toEqual({ ok: false, refusal: "there" });
+		expect(existsSync(at("demo", DATA, "kept"))).toBe(true);
+		expect(await appData({ data: "vol-pgdata-0a1b2c3d.2" })).toEqual({
+			ok: true,
+		});
+	});
+
+	it("does not go through a link, at the app's folder or at its data", async () => {
+		await prepare();
+		await run({
+			action: "folder",
+			root: disk,
+			device: "8:17",
+			folder: "apps",
+			uid: UID,
+			gid: GID,
+		});
+		symlinkSync(outside, at("demo"));
+		expect(await appData()).toEqual({ ok: false, refusal: "link" });
+		rmSync(at("demo"));
+		mkdirSync(at("demo"));
+		symlinkSync(outside, at("demo", DATA));
+		expect(await appData()).toEqual({ ok: false, refusal: "there" });
+		expect(readdirSync(outside)).toEqual([]);
+	});
+
+	it.each([
+		{ stack: ".." },
+		{ stack: "a/b" },
+		{ stack: "Demo" },
+		{ data: ".." },
+		{ data: "vol-x-0a1b2c3d.1/../../y" },
+		{ data: "vol-pgdata-0a1b2c3d" },
+	])("a name that is not one of neod's own is no request: %o", (over) => {
+		expect(
+			DiskChildRequest.safeParse({
+				action: "folder",
+				root: disk,
+				device: "8:17",
+				folder: "apps",
+				uid: UID,
+				gid: GID,
+				app: { stack: "demo", data: DATA, ...over },
+			}).success,
+		).toBe(false);
 	});
 });
 

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { DriveDevicePath, DriveDigest, DriveId, DriveLabel } from "./drives.js";
+import { StackName } from "./stack-names.js";
 import { MountName } from "./storage.js";
 
 // Data disks (Disk > Drives): a second disk neod mounts at /srv/disks/diskN at every start and may keep things on. The root helper
@@ -278,10 +279,27 @@ export const DataDiskHeaderResult = z.strictObject({
 export type DataDiskHeaderResult = z.infer<typeof DataDiskHeaderResult>;
 
 export const DATA_DISK_SUBFOLDERS = ["apps", "drop", "machines"] as const;
-export const DataDiskFolderArgs = z.strictObject({
-	slot: DataSlot,
-	folder: z.enum(DATA_DISK_SUBFOLDERS),
-});
+/** What the helper says when the new folder of an app's data is there already: the caller takes the next number. */
+export const DATA_FOLDER_THERE = "That folder is on the disk already";
+/** One part of an app's data, as `StackDataFolder` (`stack-data.ts`) names it; written out here, as that module needs this one. */
+const AppDataFolder = z
+	.string()
+	.regex(
+		/^(?:vol|dir)-[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?-[0-9a-f]{8}\.[1-9][0-9]{0,2}$/,
+	);
+export const DataDiskFolderArgs = z
+	.strictObject({
+		slot: DataSlot,
+		folder: z.enum(DATA_DISK_SUBFOLDERS),
+		/**
+		 * With `apps`: a new folder for a part of an app's data, `apps/<stack>/<data>`. It must not be there yet (CONFLICT), is root's
+		 * and closed to everybody else; who may see what is in it comes with the data.
+		 */
+		app: z.strictObject({ stack: StackName, data: AppDataFolder }).optional(),
+	})
+	.refine((v) => v.app === undefined || v.folder === "apps", {
+		message: "only the folder of the apps has data of apps",
+	});
 export type DataDiskFolderArgs = z.infer<typeof DataDiskFolderArgs>;
 
 export const DataDiskStatusArgs = z.strictObject({});
