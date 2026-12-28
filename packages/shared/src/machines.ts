@@ -193,6 +193,17 @@ export const isNasPool = (pool: string): pool is NasPoolName =>
 export const MachinePlace = z.union([z.literal("system"), DataSlot]);
 export type MachinePlace = z.infer<typeof MachinePlace>;
 
+/** A place as a choice: what the owner calls it and the room there. */
+export const MachinePlaceView = z.strictObject({
+	place: MachinePlace,
+	name: z.string(),
+	/** It is connected and takes new files. */
+	ready: z.boolean(),
+	totalBytes: z.number().nonnegative().nullable(),
+	freeBytes: z.number().nonnegative().nullable(),
+});
+export type MachinePlaceView = z.infer<typeof MachinePlaceView>;
+
 export const poolOfPlace = (place: MachinePlace): VmPoolName =>
 	place === "system" ? "neo-vms" : `neo-${place}`;
 /** The place of a pool of machine disks; null for any other pool and for a disk in no pool. */
@@ -487,6 +498,8 @@ export const CreateMachineInput = z.object({
 	startAfter: z.boolean(),
 	/** The box the machine is made on; absent means this server. */
 	box: BoxId.optional(),
+	/** Where the machine's disks lie on this server; absent means the system disk. */
+	place: MachinePlace.optional(),
 });
 export type CreateMachineInput = z.infer<typeof CreateMachineInput>;
 
@@ -544,9 +557,22 @@ export const AddDiskInput = z.object({
 	name: DomainName,
 	sizeGiB: z.number().int().min(1).max(4096),
 	bus: DiskBus,
+	/** Where the new disk lies on this server; absent means the system disk. */
+	place: MachinePlace.optional(),
 	opId: OpId,
 });
 export type AddDiskInput = z.infer<typeof AddDiskInput>;
+
+/** Moves one disk of a machine to another place of this server. No path: where the disk lies now is libvirt's to say. */
+export const MoveDiskInput = z.strictObject({
+	name: DomainName,
+	target: DiskTarget,
+	to: MachinePlace,
+	/** The owner's word that a running machine may be shut down for this; it is started again afterwards. */
+	shutDown: z.boolean().default(false),
+	opId: OpId,
+});
+export type MoveDiskInput = z.infer<typeof MoveDiskInput>;
 
 export const SetCdromInput = z.object({
 	name: DomainName,

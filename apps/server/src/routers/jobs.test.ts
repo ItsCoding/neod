@@ -222,6 +222,7 @@ const KINDS_OF: Array<[readonly AppId[], readonly JobKind[]]> = [
 			"disk.export",
 			"machine.move",
 			"machine.moveback",
+			"machine.disk-move",
 			"vm.export.remove",
 		],
 	],

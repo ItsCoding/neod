@@ -229,7 +229,7 @@ describe("the route", () => {
 		});
 		const params = jobParams();
 		await expect(rig.backups.run({ name: HAOS })).rejects.toThrow(
-			"The disk vda of haos cannot be backed up: it lies at /mnt/ssd/haos.qcow2, outside neod's machine storage. Move it to /var/lib/libvirt/images/neo-vms and point the machine at it there, or leave this disk out of the backup.",
+			"The disk vda of haos cannot be backed up: it lies at /mnt/ssd/haos.qcow2, outside neod's machine storage. Bring it in with \"Move disk\" on the machine's Storage tab, or leave this disk out of the backup.",
 		);
 		expect(params).toEqual([]);
 		expect(rig.backups.list()).toEqual([]);

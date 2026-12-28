@@ -2,11 +2,19 @@ import { randomUUID } from "node:crypto";
 import { unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { assertNameFreeOn, vmOn } from "@neo/host";
-import { type BoxId, isVmDiskPool, NeoError, RestoreInput } from "@neo/shared";
+import {
+	type BoxId,
+	isVmDiskPool,
+	NeoError,
+	placeOfPool,
+	RestoreInput,
+	type VmPoolName,
+} from "@neo/shared";
 import { FIRMWARE_KEY_FILE } from "../jobs/kinds/vm-backup.js";
 import { isFinal } from "../jobs/store.js";
 import { holdUntilEnded } from "../machines/create-claims.js";
-import { boxNeed } from "../machines/guard.js";
+import { boxNeed, poolNeed } from "../machines/guard.js";
+import { assertPlaceOnBox } from "../machines/places.js";
 import type { BackupService } from "./engine.js";
 import { backupFirmwareKey, keyFingerprint } from "./key.js";
 import { MANIFEST_FILE, parseManifestText, readManifest } from "./manifest.js";
@@ -113,20 +121,46 @@ export async function startRestore(
 	// A box that is not there (not adopted, removed) is not a place; one that is away answers UNAVAILABLE below.
 	const target = vmOn(machines.driver, box);
 	// The pools the disks go to must be active before anything is written.
-	const pools = await target.pools({ refresh: true });
+	// A disk that lay on a data disk goes back there, or to the system disk when that data disk is not there now: a backup can always
+	// be restored. A place the owner chose is used or refused.
+	const poolOf = new Map<string, VmPoolName>();
 	for (const disk of manifest.disks) {
-		const pool = input.diskPool?.[disk.target] ?? disk.pool;
+		const chosen = input.diskPool?.[disk.target];
+		const pool = chosen ?? disk.pool;
 		if (!isVmDiskPool(pool))
 			throw new NeoError(
 				"INVALID",
 				`Disks cannot be restored into the pool ${pool}`,
 			);
+		const place = placeOfPool(pool) ?? "system";
+		if (chosen) assertPlaceOnBox(place, box);
+		const there =
+			box === "local"
+				? await machines.places.ready(place).catch((error) => {
+						if (chosen) throw error;
+						return "neo-vms" as const;
+					})
+				: "neo-vms";
+		poolOf.set(disk.target, there);
+	}
+	const pools = await target.pools({ refresh: true });
+	for (const pool of new Set(poolOf.values())) {
 		if (!pools.find((p) => p.name === pool)?.active)
 			throw new NeoError(
 				"UNAVAILABLE",
 				`The storage pool ${pool} is not available`,
 			);
 	}
+
+	/** What the job must not take from the backup: the system disk in place of a data disk that is not there. */
+	const elsewhere = {
+		...input.diskPool,
+		...Object.fromEntries(
+			manifest.disks
+				.filter((d) => d.pool !== "neo-vms")
+				.map((d) => [d.target, poolOf.get(d.target) ?? "neo-vms"]),
+		),
+	};
 
 	let name: string;
 	let uuid: string;
@@ -205,14 +239,28 @@ export async function startRestore(
 	const staged = copies.reduce((sum, bytes) => sum + bytes, 0);
 	const largest = Math.max(0, ...copies);
 	// On another box the disks go into that box's pool straight from the staging folder here: no copy of the largest one in the pool.
-	const needed = stagingDir || box !== "local" ? total : total + largest;
+	const needs = new Map<VmPoolName, number>();
+	for (const disk of manifest.disks) {
+		const pool = poolOf.get(disk.target) ?? "neo-vms";
+		needs.set(pool, (needs.get(pool) ?? 0) + disk.bytes);
+	}
+	if (!stagingDir && box === "local")
+		needs.set("neo-vms", (needs.get("neo-vms") ?? 0) + largest);
+	const held: (() => void)[] = [];
+	unspace = () => {
+		for (const give of held.splice(0)) give();
+	};
 	try {
 		try {
-			unspace = await machines.guard.check({
-				bytes: needed,
-				purpose: "create",
-				...boxNeed(box),
-			});
+			for (const [pool, bytes] of needs)
+				held.push(
+					await machines.guard.check({
+						bytes,
+						purpose: "create",
+						...boxNeed(box),
+						...poolNeed(pool),
+					}),
+				);
 			if (stagingDir) {
 				const unpool = unspace;
 				try {
@@ -254,7 +302,10 @@ export async function startRestore(
 			startAfter: input.mode === "new" ? input.startAfter : false,
 			firmware: input.firmware,
 			keepOldDisks,
-			diskPool: input.diskPool ?? {},
+			// said for each disk when one goes elsewhere than to the system disk: the server knows from it what is written to
+			diskPool: [...poolOf.values()].some((pool) => pool !== "neo-vms")
+				? Object.fromEntries(poolOf)
+				: elsewhere,
 			...(engine.deps.stagingDir ? { stagingDir: engine.deps.stagingDir } : {}),
 		});
 		if (restic) await engine.givePassword(job.id);

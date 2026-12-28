@@ -1,6 +1,6 @@
 import { statSync } from "node:fs";
 import { join } from "node:path";
-import type { BoxId } from "@neo/shared";
+import { type BoxId, poolOfPlace, type VmPoolName } from "@neo/shared";
 import { DiskExportParams } from "../jobs/kinds/disk-export.js";
 import {
 	copiedBytes,
@@ -8,7 +8,7 @@ import {
 } from "../jobs/kinds/machine-create.js";
 import type { JobService } from "../jobs/service.js";
 import { isFinal } from "../jobs/store.js";
-import { boxNeed, type Release } from "./guard.js";
+import { boxNeed, poolNeed, type Release } from "./guard.js";
 import type { MachineService } from "./service.js";
 
 /**
@@ -83,7 +83,11 @@ async function restoreRoom(
 	machines: MachineService,
 	reserveBytes: number | undefined,
 	where:
-		| { purpose: "create" | "disk" | "image"; box?: BoxId }
+		| {
+				purpose: "create" | "disk" | "image";
+				box?: BoxId;
+				pool?: VmPoolName;
+		  }
 		| { purpose: "export"; staging: string; output: string },
 	writtenAt: (percent: number) => number,
 	writtenNow: number,
@@ -137,7 +141,11 @@ export async function restoreCreateClaims(
 			id,
 			machines,
 			reserveBytes,
-			{ purpose: "create", ...boxNeed(box ?? "local") },
+			{
+				purpose: "create",
+				...boxNeed(box ?? "local"),
+				...poolNeed(poolOfPlace(parsed.data.place ?? "system")),
+			},
 			// with images to copy, the job's percentage counts their bytes only
 			(percent) =>
 				copies.length > 0 ? 0 : ((reserveBytes ?? 0) * percent) / 100,

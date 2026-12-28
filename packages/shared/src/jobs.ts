@@ -21,6 +21,8 @@ export const JobKind = z.enum([
 	"vm.restore",
 	"machine.move",
 	"machine.moveback",
+	// one disk of a machine to another place on this server
+	"machine.disk-move",
 	"vm.backup.prune",
 	"vm.backup.folder",
 	"vm.export.remove",
@@ -90,6 +92,7 @@ export const APPS_OF_JOB: Record<JobKind, readonly [AppId, ...AppId[]]> = {
 	"disk.export": ["machines"],
 	"machine.move": ["machines"],
 	"machine.moveback": ["machines"],
+	"machine.disk-move": ["machines"],
 	"vm.export.remove": ["machines"],
 	"vm.backup": ["machines", "settings"],
 	"vm.backup.verify": ["machines", "settings"],

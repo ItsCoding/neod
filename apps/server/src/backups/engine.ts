@@ -36,8 +36,10 @@ import {
 	machineItemId,
 	NeoError,
 	type RetentionPolicy,
+	VM_DISK_POOLS,
 	type VmBackup,
 	type VmDestinationView,
+	type VmPoolName,
 } from "@neo/shared";
 import type { Db } from "../db/open.js";
 import {
@@ -56,7 +58,8 @@ import {
 import { type JobService, newJobId } from "../jobs/service.js";
 import { isFinal } from "../jobs/store.js";
 import { holdUntilEnded } from "../machines/create-claims.js";
-import { boxNeed } from "../machines/guard.js";
+import { boxNeed, poolNeed } from "../machines/guard.js";
+import { poolsOf } from "../machines/places.js";
 import type { MachineService } from "../machines/service.js";
 import { onShare } from "../storage/browse.js";
 import type { StorageService } from "../storage/service.js";
@@ -726,7 +729,7 @@ export class BackupService {
 				)) {
 					const detail = await this.deps.machines.driver.get(machine.name);
 					for (const disk of detail?.disks ?? [])
-						if (disk.volume) used.add(disk.volume);
+						if (disk.volume) used.add(`${disk.pool}/${disk.volume}`);
 				}
 			} catch (error) {
 				// Without knowing which volumes machines use, nothing is removed.
@@ -736,7 +739,13 @@ export class BackupService {
 				return [];
 			}
 		const removed: string[] = [];
-		for (const pool of ["neo-vms"] as const) {
+		// A scratch copy lies next to its disk. A pool that does not run (a data disk that is away) is looked at when it does.
+		const pools = await vm.pools().then(
+			(all) =>
+				VM_DISK_POOLS.filter((p) => all.some((q) => q.name === p && q.active)),
+			() => ["neo-vms" as const],
+		);
+		for (const pool of pools) {
 			let volumes: { name: string }[];
 			try {
 				volumes = await vm.volumes(pool);
@@ -751,7 +760,8 @@ export class BackupService {
 			}
 			for (const volume of volumes) {
 				const id = SCRATCH.exec(volume.name)?.[1];
-				if (!id || owners.has(id) || used.has(volume.name)) continue;
+				if (!id || owners.has(id) || used.has(`${pool}/${volume.name}`))
+					continue;
 				// the disk of an original that was kept after a move is held by no definition and may be named like a scratch copy
 				if (this.deps.machines.originals?.isKept(box, pool, volume.name))
 					continue;
@@ -946,6 +956,7 @@ export class BackupService {
 			const refusal = diskRefusal(detail.name, disk);
 			if (refusal) throw new NeoError("CONFLICT", refusal);
 		}
+		await machines.places?.readyFor(included);
 		if (included.length === 0)
 			throw new NeoError(
 				"INVALID",
@@ -960,25 +971,28 @@ export class BackupService {
 			? await this.chooseRoute(detail, box, where, included, opts.held === true)
 			: null;
 		const stream = route?.stream === true;
-		// what the machine may write while it is read; the pool is asked for twice that (the layers, and merging them back)
-		const budget = stream
-			? Math.max(
-					MIN_BUDGET,
-					Math.ceil(
-						0.05 * included.reduce((sum, d) => sum + d.capacityBytes, 0),
-					),
-				)
-			: 0;
-
 		const need = included.reduce((sum, d) => sum + d.allocationBytes, 0);
-		// A running machine's disk is copied into the VM pool first and moved to the staging folder after, one disk at a time.
+		// What is made for a disk while the machine runs lies next to that disk, so the room is asked of each pool with a disk in it.
+		// A running machine's disk is copied into its pool first and moved to the staging folder after, one disk at a time.
 		// When the staging folder is on the file system of the pool, the staged copies and the pool copy of the largest disk
 		// are on the disk together at the end: both must fit (not each on its own).
-		const scratch =
-			detail.state !== "stopped"
-				? Math.max(...included.map((d) => d.allocationBytes))
-				: 0;
-		let stagedWithScratch = false;
+		const rooms = poolsOf(included).map((pool) => {
+			const mine = included.filter((d) => d.pool === pool);
+			return {
+				pool,
+				// what the machine may write while it is read; the pool is asked for twice that (the layers, and merging them back)
+				budget: Math.max(
+					MIN_BUDGET,
+					Math.ceil(0.05 * mine.reduce((sum, d) => sum + d.capacityBytes, 0)),
+				),
+				scratch:
+					detail.state !== "stopped"
+						? Math.max(...mine.map((d) => d.allocationBytes))
+						: 0,
+			};
+		});
+		/** The pool on the disk of the staging folder, when a copy is staged beside its scratch copy. */
+		let shared: (typeof rooms)[number] | undefined;
 		let machineDir: string | undefined;
 		// A machine of another box that is copied is copied in that box's pool (the scratch copy) and staged here: the two never
 		// share a file system.
@@ -1005,25 +1019,30 @@ export class BackupService {
 					`This backup needs about ${gb(HEAD_ROOM)} GiB free in neod's staging folder; ${gb(free)} GiB are free. Free up space and try again: it is not saved unencrypted instead.`,
 				);
 			// Whether the pool says it shares the disk; when it cannot say (the pool is down), assume it does.
-			stagedWithScratch =
-				!stream &&
-				box === "local" &&
-				scratch > 0 &&
-				(await machines.guard.samePool?.(staging).catch(() => true)) === true;
+			if (!stream && box === "local")
+				for (const room of rooms)
+					if (
+						!shared &&
+						room.scratch > 0 &&
+						(await machines.guard
+							.samePool?.(staging, room.pool)
+							.catch(() => true)) === true
+					)
+						shared = room;
 			// On the pool's disk the pool guard also keeps Disk > VM reserve free: counted here too, so that a backup that passes
 			// this check is not refused by the guard after it, and both say the same.
-			const reserve = stagedWithScratch
-				? await (machines.guard.reserveBytes?.() ?? Promise.resolve(0)).catch(
-						() => 0,
-					)
+			const reserve = shared
+				? await (
+						machines.guard.reserveBytes?.(shared.pool) ?? Promise.resolve(0)
+					).catch(() => 0)
 				: 0;
-			const staged = need + (stagedWithScratch ? scratch + reserve : 0);
+			const staged = need + (shared ? shared.scratch + reserve : 0);
 			// Never an unencrypted copy in its place: a backup that does not fit the repository route is refused, before any copying.
 			if (!stream && free < staged)
 				throw new NeoError(
 					"CONFLICT",
-					stagedWithScratch
-						? `This backup needs about ${gb(staged)} GiB free on the disk that the VM pool and neod's staging folder share, for its two working copies (${gb(need)} GiB for the staged copies, ${gb(scratch)} GiB for the working copy of the largest disk${reserve > 0 ? `, ${gb(reserve)} GiB that Disk > VM reserve keeps free` : ""}); ${gb(free)} GiB are free. Free up space and try again: it is not saved unencrypted instead.`
+					shared
+						? `This backup needs about ${gb(staged)} GiB free on the disk that the VM pool and neod's staging folder share, for its two working copies (${gb(need)} GiB for the staged copies, ${gb(shared.scratch)} GiB for the working copy of the largest disk${reserve > 0 ? `, ${gb(reserve)} GiB that Disk > VM reserve keeps free` : ""}); ${gb(free)} GiB are free. Free up space and try again: it is not saved unencrypted instead.`
 						: `This backup needs about ${gb(staged)} GiB free in neod's staging folder for its working copies; ${gb(free)} GiB are free. Free up space and try again: it is not saved unencrypted instead.`,
 				);
 		}
@@ -1078,36 +1097,44 @@ export class BackupService {
 		const release = opts.held
 			? () => {}
 			: await machines.hold(input.name, "backup");
-		let unscratch: () => void = () => {};
+		const taken: (() => void)[] = [];
+		const unscratch = () => {
+			for (const give of taken.splice(0)) give();
+		};
 		try {
-			if (detail.state !== "stopped") {
-				// The staged copies share the disk with the pool copy: the pool is asked for both at once, and a request that
-				// arrives meanwhile sees the room as taken.
-				// (a box's unit keeps 1 GiB free on top of what merging needs, and asks for it before it makes the layer)
-				const asked = stream
-					? 2 * budget + (box === "local" ? 0 : GB)
-					: scratch + (stagedWithScratch ? need : 0);
-				try {
-					unscratch = await machines.guard.check({
-						bytes: asked,
-						purpose: "disk",
-						...boxNeed(box),
-					});
-				} catch (error) {
-					if (error instanceof NeoError && error.code === "CONFLICT")
-						throw new NeoError(
-							"CONFLICT",
-							stream
-								? `This backup needs about ${gb(asked)} GiB free on the disk that holds the VM pool${this.onWhere(box)}, for what ${detail.name} writes while its disks are read (the copy itself needs no room on ${box === "local" ? "this host" : where}). ${error.message}`
-								: box !== "local"
-									? `Not enough room on ${where} for a consistent copy of the largest disk (${gb(scratch)} GiB needed there); free some space on it and try again. ${error.message}`
-									: stagedWithScratch
-										? `Not enough local space for the staged backup and a consistent copy of the largest disk; free ${gb(asked)} GiB. ${error.message}`
-										: `Not enough local space for a consistent copy of the largest disk; free ${gb(scratch)} GiB. ${error.message}`,
+			if (detail.state !== "stopped")
+				for (const room of rooms) {
+					// The staged copies share the disk with the pool copy: the pool is asked for both at once, and a request that
+					// arrives meanwhile sees the room as taken.
+					// (a box's unit keeps 1 GiB free on top of what merging needs, and asks for it before it makes the layer)
+					const { scratch } = room;
+					const asked = stream
+						? 2 * room.budget + (box === "local" ? 0 : GB)
+						: scratch + (room === shared ? need : 0);
+					try {
+						taken.push(
+							await machines.guard.check({
+								bytes: asked,
+								purpose: "disk",
+								...boxNeed(box),
+								...poolNeed(room.pool),
+							}),
 						);
-					throw error;
+					} catch (error) {
+						if (error instanceof NeoError && error.code === "CONFLICT")
+							throw new NeoError(
+								"CONFLICT",
+								stream
+									? `This backup needs about ${gb(asked)} GiB free on the disk that holds the VM pool${this.onWhere(box)}, for what ${detail.name} writes while its disks are read (the copy itself needs no room on ${box === "local" ? "this host" : where}). ${error.message}`
+									: box !== "local"
+										? `Not enough room on ${where} for a consistent copy of the largest disk (${gb(scratch)} GiB needed there); free some space on it and try again. ${error.message}`
+										: room === shared
+											? `Not enough local space for the staged backup and a consistent copy of the largest disk; free ${gb(asked)} GiB. ${error.message}`
+											: `Not enough local space for a consistent copy of the largest disk; free ${gb(scratch)} GiB. ${error.message}`,
+							);
+						throw error;
+					}
 				}
-			}
 			const backupId = newJobId();
 			const createdAt = this.deps.clock();
 			const key = encryptFirmware
@@ -1137,7 +1164,9 @@ export class BackupService {
 				...(stream
 					? {
 							route: "stream" as const,
-							...(detail.state !== "stopped" ? { budgetBytes: budget } : {}),
+							...(detail.state !== "stopped" ? {
+									budgetBytes: Math.max(...rooms.map((r) => r.budget)),
+								} : {}),
 						}
 					: {}),
 			});
@@ -1244,7 +1273,7 @@ export class BackupService {
 		const vm = vmOn(this.deps.machines.driver, box);
 		if (detail.state === "stopped") {
 			const odd = included.find(
-				(d) => d.pool !== "neo-vms" || d.format !== "qcow2",
+				(d) => !isVmDiskPool(d.pool) || d.format !== "qcow2",
 			);
 			return odd
 				? {
@@ -1272,6 +1301,7 @@ export class BackupService {
 		for (const disk of included) {
 			const why = await diskProblem(
 				vm,
+				disk.pool as VmPoolName,
 				disk.volume as string,
 				disk.target,
 				name,
