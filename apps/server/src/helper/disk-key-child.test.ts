@@ -643,6 +643,17 @@ describe("a disk of an earlier system", () => {
 		expect(v.slots()).toEqual(["0", "1"]);
 	});
 
+	it("never takes away a key file the disk has, whatever was answered", async () => {
+		const v = await theirs();
+		deps.cryptsetup = async (args, stdin) => {
+			const code = await v.real(args, stdin);
+			return args[0] === "luksAddKey" ? 1 : code;
+		};
+		await leave(v.typed);
+		expect(await adopt()).toEqual({ ok: false, refusal: "half" });
+		expect(v.ours() && v.recovery()).toBe(true);
+	});
+
 	it("says so when the old key cannot be taken off, and keeps the new one", async () => {
 		const v = await theirs();
 		deps.cryptsetup = async (args, stdin) =>
