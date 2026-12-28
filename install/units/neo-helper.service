@@ -157,6 +157,9 @@ After=media-neo.mount
 #     that reads or writes a key (/etc/neo/disk-keys, which this sandbox cannot write). The helper itself never holds a key: it
 #     names one by its path, and no key is in an argument, an answer or a journal line. datadisk.unlock takes no key either:
 #     the recovery key is left by root's own command in /run/neo-disk-unlock.
+#     The disk of a machine outside neod's folders (machine.disk.look, machine.disk.fetch) uses them too. The caller names a machine and a
+#     disk of it, the path comes from libvirt's own definition in /etc/libvirt/qemu. It is read by machine-disk-child.js, in a unit whose
+#     one writable path is the folder the copy goes to; the old file is never written, renamed or removed.
 #   - a second box (box.release, system.poweroff; the worker role of the installer, stage 59): on a host whose neo.env says
 #     NEO_ROLE=worker, box.release deletes the two key files /etc/neo/ssh/agent.keys and /etc/neo/ssh/terminal.keys (the only way in
 #     for box 1) and nothing else; the folder is root's and the helper checks that before it deletes. That folder is the one new

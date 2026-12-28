@@ -52,7 +52,14 @@ import {
 	HwcheckStatusResult,
 	SmartReadResult,
 } from "./hwcheck.js";
-import { DomainName, IsoName, MachineUuid } from "./machines.js";
+import {
+	DiskTarget,
+	DomainName,
+	IsoName,
+	MachinePlace,
+	MachineUuid,
+	VmPoolName,
+} from "./machines.js";
 import { NeoSelfRestoreArgs, NeoSelfRestoreResult } from "./neo-self.js";
 import {
 	NeoUpdateApplyArgs,
@@ -159,7 +166,7 @@ export const QemuLogTailResult = z.object({
 
 /** Header facts of one image in the machine pool, read by `qemu-img info` with the format taken from the magic. */
 export const QemuImgInfoArgs = z.strictObject({
-	pool: z.literal("neo-vms"),
+	pool: VmPoolName,
 	volume: IsoName,
 });
 export const QemuImgInfo = z.object({
@@ -413,6 +420,44 @@ export const APT_OP_TIMEOUT_MS = {
 } as const;
 /** Copying, hashing and unpacking a release of a few hundred MB: far longer than a log read. */
 export const NEO_UPDATE_STAGE_TIMEOUT_MS = 10 * 60_000;
+
+const machineDisk = {
+	name: DomainName,
+	uuid: MachineUuid,
+	target: DiskTarget,
+};
+export const MachineDiskLookArgs = z.strictObject(machineDisk);
+export const MachineDiskLook = z.strictObject({
+	/** As the definition has it. */
+	path: z.string().max(4096),
+	format: z.enum(["qcow2", "raw"]),
+	bytes: z.number().int().nonnegative(),
+	/** What the file takes on its disk: the empty parts of it take nothing. */
+	allocatedBytes: z.number().int().nonnegative(),
+	/** The first 64 KiB of a qcow2 file, base64: its header, which the server judges. Empty for a raw one. */
+	head: z.string().max(100_000),
+});
+export type MachineDiskLook = z.infer<typeof MachineDiskLook>;
+export const MachineDiskFetchArgs = z.strictObject({
+	...machineDisk,
+	place: MachinePlace,
+	volume: IsoName,
+});
+export type MachineDiskFetchArgs = z.infer<typeof MachineDiskFetchArgs>;
+export const MachineDiskFetched = z.strictObject({
+	path: z.string().max(4096),
+	bytes: z.number().int().nonnegative(),
+	/** Of the whole source, as it was read. */
+	sha256: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type MachineDiskFetched = z.infer<typeof MachineDiskFetched>;
+export const MachineDiskFetchProgress = z.strictObject({
+	writtenBytes: z.number().int().nonnegative(),
+});
+/** A big disk on a slow drive takes hours. */
+export const MACHINE_DISK_FETCH_TIMEOUT_MS = 24 * 3_600_000;
+/** What the fetch says when a file of that name is there: it is not the caller's to remove. */
+export const DISK_FILE_THERE = "A file of that name is there already";
 
 export const HELPER_OPS = {
 	"helper.ping": { args: HelperPingArgs, result: HelperPingResult },
@@ -790,6 +835,19 @@ export const HELPER_OPS = {
 		args: DataDiskStatusArgs,
 		result: DataDiskStatus,
 		timeoutMs: 90_000,
+	},
+	// The disk of a machine that lies in a folder neod does not keep: what its file is, and the copy to a place neod keeps. No path is
+	// ever sent: the helper takes it from libvirt's own definition of that machine.
+	"machine.disk.look": {
+		args: MachineDiskLookArgs,
+		result: MachineDiskLook,
+		timeoutMs: 60_000,
+	},
+	"machine.disk.fetch": {
+		args: MachineDiskFetchArgs,
+		result: MachineDiskFetched,
+		timeoutMs: MACHINE_DISK_FETCH_TIMEOUT_MS,
+		progress: MachineDiskFetchProgress,
 	},
 	// The old system disk after a move (install/tools/system-move/): `erase-plan` says which methods would be tried (read only),
 	// `erase-old` erases it. The helper reads the move record and the drives again; the arguments only name the disk. Hours long on

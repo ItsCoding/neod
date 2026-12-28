@@ -1,16 +1,20 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+	DISK_FILE_THERE,
 	type DiskScanProgress,
 	type DiskScanResult,
 	HELPER_OPS,
 	isHelperSafeRoute,
+	type MachineDiskFetchArgs,
 	NeoError,
 	type NfsMountSpec,
 	type NfsMountState,
 	type PowerReadResult,
 	type ProcessRow,
 	type ProcTopResult,
+	poolOfPlace,
 	type QemuImgInfo,
 } from "@neo/shared";
 import type { HelperClient } from "../ports.js";
@@ -51,8 +55,11 @@ import {
 	type MockAdvertisedRoutes,
 } from "./tailscale.js";
 import { createMockHostSettings, type MockHostSettings } from "./time.js";
+import type { MockVm } from "./vm.js";
 
 export interface MockHelperOptions {
+	/** The machines whose disks `machine.disk.look` and `machine.disk.fetch` work on; without them there is no machine. */
+	vm?: Pick<MockVm, "diskFacts" | "hostFiles" | "putVolume" | "volumes">;
 	/** Machines whose QEMU log exists. Default: the three of the click dummy. */
 	machines?: string[];
 	/** Volumes of the machine pool by name. Default: `<machine>-disk0.qcow2` of each machine above. */
@@ -701,6 +708,42 @@ export function createMockHelperHandle(
 					return HELPER_OPS[op as "datadisk.status"].result.parse(
 						await answer(),
 					) as never;
+			}
+			if (op === "machine.disk.look" || op === "machine.disk.fetch") {
+				const args = checked.data as MachineDiskFetchArgs;
+				const facts = await opts.vm?.diskFacts(args.name, args.target);
+				if (!opts.vm || !facts || facts.uuid !== args.uuid)
+					throw new NeoError("NOT_FOUND", `There is no machine ${args.name}`);
+				const data = opts.vm.hostFiles.get(facts.path ?? "");
+				if (!facts.path || !data)
+					throw new NeoError("CONFLICT", "The disk's file is not there");
+				if (facts.others.length > 0)
+					throw new NeoError("CONFLICT", "Another machine uses the same file");
+				if (op === "machine.disk.look")
+					return {
+						path: facts.path,
+						format: facts.format === "raw" ? "raw" : "qcow2",
+						bytes: data.length,
+						allocatedBytes: data.length,
+						head:
+							facts.format === "raw"
+								? ""
+								: data.subarray(0, 65_536).toString("base64"),
+					} as never;
+				if (facts.running)
+					throw new NeoError(
+						"CONFLICT",
+						`${args.name} is running. Shut it down first.`,
+					);
+				const pool = poolOfPlace(args.place);
+				if ((await opts.vm.volumes(pool)).some((v) => v.name === args.volume))
+					throw new NeoError("CONFLICT", DISK_FILE_THERE);
+				opts.vm.putVolume(pool, args.volume, Buffer.from(data));
+				return {
+					path: facts.path,
+					bytes: data.length,
+					sha256: createHash("sha256").update(data).digest("hex"),
+				} as never;
 			}
 			if (op === "system-move.erase-plan")
 				return driveHost.erasePlan(checked.data as never) as never;

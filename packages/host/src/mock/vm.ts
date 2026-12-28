@@ -373,7 +373,9 @@ export interface MockVm extends VmDriver, VmKeptDefinitions, VmLayerFacts {
 	/** The guest writes `bytes` while a backup snapshot is in place: the overlays grow (and the pool fills). */
 	writeToBackupOverlay(name: string, bytes: number): void;
 	/** Puts the disk of a machine at a path of the host that neod does not manage; its volume is gone. */
-	setDiskPath(name: string, target: string, path: string): void;
+	setDiskPath(name: string, target: string, path: string, data?: Buffer): void;
+	/** The files `setDiskPath` put outside neod's folders, by path. Nothing of neod may change one. */
+	hostFiles: Map<string, Buffer>;
 	/** What the file of a volume holds; a volume that is not there is made (what the helper writes into a pool). */
 	putVolume(pool: VmPoolName, name: string, data: Buffer): void;
 	/** Gives a machine that is off a saved state, as `libvirt-guests` makes one when the host shuts down. */
@@ -464,6 +466,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 
 	/** The pools of data disks that were defined, and whether each runs. */
 	const dataPools = new Map<DiskPoolName, boolean>();
+	const hostFiles = new Map<string, Buffer>();
 	const usedOf = (pool: RealPool) => {
 		const slot = slotOfPool(pool);
 		let used = slot ? 0 : baseUsedBytes;
@@ -511,6 +514,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		snapshotXml.clear();
 		nasPools.clear();
 		dataPools.clear();
+		hostFiles.clear();
 		const now = clock();
 		let seeded = 0;
 		for (const m of options.seed === "box-2"
@@ -934,10 +938,15 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			if (present) agentDown.delete(name);
 			else agentDown.add(name);
 		},
-		setDiskPath(name, target, path) {
+		hostFiles,
+		setDiskPath(name, target, path, data) {
 			const disk = diskFor(recOf(name), target);
 			if (disk.pool && disk.volume)
 				volumes.delete(volKey(disk.pool, disk.volume));
+			hostFiles.set(
+				path,
+				data ?? qcow2Header({ sizeBytes: disk.capacityBytes }),
+			);
 			disk.pool = null;
 			disk.volume = null;
 			disk.path = path;
