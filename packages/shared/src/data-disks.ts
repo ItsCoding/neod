@@ -25,6 +25,11 @@ export const dataDiskPath = (slot: DataSlot): string =>
 /** The systemd unit of a slot (the name systemd derives from the path). */
 export const dataDiskUnit = (slot: DataSlot): string =>
 	`srv-disks-${slot}.mount`;
+/** What an encrypted disk is called in `/dev/mapper` while it is open. Fixed: nothing else may have that name. */
+export const dataDiskMapper = (slot: DataSlot): string => `neo-${slot}`;
+/** The systemd unit that opens the encrypted disk of a slot before its mount unit. */
+export const dataDiskOpenUnit = (slot: DataSlot): string =>
+	`neo-data-disk-open@${slot}.service`;
 /** What to do about a unit of a slot that neod cannot read: only a person takes it away. */
 export const dataDiskByHand = (slot: DataSlot): string =>
 	`neod cannot read the unit of this place. Remove /etc/systemd/system/${dataDiskUnit(slot)} by hand, run sudo systemctl daemon-reload, then try again.`;
@@ -154,6 +159,8 @@ export const DataDiskEraseResult = z.strictObject({
 	/** The drive as it is now: what the attach that follows is pinned to. */
 	driveId: DriveId,
 	expect: DriveDigest,
+	/** Whether the disk was encrypted: the helper decides it by the system it runs on, the caller cannot ask for either. */
+	encrypted: z.boolean(),
 });
 export type DataDiskEraseResult = z.infer<typeof DataDiskEraseResult>;
 
@@ -177,6 +184,7 @@ export type DataDiskAttachArgs = z.infer<typeof DataDiskAttachArgs>;
 export const DataDiskAttachResult = z.strictObject({
 	fsType: DataDiskFs,
 	removable: z.boolean(),
+	encrypted: z.boolean(),
 });
 export type DataDiskAttachResult = z.infer<typeof DataDiskAttachResult>;
 
@@ -195,12 +203,33 @@ export const DataDiskEjectArgs = z.strictObject({
 });
 export type DataDiskEjectArgs = z.infer<typeof DataDiskEjectArgs>;
 
+/**
+ * Makes sure this system has a key of its own for an encrypted data disk of an earlier one, and says what is in it. The recovery
+ * key is not in here: `sudo neo disks use-again` leaves it where only root can (helper/disk-key-child.ts), and without it a
+ * disk this system has no key for is refused.
+ */
+export const DataDiskUnlockArgs = z.strictObject({
+	driveId: DriveId,
+	expect: DriveDigest,
+	partition: DriveDevicePath,
+	slot: DataSlot,
+});
+export type DataDiskUnlockArgs = z.infer<typeof DataDiskUnlockArgs>;
+export const DataDiskUnlockResult = z.strictObject({
+	uuid: DataFsUuid,
+	fsType: DataDiskFs,
+	/** The disk id of its marker; null when it has none. */
+	diskId: DataDiskId.nullable(),
+});
+export type DataDiskUnlockResult = z.infer<typeof DataDiskUnlockResult>;
+
 /** Writes the unit of a slot again from what neod has stored (`neo disks repair`). Touches no disk. */
 export const DataDiskRestoreArgs = z.strictObject({
 	slot: DataSlot,
 	uuid: DataFsUuid,
 	fsType: DataDiskFs,
 	removable: z.boolean(),
+	encrypted: z.boolean(),
 });
 export type DataDiskRestoreArgs = z.infer<typeof DataDiskRestoreArgs>;
 export const DataDiskRestoreResult = z.strictObject({
@@ -227,8 +256,11 @@ export const DataDiskSlotStatus = z.strictObject({
 	/** systemd's `ActiveState` and `Result` of the mount unit. */
 	unit: Text,
 	result: Text,
-	/** A block device with that file system id is there. */
+	/** A block device with that file system id is there, for an encrypted disk the device it is in. */
 	present: z.boolean(),
+	encrypted: z.boolean(),
+	/** The disk is encrypted and there, and it is not open. */
+	locked: z.boolean(),
 	/** The drive it is on, when present. */
 	driveId: DriveId.nullable(),
 	/** Something is mounted at the slot. */
@@ -283,6 +315,10 @@ export const DataDiskView = z.strictObject({
 	path: z.string(),
 	state: DataDiskState,
 	fsType: DataDiskFs.nullable(),
+	/** What is on it cannot be read without this system or its recovery key. */
+	encrypted: z.boolean(),
+	/** It is there and neod could not open it (only an encrypted disk can be this). */
+	locked: z.boolean(),
 	removable: z.boolean(),
 	/** The drive it is on now; null when it is not there. */
 	driveId: DriveId.nullable(),

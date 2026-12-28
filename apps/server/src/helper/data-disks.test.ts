@@ -218,6 +218,7 @@ describe("datadisk.erase", () => {
 			uuid: U_NEW,
 			driveId: SDB,
 			expect: sdbId(r.world),
+			encrypted: false,
 		});
 		expect(r.world.wrote).toEqual([
 			DATA_DISK_BINS.wipefs,
@@ -497,7 +498,11 @@ describe("datadisk.erase", () => {
 describe("datadisk.attach", () => {
 	it("keeps the files: check, look, guard the folder, unit, mount, neod's own things", async () => {
 		const r = rig();
-		expect(await r.attach()).toEqual({ fsType: "ext4", removable: false });
+		expect(await r.attach()).toEqual({
+			fsType: "ext4",
+			removable: false,
+			encrypted: false,
+		});
 		expect(r.world.order.filter((s) => s !== "child status")).toEqual([
 			"lsattr",
 			"child peek",
@@ -558,7 +563,11 @@ describe("datadisk.attach", () => {
 
 	it("mounts a removable disk again when it is plugged in", async () => {
 		const r = rig(system(), photos({ tran: "usb", rm: true }));
-		expect(await r.attach()).toEqual({ fsType: "ext4", removable: true });
+		expect(await r.attach()).toEqual({
+			fsType: "ext4",
+			removable: true,
+			encrypted: false,
+		});
 		expect(readFileSync(unitFile(), "utf8")).toContain(
 			`WantedBy=dev-disk-by\\x2duuid-${U_PHOTOS.replaceAll("-", "\\x2d")}.device`,
 		);
@@ -1743,6 +1752,7 @@ describe("datadisk.restore", () => {
 			uuid: U_PHOTOS,
 			fsType: "ext4",
 			removable: false,
+			encrypted: false,
 			...over,
 		});
 
@@ -1926,6 +1936,8 @@ describe("datadisk.status", () => {
 					unit: "active",
 					result: "success",
 					present: true,
+					encrypted: false,
+					locked: false,
 					driveId: SDB,
 					mounted: true,
 					ours: true,

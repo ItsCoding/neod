@@ -111,6 +111,7 @@ export function createDiskAttachJob(
 						driveId: p.driveId,
 						fsType: null,
 						fsUuid: null,
+						encrypted: false,
 					});
 				}
 				const label = typeof step === "string" ? HELPER_STEPS[step] : undefined;
@@ -130,6 +131,8 @@ export function createDiskAttachJob(
 			ctx.step(0, "running");
 			ctx.progress(null, CHECK);
 			let erased = false;
+			/** The helper says so: it depends on the system alone. */
+			let encrypted = false;
 			try {
 				let target = {
 					driveId: p.driveId,
@@ -148,7 +151,7 @@ export function createDiskAttachJob(
 						await deps.helper.call("datadisk.detach", { slot: p.slot });
 				}
 				if (p.mode === "erase") {
-					target = await call(
+					const made = await call(
 						"datadisk.erase",
 						{
 							driveId: p.driveId,
@@ -159,12 +162,18 @@ export function createDiskAttachJob(
 						},
 						DataDiskEraseResult,
 					);
+					encrypted = made.encrypted;
+					target = made;
 					erased = true;
 				}
 				const partition = DriveDevicePath.parse(target.partition);
 				const uuid = DataFsUuid.parse(target.uuid);
 				// the unit is about to name this file system
-				deps.store.update(p.slot, { fsUuid: uuid, driveId: target.driveId });
+				deps.store.update(p.slot, {
+					fsUuid: uuid,
+					driveId: target.driveId,
+					encrypted,
+				});
 				const result = await call(
 					"datadisk.attach",
 					{
@@ -183,6 +192,7 @@ export function createDiskAttachJob(
 					origin: p.mode === "erase" ? "erased" : "kept",
 					fsType: result.fsType,
 					fsUuid: uuid,
+					encrypted: result.encrypted,
 					driveId: target.driveId,
 					removable: result.removable,
 					finished: true,

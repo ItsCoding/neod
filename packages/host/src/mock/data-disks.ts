@@ -11,6 +11,8 @@ import {
 	type DataDiskRestoreArgs,
 	type DataDiskSlotStatus,
 	type DataDiskStatus,
+	type DataDiskUnlockArgs,
+	type DataDiskUnlockResult,
 	type DataSlot,
 	type Drive,
 	type DrivePartition,
@@ -44,6 +46,8 @@ const CONTENTS: Readonly<Record<string, { names: string[]; used: number }>> = {
 /** What the mock keeps of a slot: what a mount unit would hold, and what is on the disk's marker. */
 interface Slot {
 	uuid: string;
+	/** The id of the encrypted volume, which is what the partition shows; null for a plain disk. */
+	volume: string | null;
 	fsType: DataDiskFs;
 	removable: boolean;
 	diskId: string | null;
@@ -71,6 +75,7 @@ export interface MockDataDisks {
 			step: "check-files" | "connect" | "protect" | "folder";
 		}) => void,
 	): Promise<DataDiskAttachResult>;
+	unlock(args: DataDiskUnlockArgs): DataDiskUnlockResult;
 	start(args: { slot: DataSlot }): { ok: true };
 	stop(args: { slot: DataSlot }): { ok: true };
 	eject(args: DataDiskEjectArgs): { poweredOff: boolean };
@@ -82,11 +87,14 @@ export interface MockDataDisks {
 
 export function createMockDataDisks(
 	table: MockDriveTable,
-	opts: { stepMs: number },
+	opts: { stepMs: number; encrypted?: boolean },
 ): MockDataDisks {
 	const slots = new Map<DataSlot, Slot>();
 	/** The marker on each file system neod connected once, by its id: it stays on the disk when the unit goes. */
 	const markers = new Map<string, { diskId: string; slot: DataSlot }>();
+	/** What is in each encrypted volume, by its id, and which volume this system has a key for at each place. */
+	const inside = new Map<string, { uuid: string; fsType: DataDiskFs }>();
+	const keys = new Map<DataSlot, string>();
 	let made = 0;
 	const wait = () =>
 		new Promise<void>((resolve) => setTimeout(resolve, opts.stepMs));
@@ -109,9 +117,10 @@ export function createMockDataDisks(
 		if (!found) throw new NeoError("NOT_FOUND", "There is no data disk there");
 		return found;
 	};
-	const whereIs = (uuid: string) => {
+	const whereIs = ({ uuid, volume }: Pick<Slot, "uuid" | "volume">) => {
+		const shown = volume ?? uuid;
 		for (const drive of table.drives()) {
-			const part = drive.partitions.find((p) => p.uuid === uuid);
+			const part = drive.partitions.find((p) => p.uuid === shown);
 			if (part) return { drive, part };
 		}
 		return null;
@@ -119,7 +128,7 @@ export function createMockDataDisks(
 
 	/** The mounts and the lock of the drive a slot is on, as they are now. */
 	const apply = (slot: DataSlot, state: Slot): void => {
-		const at = whereIs(state.uuid);
+		const at = whereIs(state);
 		if (!at) return;
 		const path = dataDiskPath(slot);
 		at.part.mountpoints = state.mounted ? [path] : [];
@@ -135,7 +144,7 @@ export function createMockDataDisks(
 	};
 
 	const release = (slot: DataSlot, state: Slot): void => {
-		const at = whereIs(state.uuid);
+		const at = whereIs(state);
 		slots.delete(slot);
 		if (!at) return;
 		at.part.mountpoints = [];
@@ -231,17 +240,24 @@ export function createMockDataDisks(
 			table.refresh(drive);
 			progress?.({ step: "format" });
 			await wait();
-			Object.assign(part, {
-				fsType: "ext4",
-				label: label === "" ? "neod-data" : label,
-				uuid,
-			});
+			if (opts.encrypted) {
+				const volume = uuid.replace(/^0/, "e");
+				inside.set(volume, { uuid, fsType: "ext4" });
+				keys.set(slot, volume);
+				Object.assign(part, { fsType: "crypto_LUKS", uuid: volume });
+			} else
+				Object.assign(part, {
+					fsType: "ext4",
+					label: label === "" ? "neod-data" : label,
+					uuid,
+				});
 			table.refresh(drive);
 			return {
 				partition: path,
 				uuid,
 				driveId,
 				expect: driveLayoutDigest(drive),
+				encrypted: opts.encrypted === true,
 			};
 		},
 
@@ -254,17 +270,22 @@ export function createMockDataDisks(
 			const drive = table.find(args.driveId, args.expect);
 			requireChangeable(drive);
 			const part = partitionOf(drive, args.partition);
-			if (part.fsType !== "ext4" && part.fsType !== "xfs")
+			const volume = part.fsType === "crypto_LUKS" ? part.uuid : null;
+			const found =
+				volume !== null && keys.get(args.slot) === volume
+					? inside.get(volume)
+					: part;
+			if (found?.fsType !== "ext4" && found?.fsType !== "xfs")
 				throw new NeoError(
 					"INVALID",
 					"neod can keep disks that were made for Linux",
 				);
-			if (part.uuid !== args.uuid)
+			if (found.uuid !== args.uuid)
 				throw new NeoError(
 					"CONFLICT",
 					"The disk changed since you looked at it. Look at it again.",
 				);
-			const fsType = part.fsType;
+			const fsType = found.fsType;
 			const marker = markers.get(args.uuid);
 			if (marker && marker.diskId !== args.diskId && !args.takeOver)
 				throw new NeoError(
@@ -282,6 +303,7 @@ export function createMockDataDisks(
 			}
 			const state: Slot = {
 				uuid: args.uuid,
+				volume,
 				fsType,
 				removable: drive.removable,
 				diskId: args.diskId,
@@ -290,12 +312,36 @@ export function createMockDataDisks(
 			slots.set(args.slot, state);
 			markers.set(args.uuid, { diskId: args.diskId, slot: args.slot });
 			apply(args.slot, state);
-			return { fsType, removable: drive.removable };
+			return {
+				fsType,
+				removable: drive.removable,
+				encrypted: volume !== null,
+			};
+		},
+
+		unlock({ driveId, expect, partition, slot }) {
+			if (slots.has(slot))
+				throw new NeoError(
+					"CONFLICT",
+					"That place is taken by another data disk",
+				);
+			const drive = table.find(driveId, expect);
+			requireChangeable(drive);
+			const part = partitionOf(drive, partition);
+			const found = part.uuid === null ? undefined : inside.get(part.uuid);
+			if (part.fsType !== "crypto_LUKS" || !found)
+				throw new NeoError("INVALID", "That partition is not encrypted");
+			if (keys.get(slot) !== part.uuid)
+				throw new NeoError(
+					"CONFLICT",
+					"This system has no key for this disk. On the server, run: sudo neo disks use-again",
+				);
+			return { ...found, diskId: markers.get(found.uuid)?.diskId ?? null };
 		},
 
 		start({ slot }) {
 			const state = slotAt(slot);
-			if (!whereIs(state.uuid))
+			if (!whereIs(state))
 				throw new NeoError(
 					"UNAVAILABLE",
 					"The disk did not mount. Check that it is connected.",
@@ -317,7 +363,7 @@ export function createMockDataDisks(
 			const drive = table.find(driveId, expect);
 			if (!drive.removable)
 				throw new NeoError("CONFLICT", "Only a removable drive can be ejected");
-			if (!drive.partitions.some((p) => p.uuid === state.uuid))
+			if (whereIs(state)?.drive !== drive)
 				throw new NeoError("CONFLICT", "That disk is not on this drive");
 			state.mounted = false;
 			apply(slot, state);
@@ -329,21 +375,28 @@ export function createMockDataDisks(
 			return { ok: true };
 		},
 
-		restore({ slot, uuid, fsType, removable }) {
+		restore({ slot, uuid, fsType, removable, encrypted }) {
 			const existing = slots.get(slot);
 			if (existing && existing.uuid !== uuid)
 				throw new NeoError(
 					"CONFLICT",
 					"That place is taken by another data disk",
 				);
+			const volume = encrypted ? (keys.get(slot) ?? null) : null;
+			if (encrypted && volume === null)
+				throw new NeoError(
+					"CONFLICT",
+					"This disk is encrypted and this system has no key for it. On the server, run: sudo neo disks use-again",
+				);
 			const state: Slot = existing ?? {
 				uuid,
+				volume,
 				fsType,
 				removable,
 				diskId: markers.get(uuid)?.diskId ?? null,
 				mounted: false,
 			};
-			state.mounted = whereIs(uuid) !== null;
+			state.mounted = whereIs(state) !== null;
 			slots.set(slot, state);
 			apply(slot, state);
 			return { ok: true, mounted: state.mounted };
@@ -360,7 +413,7 @@ export function createMockDataDisks(
 				slots: DATA_SLOTS.flatMap((slot) => {
 					const state = slots.get(slot);
 					if (!state) return [];
-					const at = whereIs(state.uuid);
+					const at = whereIs(state);
 					const total = at?.part.sizeBytes ?? null;
 					const mounted = state.mounted && at !== null;
 					return [
@@ -372,6 +425,8 @@ export function createMockDataDisks(
 							unit: mounted ? "active" : "inactive",
 							result: "success",
 							present: at !== null,
+							encrypted: state.volume !== null,
+							locked: state.volume !== null && at !== null && !mounted,
 							driveId: at?.drive.id ?? null,
 							mounted,
 							ours: mounted,

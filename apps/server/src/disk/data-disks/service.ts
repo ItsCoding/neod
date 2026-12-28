@@ -4,6 +4,7 @@ import {
 	DATA_DISK_FS,
 	DATA_SLOTS,
 	type DataDiskAttachInput,
+	DataDiskAttachResult,
 	type DataDiskEjectArgs,
 	DataDiskFs,
 	type DataDiskList,
@@ -13,6 +14,7 @@ import {
 	type DataDiskSlotStatus,
 	type DataDiskState,
 	DataDiskStatus,
+	DataDiskUnlockResult,
 	type DataDiskView,
 	type DataSlot,
 	DRIVE_CHANGED_MESSAGE,
@@ -350,6 +352,8 @@ export class DataDisks {
 			path: dataDiskPath(row.slot),
 			state,
 			fsType: fsType.success ? fsType.data : null,
+			encrypted: row.encrypted,
+			locked: at?.locked === true && at.uuid === row.fsUuid,
 			removable: row.removable,
 			driveId: !row.finished
 				? unreadable
@@ -742,8 +746,80 @@ export class DataDisks {
 			origin: "kept",
 			createdAt: now,
 		});
-		this.deps.store.update(slot, { finished: true, lastMountedAt: now });
+		this.deps.store.update(slot, {
+			encrypted: at.encrypted,
+			finished: true,
+			lastMountedAt: now,
+		});
 		return name;
+	}
+
+	/**
+	 * Connects an encrypted disk of an earlier system, with its files, after this system was given a key for it
+	 * (`neo disks use-again`): at the place neod remembers it at, or as a new disk of a free one.
+	 */
+	async useAgain(slot: DataSlot, partition: string): Promise<string> {
+		this.requireIdle();
+		const { drives } = await listDrives(this.deps.helper);
+		const drive = drives.find((d) =>
+			d.partitions.some((p) => p.path === partition),
+		);
+		if (!drive) throw new NeoError("NOT_FOUND", "That partition is not there");
+		const row = this.deps.store.get(slot);
+		if (row && !row.finished) throw new NeoError("CONFLICT", UNFINISHED);
+		return this.hold(async () => {
+			const at = {
+				driveId: drive.id,
+				expect: driveLayoutDigest(drive),
+				partition,
+				slot,
+			};
+			const found = DataDiskUnlockResult.parse(
+				await this.deps.helper.call("datadisk.unlock", at),
+			);
+			const known = this.deps.store
+				.list()
+				.find((r) => r.slot === slot || r.fsUuid === found.uuid);
+			if (known && (known.slot !== slot || known.fsUuid !== found.uuid))
+				throw new NeoError(
+					"CONFLICT",
+					known.slot === slot
+						? `neod remembers another disk there, ${known.name}. Choose another place.`
+						: `neod remembers this disk as ${known.name}: use its place, ${known.slot}`,
+				);
+			const diskId =
+				row?.diskId ?? found.diskId ?? randomBytes(16).toString("hex");
+			const result = DataDiskAttachResult.parse(
+				await this.deps.helper.call("datadisk.attach", {
+					...at,
+					uuid: found.uuid,
+					diskId,
+					takeOver: false,
+				}),
+			);
+			const now = this.deps.clock();
+			const name = row?.name ?? this.plainName(slot, null);
+			if (!row)
+				this.deps.store.add({
+					slot,
+					name,
+					diskId,
+					fsType: result.fsType,
+					fsUuid: found.uuid,
+					driveId: drive.id,
+					removable: result.removable,
+					origin: "kept",
+					createdAt: now,
+				});
+			this.deps.store.update(slot, {
+				...result,
+				driveId: drive.id,
+				ejected: false,
+				finished: true,
+				lastMountedAt: now,
+			});
+			return name;
+		});
 	}
 
 	/** The name asked for when no other disk has it, else "Disk 1" and on. */
@@ -821,6 +897,7 @@ export class DataDisks {
 						uuid: row.fsUuid,
 						fsType: DataDiskFs.parse(row.fsType),
 						removable: row.removable,
+						encrypted: row.encrypted,
 					}),
 				).mounted;
 			} catch (error) {

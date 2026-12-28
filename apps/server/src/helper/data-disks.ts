@@ -12,6 +12,7 @@ import {
 	DataFsUuid,
 	DataSlot,
 	type Drive,
+	dataDiskOpenUnit,
 	dataDiskUnit,
 	driveLayoutDigest,
 	NeoError,
@@ -27,7 +28,12 @@ import {
 	dropInName,
 	parseDataUnit,
 	renderDataUnit,
+	renderOpenUnit,
+	shownId,
+	volumeDropInName,
+	volumeDropInText,
 } from "./data-disk-units.js";
+import { createVolumes, type OpenVolume } from "./data-disk-volume.js";
 import type { DiskChildRefusal, DiskChildRequest } from "./disk-child.js";
 import { createDriveKit, type DriveKit, readerSandbox } from "./drive-kit.js";
 import {
@@ -42,8 +48,8 @@ import type { Handlers, OpContext, OpsModule } from "./ops.js";
 import type { UnitStore } from "./units.js";
 
 /**
- * The root operations of data disks: `datadisk.peek`, `erase`, `attach`, `start`, `stop`, `eject`, `detach`, `restore`,
- * `folder` and `status`. They follow drive-ops.ts: shapes only come in; the drive is read again as root, found by its id and
+ * The root operations of data disks: `datadisk.peek`, `erase`, `attach`, `unlock`, `start`, `stop`, `eject`, `detach`,
+ * `restore`, `folder` and `status`. They follow drive-ops.ts: shapes only come in; the drive is read again as root, found by its id and
  * pinned by its layout digest, probed with `blkid`, judged by `eligibility`; programs have fixed paths and run in transient
  * units. Two things are added:
  *
@@ -51,6 +57,8 @@ import type { UnitStore } from "./units.js";
  *    disk (or, to look at a disk before the owner decides, in a unit with a mount namespace of its own and a read only mount).
  *  - The installer makes the eight mount folders once, immutable, so nothing is written to the system disk in the place of a
  *    disk that is missing. Nothing here changes them: a folder that is missing or not protected is refused.
+ *  - On a system with an encrypted root a disk that is erased is encrypted too (data-disk-volume.ts). Its partition then shows
+ *    the id of the volume; the file system, and its id, are only there while the volume is open.
  *
  * None of these is in `AGENT_HELPER_OPS`: a second box has no data disks.
  */
@@ -71,6 +79,7 @@ export const DATA_DISK_BINS = {
 	dumpe2fs: "/usr/sbin/dumpe2fs",
 	e2fsck: "/usr/sbin/e2fsck",
 	xfsRepair: "/usr/sbin/xfs_repair",
+	cryptsetup: "/usr/sbin/cryptsetup",
 	node: process.execPath,
 } as const;
 
@@ -114,6 +123,8 @@ const CHILD_SCRIPT = fileURLToPath(
 
 const STACKS_GROUP = "neo-stacks";
 const NEO_USER = "neo";
+/** What `blkid` calls an encrypted volume. */
+const LUKS = "crypto_LUKS";
 const GPT_LINUX = "0FC63DAF-8483-4772-8E79-3D69D8477DE4";
 const MINUTE = 60_000;
 /** The host's mount table and root, as the helper reaches them from its sandbox. */
@@ -242,6 +253,10 @@ const NO_FOLDER =
 	"The folder for this disk is missing or not protected. Run the neod installer again. If it stays, the system disk cannot protect it and neod cannot use data disks on this server.";
 const NO_FLAGS =
 	"The system disk cannot protect the folder for a data disk, so neod does not use data disks on this server.";
+const NO_KEY =
+	"This disk is encrypted and this system has no key for it. On the server, run: sudo neo disks use-again";
+const NOT_OPENED =
+	"neod could not open this encrypted disk. Nothing was changed on it.";
 const STILL_TAKEN =
 	"The disk could not be added, and neod could not take it out again: its place is still taken. Remove it from that place, or it mounts at the next start.";
 const BUSY_DISK =
@@ -258,6 +273,7 @@ export function createDataDiskOpsModule(
 ): OpsModule & { ops: Pick<Handlers, DataDiskOp> } {
 	const pathOf = (slot: DataSlot): string => join(deps.root, slot);
 	const slotKey = (slot: DataSlot): string => `slot:${slot}`;
+	const volumes = createVolumes(deps, kit);
 
 	async function program(
 		scope: string,
@@ -362,9 +378,13 @@ export function createDataDiskOpsModule(
 
 	/**
 	 * Refuses when anything sits on the drive (a mapping, an array, a cache), asked of the kernel itself: `/sys/block` lists
-	 * every partition it knows, also one the list of drives does not. What cannot be asked counts as taken.
+	 * every partition it knows, also one the list of drives does not. What cannot be asked counts as taken. `but` is the
+	 * volume the operation itself has open there.
 	 */
-	async function requireNothingOnTop(drive: Drive): Promise<void> {
+	async function requireNothingOnTop(
+		drive: Drive,
+		but?: OpenVolume,
+	): Promise<void> {
 		const kname = drive.path.slice("/dev/".length);
 		const base = `${DRIVES_FIXED.sysBlock}/${kname}`;
 		const unknown = () =>
@@ -377,7 +397,7 @@ export function createDataDiskOpsModule(
 		]) {
 			const holders = await deps.drives.listDir(`${dir}/holders`);
 			if (holders === null) throw unknown();
-			if (holders.length > 0)
+			if (holders.some((h) => h !== but?.kname))
 				throw new NeoError("CONFLICT", "Another device uses this drive");
 		}
 	}
@@ -496,6 +516,19 @@ export function createDataDiskOpsModule(
 		return number;
 	}
 
+	/** The same for the file system of a slot, which for an encrypted disk is on the open volume. */
+	async function mountedNumber(
+		slot: DataSlot,
+		unit: DataUnit,
+		partition: string,
+	): Promise<string> {
+		if (unit.volume === null) return deviceNumberOf(partition);
+		const open = await volumes.at(slot, unit.volume, partition);
+		if (open === null)
+			throw new NeoError("UNAVAILABLE", "The disk is not open");
+		return open.device;
+	}
+
 	/** Refused when a second device carries the file system id: a unit names the id, not the device. */
 	async function requireOneDevice(
 		scope: string,
@@ -532,7 +565,10 @@ export function createDataDiskOpsModule(
 		}
 	}
 
-	async function topAt(slot: DataSlot, uuid: string): Promise<SlotTop> {
+	async function topAt(slot: DataSlot, unit: DataUnit): Promise<SlotTop> {
+		// Asked first, so that a stranger under the volume's name is refused before anything is taken off.
+		const open =
+			unit.volume === null ? null : await volumes.at(slot, unit.volume);
 		const table = await deps.drives.readText(HOST_MOUNTS, 4 * 1024 * 1024);
 		if (table === null) return "other";
 		const path = pathOf(slot);
@@ -542,7 +578,12 @@ export function createDataDiskOpsModule(
 		const stack = mounts.filter((m) => m.mountPoint === path).map((m) => m.dev);
 		const top = stack.at(-1);
 		if (top === undefined) return "none";
-		const ours = await unitDevice(uuid);
+		const ours =
+			unit.volume === null
+				? await unitDevice(unit.uuid)
+				: (open?.device ?? null);
+		// The volume of a disk that was pulled out stays open with nothing under it.
+		if (top === ours && open?.gone) return "gone";
 		if (top === ours)
 			return stack.every((d) => d === ours) ? "ours" : "ours-over";
 		return (await deviceGone(top)) ? "gone" : "other";
@@ -555,13 +596,13 @@ export function createDataDiskOpsModule(
 	 */
 	async function freeSlot(
 		slot: DataSlot,
-		uuid: string,
+		unit: DataUnit,
 		keep = false,
 	): Promise<void> {
 		const path = pathOf(slot);
 		let stopped = false;
 		for (let tries = 0; tries < 8; tries += 1) {
-			const top = await topAt(slot, uuid);
+			const top = await topAt(slot, unit);
 			if (top === "other")
 				throw new NeoError(
 					"CONFLICT",
@@ -595,13 +636,24 @@ export function createDataDiskOpsModule(
 		}
 	}
 
-	/** Takes a slot away: its unit stopped and removed. Neither the disk nor the slot folder is touched. */
+	/** Takes the disk off its slot, and closes it when it is encrypted. */
+	async function letGo(slot: DataSlot, unit: DataUnit): Promise<void> {
+		await freeSlot(slot, unit);
+		if (unit.volume !== null) await volumes.close(slot, unit.volume);
+	}
+
+	/**
+	 * Takes a slot away: its units stopped and removed. Neither the disk nor the slot folder is touched, and the keys of an
+	 * encrypted disk stay: without them only its recovery key opens it.
+	 */
 	async function release(slot: DataSlot, unit: DataUnit): Promise<void> {
-		await freeSlot(slot, unit.uuid);
+		await letGo(slot, unit);
 		await deps.units.disableNow(dataDiskUnit(slot));
 		if ((await stateAt(slot)).mounted)
 			throw new NeoError("CONFLICT", BUSY_DISK);
-		await deps.units.removeOwnedUnit(dropInName(unit.uuid));
+		await deps.units.removeOwnedUnit(dropInName(shownId(unit)));
+		await deps.units.removeOwnedUnit(volumeDropInName(slot));
+		await deps.units.removeOwnedUnit(dataDiskOpenUnit(slot));
 		await deps.units.removeOwnedUnit(dataDiskUnit(slot));
 	}
 
@@ -611,7 +663,17 @@ export function createDataDiskOpsModule(
 			dataDiskUnit(slot),
 			renderDataUnit(slot, unit, deps.root),
 		);
-		await deps.units.writeOwnedUnit(dropInName(unit.uuid), DROP_IN_TEXT);
+		if (unit.volume !== null) {
+			await deps.units.writeOwnedUnit(
+				dataDiskOpenUnit(slot),
+				renderOpenUnit(slot, unit.volume),
+			);
+			await deps.units.writeOwnedUnit(
+				volumeDropInName(slot),
+				volumeDropInText(slot),
+			);
+		}
+		await deps.units.writeOwnedUnit(dropInName(shownId(unit)), DROP_IN_TEXT);
 	}
 
 	async function uuidTakenElsewhere(slot: DataSlot, uuid: string) {
@@ -625,19 +687,89 @@ export function createDataDiskOpsModule(
 
 	/**
 	 * The drive of a disk a unit is written for without the owner looking: judged by the rule of every other operation, where
-	 * only its being a data disk and its mount at that slot do not count.
+	 * only its being a data disk, its own open volume and its mount at that slot do not count.
 	 */
 	async function requireDataPlace(
 		driveId: string,
 		device: string,
-		fsType: DataDiskFs,
-		path: string,
+		unit: DataUnit,
+		slot: DataSlot,
 	): Promise<void> {
 		const { drive, facts } = await kit.find(driveId);
 		const sigs = await kit.signatures(driveId, drive);
-		if (sigs.get(device)?.type !== fsType)
+		if (sigs.get(device)?.type !== (unit.volume ? LUKS : unit.fsType))
 			throw new NeoError("CONFLICT", CHANGED);
-		kit.requireChangeable(besideItsMount(drive, path), facts, sigs);
+		kit.requireChangeable(
+			besideItsMount(
+				besideItsVolume(drive, await openPartition(slot, unit)),
+				pathOf(slot),
+			),
+			facts,
+			sigs,
+		);
+	}
+
+	/** The partition the open volume of a unit lies on; null when it is closed or not encrypted. */
+	async function openPartition(
+		slot: DataSlot,
+		unit: DataUnit,
+	): Promise<string | null> {
+		if (unit.volume === null) return null;
+		const open = await volumes.at(slot, unit.volume);
+		return open?.on.length === 1 ? `/dev/${open.on[0]}` : null;
+	}
+
+	/** The drive without the open volume on that partition. One on another partition still counts, and what is on top of it. */
+	function besideItsVolume(drive: Drive, partition: string | null): Drive {
+		if (partition === null) return drive;
+		const partitions = drive.partitions.map((p) =>
+			p.path === partition
+				? { ...p, use: p.use.filter((u) => u !== "luks") }
+				: p,
+		);
+		return {
+			...drive,
+			partitions,
+			use: drive.use.filter(
+				(u) => u !== "luks" || partitions.some((p) => p.use.includes("luks")),
+			),
+		};
+	}
+
+	/** The pinned drive, after what a cut off set up left open on it was closed. */
+	async function findCleared(driveId: string, expect: string) {
+		const found = await kit.findPinned(driveId, expect);
+		const hasUnit = (slot: DataSlot) =>
+			unitAt(slot).then(
+				(unit) => unit !== null,
+				() => true,
+			);
+		return (await volumes.closeLeft(found.drive, hasUnit))
+			? kit.findPinned(driveId, expect)
+			: found;
+	}
+
+	/**
+	 * Works with the open volume of a partition and closes it again, also when that fails. The first error is the one told.
+	 */
+	async function withVolume<T>(
+		scope: string,
+		slot: DataSlot,
+		volume: string,
+		partition: string,
+		work: (open: OpenVolume) => Promise<T>,
+	): Promise<T> {
+		let result: T;
+		try {
+			const open = await volumes.open(scope, slot, volume, partition);
+			if (open === null) throw new NeoError("UNAVAILABLE", NOT_OPENED);
+			result = await work(open);
+		} catch (error) {
+			await volumes.close(slot, volume).catch(() => {});
+			throw error;
+		}
+		await volumes.close(slot, volume);
+		return result;
 	}
 
 	/** The drive without its being a data disk and without its mount at that slot; everything else still counts. */
@@ -762,10 +894,13 @@ export function createDataDiskOpsModule(
 			if ((await unitAt(slot)) !== null) throw new NeoError("CONFLICT", TAKEN);
 			await requireBare(slot);
 			await requireSlotFolder(slot);
-			const { drive, facts } = await kit.findPinned(args.driveId, args.expect);
+			const encrypted = await volumes.rootEncrypted();
+			const { drive, facts } = await findCleared(args.driveId, args.expect);
+			await volumes.requireNameFree(slot);
 			const sameMedium = await kit.sameMedium(drive);
 			const sigs = await kit.signatures(args.driveId, drive);
 			kit.requireChangeable(drive, facts, sigs);
+			if (encrypted) await requireTool(deps.bins.cryptsetup, "cryptsetup");
 			await requireTool(deps.bins.mkfs, "mkfs.ext4");
 			await requireTool(deps.bins.sfdisk, "sfdisk");
 			const ownerGid = await loginGid();
@@ -774,118 +909,195 @@ export function createDataDiskOpsModule(
 					"CONFLICT",
 					"This drive is not empty. Look at it again.",
 				);
-			await kit.recheck(args.driveId, drive, sigs);
-			await requireNothingOnTop(drive);
-			await kit.requireUnheld(args.driveId, drive);
-
-			ctx?.progress?.({ step: "erase" });
-			const old = drive.partitions
-				.map((p) => p.path)
-				.filter((p) => p !== drive.path);
-			for (const [i, path] of [...old, drive.path].entries()) {
-				await sameMedium();
-				const wiped = await program(args.driveId, deps.bins.wipefs, [
-					"--all",
-					"--",
-					path,
-				]);
-				if (wiped.code !== 0)
-					throw new NeoError(
-						"UNAVAILABLE",
-						i === 0
-							? "The old contents could not be cleared"
-							: "The old contents could only be cleared in part. What was cleared is gone.",
-					);
+			// Both keys are written before anything on the drive changes, so that no disk is ever locked with a key that is
+			// nowhere. They go again when the disk was not made ready: then there is nothing they open.
+			const volume = encrypted ? randomUUID() : null;
+			if (volume !== null)
+				await volumes.keys(args.driveId, { action: "make", slot, volume });
+			try {
+				return await overwrite({
+					args,
+					drive,
+					sigs,
+					sameMedium,
+					ownerGid,
+					volume,
+					ctx,
+				});
+			} catch (error) {
+				if (volume !== null) {
+					await volumes.close(slot, volume).catch(() => {});
+					await volumes
+						.keys(args.driveId, { action: "drop", slot, volume })
+						.catch(() => {});
+				}
+				throw error;
 			}
-			// The new table's id.
-			const tableId = randomUUID();
-			await sameMedium();
-			const written = await program(
-				args.driveId,
-				deps.bins.sfdisk,
-				["--wipe", "always", "--wipe-partitions", "always", "--", drive.path],
-				{
-					stdin: `label: gpt\nlabel-id: ${tableId}\ntype=${GPT_LINUX}, name=neod-data\n`,
-					timeoutMs: 2 * MINUTE,
-				},
-			);
-			const failed = "The drive could not be erased. It may be empty now.";
-			if (written.code !== 0) throw new NeoError("UNAVAILABLE", failed);
-			const settle = () =>
-				program(args.driveId, deps.bins.udevadm, ["settle", "--timeout=15"]);
-			await settle();
-			const isNew = async ({ drive: d }: { drive: Drive }) =>
-				d.partitions.length === 1 &&
-				(await kit.tableIdOf(args.driveId, d.path)) === tableId;
-			let after = await kit.find(args.driveId);
-			let ready = await isNew(after);
-			for (let tries = 0; tries < 10 && !ready; tries += 1) {
-				await deps.sleep(1000);
-				after = await kit.find(args.driveId);
-				ready = await isNew(after);
-			}
-			const made = after.drive.partitions[0];
-			if (!ready || made?.number !== 1)
-				throw new NeoError("UNAVAILABLE", failed);
-			let there = false;
-			for (let tries = 0; tries < 10 && !there; tries += 1) {
-				there =
-					(
-						await program(args.driveId, deps.bins.test, ["-e", made.path], {
-							kind: "read",
-							capture: true,
-						})
-					).code === 0;
-				if (!there) await deps.sleep(1000);
-			}
-			if (!there) throw new NeoError("UNAVAILABLE", failed);
-
-			ctx?.progress?.({ step: "format" });
-			// Once more right before the file system: the same drive with the table just written, and still free.
-			const now = await kit.find(args.driveId);
-			if (driveLayoutDigest(now.drive) !== driveLayoutDigest(after.drive))
-				throw new NeoError("CONFLICT", CHANGED);
-			kit.requireChangeable(now.drive, now.facts, new Map());
-			await requireNothingOnTop(now.drive);
-			await sameMedium();
-			const formatted = await program(
-				args.driveId,
-				deps.bins.mkfs,
-				[
-					"-F",
-					"-q",
-					// 1 % kept for root instead of 5: on a large data disk the rest is a lot of room.
-					"-m",
-					"1",
-					"-L",
-					args.label === "" ? "neod-data" : args.label,
-					"-E",
-					[
-						"lazy_itable_init=1,lazy_journal_init=1",
-						// The owner's group may put things on the disk; the sticky bit keeps what is root's from being removed.
-						...(ownerGid === null
-							? []
-							: [`root_owner=0:${ownerGid}`, "root_perms=01775"]),
-					].join(","),
-					"--",
-					made.path,
-				],
-				{ timeoutMs: 10 * MINUTE },
-			);
-			if (formatted.code !== 0) throw new NeoError("UNAVAILABLE", failed);
-			await settle();
-			const uuid = DataFsUuid.safeParse(
-				(await kit.probe(args.driveId, made.path)).uuid,
-			);
-			if (!uuid.success) throw new NeoError("UNAVAILABLE", failed);
-			const done = await kit.find(args.driveId);
-			return {
-				partition: made.path,
-				uuid: uuid.data,
-				driveId: args.driveId,
-				expect: driveLayoutDigest(done.drive),
-			};
 		});
+	}
+
+	/** Puts one partition on a drive that was looked at, and a file system in it: in an encrypted volume when it has an id. */
+	async function overwrite({
+		args,
+		drive,
+		sigs,
+		sameMedium,
+		ownerGid,
+		volume,
+		ctx,
+	}: {
+		args: { driveId: string; slot: DataSlot; label: string };
+		drive: Drive;
+		sigs: Awaited<ReturnType<DriveKit["signatures"]>>;
+		sameMedium: () => Promise<void>;
+		ownerGid: number | null;
+		/** The id the encrypted volume gets; null for a plain disk. */
+		volume: string | null;
+		ctx: OpContext | undefined;
+	}) {
+		await kit.recheck(args.driveId, drive, sigs);
+		await requireNothingOnTop(drive);
+		await kit.requireUnheld(args.driveId, drive);
+
+		ctx?.progress?.({ step: "erase" });
+		const old = drive.partitions
+			.map((p) => p.path)
+			.filter((p) => p !== drive.path);
+		for (const [i, path] of [...old, drive.path].entries()) {
+			await sameMedium();
+			const wiped = await program(args.driveId, deps.bins.wipefs, [
+				"--all",
+				"--",
+				path,
+			]);
+			if (wiped.code !== 0)
+				throw new NeoError(
+					"UNAVAILABLE",
+					i === 0
+						? "The old contents could not be cleared"
+						: "The old contents could only be cleared in part. What was cleared is gone.",
+				);
+		}
+		// The new table's id.
+		const tableId = randomUUID();
+		await sameMedium();
+		const written = await program(
+			args.driveId,
+			deps.bins.sfdisk,
+			["--wipe", "always", "--wipe-partitions", "always", "--", drive.path],
+			{
+				stdin: `label: gpt\nlabel-id: ${tableId}\ntype=${GPT_LINUX}, name=neod-data\n`,
+				timeoutMs: 2 * MINUTE,
+			},
+		);
+		const failed = "The drive could not be erased. It may be empty now.";
+		if (written.code !== 0) throw new NeoError("UNAVAILABLE", failed);
+		const settle = () =>
+			program(args.driveId, deps.bins.udevadm, ["settle", "--timeout=15"]);
+		await settle();
+		const isNew = async ({ drive: d }: { drive: Drive }) =>
+			d.partitions.length === 1 &&
+			(await kit.tableIdOf(args.driveId, d.path)) === tableId;
+		let after = await kit.find(args.driveId);
+		let ready = await isNew(after);
+		for (let tries = 0; tries < 10 && !ready; tries += 1) {
+			await deps.sleep(1000);
+			after = await kit.find(args.driveId);
+			ready = await isNew(after);
+		}
+		const made = after.drive.partitions[0];
+		if (!ready || made?.number !== 1) throw new NeoError("UNAVAILABLE", failed);
+		let there = false;
+		for (let tries = 0; tries < 10 && !there; tries += 1) {
+			there =
+				(
+					await program(args.driveId, deps.bins.test, ["-e", made.path], {
+						kind: "read",
+						capture: true,
+					})
+				).code === 0;
+			if (!there) await deps.sleep(1000);
+		}
+		if (!there) throw new NeoError("UNAVAILABLE", failed);
+
+		ctx?.progress?.({ step: "format" });
+		// Once more right before each write: the same drive with the table just written, and still free.
+		const still = async (expected: Drive, open?: OpenVolume) => {
+			const now = await kit.find(args.driveId);
+			if (driveLayoutDigest(now.drive) !== driveLayoutDigest(expected))
+				throw new NeoError("CONFLICT", CHANGED);
+			kit.requireChangeable(
+				besideItsVolume(now.drive, open ? made.path : null),
+				now.facts,
+				new Map(),
+			);
+			await requireNothingOnTop(now.drive, open);
+			await sameMedium();
+		};
+		await still(after.drive);
+		let target = made.path;
+		if (volume !== null) {
+			if (!(await volumes.format(args.driveId, args.slot, volume, made.path)))
+				throw new NeoError("UNAVAILABLE", failed);
+			await settle();
+			let locked = await kit.find(args.driveId);
+			const isLocked = async () =>
+				(await isNew(locked)) && locked.drive.partitions[0]?.uuid === volume;
+			for (let tries = 0; tries < 10 && !(await isLocked()); tries += 1) {
+				await deps.sleep(1000);
+				locked = await kit.find(args.driveId);
+			}
+			if (!(await isLocked())) throw new NeoError("UNAVAILABLE", failed);
+			const open = await volumes.open(
+				args.driveId,
+				args.slot,
+				volume,
+				made.path,
+			);
+			if (open === null) throw new NeoError("UNAVAILABLE", failed);
+			await settle();
+			await still(locked.drive, open);
+			target = open.path;
+		}
+		const formatted = await program(
+			args.driveId,
+			deps.bins.mkfs,
+			[
+				"-F",
+				"-q",
+				// 1 % kept for root instead of 5: on a large data disk the rest is a lot of room.
+				"-m",
+				"1",
+				"-L",
+				args.label === "" ? "neod-data" : args.label,
+				"-E",
+				[
+					"lazy_itable_init=1,lazy_journal_init=1",
+					// The owner's group may put things on the disk; the sticky bit keeps what is root's from being removed.
+					...(ownerGid === null
+						? []
+						: [`root_owner=0:${ownerGid}`, "root_perms=01775"]),
+				].join(","),
+				"--",
+				target,
+			],
+			{ timeoutMs: 10 * MINUTE },
+		);
+		if (formatted.code !== 0) throw new NeoError("UNAVAILABLE", failed);
+		await settle();
+		const uuid = DataFsUuid.safeParse(
+			(await kit.probe(args.driveId, target)).uuid,
+		);
+		if (!uuid.success) throw new NeoError("UNAVAILABLE", failed);
+		if (volume !== null) await volumes.close(args.slot, volume);
+		const done = await kit.find(args.driveId);
+		return {
+			partition: made.path,
+			uuid: uuid.data,
+			driveId: args.driveId,
+			expect: driveLayoutDigest(done.drive),
+			encrypted: volume !== null,
+		};
 	}
 
 	/** `checkFiles` with its programs in units; refused when the disk must not be mounted with what is on it. */
@@ -971,61 +1183,98 @@ export function createDataDiskOpsModule(
 			kit.exclusive(args.driveId, async () => {
 				if ((await unitAt(slot)) !== null)
 					throw new NeoError("CONFLICT", TAKEN);
-				const { drive, facts } = await kit.findPinned(
-					args.driveId,
-					args.expect,
-				);
+				const { drive, facts } = await findCleared(args.driveId, args.expect);
 				const sigs = await kit.signatures(args.driveId, drive);
 				kit.requireChangeable(drive, facts, sigs);
 				kit.partitionOf(drive, partition);
 				const sig = sigs.get(partition);
-				const fsType = DataDiskFs.safeParse(sig?.type);
-				if (!fsType.success)
-					throw new NeoError(
-						"INVALID",
-						"neod can keep disks that were made for Linux",
-					);
-				if (sig?.uuid !== uuid) throw new NeoError("CONFLICT", CHANGED);
-				await requireOneDevice(args.driveId, uuid, partition);
+				const notOurs = new NeoError(
+					"INVALID",
+					"neod can keep disks that were made for Linux",
+				);
+				// An encrypted disk is taken only when the key of this place was made for it.
+				const volume =
+					sig?.type === LUKS
+						? await volumes.keys(args.driveId, { action: "volume", slot })
+						: null;
+				if (sig?.type === LUKS && (volume === null || volume !== sig.uuid))
+					throw notOurs;
+				if (volume === null) {
+					if (!DataDiskFs.safeParse(sig?.type).success) throw notOurs;
+					if (sig?.uuid !== uuid) throw new NeoError("CONFLICT", CHANGED);
+				}
+				const shown = volume ?? uuid;
+				await requireOneDevice(args.driveId, shown, partition);
 				/** Right before a write: the same drive, still free, and nothing on top of it. */
-				const stillFree = async () => {
-					await kit.recheck(args.driveId, drive, sigs);
-					await requireNothingOnTop(drive);
+				const stillFree = async (open?: OpenVolume) => {
+					await kit.recheck(args.driveId, drive, sigs, (d) =>
+						besideItsVolume(d, open ? partition : null),
+					);
+					await requireNothingOnTop(drive, open);
 				};
 				// Everything attach can refuse the slot for is asked before the disk is written to, and again later.
 				await requireBare(slot);
 				await requireSlotFolder(slot);
+				if (volume !== null) await volumes.requireNameFree(slot);
 				ctx?.progress?.({ step: "check-files" });
-				const refusal =
-					fsType.data === "ext4"
-						? await ext4Refusal(args.driveId, partition)
-						: null;
-				if (refusal === "errors") throw new NeoError("CONFLICT", ERRORS);
-				if (refusal !== null) throw new NeoError("UNAVAILABLE", UNCHECKED);
-				// Everything a disk can be refused for is looked at before anything is written to it.
-				const look = await lookAt(args.driveId, partition, fsType.data);
-				if (look === null) throw new NeoError("UNAVAILABLE", NOT_MOUNTED);
-				if (look.neodTaken) throw new NeoError("CONFLICT", NEOD_TAKEN);
-				if (
-					look.marker !== null &&
-					look.marker.diskId !== args.diskId &&
-					!args.takeOver
-				)
-					throw new NeoError("CONFLICT", REFUSALS["marker-foreign"]);
-				await stillFree();
-				await check(args.driveId, partition, fsType.data);
+				/** Looks at the file system on `device`, which is the partition or the volume that is open on it. */
+				const judge = async (
+					device: string,
+					found: { type: string | null; uuid: string | null } | undefined,
+					open?: OpenVolume,
+				): Promise<DataDiskFs> => {
+					const fsType = DataDiskFs.safeParse(found?.type);
+					if (!fsType.success) throw notOurs;
+					if (found?.uuid !== uuid) throw new NeoError("CONFLICT", CHANGED);
+					const refusal =
+						fsType.data === "ext4"
+							? await ext4Refusal(args.driveId, device)
+							: null;
+					if (refusal === "errors") throw new NeoError("CONFLICT", ERRORS);
+					if (refusal !== null) throw new NeoError("UNAVAILABLE", UNCHECKED);
+					// Everything a disk can be refused for is looked at before anything is written to it.
+					const look = await lookAt(args.driveId, device, fsType.data);
+					if (look === null) throw new NeoError("UNAVAILABLE", NOT_MOUNTED);
+					if (look.neodTaken) throw new NeoError("CONFLICT", NEOD_TAKEN);
+					if (
+						look.marker !== null &&
+						look.marker.diskId !== args.diskId &&
+						!args.takeOver
+					)
+						throw new NeoError("CONFLICT", REFUSALS["marker-foreign"]);
+					await stillFree(open);
+					await check(args.driveId, device, fsType.data);
+					return fsType.data;
+				};
+				// Closed again after the look: the unit written below is what opens it from then on.
+				const fsType =
+					volume === null
+						? await judge(partition, sig)
+						: await withVolume(
+								args.driveId,
+								slot,
+								volume,
+								partition,
+								async (open) =>
+									judge(
+										open.path,
+										await kit.probe(args.driveId, open.path),
+										open,
+									),
+							);
 
 				// The checks can take long on a large disk: the drive once more.
 				await stillFree();
 				// A copy of the disk may have been plugged in meanwhile.
-				await requireOneDevice(args.driveId, uuid, partition);
+				await requireOneDevice(args.driveId, shown, partition);
 				ctx?.progress?.({ step: "protect" });
 				await requireBare(slot);
 				await requireSlotFolder(slot);
 				const path = pathOf(slot);
 				const unit: DataUnit = {
 					uuid,
-					fsType: fsType.data,
+					volume,
+					fsType,
 					removable: drive.removable,
 				};
 				try {
@@ -1039,7 +1288,7 @@ export function createDataDiskOpsModule(
 					}
 					const mounted = await mountedFrom(args.driveId, path);
 					if (
-						mounted?.uuid !== uuid ||
+						mounted?.uuid !== shown ||
 						mounted.drive.id !== args.driveId ||
 						mounted.partition !== partition
 					)
@@ -1050,7 +1299,7 @@ export function createDataDiskOpsModule(
 						{
 							action: "prepare",
 							root: path,
-							device: await deviceNumberOf(partition),
+							device: await mountedNumber(slot, unit, partition),
 							marker: {
 								format: "neod-disk",
 								v: 1,
@@ -1072,22 +1321,99 @@ export function createDataDiskOpsModule(
 					}
 					throw error;
 				}
-				return { fsType: fsType.data, removable: drive.removable };
+				return {
+					fsType,
+					removable: drive.removable,
+					encrypted: volume !== null,
+				};
 			}),
 		);
+	}
+
+	/**
+	 * An encrypted data disk of an earlier system: this system gets a key of its own for it, and the answer says what is in it.
+	 * Where it has one already the recovery key is not needed. Only looks at the files; the attach that follows does the rest.
+	 */
+	async function unlock(args: {
+		driveId: string;
+		expect: string;
+		partition: string;
+		slot: DataSlot;
+	}) {
+		await deps.hostBusy();
+		const { slot, partition, driveId } = args;
+		return exclusiveFor(slot, driveId, async () => {
+			if ((await unitAt(slot)) !== null) throw new NeoError("CONFLICT", TAKEN);
+			await requireBare(slot);
+			await requireSlotFolder(slot);
+			const { drive, facts } = await findCleared(driveId, args.expect);
+			await volumes.requireNameFree(slot);
+			const sigs = await kit.signatures(driveId, drive);
+			kit.requireChangeable(drive, facts, sigs);
+			kit.partitionOf(drive, partition);
+			const sig = sigs.get(partition);
+			const volume = DataFsUuid.safeParse(sig?.uuid);
+			if (sig?.type !== LUKS || !volume.success)
+				throw new NeoError("INVALID", "That partition is not encrypted");
+			await requireTool(deps.bins.cryptsetup, "cryptsetup");
+			await requireOneDevice(driveId, volume.data, partition);
+			await kit.recheck(driveId, drive, sigs);
+			await requireNothingOnTop(drive);
+			const id = volume.data;
+			const look = () =>
+				withVolume(driveId, slot, id, partition, async (open) => {
+					const inside = await kit.probe(driveId, open.path);
+					const fsType = DataDiskFs.safeParse(inside.type);
+					const uuid = DataFsUuid.safeParse(inside.uuid);
+					if (!fsType.success || !uuid.success)
+						throw new NeoError(
+							"INVALID",
+							"There is no data disk of neod in that partition",
+						);
+					const found = await lookAt(driveId, open.path, fsType.data);
+					if (found === null) throw new NeoError("UNAVAILABLE", NOT_MOUNTED);
+					return {
+						uuid: uuid.data,
+						fsType: fsType.data,
+						diskId: found.marker?.diskId ?? null,
+					};
+				});
+			// A key that was cut off before the disk took it is there and opens nothing: then it is made again.
+			const held = await volumes.keys(driveId, { action: "volume", slot });
+			if (held === id && (await volumes.opens(driveId, slot, partition)))
+				return look();
+			await volumes.keys(driveId, {
+				action: "adopt",
+				slot,
+				volume: id,
+				device: partition,
+			});
+			return look();
+		});
 	}
 
 	async function start(args: { slot: DataSlot }) {
 		return kit.exclusive(slotKey(args.slot), async () => {
 			const { slot } = args;
 			const unit = await requireUnit(slot);
-			await freeSlot(slot, unit.uuid, true);
-			await requireOneDevice(slot, unit.uuid);
-			if ((await topAt(slot, unit.uuid)) === "none")
+			await freeSlot(slot, unit, true);
+			await requireOneDevice(slot, shownId(unit));
+			if ((await topAt(slot, unit)) === "none") {
 				await requireSlotFolder(slot);
+				// Closed first unless it is open as it should be: a volume whose disk was pulled out leads nowhere, and one that
+				// was closed by hand still counts as open for its unit.
+				if (unit.volume !== null) {
+					const open = await volumes.at(slot, unit.volume);
+					if (open === null || open.gone)
+						await volumes.close(slot, unit.volume);
+				}
+			}
 			try {
 				await deps.units.start(dataDiskUnit(slot));
 			} catch {
+				// Not left open with nothing mounted from it.
+				if (unit.volume !== null)
+					await volumes.close(slot, unit.volume).catch(() => {});
 				throw new NeoError(
 					"UNAVAILABLE",
 					"The disk did not mount. Check that it is connected.",
@@ -1100,7 +1426,7 @@ export function createDataDiskOpsModule(
 	async function stop(args: { slot: DataSlot }) {
 		return kit.exclusive(slotKey(args.slot), async () => {
 			const unit = await requireUnit(args.slot);
-			await freeSlot(args.slot, unit.uuid);
+			await letGo(args.slot, unit);
 			return { ok: true as const };
 		});
 	}
@@ -1122,7 +1448,7 @@ export function createDataDiskOpsModule(
 						"CONFLICT",
 						"Only a removable drive can be ejected",
 					);
-				if (!drive.partitions.some((p) => p.uuid === unit.uuid))
+				if (!drive.partitions.some((p) => p.uuid === shownId(unit)))
 					throw new NeoError("CONFLICT", "That disk is not on this drive");
 				const path = pathOf(args.slot);
 				if (drive.partitions.some((p) => p.mountpoints.some((m) => m !== path)))
@@ -1134,11 +1460,17 @@ export function createDataDiskOpsModule(
 				// mount aside. Taking it out stays possible while the disks of the machines cannot be told, or when it is
 				// write protected.
 				kit.requireChangeable(
-					{ ...besideItsMount(drive, path), readOnly: false },
+					{
+						...besideItsMount(
+							besideItsVolume(drive, await openPartition(args.slot, unit)),
+							path,
+						),
+						readOnly: false,
+					},
 					{ ...facts, machineDisksUnknown: false },
 					await kit.signatures(args.driveId, drive),
 				);
-				await freeSlot(args.slot, unit.uuid);
+				await letGo(args.slot, unit);
 				await program(args.driveId, deps.bins.blockdev, [
 					"--flushbufs",
 					drive.path,
@@ -1177,6 +1509,7 @@ export function createDataDiskOpsModule(
 		uuid: string;
 		fsType: DataDiskFs;
 		removable: boolean;
+		encrypted: boolean;
 	}) {
 		const { slot, uuid, fsType, removable } = args;
 		return kit.exclusive(slotKey(slot), async () => {
@@ -1185,11 +1518,18 @@ export function createDataDiskOpsModule(
 				throw new NeoError("CONFLICT", TAKEN);
 			if (await uuidTakenElsewhere(slot, uuid))
 				throw new NeoError("CONFLICT", ALREADY);
-			const devices = await devicesWith(slot, uuid);
+			// The volume of an encrypted disk is the one its unit names, or the one this system has the key of this place for.
+			let volume: string | null = existing?.volume ?? null;
+			if (args.encrypted && volume === null) {
+				volume = await volumes.keys(slot, { action: "volume", slot });
+				if (volume === null) throw new NeoError("CONFLICT", NO_KEY);
+			}
+			const unit: DataUnit = { uuid, volume, fsType, removable };
+			const devices = await devicesWith(slot, shownId(unit));
 			if (devices.length > 1) throw new NeoError("CONFLICT", TWINS);
 			const write = async () => {
 				if (!(await stateAt(slot)).mounted) await requireSlotFolder(slot);
-				await writeUnits(slot, { uuid, fsType, removable });
+				await writeUnits(slot, unit);
 				// A disk that is not there makes this fail; the unit is written and the answer says it is not connected.
 				await deps.units.enableNow(dataDiskUnit(slot)).catch(() => {});
 				const { mounted } = await stateAt(slot);
@@ -1216,7 +1556,7 @@ export function createDataDiskOpsModule(
 					"That disk is in use and cannot be a data disk",
 				);
 			return kit.exclusive(found.id, async () => {
-				await requireDataPlace(found.id, device, fsType, pathOf(slot));
+				await requireDataPlace(found.id, device, unit, slot);
 				return write();
 			});
 		});
@@ -1227,7 +1567,7 @@ export function createDataDiskOpsModule(
 			const unit = await requireUnit(args.slot);
 			const path = pathOf(args.slot);
 			const mounted = await mountedFrom(args.slot, path);
-			if (mounted?.uuid !== unit.uuid)
+			if (mounted?.uuid !== shownId(unit))
 				throw new NeoError("UNAVAILABLE", "The disk is not there");
 			const owner =
 				args.folder === "apps"
@@ -1238,7 +1578,7 @@ export function createDataDiskOpsModule(
 				{
 					action: "folder",
 					root: path,
-					device: await deviceNumberOf(mounted.partition),
+					device: await mountedNumber(args.slot, unit, mounted.partition),
 					folder: args.folder,
 					...owner,
 				},
@@ -1270,16 +1610,25 @@ export function createDataDiskOpsModule(
 		);
 		if (looks === null)
 			throw new NeoError("UNAVAILABLE", "neod could not look at the disks");
+		const open = units.some(([, unit]) => unit.volume !== null)
+			? await volumes.all()
+			: new Map<DataSlot, OpenVolume>();
 		const slots: DataDiskSlotStatus[] = [];
 		for (const [slot, unit] of units) {
 			const shown = await deps.units.show(dataDiskUnit(slot), [
 				"ActiveState",
 				"Result",
 			]);
+			const shownAs = shownId(unit);
 			const drive = list.drives.find((d) =>
-				d.partitions.some((p) => p.uuid === unit.uuid),
+				d.partitions.some((p) => p.uuid === shownAs),
 			);
-			const part = drive?.partitions.find((p) => p.uuid === unit.uuid);
+			const part = drive?.partitions.find((p) => p.uuid === shownAs);
+			const at = open.get(slot);
+			const opened = at?.volume === unit.volume && !at?.gone;
+			// Pulled out while it was open, and perhaps plugged in again under another name: what is open is still the disk that
+			// left, so it counts as gone until a start has cleared it away.
+			const left = at?.gone === true && at.volume === unit.volume;
 			const look = looks.slots.find((l) => l.slot === slot);
 			slots.push({
 				slot,
@@ -1288,7 +1637,9 @@ export function createDataDiskOpsModule(
 				removable: unit.removable,
 				unit: (shown.ActiveState ?? "").slice(0, 32),
 				result: (shown.Result ?? "").slice(0, 32),
-				present: drive !== undefined,
+				present: drive !== undefined && !left,
+				encrypted: unit.volume !== null,
+				locked: unit.volume !== null && drive !== undefined && !left && !opened,
 				driveId: drive?.id ?? null,
 				mounted: look?.mounted ?? false,
 				ours: part?.mountpoints.includes(pathOf(slot)) ?? false,
@@ -1339,6 +1690,7 @@ export function createDataDiskOpsModule(
 			"datadisk.peek": peek,
 			"datadisk.erase": erase,
 			"datadisk.attach": attach,
+			"datadisk.unlock": unlock,
 			"datadisk.start": start,
 			"datadisk.stop": stop,
 			"datadisk.eject": eject,

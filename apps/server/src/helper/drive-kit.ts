@@ -371,12 +371,14 @@ export function createDriveKit(
 
 	/**
 	 * Right before the write: the drive is read once more and must be the same one (same name, same partitions, same sizes) and
-	 * still changeable, so a drive swapped or changed since the first look is not written to.
+	 * still changeable, so a drive swapped or changed since the first look is not written to. `without` leaves out what the
+	 * operation itself has on the drive (the volume of a data disk it opened).
 	 */
 	async function recheck(
 		driveId: string,
 		before: Drive,
 		sigs: Signatures,
+		without: (drive: Drive) => Drive = (drive) => drive,
 	): Promise<void> {
 		const again = await find(driveId);
 		// The same digest the owner's page pinned: also the table id and the partition UUIDs, so a swap in this window shows.
@@ -385,7 +387,7 @@ export function createDriveKit(
 				"CONFLICT",
 				"The drive changed while neod was getting ready. Look at it again.",
 			);
-		requireChangeable(again.drive, again.facts, sigs);
+		requireChangeable(without(again.drive), again.facts, sigs);
 	}
 
 	/** The kernel's count of media of the drive; the returned check compares it. */

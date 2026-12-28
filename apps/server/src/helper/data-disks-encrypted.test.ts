@@ -1,0 +1,619 @@
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+	parseDataUnit,
+	readDataDiskUuids,
+	volumeDropInName,
+} from "./data-disk-units.js";
+import { DATA_DISK_BINS } from "./data-disks.js";
+import {
+	blank,
+	DISK_ID,
+	encryptedSystem,
+	LUKS,
+	type N,
+	photos,
+	refused,
+	rig,
+	root,
+	SDB,
+	system,
+	U_NEW,
+	U_PHOTOS,
+	unitDir,
+} from "./data-disks-world.js";
+
+// Encrypted data disks, on the host of data-disks-world.ts with its root on neod's own encrypted volume.
+
+const THEIRS = "77777777-1111-2222-3333-444455556666";
+const MOUNT = "srv-disks-disk1.mount";
+const OPEN = "neo-data-disk-open@disk1.service";
+
+type Rig = ReturnType<typeof rig>;
+const encrypted = () => rig(encryptedSystem(), photos(), blank());
+const erase = (r: Rig, over: object = {}) =>
+	r.drive("datadisk.erase", SDB, {
+		slot: "disk1",
+		holdsFiles: true,
+		label: "",
+		...over,
+	}) as Promise<{ uuid: string; partition: string; encrypted: boolean }>;
+/** The disk erased and connected, as the job does it. */
+async function connected() {
+	const r = encrypted();
+	const made = await erase(r);
+	await r.attach({ uuid: made.uuid });
+	const volume = r.world.uuidOf("/dev/sdb1") as string;
+	r.world.order.length = 0;
+	r.world.cmds.length = 0;
+	return { ...r, volume };
+}
+/** The steps that change something, in their order. */
+const steps = (r: Rig) =>
+	r.world.order.filter((o) =>
+		/^(wipefs \/|sfdisk|mkfs|keys|cryptsetup|umount|closed|systemctl (en|dis|start|stop))/.test(
+			o,
+		),
+	);
+const slot = async (r: Rig) =>
+	((await r.call("datadisk.status", {})) as { slots: N[] }).slots[0];
+const unitText = (name: string) => readFileSync(join(unitDir, name), "utf8");
+
+describe("erasing on an encrypted system", () => {
+	it("makes both keys, then the partition, the volume on it and the file system in that", async () => {
+		const r = encrypted();
+		expect(await erase(r)).toMatchObject({
+			partition: "/dev/sdb1",
+			uuid: U_NEW,
+			encrypted: true,
+		});
+		expect(steps(r)).toEqual([
+			"keys make",
+			"wipefs /dev/sdb1",
+			"wipefs /dev/sdb",
+			"sfdisk /dev/sdb",
+			"cryptsetup luksFormat",
+			"keys recovery",
+			"cryptsetup open",
+			"mkfs.ext4 /dev/dm-1",
+			"cryptsetup close",
+		]);
+		expect(r.world.uuidOf("/dev/sdb1")).toBe(r.world.keys.get("disk1"));
+		expect(r.world.mapper("neo-disk1")).toBeUndefined();
+	});
+
+	it("uses the parameters of the system's volume and names the key by its path", async () => {
+		const r = encrypted();
+		await erase(r);
+		const format = r.world.cmds.find((c) => c.args[0] === "luksFormat");
+		expect(format?.args).toEqual([
+			"luksFormat",
+			"--batch-mode",
+			"--type",
+			"luks2",
+			"--uuid",
+			r.world.keys.get("disk1"),
+			"--key-slot",
+			"0",
+			"--key-file",
+			"/etc/neo/disk-keys/disk1.key",
+			"--pbkdf",
+			"argon2id",
+			"--pbkdf-memory",
+			"524288",
+			"--iter-time",
+			"2000",
+			"--",
+			"/dev/sdb1",
+		]);
+	});
+
+	it("gives no key to a unit: none has input but the one that writes the table", async () => {
+		const r = await connected();
+		await r.call("datadisk.stop", { slot: "disk1" });
+		await r.call("datadisk.start", { slot: "disk1" });
+		const fresh = encrypted();
+		await erase(fresh);
+		for (const c of [...r.world.cmds, ...fresh.world.cmds]) {
+			if (c.file === DATA_DISK_BINS.sfdisk) continue;
+			expect(
+				c.props.filter((p) =>
+					/^(StandardInput|Environment|SetCredential)/.test(p),
+				),
+				c.file,
+			).toEqual([]);
+		}
+	});
+
+	it("stays plain on a system that is not encrypted, also one with the older state lock", async () => {
+		const r = rig(system(), photos(), blank());
+		expect(await erase(r)).toMatchObject({ encrypted: false });
+		expect(r.world.keyCalls).toEqual([]);
+		expect(steps(r).filter((s) => s.startsWith("cryptsetup"))).toEqual([]);
+		// the state lock has a volume of its own name; the root is a plain partition
+		const lock = rig(system(), photos(), blank());
+		lock.world.openVolume(
+			Object.assign(lock.world.lsblk[2] as N, { fstype: LUKS, uuid: THEIRS }),
+			"neo-state",
+		);
+		expect(await erase(lock)).toMatchObject({ encrypted: false });
+	});
+
+	it("erases nothing when it cannot be told whether the system is encrypted", async () => {
+		const r = encrypted();
+		r.world.noDm = true;
+		await refused(erase(r), "UNAVAILABLE", /cannot tell/);
+		expect(r.world.wrote).toEqual([]);
+		const table = encrypted();
+		table.world.text = (
+			(text) => (path: string) =>
+				path === "/proc/1/mountinfo" ? "" : text(path)
+		)(table.world.text);
+		await refused(erase(table), "UNAVAILABLE");
+		expect(table.world.wrote).toEqual([]);
+	});
+
+	it("erases nothing when the keys cannot be written", async () => {
+		const r = encrypted();
+		r.world.keyFails.add("make");
+		await refused(erase(r), "UNAVAILABLE", /prepare the encryption/);
+		expect(r.world.wrote).toEqual([]);
+	});
+
+	it.each([
+		[
+			"cryptsetup luksFormat",
+			(r: Rig) => r.world.exit.set("cryptsetup luksFormat", 1),
+		],
+		["the recovery key", (r: Rig) => r.world.keyFails.add("recovery")],
+		["cryptsetup open", (r: Rig) => r.world.exit.set("cryptsetup open", 1)],
+		["mkfs", (r: Rig) => r.world.exit.set(DATA_DISK_BINS.mkfs, 1)],
+	])(
+		"takes the keys away and closes the volume when %s fails",
+		async (_what, fail) => {
+			const r = encrypted();
+			fail(r);
+			await refused(erase(r), "UNAVAILABLE", /could not be erased/);
+			expect(r.world.keys.size).toBe(0);
+			expect(r.world.mapper("neo-disk1")).toBeUndefined();
+		},
+	);
+
+	it("looks at the drive again before luksFormat and before mkfs", async () => {
+		for (const [before, never] of [
+			[DATA_DISK_BINS.sfdisk, "cryptsetup luksFormat"],
+			[DATA_DISK_BINS.cryptsetup, "mkfs.ext4 /dev/dm-1"],
+		] as const) {
+			// another medium
+			const medium = encrypted();
+			medium.world.onRun = (file) => {
+				if (file === before) medium.world.diskseq = "8";
+			};
+			await refused(erase(medium), "CONFLICT");
+			expect(steps(medium), never).not.toContain(never);
+			// something of the host sits on the new partition
+			const taken = encrypted();
+			taken.world.onRun = (file) => {
+				if (file === before) taken.world.holders.set("sdb1", ["dm-77"]);
+			};
+			await refused(erase(taken), "CONFLICT");
+			expect(steps(taken), never).not.toContain(never);
+			expect(taken.world.keys.size).toBe(0);
+		}
+	});
+
+	it("refuses a volume of that name on another device, and does not close it", async () => {
+		const r = encrypted();
+		r.world.openVolume(
+			Object.assign(r.world.lsblk[2] as N, { fstype: LUKS, uuid: THEIRS }),
+			"neo-disk1",
+		);
+		await refused(erase(r), "CONFLICT", /neo-disk1/);
+		expect(r.world.wrote).toEqual([]);
+		expect(r.world.mapper("neo-disk1")).toBeDefined();
+		expect(steps(r)).toEqual([]);
+	});
+
+	it("carries on after a cut that left the volume open, whatever place it was for", async () => {
+		for (const name of ["neo-disk1", "neo-disk4"]) {
+			const r = encrypted();
+			const part = (r.world.lsblk[1] as { children: N[] }).children[0] as N;
+			Object.assign(part, { fstype: LUKS, uuid: THEIRS });
+			r.world.openVolume(part, name);
+			expect(await erase(r)).toMatchObject({ encrypted: true });
+			expect(steps(r)[0]).toBe("cryptsetup close");
+		}
+	});
+
+	it("does not close a volume a machine or the owner opened under another name", async () => {
+		const r = encrypted();
+		const part = (r.world.lsblk[1] as { children: N[] }).children[0] as N;
+		Object.assign(part, { fstype: LUKS, uuid: THEIRS });
+		r.world.openVolume(part, "mine");
+		await refused(erase(r), "CONFLICT", /encrypted volume of it is open/);
+		expect(r.world.mapper("mine")).toBeDefined();
+	});
+});
+
+describe("connecting an encrypted disk", () => {
+	it("looks into the open volume, closes it, and lets the units open it", async () => {
+		const r = encrypted();
+		const made = await erase(r);
+		r.world.order.length = 0;
+		expect(await r.attach({ uuid: made.uuid })).toEqual({
+			fsType: "ext4",
+			removable: false,
+			encrypted: true,
+		});
+		expect(steps(r)).toEqual([
+			"keys volume",
+			"cryptsetup open",
+			"cryptsetup close",
+			"systemctl enable",
+		]);
+		const peek = r.world.childCalls.find((c) => c.action === "peek");
+		expect(peek?.device).toBe("/dev/dm-2");
+		// the marker is for the file system, and is written only to the volume
+		expect(r.world.childCalls.at(-1)).toMatchObject({
+			action: "prepare",
+			device: "254:3",
+			marker: { fsUuid: made.uuid, diskId: DISK_ID },
+		});
+		expect(r.world.mapper("neo-disk1")?.mountpoints).toEqual([
+			join(root, "disk1"),
+		]);
+	});
+
+	it("writes a unit that opens it before the mount, and wants nothing of the start of the host", async () => {
+		const { volume } = await connected();
+		const id = volume.replaceAll("-", "\\x2d");
+		expect(unitText(OPEN)).toBe(`# written by neo-helper
+# neod data disk (change it in Disk > Drives)
+[Unit]
+Description=neod opens the encrypted data disk disk1
+DefaultDependencies=no
+IgnoreOnIsolate=yes
+BindsTo=dev-disk-by\\x2duuid-${id}.device
+After=dev-disk-by\\x2duuid-${id}.device
+RequiresMountsFor=/etc/neo/disk-keys
+Conflicts=umount.target
+Before=umount.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/cryptsetup open --batch-mode --type luks2 --allow-discards --key-slot 0 --key-file /etc/neo/disk-keys/disk1.key -- /dev/disk/by-uuid/${volume} neo-disk1
+ExecStop=/usr/sbin/cryptsetup close -- neo-disk1
+TimeoutSec=60
+`);
+		const mount = unitText(MOUNT);
+		expect(mount).toContain(`Requires=${OPEN}\nAfter=${OPEN}\n`);
+		expect(mount).toContain("What=/dev/mapper/neo-disk1\n");
+		expect(mount).toContain("WantedBy=local-fs.target\n");
+		expect(parseDataUnit(mount)).toEqual({
+			uuid: U_NEW,
+			volume,
+			fsType: "ext4",
+			removable: false,
+		});
+		for (const text of [mount, unitText(OPEN)])
+			expect(text).not.toMatch(/RequiredBy|local-fs-pre/);
+		expect(unitText(volumeDropInName("disk1"))).toContain(
+			`Requires=${OPEN}\nAfter=${OPEN}\nJobRunningTimeoutSec=10s\n`,
+		);
+		expect(
+			unitText(`dev-disk-by\\x2duuid-${id}.device.d/50-neo-timeout.conf`),
+		).toContain("JobRunningTimeoutSec=10s");
+	});
+
+	it("does not take a volume this system has no key for", async () => {
+		const r = rig(
+			encryptedSystem(),
+			photos({}, { fstype: LUKS, uuid: THEIRS }),
+			blank(),
+		);
+		r.world.keys.set("disk1", U_PHOTOS);
+		await refused(r.attach({ uuid: THEIRS }), "INVALID", /made for Linux/);
+		await refused(
+			r.attach({ uuid: THEIRS, slot: "disk2" }),
+			"INVALID",
+			/made for Linux/,
+		);
+		expect(steps(r).filter((s) => s !== "keys volume")).toEqual([]);
+		expect(
+			await r.drive("datadisk.peek", SDB, { partition: "/dev/sdb1" }),
+		).toMatchObject({ cannotKeep: "type" });
+	});
+
+	it("closes the volume again after a refusal and after a mount that failed", async () => {
+		const r = encrypted();
+		const made = await erase(r);
+		await refused(r.attach({ uuid: U_PHOTOS }), "CONFLICT", /changed/);
+		expect(r.world.mapper("neo-disk1")).toBeUndefined();
+		r.world.systemctlExit.set("enable", 1);
+		await refused(r.attach({ uuid: made.uuid }), "UNAVAILABLE");
+		expect(r.world.mapper("neo-disk1")).toBeUndefined();
+		expect(readdirSync(unitDir)).toEqual([]);
+		// the disk is made: its keys stay
+		expect(r.world.keys.has("disk1")).toBe(true);
+		r.world.systemctlExit.clear();
+		await r.attach({ uuid: made.uuid });
+	});
+
+	it("keeps a plain disk plain on an encrypted system", async () => {
+		const r = encrypted();
+		expect(await r.attach()).toMatchObject({ encrypted: false });
+		expect(existsSync(join(unitDir, OPEN))).toBe(false);
+		expect(r.world.keyCalls).toEqual([]);
+	});
+});
+
+describe("an encrypted disk in use", () => {
+	it("is closed by stop and opened by start", async () => {
+		const r = await connected();
+		expect(await slot(r)).toMatchObject({
+			uuid: U_NEW,
+			present: true,
+			encrypted: true,
+			locked: false,
+			mounted: true,
+			ours: true,
+			markerFits: true,
+		});
+		await r.call("datadisk.stop", { slot: "disk1" });
+		expect(r.world.mapper("neo-disk1")).toBeUndefined();
+		expect(await slot(r)).toMatchObject({
+			present: true,
+			locked: true,
+			mounted: false,
+		});
+		await r.call("datadisk.start", { slot: "disk1" });
+		expect(await slot(r)).toMatchObject({ locked: false, mounted: true });
+	});
+
+	it("is closed by detach; its units go and its keys stay", async () => {
+		const r = await connected();
+		await r.call("datadisk.detach", { slot: "disk1" });
+		expect(r.world.mapper("neo-disk1")).toBeUndefined();
+		expect(readdirSync(unitDir)).toEqual([]);
+		expect(r.world.keys.has("disk1")).toBe(true);
+		expect(r.world.keyCalls.filter((c) => c.action === "drop")).toEqual([]);
+	});
+
+	it("is closed before a removable drive is switched off, and only its own volume is left out of the rule", async () => {
+		const r = await connected();
+		(r.world.lsblk[1] as N).rm = true;
+		await r.drive("datadisk.eject", SDB, { slot: "disk1" });
+		const order = r.world.order;
+		expect(r.world.mapper("neo-disk1")).toBeUndefined();
+		expect(order.indexOf("closed disk1")).toBeGreaterThan(-1);
+		expect(order.indexOf("closed disk1")).toBeLessThan(
+			order.findIndex((o) => o.startsWith("tee")),
+		);
+
+		const two = await connected();
+		const drive = two.world.lsblk[1] as N;
+		drive.rm = true;
+		const second = { ...((drive.children as N[])[0] as N) };
+		Object.assign(second, {
+			kname: "sdb2",
+			name: "sdb2",
+			path: "/dev/sdb2",
+			"maj:min": "8:18",
+			partn: 2,
+			fstype: LUKS,
+			uuid: THEIRS,
+			children: undefined,
+		});
+		delete second.children;
+		(drive.children as N[]).push(second);
+		two.world.openVolume(second, "mine");
+		await refused(
+			two.drive("datadisk.eject", SDB, { slot: "disk1" }),
+			"CONFLICT",
+			/encrypted volume of it is open/,
+		);
+		expect(two.world.mapper("neo-disk1")).toBeDefined();
+	});
+
+	it("tells a disk that is closed from one that is not connected", async () => {
+		const r = await connected();
+		await r.call("datadisk.stop", { slot: "disk1" });
+		r.world.pull("sdb");
+		expect(await slot(r)).toMatchObject({ present: false, locked: false });
+	});
+
+	it("counts one that was pulled out while open as gone, and start clears mount and volume", async () => {
+		const r = await connected();
+		const drive = r.world.pull("sdb");
+		expect(await slot(r)).toMatchObject({
+			present: false,
+			locked: false,
+			mounted: true,
+			ours: false,
+		});
+		await refused(r.call("datadisk.start", { slot: "disk1" }), "UNAVAILABLE");
+		expect(
+			r.world.cmds.find((c) => c.file === DATA_DISK_BINS.umount)?.args,
+		).toEqual(["-l", "--", join(root, "disk1")]);
+		expect(r.world.mapper("neo-disk1")).toBeUndefined();
+		r.world.lsblk.push(drive);
+		await r.call("datadisk.start", { slot: "disk1" });
+		expect(await slot(r)).toMatchObject({ present: true, mounted: true });
+	});
+
+	it("still counts as gone when it is plugged in again before that was cleared", async () => {
+		const r = await connected();
+		const drive = r.world.pull("sdb");
+		r.world.lsblk.push(drive);
+		expect(await slot(r)).toMatchObject({ present: false, mounted: true });
+		await r.call("datadisk.start", { slot: "disk1" });
+		expect(await slot(r)).toMatchObject({
+			present: true,
+			mounted: true,
+			ours: true,
+		});
+	});
+
+	it("leaves another volume under its name alone, whatever is asked", async () => {
+		const r = await connected();
+		await r.call("datadisk.stop", { slot: "disk1" });
+		r.world.openVolume(
+			Object.assign(r.world.lsblk[2] as N, { fstype: LUKS, uuid: THEIRS }),
+			"neo-disk1",
+		);
+		r.world.order.length = 0;
+		for (const op of [
+			"datadisk.start",
+			"datadisk.stop",
+			"datadisk.detach",
+		] as const)
+			await refused(r.call(op, { slot: "disk1" }), "CONFLICT", /neo-disk1/);
+		expect(steps(r)).toEqual([]);
+		expect(r.world.mapper("neo-disk1")?.volume).toBe(THEIRS);
+		expect(await slot(r)).toMatchObject({ locked: true });
+	});
+
+	it("writes neod's folders to the volume only", async () => {
+		const r = await connected();
+		await r.call("datadisk.folder", { slot: "disk1", folder: "apps" });
+		expect(r.world.childCalls.at(-1)).toMatchObject({
+			action: "folder",
+			device: r.world.mapper("neo-disk1")?.["maj:min"],
+		});
+	});
+
+	it("never writes into the empty folder of a disk that is closed", async () => {
+		const r = await connected();
+		await r.call("datadisk.stop", { slot: "disk1" });
+		const calls = r.world.childCalls.length;
+		await refused(
+			r.call("datadisk.folder", { slot: "disk1", folder: "apps" }),
+			"UNAVAILABLE",
+		);
+		expect(r.world.childCalls).toHaveLength(calls);
+		expect(readdirSync(join(root, "disk1"))).toEqual([]);
+	});
+});
+
+describe("the lock of an encrypted data disk", () => {
+	it("holds while it is open and while it is closed", async () => {
+		const r = await connected();
+		const again = () => erase(r, { slot: "disk2" });
+		await refused(again(), "CONFLICT", /A data disk of neod/);
+		await r.call("datadisk.stop", { slot: "disk1" });
+		await refused(again(), "CONFLICT", /A data disk of neod/);
+		expect(r.world.wrote).toEqual([]);
+	});
+
+	it("holds by either unit, also when one was changed by hand", async () => {
+		const { volume } = await connected();
+		const units = unitDir;
+		writeFileSync(join(units, MOUNT), "[Mount]\nWhat=/dev/sdx\n");
+		expect([...(await readDataDiskUuids(units))]).toEqual([volume]);
+	});
+});
+
+describe("writing the units again", () => {
+	const restore = (r: Rig, over: object = {}) =>
+		r.call("datadisk.restore", {
+			slot: "disk1",
+			uuid: U_NEW,
+			fsType: "ext4",
+			removable: false,
+			encrypted: true,
+			...over,
+		});
+
+	it("finds the volume by the key of the place", async () => {
+		const r = encrypted();
+		await erase(r);
+		expect(await restore(r)).toEqual({ ok: true, mounted: true });
+		expect(await slot(r)).toMatchObject({ encrypted: true, ours: true });
+	});
+
+	it("says what to do when this system has no key, and writes nothing", async () => {
+		const r = encrypted();
+		await erase(r);
+		r.world.keys.clear();
+		await refused(restore(r), "CONFLICT", /neo disks use-again/);
+		expect(readdirSync(unitDir)).toEqual([]);
+	});
+});
+
+describe("a disk of an earlier system", () => {
+	/** An encrypted disk as another system left it. */
+	const earlier = async () => {
+		const r = encrypted();
+		await erase(r);
+		r.world.keys.clear();
+		r.world.foreignKey.add(r.world.uuidOf("/dev/sdb1") as string);
+		r.world.child.set("peek", {
+			ok: true,
+			entries: [],
+			more: 0,
+			empty: true,
+			marker: { diskId: DISK_ID, slot: "disk3" },
+			neodTaken: false,
+			totalBytes: 3000,
+			freeBytes: 1000,
+		});
+		r.world.order.length = 0;
+		return r;
+	};
+	const unlock = (r: Rig, over: object = {}) =>
+		r.drive("datadisk.unlock", SDB, {
+			partition: "/dev/sdb1",
+			slot: "disk1",
+			...over,
+		});
+
+	it("gets a key of this system and is then connected like any other", async () => {
+		const r = await earlier();
+		r.world.recoveryLeft = true;
+		const found = { uuid: U_NEW, fsType: "ext4", diskId: DISK_ID };
+		expect(await unlock(r)).toEqual(found);
+		expect(r.world.mapper("neo-disk1")).toBeUndefined();
+		// asked again, without a recovery key: this system has its own now
+		r.world.recoveryLeft = false;
+		expect(await unlock(r)).toEqual(found);
+		expect(r.world.keyCalls.filter((c) => c.action === "adopt")).toHaveLength(
+			1,
+		);
+		expect(await r.attach({ uuid: U_NEW })).toMatchObject({ encrypted: true });
+	});
+
+	it("is refused without the recovery key, and nothing is changed", async () => {
+		const r = await earlier();
+		await refused(unlock(r), "CONFLICT", /neo disks use-again/);
+		expect(r.world.keys.size).toBe(0);
+		expect(r.world.wrote).toEqual(
+			expect.arrayContaining([DATA_DISK_BINS.mkfs]), // of the set up before
+		);
+		expect(steps(r)).toEqual(["keys volume", "keys adopt"]);
+	});
+
+	it("is refused for a plain disk, a taken place and a locked drive", async () => {
+		const plain = encrypted();
+		await refused(unlock(plain), "INVALID", /not encrypted/);
+		const taken = await connected();
+		await refused(unlock(taken), "CONFLICT", /place is taken/);
+		await refused(
+			unlock(taken, { slot: "disk2" }),
+			"CONFLICT",
+			/A data disk of neod/,
+		);
+	});
+
+	it("asks nothing of the caller but where the disk is", async () => {
+		const r = await earlier();
+		r.world.recoveryLeft = true;
+		await unlock(r);
+		expect(r.world.keyCalls.find((c) => c.action === "adopt")).toEqual({
+			action: "adopt",
+			slot: "disk1",
+			volume: r.world.uuidOf("/dev/sdb1"),
+			device: "/dev/sdb1",
+		});
+	});
+});

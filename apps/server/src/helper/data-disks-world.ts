@@ -38,6 +38,10 @@ export const UID = process.getuid?.() ?? 1000;
 export const U_PHOTOS = "0f0e0d0c-1111-2222-3333-444455556666";
 export const U_NEW = "99999999-1111-2222-3333-444455556666";
 export const DISK_ID = "c".repeat(32);
+export const LUKS = "crypto_LUKS";
+/** `CRYPT-LUKS2-<id>-<name>`, what the kernel says of an open volume. */
+const dmUuid = (d: N): string =>
+	`CRYPT-LUKS2-${String(d.volume ?? "").replaceAll("-", "")}-${d.name}`;
 
 export type N = Record<string, unknown>;
 
@@ -76,6 +80,31 @@ export const system = (): N =>
 			}),
 		],
 	});
+
+/** The same, with the root on neod's own encrypted volume. */
+export const encryptedSystem = (): N => {
+	const disk = system();
+	const [part] = disk.children as N[];
+	Object.assign(part as N, {
+		fstype: LUKS,
+		uuid: "22222222-1111-2222-3333-444455556666",
+		mountpoints: [null],
+		children: [
+			dev({
+				kname: "dm-0",
+				name: "neo-root",
+				path: "/dev/mapper/neo-root",
+				"maj:min": "254:0",
+				type: "crypt",
+				size: 460 * GIB,
+				fstype: "ext4",
+				uuid: "11111111-1111-2222-3333-444455556666",
+				mountpoints: ["/"],
+			}),
+		],
+	});
+	return disk;
+};
 
 /** An internal disk with one ext4 partition of files. */
 export const photos = (over: N = {}, part: N = {}): N =>
@@ -266,17 +295,155 @@ export class World {
 		this.lsblk = devices;
 	}
 
-	private all(): N[] {
-		return this.lsblk.flatMap((d) => [d, ...((d.children as N[]) ?? [])]);
+	private all(from: N[] = this.lsblk): N[] {
+		return from.flatMap((d) => [d, ...this.all((d.children as N[]) ?? [])]);
+	}
+
+	// ---- encrypted disks ----
+
+	/** What is in each volume while it is closed, by its id. */
+	inside = new Map<string, N>();
+	/** The volume the keys of each slot are for: what is in the key folder. */
+	keys = new Map<string, string>();
+	/** The recovery key root left for a slot opens the disk. */
+	recoveryLeft = false;
+	/** Volumes whose keyslot 0 holds the key of another system. */
+	foreignKey = new Set<string>();
+	/** What the child with the keys was asked. */
+	keyCalls: ChildRequest[] = [];
+	/** Actions of that child that fail. */
+	keyFails = new Set<string>();
+	private volumes = 0;
+
+	private crypts(): N[] {
+		return this.all().filter((d) => d.type === "crypt");
+	}
+
+	/** The open volume of that name. */
+	mapper(name: string): N | undefined {
+		return this.crypts().find((d) => d.name === name);
+	}
+
+	private partOf(crypt: N): N | undefined {
+		return this.all().find((d) => (d.children as N[])?.includes(crypt));
+	}
+
+	/** Opens the volume on a partition under a name; false when that cannot be done. */
+	openVolume(part: N | undefined, name: string): boolean {
+		if (part?.fstype !== LUKS || this.mapper(name)) return false;
+		if (this.foreignKey.has(part.uuid as string)) return false;
+		this.volumes += 1;
+		part.children = [
+			dev({
+				kname: `dm-${this.volumes}`,
+				name,
+				path: `/dev/mapper/${name}`,
+				"maj:min": `254:${this.volumes}`,
+				type: "crypt",
+				size: part.size,
+				volume: part.uuid,
+				...this.inside.get(part.uuid as string),
+			}),
+		];
+		return true;
+	}
+
+	/** Closes it; false while something is mounted from it. */
+	closeVolume(name: string): boolean {
+		const crypt = this.mapper(name);
+		if (!crypt) return false;
+		if ((crypt.mountpoints as (string | null)[]).some((m) => m !== null))
+			return false;
+		const { fstype, uuid, label } = crypt;
+		this.inside.set(crypt.volume as string, { fstype, uuid, label });
+		const part = this.partOf(crypt);
+		if (part) delete part.children;
+		else this.lsblk = this.lsblk.filter((d) => d !== crypt);
+		return true;
+	}
+
+	/** Pulls a drive out: its open volume stays, with nothing under it. */
+	pull(kname: string): N {
+		const drive = this.lsblk.find((d) => d.kname === kname) as N;
+		this.lsblk = this.lsblk.filter((d) => d !== drive);
+		for (const part of (drive.children as N[]) ?? []) {
+			for (const crypt of (part.children as N[]) ?? []) {
+				this.lsblk.push(crypt);
+				const { fstype, uuid, label } = crypt;
+				this.inside.set(crypt.volume as string, { fstype, uuid, label });
+			}
+			delete part.children;
+		}
+		return drive;
+	}
+
+	private cryptsetup(args: string[]): number {
+		const [verb] = args;
+		const set = this.exit.get(`cryptsetup ${verb}`);
+		if (set !== undefined) return set;
+		if (verb === "luksFormat") {
+			const part = this.byPath(args.at(-1) ?? "") as N;
+			part.fstype = LUKS;
+			part.uuid = args[args.indexOf("--uuid") + 1];
+			return 0;
+		}
+		if (args.includes("--test-passphrase"))
+			return this.foreignKey.has(this.byPath(args.at(-1) ?? "")?.uuid as string)
+				? 2
+				: 0;
+		if (verb === "open")
+			return this.openVolume(this.byPath(args.at(-2) ?? ""), args.at(-1) ?? "")
+				? 0
+				: 1;
+		if (verb === "close") return this.closeVolume(args.at(-1) ?? "") ? 0 : 5;
+		return 1;
+	}
+
+	private keyAnswer(request: ChildRequest): unknown {
+		const slot = request.slot as string;
+		const volume = request.volume as string;
+		if (this.keyFails.has(request.action))
+			return { ok: false, refusal: "failed" };
+		switch (request.action) {
+			case "make":
+				this.keys.set(slot, volume);
+				return { ok: true };
+			case "drop":
+				if (this.keys.get(slot) === volume) this.keys.delete(slot);
+				return { ok: true };
+			case "volume":
+				return { ok: true, volume: this.keys.get(slot) ?? null };
+			case "adopt":
+				if (!this.recoveryLeft) return { ok: false, refusal: "no-key" };
+				this.keys.set(slot, volume);
+				this.foreignKey.delete(volume);
+				return { ok: true };
+			default:
+				return { ok: true };
+		}
 	}
 
 	listDir = async (path: string): Promise<string[] | null> => {
 		if (this.noSysfs) return null;
 		const parts = path.split("/");
-		if (parts.at(-1) === "holders")
+		if (path === DRIVES_FIXED.sysClassBlock)
+			return this.all().map((d) => d.kname as string);
+		if (parts.at(-1) === "slaves") {
+			const crypt = this.crypts().find((d) => d.kname === parts.at(-2));
+			// The link of a disk that is gone is still listed.
+			return crypt ? [(this.partOf(crypt)?.kname as string) ?? "sdz1"] : null;
+		}
+		if (parts.at(-1) === "holders") {
+			const part = this.all().find((d) => d.kname === parts.at(-2));
 			return this.noHolders
 				? null
-				: (this.holders.get(parts.at(-2) ?? "") ?? []);
+				: [
+						...(this.holders.get(parts.at(-2) ?? "") ?? []),
+						...((part?.children as N[]) ?? [])
+							.filter((c) => c.type === "crypt")
+							.map((c) => c.kname as string),
+					];
+		}
 		const drive = this.lsblk.find((d) => d.kname === parts.at(-1));
 		if (!drive) return null;
 		return [
@@ -288,7 +455,9 @@ export class World {
 	};
 
 	private byPath(path: string): N | undefined {
-		return this.all().find((d) => d.path === path);
+		return this.all().find(
+			(d) => d.path === path || path === `/dev/${d.kname}`,
+		);
 	}
 
 	run: DataDiskDeps["run"] = async (call) => {
@@ -369,6 +538,11 @@ export class World {
 				);
 			case DATA_DISK_BINS.node: {
 				const request = JSON.parse(args.at(-1) ?? "{}") as ChildRequest;
+				if (args[0]?.includes("disk-key-child")) {
+					this.keyCalls.push(request);
+					this.order.push(`keys ${request.action}`);
+					return { code, stdout: JSON.stringify(this.keyAnswer(request)) };
+				}
 				this.childCalls.push(request);
 				this.order.push(`child ${request.action}`);
 				if (code !== 0) return answer();
@@ -376,6 +550,11 @@ export class World {
 					this.ext4Open = false;
 				return { code, stdout: JSON.stringify(this.childAnswer(request)) };
 			}
+			case DATA_DISK_BINS.cryptsetup:
+				this.order.push(
+					`cryptsetup ${args.includes("--test-passphrase") ? "test" : args[0]}`,
+				);
+				return { code: this.cryptsetup(args), stdout: "" };
 			case DATA_DISK_BINS.od:
 				return answer(`                    ${this.btrfsDevices}\n`);
 			case DATA_DISK_BINS.lsattr: {
@@ -486,13 +665,33 @@ export class World {
 			return { code, stdout: "ActiveState=active\nResult=success\n" };
 		if (code !== 0) return { code, stdout: "" };
 		const unit = args.at(-1) ?? "";
-		if (unit.endsWith(".mount")) {
-			const text = existsSync(join(this.unitDir, unit))
-				? readFileSync(join(this.unitDir, unit), "utf8")
+		const textOf = (name: string) =>
+			existsSync(join(this.unitDir, name))
+				? readFileSync(join(this.unitDir, name), "utf8")
 				: "";
+		const opened = /^neo-data-disk-open@(disk\d)\.service$/.exec(unit)?.[1];
+		if (opened && verb === "stop") {
+			this.closeVolume(`neo-${opened}`);
+			this.order.push(`closed ${opened}`);
+		}
+		if (unit.endsWith(".mount")) {
+			const text = textOf(unit);
+			const mapper = /^What=\/dev\/mapper\/(\S+)$/m.exec(text)?.[1];
+			const starts = verb === "start" || verb === "enable";
+			if (mapper !== undefined && starts) {
+				// what the mount unit needs is started first
+				const needs = /^Requires=(\S+)$/m.exec(text)?.[1] ?? "";
+				const volume = /by-uuid\/(\S+) neo-/.exec(textOf(needs))?.[1];
+				const part = this.all().find((x) => x.uuid === volume);
+				if (!this.mapper(mapper) && !this.openVolume(part, mapper))
+					return { code: 1, stdout: "" };
+			}
 			const uuid = /by-uuid\/(\S+)/.exec(text)?.[1];
 			const where = /^Where=(.*)$/m.exec(text)?.[1];
-			const d = this.all().find((x) => x.uuid === uuid);
+			const d =
+				mapper === undefined
+					? this.all().find((x) => x.uuid === uuid)
+					: this.mapper(mapper);
 			if (d && where && (verb === "start" || verb === "enable"))
 				d.mountpoints = [where];
 			// A stop lets go of whatever is mounted there.
@@ -505,18 +704,44 @@ export class World {
 		return { code, stdout: "" };
 	};
 
+	/** The kernel does not say what its volumes are. */
+	noDm = false;
+
+	private rootMount(): string {
+		return this.mapper("neo-root")
+			? "31 1 254:0 / / rw - ext4 /dev/mapper/neo-root rw"
+			: "31 1 259:1 / / rw - ext4 /dev/nvme0n1p1 rw";
+	}
+
 	text = (path: string): string | null => {
 		const number = /^\/sys\/class\/block\/([^/]+)\/dev$/.exec(path)?.[1];
 		if (number !== undefined) {
 			const d = this.all().find((x) => x.kname === number);
 			return d ? `${d["maj:min"]}\n` : null;
 		}
+		const dm = /^\/sys\/(?:class|dev)\/block\/([^/]+)\/dm\/(name|uuid)$/.exec(
+			path,
+		);
+		if (dm) {
+			const d = this.crypts().find(
+				(x) => x.kname === dm[1] || x["maj:min"] === dm[1],
+			);
+			return d && !this.noDm
+				? `${dm[2] === "name" ? d.name : dmUuid(d)}\n`
+				: null;
+		}
+		const below = /^\/sys\/class\/block\/dm-\d+\/slaves\/([^/]+)\/dev$/.exec(
+			path,
+		)?.[1];
+		if (below !== undefined) {
+			const d = this.all().find((x) => x.kname === below);
+			return d ? `${d["maj:min"]}\n` : null;
+		}
 		if (path === "/proc/1/mountinfo")
-			return this.noTable ? null : this.slotMounts();
+			return this.noTable ? null : `${this.rootMount()}\n${this.slotMounts()}`;
 		if (path.endsWith("/diskseq"))
 			return this.diskseq === "" ? null : `${this.diskseq}\n`;
-		if (path === DRIVES_FIXED.mountinfo)
-			return "31 1 259:1 / / rw - ext4 /dev/nvme0n1p1 rw";
+		if (path === DRIVES_FIXED.mountinfo) return this.rootMount();
 		if (path === DRIVES_FIXED.swaps) return "Filename\n";
 		if (path === DRIVES_FIXED.mdstat) return "Personalities :\n";
 		if (path === "/etc/passwd")

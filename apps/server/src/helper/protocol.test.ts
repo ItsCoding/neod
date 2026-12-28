@@ -183,6 +183,7 @@ describe("helper protocol", () => {
 			"datadisk.start",
 			"datadisk.status",
 			"datadisk.stop",
+			"datadisk.unlock",
 			"disk.drives",
 			"disk.scan",
 			"drive.eject",

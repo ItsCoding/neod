@@ -380,6 +380,14 @@ export function mockBlankDiskFlag(env: string | undefined): boolean {
 		.includes("data");
 }
 
+/** True with the flag `encrypted`: the system of the mock host is encrypted, so a disk it erases is too. */
+export function mockEncryptedFlag(env: string | undefined): boolean {
+	return (env ?? "")
+		.split(",")
+		.map((s) => s.trim())
+		.includes("encrypted");
+}
+
 /** The file systems of the mock host: all three, or ext4 only with the flag `ext4only` (a host where exfatprogs and dosfstools are missing). */
 export function mockDriveFormats(
 	env: string | undefined,
@@ -438,6 +446,8 @@ export interface MockDriveHostOptions {
 	blankDisk?: boolean;
 	/** How long each step of a mock data disk job takes (default 300 ms). */
 	dataStepMs?: number;
+	/** The system is encrypted (`NEO_MOCK_DRIVES=encrypted`). */
+	encrypted?: boolean;
 	/** A system move in the mock host (`NEO_MOCK_SYSTEM_MOVE`): a second internal disk and a record. Default: none. */
 	systemMove?: MockSystemMoveMode;
 	/** The clock the keep period is counted from (default: the real one). */
@@ -691,7 +701,7 @@ export function createMockDriveHost(opts: MockDriveHostOptions): MockDriveHost {
 				} else baseLock[driveId] = reason;
 			},
 		},
-		{ stepMs: opts.dataStepMs ?? 300 },
+		{ stepMs: opts.dataStepMs ?? 300, encrypted: opts.encrypted === true },
 	);
 
 	return {

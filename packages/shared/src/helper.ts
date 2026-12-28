@@ -16,6 +16,8 @@ import {
 	DataDiskSlotArgs,
 	DataDiskStatus,
 	DataDiskStatusArgs,
+	DataDiskUnlockArgs,
+	DataDiskUnlockResult,
 } from "./data-disks.js";
 import {
 	DISK_SCAN_OP_TIMEOUT_MS,
@@ -747,6 +749,12 @@ export const HELPER_OPS = {
 		result: DataDiskAttachResult,
 		timeoutMs: 90 * 60_000,
 		progress: DataDiskAttachProgress,
+	},
+	// Opens an encrypted disk with a key of this system, or puts a new one on it with the recovery key root has left for it.
+	"datadisk.unlock": {
+		args: DataDiskUnlockArgs,
+		result: DataDiskUnlockResult,
+		timeoutMs: 10 * 60_000,
 	},
 	"datadisk.start": {
 		args: DataDiskSlotArgs,

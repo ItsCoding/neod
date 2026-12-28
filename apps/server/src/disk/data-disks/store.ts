@@ -8,7 +8,7 @@ import { dataDisk } from "../../db/schema.js";
 export type DataDiskRow = typeof dataDisk.$inferSelect & { slot: DataSlot };
 export type NewDataDisk = Omit<
 	DataDiskRow,
-	"ejected" | "finished" | "lastMountedAt"
+	"encrypted" | "ejected" | "finished" | "lastMountedAt"
 >;
 export type DataDiskPatch = Partial<
 	Pick<
@@ -20,6 +20,7 @@ export type DataDiskPatch = Partial<
 		| "lastMountedAt"
 		| "fsType"
 		| "fsUuid"
+		| "encrypted"
 		| "removable"
 		| "finished"
 	>

@@ -17,6 +17,7 @@ import {
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { runMigrations } from "../../db/migrate.js";
 import { type Db, openDb } from "../../db/open.js";
+import { dataDisk } from "../../db/schema.js";
 import { JobService } from "../../jobs/service.js";
 import { listDrives } from "../drives.js";
 import { createDataDisks } from "./wiring.js";
@@ -338,6 +339,8 @@ describe("setting up a disk", () => {
 					unit: "inactive",
 					result: "success",
 					present: false,
+					encrypted: false,
+					locked: false,
 					driveId: null,
 					mounted: false,
 					ours: false,
@@ -353,6 +356,98 @@ describe("setting up a disk", () => {
 		await expect(s.disks.attach(await keep(s, SPARE, "A"))).rejects.toThrow(
 			"All places for disks are taken",
 		);
+	});
+});
+
+describe("an encrypted disk", () => {
+	const encrypted = () =>
+		setup(
+			{},
+			undefined,
+			createMockHelper({
+				usbStick: true,
+				dataStepMs: 0,
+				encryptedSystem: true,
+			}),
+		);
+	const one = async (s: Setup) => (await s.disks.list()).disks[0];
+
+	test("is remembered and listed as encrypted; a kept one is not", async () => {
+		const s = encrypted();
+		await done(s, await erase(s, SPARE, "Archive"));
+		expect(await one(s)).toMatchObject({
+			state: "ready",
+			encrypted: true,
+			locked: false,
+		});
+		const plain = setup();
+		await plain.disks.forget("disk1");
+		await done(plain, await keep(plain, SPARE, "Old files"));
+		expect(await one(plain)).toMatchObject({ encrypted: false });
+	});
+
+	test("nothing of the encryption is in the database, the job or the list", async () => {
+		const s = encrypted();
+		const { job } = await done(s, await erase(s, SPARE, "Archive"));
+		const volume = (await driveOf(s, SPARE)).partitions[0]?.uuid ?? "none";
+		expect(volume).toMatch(/^e/);
+		const kept = JSON.stringify([
+			db.select().from(dataDisk).all(),
+			job,
+			await s.disks.list(),
+			lines,
+		]);
+		expect(kept).not.toContain(volume);
+		expect(kept).not.toMatch(/disk-keys|luks|\.key\b|neo-disk1/i);
+	});
+
+	test("closed: says so, and is connected again by neod", async () => {
+		const s = encrypted();
+		await done(s, await erase(s, SPARE, "Archive"));
+		await s.mock.call("datadisk.stop", { slot: "disk1" });
+		expect(await one(s)).toMatchObject({ state: "failed", locked: true });
+		expect(await s.disks.ensureMounted("disk1")).toBe("/srv/disks/disk1");
+		expect(await one(s)).toMatchObject({ state: "ready", locked: false });
+	});
+
+	test("its unit is written again by repair, and by repair without a record it is taken back as encrypted", async () => {
+		const s = encrypted();
+		await done(s, await erase(s, SPARE, "Archive"));
+		await s.mock.call("datadisk.detach", { slot: "disk1" });
+		expect(await s.disks.repair()).toMatchObject([
+			{ done: true, connected: true },
+		]);
+		db.delete(dataDisk).run();
+		expect(await s.disks.repair()).toMatchObject([{ takenBack: true }]);
+		expect(await one(s)).toMatchObject({ encrypted: true, state: "ready" });
+	});
+
+	test("is used again with its files: under its record, or as a new disk without one", async () => {
+		const s = encrypted();
+		await done(s, await erase(s, SPARE, "Archive"));
+		const part = (await driveOf(s, SPARE)).partitions[0]?.path ?? "";
+		await s.mock.call("datadisk.detach", { slot: "disk1" });
+		expect(await s.disks.useAgain("disk1", part)).toBe("Archive");
+		expect(await one(s)).toMatchObject({ state: "ready", name: "Archive" });
+		const id = db.select().from(dataDisk).get()?.diskId;
+		await s.disks.forget("disk1");
+		expect(await s.disks.useAgain("disk1", part)).toBe("Disk 1");
+		expect(await one(s)).toMatchObject({ state: "ready", encrypted: true });
+		expect(db.select().from(dataDisk).get()?.diskId).toBe(id);
+	});
+
+	test("is not used again in the place of another disk", async () => {
+		const s = encrypted();
+		await done(s, await erase(s, SPARE, "Archive"));
+		const part = (await driveOf(s, SPARE)).partitions[0]?.path ?? "";
+		await s.mock.call("datadisk.detach", { slot: "disk1" });
+		db.update(dataDisk)
+			.set({ fsUuid: "0f0e0d0c-1111-2222-3333-444455556666" })
+			.run();
+		await expect(s.disks.useAgain("disk1", part)).rejects.toThrow(
+			"neod remembers another disk there, Archive",
+		);
+		expect(s.calls.filter((c) => c === "datadisk.attach")).toHaveLength(1);
 	});
 });
 

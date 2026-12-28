@@ -4,8 +4,12 @@ import { createMockHelper } from "./helper.js";
 
 const DISK_ID = "c".repeat(32);
 
-const rig = () => {
-	const helper = createMockHelper({ dataStepMs: 0, usbStick: true });
+const rig = (encryptedSystem = false) => {
+	const helper = createMockHelper({
+		dataStepMs: 0,
+		usbStick: true,
+		encryptedSystem,
+	});
 	const drive = async (path: string) => {
 		const list: DriveList = await helper.call("disk.drives", {});
 		const found = list.drives.find((d) => d.path === path);
@@ -96,6 +100,7 @@ describe("data disks of the mock host", () => {
 			uuid,
 			fsType: "ext4",
 			removable: false,
+			encrypted: false,
 		});
 		expect((await helper.call("datadisk.status", {})).slots).toMatchObject([
 			{ slot: "disk1", mounted: true, markerDiskId: DISK_ID },
@@ -192,5 +197,41 @@ describe("data disks of the mock host", () => {
 		await expect(
 			helper.call("datadisk.folder", { slot: "disk1", folder: "apps" }),
 		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+	});
+
+	it("encrypts a disk it erases on an encrypted system, and shows only the volume from outside", async () => {
+		const { helper, drive, attach } = rig(true);
+		const made = await helper.call("datadisk.erase", {
+			...(await drive("/dev/sdb")).pin,
+			slot: "disk1",
+			holdsFiles: true,
+			label: "",
+		});
+		expect(made.encrypted).toBe(true);
+		const part = (await drive("/dev/sdb")).partitions[0];
+		expect(part?.fsType).toBe("crypto_LUKS");
+		expect(part?.uuid).not.toBe(made.uuid);
+		await expect(
+			attach("/dev/sdb", { uuid: made.uuid, slot: "disk2" }),
+		).rejects.toMatchObject({ code: "INVALID" });
+		expect(await attach("/dev/sdb", { uuid: made.uuid })).toMatchObject({
+			encrypted: true,
+			fsType: "ext4",
+		});
+		await helper.call("datadisk.stop", { slot: "disk1" });
+		expect((await helper.call("datadisk.status", {})).slots).toMatchObject([
+			{ present: true, encrypted: true, locked: true, mounted: false },
+		]);
+		await helper.call("datadisk.detach", { slot: "disk1" });
+		const again = {
+			...(await drive("/dev/sdb")).pin,
+			partition: part?.path ?? "",
+		};
+		expect(
+			await helper.call("datadisk.unlock", { ...again, slot: "disk1" }),
+		).toEqual({ uuid: made.uuid, fsType: "ext4", diskId: DISK_ID });
+		await expect(
+			helper.call("datadisk.unlock", { ...again, slot: "disk2" }),
+		).rejects.toMatchObject({ code: "CONFLICT" });
 	});
 });

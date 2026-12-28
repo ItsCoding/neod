@@ -45,7 +45,13 @@ describe("migration data_disks", () => {
 		for (const statement of sql.split("--> statement-breakpoint"))
 			db.$client.exec(statement);
 		expect(db.select().from(dataDisk).all()).toEqual([
-			{ ...row, ejected: false, finished: false, lastMountedAt: null },
+			{
+				...row,
+				encrypted: false,
+				ejected: false,
+				finished: false,
+				lastMountedAt: null,
+			},
 		]);
 	});
 

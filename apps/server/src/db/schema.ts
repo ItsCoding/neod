@@ -4489,6 +4489,10 @@ export const dataDisk = sqliteTable(
 		/** Null until a set up that erases the drive is through. */
 		fsType: text("fs_type"),
 		fsUuid: text("fs_uuid"),
+		/** neod encrypted it. Nothing of the encryption itself is kept here: no key, no path of one, no id of the volume. */
+		encrypted: integer("encrypted", { mode: "boolean" })
+			.notNull()
+			.default(false),
 		/** The drive it was last seen on. */
 		driveId: text("drive_id").notNull(),
 		removable: integer("removable", { mode: "boolean" }).notNull(),

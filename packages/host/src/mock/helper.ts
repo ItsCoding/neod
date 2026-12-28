@@ -32,6 +32,7 @@ import {
 	mockBlankDiskFlag,
 	mockDriveFormats,
 	mockDrivesFlag,
+	mockEncryptedFlag,
 	mockSystemMoveMode,
 } from "./drives.js";
 import { createMockHwcheck, type MockHwcheckOptions } from "./hwcheck.js";
@@ -86,6 +87,8 @@ export interface MockHelperOptions {
 	driveHealth?: MockDriveScenario;
 	/** How long each step of a data disk job takes, in ms (default 300). */
 	dataStepMs?: number;
+	/** The system of the mock host is encrypted. Default: the `NEO_MOCK_DRIVES=encrypted` flag of the environment. */
+	encryptedSystem?: boolean;
 	/** How long a `drive.health` takes, in ms (default 500). */
 	driveHealthMs?: number;
 	/** Where a mounted drive's folder is made (`drive.mount`); default: no folder is made (the mount point is only a name). */
@@ -393,6 +396,8 @@ export function createMockHelperHandle(
 		secondBox: opts.secondBox,
 		usb: opts.usbStick ?? mockDrivesFlag(process.env.NEO_MOCK_DRIVES),
 		blankDisk: mockBlankDiskFlag(process.env.NEO_MOCK_DRIVES),
+		encrypted:
+			opts.encryptedSystem ?? mockEncryptedFlag(process.env.NEO_MOCK_DRIVES),
 		...(opts.dataStepMs !== undefined ? { dataStepMs: opts.dataStepMs } : {}),
 		formats: opts.driveFormats ?? mockDriveFormats(process.env.NEO_MOCK_DRIVES),
 		systemMove:
@@ -682,6 +687,7 @@ export function createMockHelperHandle(
 					"datadisk.peek": () => data.peek(args),
 					"datadisk.erase": () => data.erase(args, progress),
 					"datadisk.attach": () => data.attach(args, progress),
+					"datadisk.unlock": () => data.unlock(args),
 					"datadisk.start": () => data.start(args),
 					"datadisk.stop": () => data.stop(args),
 					"datadisk.eject": () => data.eject(args),
