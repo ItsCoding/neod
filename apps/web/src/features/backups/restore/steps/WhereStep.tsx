@@ -65,6 +65,9 @@ function MachineWhere({ item, draft, update, ctx }: StepProps) {
 	const hasFirmware = ctx.machine
 		? ctx.machine.tpm || ctx.machine.firmware !== "bios"
 		: true;
+	const onHere =
+		(over ? ctx.machine?.box : shownBox(draft.box, ctx.machine, ctx.boxes)) ===
+		"local";
 	const problem = nameProblem(draft.name);
 	return (
 		<div className="stack-12">
@@ -147,6 +150,12 @@ function MachineWhere({ item, draft, update, ctx }: StepProps) {
 					</>
 				)}
 			</div>
+			{onHere && ctx.dataDisks ? (
+				<p className="bk-help">
+					Each disk goes back to the data disk it was on, or to the system disk
+					when that data disk is not connected.
+				</p>
+			) : null}
 			{hasFirmware ? <FirmwareBlock draft={draft} update={update} /> : null}
 			{ctx.pools.length > 1 && !over ? (
 				<div className="bk-pools">

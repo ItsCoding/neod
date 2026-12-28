@@ -198,6 +198,30 @@ describe("the place of a disk", () => {
 		expect(await within(dialog).findByText("The disk was moved")).toBeTruthy();
 		expect(within(dialog).getByText(FOREIGN.path)).toBeTruthy();
 	});
+
+	it.each([
+		["a whole drive", { path: "/dev/disk/by-id/ata-1", format: "raw" }],
+		["another format", { format: "vmdk" }],
+	])("%s is not offered to be brought in", async (_what, over) => {
+		mocks.places.mockResolvedValue([place({}), FILMS]);
+		renderTab(machine({ disks: [{ ...FOREIGN, ...over }] }));
+		expect(await screen.findByText(/not a disk file neod can/)).toBeTruthy();
+		expect(screen.queryByRole("button", { name: /Move disk/ })).toBeNull();
+	});
+
+	it("a machine that is moved and did not start: the end says so", async () => {
+		mocks.places.mockResolvedValue([place({}), FILMS]);
+		renderTab(machine());
+		const { user, dialog } = await open();
+		await user.click(go(dialog));
+		await waitFor(() => expect(mocks.move).toHaveBeenCalledTimes(1));
+		act(() =>
+			onData?.(
+				job({ state: "succeeded", result: { said: "vm-1 did not start" } }),
+			),
+		);
+		expect(await within(dialog).findByText(/vm-1 did not start/)).toBeTruthy();
+	});
 });
 
 describe("Move disk", () => {

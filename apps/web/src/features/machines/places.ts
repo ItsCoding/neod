@@ -63,6 +63,14 @@ export function placeText(
 	return seen && !seen.ready ? `${name} (not connected)` : name;
 }
 
+/** neod can move it: a file in a format it copies, not a whole drive or a partition. */
+export const movable = (
+	disk: Pick<Disk, "path" | "format" | "readonly">,
+): boolean =>
+	!disk.readonly &&
+	(disk.format === "qcow2" || disk.format === "raw") &&
+	!disk.path.startsWith("/dev/");
+
 /** The capacity as a machine on this place meets it: its processor and memory, and the room of that disk. */
 export function capacityOn(
 	capacity: HostCapacity,

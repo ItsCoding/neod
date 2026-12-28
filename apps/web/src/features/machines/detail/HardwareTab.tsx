@@ -32,7 +32,12 @@ import {
 import { detailKey, messageOf } from "@/features/machines/detail/queries";
 import { formatBytes, formatMemorySlider } from "@/features/machines/format";
 import { usePowerControl } from "@/features/machines/PowerButtons";
-import { placeOfDisk, placeText, usePlaces } from "@/features/machines/places";
+import {
+	movable,
+	placeOfDisk,
+	placeText,
+	usePlaces,
+} from "@/features/machines/places";
 import { refreshCapacity } from "@/features/machines/queries";
 import { trpcClient } from "@/lib/trpc";
 
@@ -342,7 +347,7 @@ function DisksCard({ m }: { m: MachineDetail }) {
 									>
 										Expand
 									</Button>
-									{here && !disk.readonly && (elsewhere || move) ? (
+									{here && movable(disk) && (elsewhere || move) ? (
 										<Button
 											size="sm"
 											aria-label={`Move disk ${disk.target}`}
@@ -371,7 +376,10 @@ function DisksCard({ m }: { m: MachineDetail }) {
 							{foreign ? (
 								<p className="help mt8">
 									This disk lies outside the folders neod manages, so it is not
-									backed up. Move disk brings it in.
+									backed up.{" "}
+									{movable(disk)
+										? "Move disk brings it in."
+										: "It is not a disk file neod can move."}
 								</p>
 							) : null}
 							{move ? (

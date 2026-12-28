@@ -154,6 +154,8 @@ export function MoveDiskDialog({
 	const oldFile =
 		typeof job?.result?.oldFile === "string" ? job.result.oldFile : null;
 
+	const said = typeof job?.result?.said === "string" ? job.result.said : null;
+
 	return (
 		<Dialog
 			open
@@ -247,7 +249,8 @@ export function MoveDiskDialog({
 					</Banner>
 				) : null}
 				{done ? (
-					<Banner kind="success" title="The disk was moved">
+					<Banner kind={said ? "warn" : "success"} title="The disk was moved">
+						{said ? `${said}. ` : null}
 						{oldFile ? (
 							<>
 								The old file still lies at{" "}

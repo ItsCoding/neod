@@ -12,6 +12,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/fields";
 import { useToast } from "@/components/ui/toast";
 import { messageOf } from "@/features/machines/detail/queries";
+import { hasChoice, usePlaces } from "@/features/machines/places";
 import { refreshCapacity } from "@/features/machines/queries";
 import { useMachines } from "@/features/machines/useMachines";
 import { nameError } from "@/features/machines/wizard/validate";
@@ -59,6 +60,7 @@ export function CloneDialog({
 	const [name, setName] = useState(`${machine.name}-clone`);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const places = usePlaces(machine.box === "local").data;
 	const problem = name
 		? nameError(
 				name,
@@ -121,6 +123,12 @@ export function CloneDialog({
 					onChange={(event) => setName(event.target.value)}
 				/>
 			</Field>
+			{hasChoice(places) ? (
+				<p className="help mt8">
+					The disks of the copy lie on the system disk. Move disk, on its
+					Hardware tab, takes them to a data disk.
+				</p>
+			) : null}
 		</Dialog>
 	);
 }

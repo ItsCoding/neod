@@ -10,6 +10,7 @@ import {
 	STILL_LOOKING,
 	useOnlyCopy,
 } from "@/features/machines/move/OnlyCopyNotice";
+import { placeOfDisk, placeText, usePlaces } from "@/features/machines/places";
 import { refreshCapacity } from "@/features/machines/queries";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
@@ -42,6 +43,12 @@ export function DeleteDialog({
 }) {
 	const queryClient = useQueryClient();
 	const [deleteDisks, setDeleteDisks] = useState(false);
+	// the files on a data disk: when they are kept, nothing in the panel shows them any more
+	const onData = machine.disks.filter((d) => {
+		const place = placeOfDisk(d);
+		return machine.box === "local" && place !== null && place !== "system";
+	});
+	const places = usePlaces(onData.length > 0).data;
 	const [typed, setTyped] = useState("");
 	const [phase, setPhase] = useState<Phase>("idle");
 	const [error, setError] = useState<string>();
@@ -175,6 +182,15 @@ export function DeleteDialog({
 					disabled={busy}
 					onChange={(event) => setDeleteDisks(event.target.checked)}
 				/>
+				{deleteDisks
+					? null
+					: onData.map((d) => (
+							<p key={d.target} className="help">
+								<span className="mono">{d.volume}</span> stays on{" "}
+								{placeText(placeOfDisk(d) ?? "system", places)} and takes space
+								there.
+							</p>
+						))}
 				<div className="field">
 					<label className="label" htmlFor="confirm-input">
 						Type <code className="m">{machine.name}</code> to confirm

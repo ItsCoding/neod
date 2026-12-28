@@ -61,7 +61,7 @@ describe("the old disks of a machine", () => {
 		]);
 		view(<OldDisks item={MACHINE} />);
 		const row = (await screen.findByText("win11-disk0.qcow2")).closest("li");
-		expect(row?.textContent).toMatch(/up to 3(\.0)? GiB/);
+		expect(row?.textContent).toMatch(/up to 3\.2 GB/);
 		expect(row?.textContent).toContain(
 			"is kept until you remove it: the disk vda was moved to Films.",
 		);

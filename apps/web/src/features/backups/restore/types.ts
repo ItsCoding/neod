@@ -14,6 +14,8 @@ export type RestoreContext = {
 	overBlock: string | null;
 	/** The pools that can hold the restored disks; the choice is shown only with more than one. */
 	pools: readonly string[];
+	/** This server has a data disk, so a disk of a machine can go back to one. */
+	dataDisks?: boolean;
 	zone: string | undefined;
 	/** The boxes a new machine can be made on besides this server, when the owner may see them (none: no choice is offered). */
 	boxes: readonly { id: string; name: string }[];

@@ -13,6 +13,7 @@ import {
 	STILL_LOOKING,
 	useOnlyCopy,
 } from "@/features/machines/move/OnlyCopyNotice";
+import { hasChoice, usePlaces } from "@/features/machines/places";
 import { addedBoxes, useBoxes } from "@/features/settings/boxes/queries";
 import { errorText } from "@/features/settings/format";
 import { useFeatures } from "@/lib/features";
@@ -327,6 +328,7 @@ export function RestoreSheet({
 	const points = usePoints(item.id);
 	const config = useItemConfig(item.id);
 	const machine = useMachineFacts(item);
+	const places = usePlaces(isMachine(item)).data;
 	const { restore } = useItemActions();
 	const [draft, setDraft] = useState<RestoreDraft>(() =>
 		initialDraft(item, initial),
@@ -389,6 +391,7 @@ export function RestoreSheet({
 		blocker,
 		overBlock,
 		pools: DISK_POOLS,
+		dataDisks: hasChoice(places),
 		boxes: otherBoxes,
 		serverName,
 		zone,
