@@ -1,5 +1,5 @@
 import { constants, rmSync } from "node:fs";
-import { lstat, mkdir, open, rm } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { HelperClient } from "@neo/host";
 import {
@@ -12,9 +12,15 @@ import {
 import {
 	DISK_KEY_HANDOFF,
 	DISK_KEYS_DIR,
+	headerVolume,
 	keySets,
 } from "../helper/disk-key-child.js";
 import { readPrebootConfig } from "../preboot-host/config.js";
+import {
+	DATA_HEADER_INFO,
+	decryptHeader,
+	HEADER_MAX_BYTES,
+} from "../statelock/header-backup.js";
 import {
 	formatRecoveryKey,
 	luksSecretOf,
@@ -37,7 +43,9 @@ export type DiskKeysCommand =
 			fits: DataDiskFits | null;
 	  }
 	/** `volume`: an earlier disk of that place, by the id its partition shows. */
-	| { sub: "recovery-key"; slot: DataSlot; volume: string | null };
+	| { sub: "recovery-key"; slot: DataSlot; volume: string | null }
+	/** Opens a copy of a header from the backup share, to put it back with cryptsetup. */
+	| { sub: "read-header"; copy: string; to: string };
 
 export interface DiskKeysDeps {
 	isRoot: () => boolean;
@@ -69,6 +77,13 @@ export function parseDiskKeys(
 	sub: string,
 	rest: string[],
 ): DiskKeysCommand | null {
+	if (sub === "read-header") {
+		const [copy, to] = rest;
+		// install/bin/neo runs this from another folder, so only a whole path says which file is meant
+		return copy?.startsWith("/") && to?.startsWith("/") && rest.length === 2
+			? { sub, copy, to }
+			: null;
+	}
 	const slot = DataSlot.safeParse(rest[0]);
 	if (!slot.success) return null;
 	if (sub === "recovery-key" && rest.length <= 2) {
@@ -275,16 +290,52 @@ async function showRecoveryKey(
 	return at && key ? EXIT.done : EXIT.failed;
 }
 
+async function readHeader(
+	{ copy, to }: Extract<DiskKeysCommand, { sub: "read-header" }>,
+	io: CliIo,
+): Promise<number> {
+	const info = await lstat(copy).catch(() => null);
+	if (!info?.isFile() || info.size > HEADER_MAX_BYTES + 1024) {
+		io.err(`${copy} is not a copy of a header.`);
+		return EXIT.failed;
+	}
+	const key = parseRecoveryKey(
+		(await io.readSecret?.("Recovery key of the disk: ")) ?? "",
+	);
+	if (key === null) {
+		io.err("That is not a recovery key. Check it for typing mistakes.");
+		return EXIT.failed;
+	}
+	const header = decryptHeader(await readFile(copy), key, DATA_HEADER_INFO);
+	const volume = headerVolume(header);
+	if (volume === null) {
+		io.err("There is no header of a disk in that file.");
+		return EXIT.failed;
+	}
+	// never over something that is there, and for root alone: it opens the disk together with its key
+	await writeFile(to, header, { flag: "wx", mode: 0o600 });
+	io.out(
+		`${to} is the header of the encrypted partition with the id ${volume}.`,
+	);
+	io.out(
+		"Put it back only on that partition: docs/disk.md says how to be sure. Remove the file afterwards.",
+	);
+	return EXIT.done;
+}
+
 export async function diskKeysCommand(
 	command: DiskKeysCommand,
 	io: CliIo,
 	deps: DiskKeysDeps,
 ): Promise<number> {
 	if (!deps.isRoot()) {
-		io.err(`This needs root: sudo neo disks ${command.sub} ${command.slot}`);
+		io.err(
+			`This needs root: sudo neo disks ${command.sub} ${"slot" in command ? command.slot : `${command.copy} ${command.to}`}`,
+		);
 		return EXIT.failed;
 	}
 	try {
+		if (command.sub === "read-header") return await readHeader(command, io);
 		return command.sub === "use-again"
 			? await useAgain(command, io, deps)
 			: await showRecoveryKey(command, io, deps);

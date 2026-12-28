@@ -87,6 +87,7 @@ export interface MockDataDisks {
 	detach(args: { slot: DataSlot }): { ok: true };
 	restore(args: DataDiskRestoreArgs): { ok: true; mounted: boolean };
 	folder(args: { slot: DataSlot; folder: "apps" | "drop" }): { ok: true };
+	header(args: { slot: DataSlot; share: string }): { ok: true };
 	status(): DataDiskStatus;
 }
 
@@ -420,6 +421,12 @@ export function createMockDataDisks(
 		folder({ slot }) {
 			if (!slotAt(slot).mounted)
 				throw new NeoError("UNAVAILABLE", "The disk is not there");
+			return { ok: true };
+		},
+
+		header({ slot }) {
+			if (slotAt(slot).volume === null)
+				throw new NeoError("INVALID", "That disk is not encrypted");
 			return { ok: true };
 		},
 

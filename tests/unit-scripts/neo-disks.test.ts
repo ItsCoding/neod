@@ -90,7 +90,13 @@ test("use-again: root does nothing for a disk that does not fit", () => {
 	).toEqual({ status: 1, log: ["neo: disks fits disk1 /dev/sdb1"] });
 });
 
-test("recovery-key runs as root alone, the other commands as neo", () => {
+test("recovery-key and read-header run as root alone, the other commands as neo", () => {
+	expect(run(["disks", "read-header", "/tmp/copy", "/tmp/new"]).log).toEqual([
+		"root: disks read-header /tmp/copy /tmp/new",
+	]);
+	expect(run(["disks", "header-backup", "disk1"]).log).toEqual([
+		"neo: disks header-backup disk1",
+	]);
 	expect(run(["disks", "recovery-key", "disk1"]).log).toEqual([
 		"root: disks recovery-key disk1",
 	]);

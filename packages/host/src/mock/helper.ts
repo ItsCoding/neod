@@ -694,6 +694,7 @@ export function createMockHelperHandle(
 					"datadisk.detach": () => data.detach(args),
 					"datadisk.restore": () => data.restore(args),
 					"datadisk.folder": () => data.folder(args),
+					"datadisk.header": () => data.header(args),
 					"datadisk.status": () => data.status(),
 				};
 				const answer = answers[op];

@@ -79,6 +79,10 @@ const KEY_REFUSALS: Record<
 		"UNAVAILABLE",
 		"This system's key is in the disk, but not yet where the start of the server uses it. Run the same command again.",
 	],
+	"not-copied": [
+		"UNAVAILABLE",
+		"The copy of the disk's header could not be put on the share",
+	],
 	failed: ["UNAVAILABLE", KEYS_FAILED],
 };
 
@@ -198,6 +202,8 @@ export function createVolumes(deps: VolumeDeps, kit: DriveKit) {
 		request: DiskKeyRequest,
 	): Promise<{ volume: string | null; moved: boolean }> {
 		const onDisk = "device" in request;
+		// The share is written as neod's user, which root has to become for it.
+		const onShare = request.action === "copy-header";
 		const out = await kit.unit(scope, {
 			kind: "write",
 			file: deps.bins.node,
@@ -205,7 +211,7 @@ export function createVolumes(deps: VolumeDeps, kit: DriveKit) {
 			capture: true,
 			properties: [
 				"UMask=0077",
-				...(onDisk
+				...(onDisk || onShare
 					? []
 					: [
 							"ProtectSystem=strict",
@@ -216,7 +222,7 @@ export function createVolumes(deps: VolumeDeps, kit: DriveKit) {
 						]),
 			],
 			// Longer than what it waits for itself, so that it is not cut off between two of its steps.
-			timeoutMs: onDisk ? 15 * MINUTE : MINUTE,
+			timeoutMs: onDisk ? 15 * MINUTE : onShare ? 3 * MINUTE : MINUTE,
 			maxOutputBytes: 4096,
 			label: "disk keys",
 		});
@@ -271,26 +277,6 @@ export function createVolumes(deps: VolumeDeps, kit: DriveKit) {
 			() => false,
 		);
 	}
-
-	/** Whether this system's key of a slot opens the volume on a partition. Nothing is opened. */
-	const opens = (
-		scope: string,
-		slot: DataSlot,
-		partition: string,
-	): Promise<boolean> =>
-		cryptsetup(scope, [
-			"open",
-			"--test-passphrase",
-			"--batch-mode",
-			"--type",
-			"luks2",
-			"--key-slot",
-			"0",
-			"--key-file",
-			diskKeyPath(slot),
-			"--",
-			partition,
-		]);
 
 	/** Opens the volume on a partition; null when this system's key does not open it. */
 	async function open(
@@ -350,7 +336,6 @@ export function createVolumes(deps: VolumeDeps, kit: DriveKit) {
 		at,
 		keys,
 		format,
-		opens,
 		open,
 		close,
 		closeLeft,

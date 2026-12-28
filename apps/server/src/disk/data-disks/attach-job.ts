@@ -10,10 +10,12 @@ import {
 	DriveDevicePath,
 	DriveDigest,
 	DriveId,
+	type MountName,
 	NeoError,
 } from "@neo/shared";
 import { z } from "zod";
 import { defineJob, type JobImpl } from "../../jobs/service.js";
+import { copyHeader } from "./header-copy.js";
 import type { DataDiskStore } from "./store.js";
 
 // The job `disk.attach`: erases a drive when that is asked, then has the helper connect its file system at a place under
@@ -75,6 +77,8 @@ export interface DiskAttachJobDeps {
 	helper: HelperClient;
 	store: DataDiskStore;
 	clock: () => number;
+	/** The share that gets a copy of the header of an encrypted disk, or null. */
+	headerShare: () => MountName | null;
 }
 
 export function createDiskAttachJob(
@@ -187,12 +191,13 @@ export function createDiskAttachJob(
 					},
 					DataDiskAttachResult,
 				);
+				encrypted = result.encrypted;
 				deps.store.update(p.slot, {
 					name: p.name,
 					origin: p.mode === "erase" ? "erased" : "kept",
 					fsType: result.fsType,
 					fsUuid: uuid,
-					encrypted: result.encrypted,
+					encrypted,
 					driveId: target.driveId,
 					removable: result.removable,
 					finished: true,
@@ -216,6 +221,14 @@ export function createDiskAttachJob(
 				throw error instanceof NeoError
 					? error
 					: new Error("The disk could not be set up");
+			}
+			if (encrypted) {
+				const missing = await copyHeader(
+					deps.helper,
+					deps.headerShare(),
+					p.slot,
+				);
+				if (missing) ctx.log(missing);
 			}
 			for (; at < steps.length; at += 1) ctx.step(at, "done");
 			ctx.progress(100, "The disk is ready");

@@ -2,6 +2,7 @@ import type { HelperClient } from "@neo/host";
 import type { Db } from "../../db/open.js";
 import type { JobImpl, JobService } from "../../jobs/service.js";
 import { createDiskAttachJob } from "./attach-job.js";
+import { headerShare } from "./header-copy.js";
 import { DataDisks } from "./service.js";
 import { DataDiskStore } from "./store.js";
 
@@ -20,12 +21,14 @@ export interface DataDisksWiringDeps {
 
 export function createDataDisks(deps: DataDisksWiringDeps): DataDisks {
 	const store = new DataDiskStore(deps.db);
+	const share = () => headerShare(deps.db);
 	deps.jobs.register(
 		createDiskAttachJob({
 			helper: deps.helper,
 			store,
 			clock: deps.clock,
+			headerShare: share,
 		}) as JobImpl<unknown>,
 	);
-	return new DataDisks({ ...deps, store });
+	return new DataDisks({ ...deps, store, headerShare: share });
 }

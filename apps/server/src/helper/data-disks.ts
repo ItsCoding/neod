@@ -51,7 +51,7 @@ import type { UnitStore } from "./units.js";
 
 /**
  * The root operations of data disks: `datadisk.peek`, `erase`, `attach`, `unlock`, `start`, `stop`, `eject`, `detach`,
- * `restore`, `folder` and `status`. They follow drive-ops.ts: shapes only come in; the drive is read again as root, found by its id and
+ * `restore`, `folder`, `header` and `status`. They follow drive-ops.ts: shapes only come in; the drive is read again as root, found by its id and
  * pinned by its layout digest, probed with `blkid`, judged by `eligibility`; programs have fixed paths and run in transient
  * units. Two things are added:
  *
@@ -1708,6 +1708,23 @@ export function createDataDiskOpsModule(
 		});
 	}
 
+	/** Puts the copy of an encrypted disk's header on a share. It is there on this system already; the disk is not touched. */
+	async function header(args: { slot: DataSlot; share: string }) {
+		return kit.exclusive(`header:${args.slot}`, async () => {
+			const unit = await requireUnit(args.slot);
+			if (unit.volume === null)
+				throw new NeoError("INVALID", "That disk is not encrypted");
+			await volumes.keys(args.slot, {
+				action: "copy-header",
+				slot: args.slot,
+				volume: unit.volume,
+				share: args.share,
+				...(await neoOwner()),
+			});
+			return { ok: true as const };
+		});
+	}
+
 	async function status() {
 		const units: [DataSlot, DataUnit][] = [];
 		const unreadable: DataSlot[] = [];
@@ -1843,6 +1860,7 @@ export function createDataDiskOpsModule(
 			"datadisk.detach": afterTidy(detach),
 			"datadisk.restore": afterTidy(restore),
 			"datadisk.folder": afterTidy(folder),
+			"datadisk.header": afterTidy(header),
 			"datadisk.status": afterTidy(status),
 		},
 		unitNames: [],

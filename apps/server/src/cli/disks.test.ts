@@ -223,10 +223,13 @@ describe("neo disks connect", () => {
 		expect(f.out).toEqual(["not="]);
 		expect(f.calls).toEqual(["disk.drives"]);
 		expect(await f.run("disks", "connect", "disk1", part ?? "")).toBe(0);
-		expect(f.out).toEqual([
+		expect(f.out.at(-1)).toBe(
 			"Disk 1 is connected at /srv/disks/disk1. The files on it are as they were.",
-		]);
+		);
 		expect(f.actions()).toEqual([["disk.data.use-again", "disk1"]]);
+		// no backup share in this database: said, and the exit code says it too
+		expect(await f.run("disks", "header-backup", "disk1")).toBe(1);
+		expect(f.out.join()).toMatch(/only on this system/);
 		expect(await f.run("disks", "forget", "disk1")).toBe(0);
 		expect(f.out.join("\n")).toMatch(/Its keys stay in \/etc\/neo\/disk-keys/);
 		expect(f.out.join("\n")).toContain("sudo neo disks use-again disk1");

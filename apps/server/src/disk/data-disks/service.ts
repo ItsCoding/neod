@@ -25,11 +25,13 @@ import {
 	dataDiskPath,
 	driveLayoutDigest,
 	isBlankDrive,
+	type MountName,
 	NeoError,
 } from "@neo/shared";
 import type { JobService } from "../../jobs/service.js";
 import { listDrives } from "../drives.js";
 import { DiskAttachParams } from "./attach-job.js";
+import { copyHeader } from "./header-copy.js";
 import type { DataDiskRow, DataDiskStore } from "./store.js";
 
 // The data disks of this server. The helper does everything that needs root and reads the drives again itself; this side
@@ -113,6 +115,8 @@ export interface DataDisksDeps {
 	onError: (what: string, error: unknown) => void;
 	/** Why no drive may be set up or formatted now (neod is being updated, a hardware check runs), or null. */
 	blocked?: () => string | null;
+	/** The share that gets a copy of the header of an encrypted disk, or null. */
+	headerShare: () => MountName | null;
 }
 
 export class DataDisks {
@@ -826,8 +830,27 @@ export class DataDisks {
 				finished: true,
 				lastMountedAt: now,
 			});
+			if (result.encrypted) await this.keepHeader(slot);
 			return name;
 		});
+	}
+
+	/** Puts the copy of the disk's header on the backup share; logs what to do when that cannot be done. */
+	private async keepHeader(slot: DataSlot): Promise<boolean> {
+		const missing = await copyHeader(
+			this.deps.helper,
+			this.deps.headerShare(),
+			slot,
+		);
+		if (missing) this.deps.log(missing);
+		return missing === null;
+	}
+
+	/** The same for the owner who asks for it (`neo disks header-backup`). */
+	async backUpHeader(slot: DataSlot): Promise<boolean> {
+		if (!this.row(slot).encrypted)
+			throw new NeoError("INVALID", "That disk is not encrypted");
+		return this.keepHeader(slot);
 	}
 
 	/** The name asked for when no other disk has it, else "Disk 1" and on. */

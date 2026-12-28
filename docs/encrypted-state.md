@@ -124,7 +124,8 @@ with the recovery key. Backups lists the copies. If that part of the disk is dam
 
 `sudo neo-unlock header-backup` makes a new copy at once (it asks for the password). A copy only counts when it was read back from the
 share and compared; the older ones are deleted after that. Home asks for a copy when there is none, or when a password change is not yet
-backed up. On a host that is still being encrypted in place there is no copy until the pass is done.
+backed up. On a host that is still being encrypted in place there is no copy until the pass is done. The copies of encrypted data
+disks are in a folder of their own, `neo-disk-headers` (`docs/disk.md`).
 
 **Restore** is done in the unlock environment, with the system not running. It cannot be done from the running system
 (`neo-unlock restore-header` says so). Get the copy from the NAS share to a machine you can ssh from (its name is

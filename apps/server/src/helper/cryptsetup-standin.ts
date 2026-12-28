@@ -24,6 +24,7 @@ const VALUES = new Set([
 	"--pbkdf-force-iterations",
 	"--iter-time",
 	"--header-backup-file",
+	"--uuid",
 ]);
 const FLAGS = new Set(["--batch-mode", "--test-passphrase", "--readonly"]);
 
@@ -86,6 +87,12 @@ export function standin(
 					slot: by,
 					readOnly: options.has("--readonly"),
 				});
+				save();
+				return 0;
+			}
+			case "luksFormat": {
+				state.volume = options.get("--uuid") ?? "";
+				state.slots = { [slot ?? "0"]: read(options.get("--key-file")) };
 				save();
 				return 0;
 			}

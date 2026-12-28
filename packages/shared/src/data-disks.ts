@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { DriveDevicePath, DriveDigest, DriveId, DriveLabel } from "./drives.js";
+import { MountName } from "./storage.js";
 
 // Data disks (Disk > Drives): a second disk neod mounts at /srv/disks/diskN at every start and may keep things on. The root helper
 // (apps/server/src/helper/data-disks.ts) takes only the shapes below; it reads the drives again itself before it does anything, so
@@ -253,6 +254,16 @@ export const DataDiskRestoreResult = z.strictObject({
 	/** The disk is connected now; false when its unit is written and the mount did not work. */
 	mounted: z.boolean(),
 });
+
+/**
+ * Puts the copy of an encrypted disk's header on the backup share, encrypted with the disk's own recovery key. The helper writes it
+ * as neod's user, into a folder of its own; the older copies of the same disk go.
+ */
+export const DataDiskHeaderArgs = z.strictObject({
+	slot: DataSlot,
+	share: MountName,
+});
+export type DataDiskHeaderArgs = z.infer<typeof DataDiskHeaderArgs>;
 
 export const DATA_DISK_SUBFOLDERS = ["apps", "drop"] as const;
 export const DataDiskFolderArgs = z.strictObject({

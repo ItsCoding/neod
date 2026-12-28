@@ -17,6 +17,7 @@ import {
 	NeoError,
 } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { DATA_HEADER_INFO, encryptHeader } from "../statelock/header-backup.js";
 import {
 	formatRecoveryKey,
 	newRecoveryKey,
@@ -297,6 +298,43 @@ describe("neo disks recovery-key", () => {
 		expect(crypt[0]?.stdin).toBe(
 			recoveryPassphrase(parseRecoveryKey(system) as Buffer),
 		);
+	});
+});
+
+describe("neo disks read-header", () => {
+	const header = Buffer.alloc(4096);
+	Buffer.from([0x4c, 0x55, 0x4b, 0x53, 0xba, 0xbe, 0, 2]).copy(header);
+	header.write(VOLUME, 168, "latin1");
+	const [copy, to] = [() => join(base, "copy"), () => join(base, "header")];
+	const raw = parseRecoveryKey(KEY) as Buffer;
+
+	test("opens a copy with the recovery key and says which partition it is of", async () => {
+		writeFileSync(copy(), encryptHeader(header, raw, DATA_HEADER_INFO));
+		typed = [KEY, KEY];
+		expect(await run("read-header", copy(), to())).toBe(0);
+		expect(readFileSync(to())).toEqual(header);
+		expect(statSync(to()).mode & 0o777).toBe(0o600);
+		expect(out.join("\n")).toContain(VOLUME);
+		// never over a file that is there
+		expect(await run("read-header", copy(), to())).not.toBe(0);
+	});
+
+	test("writes nothing for another key, another file or a path that is not whole", async () => {
+		writeFileSync(copy(), encryptHeader(header, raw, DATA_HEADER_INFO));
+		typed = [formatRecoveryKey(newRecoveryKey()), "not a key", KEY, KEY];
+		expect(await run("read-header", copy(), to())).not.toBe(0);
+		expect(await run("read-header", copy(), to())).not.toBe(0);
+		// the system disk's copy is for another key even with the same recovery key
+		writeFileSync(copy(), encryptHeader(header, raw));
+		expect(await run("read-header", copy(), to())).not.toBe(0);
+		writeFileSync(
+			copy(),
+			encryptHeader(Buffer.from("no header"), raw, DATA_HEADER_INFO),
+		);
+		expect(await run("read-header", copy(), to())).not.toBe(0);
+		expect(existsSync(to())).toBe(false);
+		expect(parseDiskKeys("read-header", ["copy", to()])).toBeNull();
+		expect(parseDiskKeys("read-header", [copy()])).toBeNull();
 	});
 });
 

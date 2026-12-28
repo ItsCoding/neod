@@ -8,13 +8,26 @@ import {
 	mkdir,
 	open,
 	readdir,
+	readFile,
 	rename,
 	unlink,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DATA_SLOTS, DataFsUuid, DataSlot, dataDiskMapper } from "@neo/shared";
+import {
+	DATA_SLOTS,
+	DataFsUuid,
+	DataSlot,
+	dataDiskMapper,
+	MountName,
+} from "@neo/shared";
 import { z } from "zod";
+import {
+	dataHeader,
+	type HeaderStore,
+	removeOtherHeaderBackups,
+	storeHeader,
+} from "../statelock/header-backup.js";
 import {
 	formatRecoveryKey,
 	newRecoveryKey,
@@ -128,6 +141,15 @@ export const DiskKeyRequest = z.discriminatedUnion("action", [
 	z.strictObject({ action: z.literal("try"), ...which, device: Device }),
 	/** Gives it a key of this system. Only after what is in it was looked at. */
 	z.strictObject({ action: z.literal("adopt"), ...which, device: Device }),
+	/** Puts the copy of the header on a share, encrypted with the disk's own recovery key; the older copies go. */
+	z.strictObject({
+		action: z.literal("copy-header"),
+		slot: DataSlot,
+		volume: DataFsUuid,
+		share: MountName,
+		uid: z.number().int().positive(),
+		gid: z.number().int().positive(),
+	}),
 	/** Takes away the recovery key that was left for a slot; for none, every one its command did not take away itself. */
 	z.strictObject({ action: z.literal("clear"), slot: DataSlot.nullable() }),
 ]);
@@ -140,6 +162,8 @@ export const DiskKeyRefusal = z.enum([
 	"wrong-key",
 	/** The key of this system is in the disk, but not yet where a start looks for it. */
 	"half",
+	/** There is no copy of the header here, or the share did not take it. */
+	"not-copied",
 	"failed",
 ]);
 export type DiskKeyRefusal = z.infer<typeof DiskKeyRefusal>;
@@ -159,6 +183,11 @@ export interface DiskKeyDeps {
 	handoff: string;
 	rootUid: number;
 	now: () => number;
+	/** Where the copies of the headers go on a share, written as that user. */
+	store: (
+		share: string,
+		owner: { uid: number; gid: number },
+	) => Promise<HeaderStore>;
 	/** Runs cryptsetup and answers its exit code. Its standard input is the only way a secret goes in. */
 	cryptsetup: (args: string[], stdin?: string) => Promise<number>;
 }
@@ -461,6 +490,36 @@ async function keepHeader(
 	}
 }
 
+async function copyHeader(
+	{
+		slot,
+		volume,
+		share,
+		uid,
+		gid,
+	}: Extract<DiskKeyRequest, { action: "copy-header" }>,
+	deps: DiskKeyDeps,
+): Promise<DiskKeyAnswer> {
+	const refused: DiskKeyAnswer = { ok: false, refusal: "not-copied" };
+	if ((await volumeOf(slot, deps)) !== volume) return refused;
+	const set = placeSet(slot, deps.dir);
+	const key = parseRecoveryKey(
+		(await readText(set.recovery, deps.rootUid)) ?? "",
+	);
+	const header = await readFile(set.header).catch(() => null);
+	if (key === null || header === null || headerVolume(header) !== volume)
+		return refused;
+	try {
+		const store = await deps.store(share, { uid, gid });
+		const kind = dataHeader(volume);
+		const name = await storeHeader(store, header, key, kind, deps.now());
+		await removeOtherHeaderBackups(store, name, kind);
+		return { ok: true };
+	} catch {
+		return refused;
+	}
+}
+
 /** Whether a key file is what opens the volume at a start. */
 const isKeyOf = async (
 	key: string,
@@ -700,6 +759,8 @@ export async function runDiskKeyChild(
 		case "clear":
 			await clearLeft(request.slot, deps);
 			return { ok: true };
+		case "copy-header":
+			return copyHeader(request, deps);
 		case "fetch":
 			return fetch(request, deps);
 		case "recovery":
@@ -746,6 +807,11 @@ async function main(): Promise<void> {
 		handoff: DISK_KEY_HANDOFF,
 		rootUid: 0,
 		now: Date.now,
+		store: async (share, owner) =>
+			(await import("../statelock/recovery-host.js")).dataHeaderStore(
+				share,
+				owner,
+			),
 		cryptsetup: cryptsetupAt(CRYPTSETUP),
 	});
 	process.stdout.write(JSON.stringify(answer));

@@ -178,6 +178,7 @@ describe("helper protocol", () => {
 			"datadisk.eject",
 			"datadisk.erase",
 			"datadisk.folder",
+			"datadisk.header",
 			"datadisk.peek",
 			"datadisk.restore",
 			"datadisk.start",

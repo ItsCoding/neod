@@ -587,6 +587,36 @@ describe("an encrypted disk in use", () => {
 	});
 });
 
+describe("the copy of the header on the backup share", () => {
+	it("is made by the child with the keys, as neod's user, for the volume of the unit", async () => {
+		const r = await connected();
+		const ask = () =>
+			r.call("datadisk.header", { slot: "disk1", share: "nas" });
+		expect(await ask()).toEqual({ ok: true });
+		expect(r.world.keyCalls.at(-1)).toEqual({
+			action: "copy-header",
+			slot: "disk1",
+			volume: r.volume,
+			share: "nas",
+			uid: 995,
+			gid: 994,
+		});
+		r.world.keyFails.add("copy-header");
+		await refused(ask(), "UNAVAILABLE");
+		expect(await slot(r)).toMatchObject({ mounted: true });
+	});
+
+	it("is not made for a plain disk, or a place without one", async () => {
+		const r = encrypted();
+		const ask = () =>
+			r.call("datadisk.header", { slot: "disk1", share: "nas" });
+		await refused(ask(), "NOT_FOUND");
+		await r.attach();
+		await refused(ask(), "INVALID", /not encrypted/);
+		expect(r.world.keyCalls).toEqual([]);
+	});
+});
+
 describe("the lock of an encrypted data disk", () => {
 	it("holds while it is open and while it is closed", async () => {
 		const r = await connected();

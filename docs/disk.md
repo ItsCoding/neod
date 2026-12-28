@@ -247,6 +247,11 @@ on a disk anyone can read would protect nothing. A disk you keep with its files 
 - **The recovery key** is what opens the disk when this system is gone. Look at it with `sudo neo disks recovery-key disk1` (it asks for
   the password of the system disk) and keep it away from the server. It says which disk the key is for, and which earlier disks of
   that place it has a key of.
+- **The header** of the disk holds what its keys open. When that part of the disk is damaged, nothing opens it without a copy, so neod
+  keeps two: `/etc/neo/disk-keys/disk1.header` on the system disk, and one on the backup share (the one of the Docker backups), in
+  the folder `neo-disk-headers`, encrypted with the disk's own recovery key and named after the id of the encrypted partition. Both are
+  made when a disk is set up or used again, and the older ones of that disk go. When there was no share, or it did not answer, the
+  job says so; `sudo neo disks header-backup disk1` makes the copy then. How to put one back is below.
 - **On a new system**: `sudo neo disks use-again disk1 /dev/sdb1` asks for the recovery key, gives the disk a key of the new system in
   place of the old one, and connects it with its files. `lsblk -f` shows the partition (`crypto_LUKS`). neod looks into the disk
   first and changes nothing on it unless it finds its own marker there, so another encrypted disk, also the system disk of another
@@ -261,6 +266,18 @@ on a disk anyone can read would protect nothing. A disk you keep with its files 
   for a disk that is not there ends after ten seconds. A disk that is there and answers badly gets up to a minute to mount; an
   encrypted one gets half a minute to open before that, and up to 20 seconds more when it has to be given up. A disk that only has a
   long journal to finish goes on after that minute, and is there when it is done.
+
+**Putting the header of a disk back.** Only for an encrypted data disk that does not open although its key is there. A header on
+the wrong partition makes that partition unreadable, so compare the ids first:
+
+1. `sudo cryptsetup luksUUID /etc/neo/disk-keys/disk1.header` says which partition the copy is of. When this system has none, take
+   the one of the share: `sudo -u neo cp /mnt/neo/<share>/neo-disk-headers/<file> /tmp/copy`, then
+   `sudo neo disks read-header /tmp/copy /root/disk1.header`. It asks for the recovery key of the disk and says the id.
+2. `sudo cryptsetup luksUUID /dev/sdb1` must say the same id. When the damaged disk says none, find it by its model and serial number
+   (Disk > Drives) and go on only when you are sure that it is this disk.
+3. `sudo systemctl stop srv-disks-disk1.mount neo-data-disk-open@disk1.service`, then
+   `sudo cryptsetup luksHeaderRestore /dev/sdb1 --header-backup-file <the header>`.
+4. `sudo systemctl start srv-disks-disk1.mount` connects the disk again. Remove the files you made in step 1.
 
 ### When a drive is failing, and when it warns
 

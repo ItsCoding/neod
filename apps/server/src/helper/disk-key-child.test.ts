@@ -14,12 +14,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { DATA_HEADER_INFO, decryptHeader } from "../statelock/header-backup.js";
 import {
 	formatRecoveryKey,
 	newRecoveryKey,
 	parseRecoveryKey,
 	recoveryPassphrase,
 } from "../statelock/recovery.js";
+import { folderHeaderStore } from "../statelock/recovery-host.js";
 import {
 	type StandinState,
 	standin,
@@ -47,10 +49,13 @@ let exit = new Map<string, number>();
 /** What was in the key folder when cryptsetup ran. */
 let there: string[][] = [];
 let clock = 1000;
+/** The shares that were asked for, and as whom. */
+let asked: string[] = [];
 
 beforeEach(() => {
 	base = mkdtempSync(join(tmpdir(), "neo-diskkeys-"));
 	calls = [];
+	asked = [];
 	exit = new Map();
 	there = [];
 	clock = 1000;
@@ -59,6 +64,13 @@ beforeEach(() => {
 		handoff: join(base, "run"),
 		rootUid: process.getuid?.() ?? 1000,
 		now: () => clock++,
+		store: async (share, { uid, gid }) => {
+			asked.push(`${share} ${uid}:${gid}`);
+			return folderHeaderStore(
+				join(base, share, "neo-disk-headers"),
+				`${share}/neo-disk-headers`,
+			);
+		},
 		cryptsetup: async (args, stdin) => {
 			calls.push(stdin === undefined ? { args } : { args, stdin });
 			there.push(existsSync(deps.dir) ? readdirSync(deps.dir).sort() : []);
@@ -661,6 +673,70 @@ describe("a disk of an earlier system", () => {
 		await leave(await someRecoveryKey());
 		chmodSync(join(deps.handoff, "disk1"), 0o644);
 		expect(await adopt()).toEqual({ ok: false, refusal: "no-key" });
+	});
+});
+
+describe("the copy of the header on the backup share", () => {
+	const share = () => join(base, "nas", "neo-disk-headers");
+	const copy = (over: object = {}) =>
+		run({
+			action: "copy-header",
+			slot: "disk1",
+			volume: VOLUME,
+			share: "nas",
+			uid: 995,
+			gid: 994,
+			...over,
+		} as DiskKeyRequest);
+	const header = standinHeader({ volume: VOLUME, slots: { 0: "eA==" } });
+	const ready = async () => {
+		await make();
+		writeFileSync(at("disk1.header"), header, { mode: 0o600 });
+	};
+
+	it("is encrypted with the disk's own recovery key, and the older ones of the disk go", async () => {
+		await ready();
+		mkdirSync(share(), { recursive: true });
+		const others = [
+			`neo-disk-header-${OTHER}-20260101-000000.bin.enc`,
+			"neo-luks-header-20260101-000000.bin.enc",
+		];
+		for (const name of others) writeFileSync(join(share(), name), "x");
+		expect(await copy()).toEqual({ ok: true });
+		clock += 5000;
+		expect(await copy()).toEqual({ ok: true });
+		expect(asked).toEqual(["nas 995:994", "nas 995:994"]);
+		const mine = readdirSync(share()).filter((n) => !others.includes(n));
+		expect(mine).toHaveLength(1);
+		expect(readdirSync(share())).toHaveLength(3);
+		const file = readFileSync(join(share(), mine[0] ?? ""));
+		expect(file.includes(Buffer.from(VOLUME))).toBe(false);
+		expect(
+			decryptHeader(
+				file,
+				parseRecoveryKey(recoveryText()) as Buffer,
+				DATA_HEADER_INFO,
+			),
+		).toEqual(header);
+	});
+
+	it("is refused without a header of that very disk, or when the share does not take it", async () => {
+		const no = { ok: false, refusal: "not-copied" };
+		await make();
+		expect(await copy()).toEqual(no);
+		writeFileSync(
+			at("disk1.header"),
+			standinHeader({ volume: OTHER, slots: {} }),
+			{ mode: 0o600 },
+		);
+		expect(await copy()).toEqual(no);
+		expect(await copy({ volume: OTHER })).toEqual(no);
+		expect(asked).toEqual([]);
+		writeFileSync(at("disk1.header"), header, { mode: 0o600 });
+		deps.store = async () => {
+			throw new Error("the share nas is not mounted");
+		};
+		expect(await copy()).toEqual(no);
 	});
 });
 

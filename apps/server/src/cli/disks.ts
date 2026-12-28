@@ -10,6 +10,7 @@ import {
 } from "@neo/shared";
 import { writeAudit } from "../auth/audit.js";
 import type { Db } from "../db/open.js";
+import { headerShare } from "../disk/data-disks/header-copy.js";
 import { DataDisks } from "../disk/data-disks/service.js";
 import { DataDiskStore } from "../disk/data-disks/store.js";
 import { DISK_KEYS_DIR } from "../helper/disk-key-child.js";
@@ -23,7 +24,7 @@ import { EXIT } from "./exit.js";
 export type DisksCommand =
 	| { sub: "list" }
 	| { sub: "repair" }
-	| { sub: "forget"; slot: DataSlot }
+	| { sub: "forget" | "header-backup"; slot: DataSlot }
 	/** Before and after `use-again` (cli/disk-keys.ts), as the service user: may the disk go there, and connect it. */
 	| { sub: "fits" | "connect"; slot: DataSlot; partition: string };
 
@@ -39,7 +40,8 @@ export function parseDisks(
 			? { sub, slot: slot.data, partition: partition.data }
 			: null;
 	}
-	if (sub !== "forget" || rest.length !== 1) return null;
+	if ((sub !== "forget" && sub !== "header-backup") || rest.length !== 1)
+		return null;
 	return slot.success ? { sub, slot: slot.data } : null;
 }
 
@@ -71,6 +73,7 @@ export async function disksCommand(
 				),
 		},
 		clock: deps.now,
+		headerShare: () => headerShare(db),
 		log: out,
 		onError: (what, error) =>
 			err(`${what}: ${error instanceof Error ? error.message : "failed"}`),
@@ -126,6 +129,11 @@ export async function disksCommand(
 		}
 		if (answers.length === 0) out("Every disk is set up in this system.");
 		return answers.every((a) => a.done) ? EXIT.done : EXIT.failed;
+	}
+	if (command.sub === "header-backup") {
+		if (!(await disks.backUpHeader(command.slot))) return EXIT.failed;
+		out("A copy of the disk's header is on the backup share.");
+		return EXIT.done;
 	}
 	if (command.sub === "fits") {
 		out(fitsText(await disks.mayUseAgain(command.slot, command.partition)));

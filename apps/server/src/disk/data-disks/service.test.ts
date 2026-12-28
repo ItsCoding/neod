@@ -15,6 +15,10 @@ import {
 	NeoError,
 } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+	readDockerBackup,
+	writeDockerBackup,
+} from "../../backups/docker/settings.js";
 import { runMigrations } from "../../db/migrate.js";
 import { type Db, openDb } from "../../db/open.js";
 import { dataDisk } from "../../db/schema.js";
@@ -399,6 +403,60 @@ describe("an encrypted disk", () => {
 		]);
 		expect(kept).not.toContain(volume);
 		expect(kept).not.toMatch(/disk-keys|luks|\.key\b|neo-disk1/i);
+	});
+
+	const withShare = () =>
+		writeDockerBackup(
+			db,
+			{
+				...readDockerBackup(db),
+				target: { mount: "nas", folder: "neo-backups" },
+			},
+			1,
+		);
+
+	test("a copy of its header goes to the backup share once it is connected; a plain disk has none", async () => {
+		withShare();
+		const s = encrypted();
+		const { job } = await done(s, await erase(s, SPARE, "Archive"));
+		const ops = s.calls.filter((c) => /attach|header/.test(c));
+		expect(ops).toEqual(["datadisk.attach", "datadisk.header"]);
+		expect(job?.state).toBe("succeeded");
+		// and after it was used again
+		await s.mock.call("datadisk.detach", { slot: "disk1" });
+		s.calls.length = 0;
+		const part = (await driveOf(s, SPARE)).partitions[0]?.path ?? "";
+		await s.disks.useAgain("disk1", part);
+		expect(s.calls).toContain("datadisk.header");
+		expect(lines).toEqual([]);
+
+		const plain = setup();
+		await done(plain, await erase(plain, STICK, "Stick"));
+		expect(plain.calls).not.toContain("datadisk.header");
+		await expect(plain.disks.backUpHeader("disk2")).rejects.toThrow(
+			"not encrypted",
+		);
+	});
+
+	test("is ready without that copy, and the owner is told how to make it", async () => {
+		const s = encrypted();
+		await done(s, await erase(s, SPARE, "Archive"));
+		expect(s.calls).not.toContain("datadisk.header");
+		expect(await one(s)).toMatchObject({ state: "ready" });
+		expect(await s.disks.backUpHeader("disk1")).toBe(false);
+		expect(lines).toEqual([
+			"The copy of the disk's header is only on this system. Set up a backup share (Backups, Docker), then run sudo neo disks header-backup disk1.",
+		]);
+		withShare();
+		const call = s.mock.call.bind(s.mock);
+		s.mock.call = (async (op: never, args: never, opts: never) => {
+			if (op === "datadisk.header") throw new NeoError("UNAVAILABLE", "x");
+			return call(op, args, opts);
+		}) as typeof s.mock.call;
+		expect(await s.disks.backUpHeader("disk1")).toBe(false);
+		expect(lines.at(-1)).toContain("is not on the backup share");
+		s.mock.call = call;
+		expect(await s.disks.backUpHeader("disk1")).toBe(true);
 	});
 
 	test("closed: says so, and is connected again by neod", async () => {
