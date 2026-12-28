@@ -1076,13 +1076,14 @@ export const machinesRouter = router({
 				const moves = ctx.services.diskMoves;
 				if (!moves)
 					throw new NeoError("UNAVAILABLE", "Moving disks is not enabled");
-				const started = await moves.move(input);
+				const { jobId, from } = await moves.move(input);
+				// a folder neod does not manage is not named: the path is the owner's
 				auditMachine(
 					ctx,
-					`machine.disk.move ${input.target} to ${input.to}`,
+					`machine.disk.move ${input.target} from ${from ?? "outside"} to ${input.to}`,
 					input.name,
 				);
-				return started;
+				return { jobId };
 			}),
 	}),
 

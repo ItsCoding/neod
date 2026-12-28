@@ -218,7 +218,9 @@ export class DiskMoves {
 	// ---- the start ----
 
 	/** Starts the job. Everything that can be refused is refused before it: nothing has changed then. */
-	async move(input: MoveDiskInput): Promise<{ jobId: string }> {
+	async move(
+		input: MoveDiskInput,
+	): Promise<{ jobId: string; from: MachinePlace | null }> {
 		const { machines, jobs } = this.deps;
 		const { name, target, to } = input;
 		machines.assertNotBusy(name);
@@ -265,7 +267,7 @@ export class DiskMoves {
 				release();
 				void machines.refresh(name).catch(() => {});
 			});
-			return { jobId: job.id };
+			return { jobId: job.id, from: params.from };
 		} catch (error) {
 			unspace();
 			release();
