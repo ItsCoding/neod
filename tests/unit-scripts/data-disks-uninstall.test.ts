@@ -51,6 +51,31 @@ const dropIn = () => {
 	);
 };
 
+const VOLUME = "aaaaaaaa-1111-4222-8333-444455556666";
+const OPEN = "neo-data-disk-open@disk1.service";
+
+/** The units of an encrypted disk, and its volume open on a partition that is there (or was pulled out). */
+const encrypted = (over: { volume?: string; pulled?: boolean } = {}) => {
+	writeFileSync(
+		join(units, "srv-disks-disk1.mount"),
+		`# written by neo-helper\n# file system ${UUID}\n# encrypted volume ${VOLUME}\n[Unit]\nRequires=${OPEN}\n[Mount]\nWhat=/dev/mapper/neo-disk1\nWhere=${disks}/disk1\n`,
+	);
+	writeFileSync(join(units, OPEN), "# written by neo-helper\n");
+	for (const name of [
+		"dev-mapper-neo\\x2ddisk1.device.d",
+		`dev-disk-by\\x2duuid-${VOLUME.replaceAll("-", "\\x2d")}.device.d`,
+	]) {
+		mkdirSync(join(units, name));
+		writeFileSync(
+			join(units, name, "50-neo-timeout.conf"),
+			"# written by neo-helper\n",
+		);
+	}
+	const id = (over.volume ?? VOLUME).replaceAll("-", "");
+	writeFileSync(join(base, "volume-open"), `CRYPT-LUKS2-${id}-neo-disk1\n`);
+	if (over.pulled) writeFileSync(join(base, "volume-pulled"), "");
+};
+
 /** A slot folder with a disk on it: its files, and whether it can be unmounted. */
 const mounted = (slot: string, busy = false) => {
 	mkdirSync(join(disks, slot, "neod"), { recursive: true });
@@ -80,6 +105,20 @@ function remove(
 	mkdirSync(sys);
 	for (const device of over.devices ?? ["8:17", "8:33"])
 		mkdirSync(join(sys, device));
+	if (existsSync(join(base, "volume-open"))) {
+		mkdirSync(join(sys, "254:1", "dm"), { recursive: true });
+		mkdirSync(join(sys, "254:1", "slaves", "sdb1"), { recursive: true });
+		writeFileSync(
+			join(sys, "254:1", "dm", "uuid"),
+			readFileSync(join(base, "volume-open")),
+		);
+		if (!existsSync(join(base, "volume-pulled")))
+			writeFileSync(join(sys, "254:1", "slaves", "sdb1", "dev"), "8:17\n");
+	}
+	stub(
+		"cryptsetup",
+		`echo "$*" >> ${base}/cryptsetup; [ ! -e ${base}/volume-held ] && rm ${base}/volume-open`,
+	);
 	const under = join(base, "under-mounted");
 	writeFileSync(under, (over.under ?? []).map((line) => `${line}\n`).join(""));
 	// The "bind" of the folders script is a link to the slot root; its flags are only recorded.
@@ -88,14 +127,14 @@ function remove(
 	// The device of the disk the units name, unless a test takes it away.
 	stub(
 		"stat",
-		`case "$*" in *by-uuid/${UUID}*) [ ! -e ${base}/disk-gone ] && echo 8:17 ;; *) exit 1 ;; esac`,
+		`case "$*" in *by-uuid/${UUID}*) [ ! -e ${base}/disk-gone ] && echo 8:17 ;; *mapper/neo-disk1*) [ -e ${base}/volume-open ] && echo 254:1 ;; *) exit 1 ;; esac`,
 	);
 	stub("chattr", `printf '%s %s\\n' "$1" "\${3##*/}" >> ${base}/chattr`);
 	const table = join(base, "mountinfo");
 	const also = join(base, "also-mounted");
 	writeFileSync(also, (over.also ?? []).map((line) => `${line}\n`).join(""));
 	// The mount table as the marks say it is now.
-	const write = `cat ${under} > ${table}; for mark in ${base}/mounted-*; do [ -f "$mark" ] && echo "40 1 8:17 / ${disks}/\${mark##*/mounted-} rw - ext4 /dev/sdb1 rw" >> ${table}; done; cat ${also} >> ${table}`;
+	const write = `cat ${under} > ${table}; for mark in ${base}/mounted-*; do [ -f "$mark" ] && echo "40 1 $([ -e ${base}/volume-open ] && echo 254:1 || echo 8:17) / ${disks}/\${mark##*/mounted-} rw - ext4 /dev/sdb1 rw" >> ${table}; done; cat ${also} >> ${table}`;
 	const script = [
 		"set -euo pipefail",
 		`export PATH=${base}/bin:$PATH NEO_MOUNTINFO=${over.table ?? table} NEO_SYS_DEV_BLOCK=${sys}`,
@@ -112,6 +151,10 @@ function remove(
 		`systemctl() {
 			printf '%s\\n' "$*" >> ${base}/systemctl
 			if [ "$1" = list-units ]; then printf '%s' "${over.drives ?? ""}"; fi
+			if [ "$1 \${2:-}" = "stop ${OPEN}" ]; then
+				[ -e ${base}/volume-held ] || [ -e ${base}/unit-idle ] || rm -f ${base}/volume-open
+				return 0
+			fi
 			if [ "$1" = stop ]; then
 				slot="\${2#srv-disks-}"; slot="\${slot%.mount}"
 				if [ -f ${base}/mounted-$slot ] && [ "$(cat ${base}/mounted-$slot)" != busy ]; then
@@ -144,8 +187,108 @@ function remove(
 		systemctl: lines("systemctl").filter((l) => !l.startsWith("list-units")),
 		chattr: lines("chattr"),
 		umount: lines("umount"),
+		cryptsetup: lines("cryptsetup"),
 	};
 }
+
+describe("uninstall and an encrypted data disk", () => {
+	test("unmounts, closes, removes its units, and says that the keys stay", () => {
+		encrypted();
+		mounted("disk1");
+		const r = remove();
+		expect(r.stderr).toBe("");
+		expect(r.status).toBe(0);
+		expect(r.systemctl).toEqual([
+			"stop srv-disks-disk1.mount",
+			`stop ${OPEN}`,
+			"disable --quiet srv-disks-disk1.mount",
+			"daemon-reload",
+		]);
+		expect(readdirSync(units)).toEqual([]);
+		expect(existsSync(join(base, "volume-open"))).toBe(false);
+		expect(r.log).toMatch(
+			/keys stay in \/etc\/neo\/disk-keys until you remove them/,
+		);
+		expect(
+			readFileSync(join(base, "unmounted-disk1", "neod", "kept.txt"), "utf8"),
+		).toBe("kept");
+	});
+
+	test("closes one that its unit did not open", () => {
+		encrypted();
+		mounted("disk1");
+		writeFileSync(join(base, "unit-idle"), "");
+		expect(remove().cryptsetup).toEqual(["close -- neo-disk1"]);
+		expect(readdirSync(units)).toEqual([]);
+	});
+
+	test("leaves its units while it is open and in use", () => {
+		encrypted();
+		mounted("disk1");
+		writeFileSync(join(base, "volume-held"), "");
+		const r = remove();
+		expect(r.status).toBe(0);
+		expect(r.log).toMatch(/is still open/);
+		expect(readdirSync(units)).toHaveLength(4);
+	});
+
+	test("clears the mount and the volume of a disk that was pulled out", () => {
+		encrypted({ pulled: true });
+		mounted("disk1");
+		const r = remove();
+		expect(r.umount).toEqual([`-l -- ${disks}/disk1`]);
+		expect(existsSync(join(base, "volume-open"))).toBe(false);
+		expect(readdirSync(units)).toEqual([]);
+	});
+
+	test("never closes another volume that has its name", () => {
+		encrypted({ volume: "bbbbbbbb-1111-4222-8333-444455556666" });
+		mkdirSync(join(disks, "disk1"));
+		const r = remove();
+		expect(r.systemctl).toEqual([]);
+		expect(r.cryptsetup).toEqual([]);
+		expect(readdirSync(units)).toHaveLength(4);
+		expect(r.log).toMatch(/something else is open as \/dev\/mapper\/neo-disk1/);
+	});
+});
+
+describe("removing /etc/neo with --purge-data", () => {
+	const purge = () => {
+		stub("chown", "exit 0");
+		const etc = join(base, "etc-neo");
+		const r = spawnSync(
+			TEST_BASH,
+			[
+				"-c",
+				`set -euo pipefail; . ${INSTALL}/lib.sh; log() { echo "$*"; }; neo_etc_remove ${etc}`,
+			],
+			{
+				encoding: "utf8",
+				env: { PATH: `${join(base, "bin")}:${process.env.PATH}` },
+			},
+		);
+		expect(r.stderr).toBe("");
+		expect(r.status).toBe(0);
+		return { etc, said: r.stdout };
+	};
+
+	test("leaves the keys of encrypted data disks, and says so", () => {
+		mkdirSync(join(base, "etc-neo", "disk-keys"), { recursive: true });
+		mkdirSync(join(base, "etc-neo", "ssh"));
+		writeFileSync(join(base, "etc-neo", "neo.env"), "x");
+		writeFileSync(join(base, "etc-neo", "disk-keys", "disk1.key"), "x");
+		const { etc, said } = purge();
+		expect(readdirSync(etc)).toEqual(["disk-keys"]);
+		expect(readdirSync(join(etc, "disk-keys"))).toEqual(["disk1.key"]);
+		expect(said).toMatch(/the keys of your encrypted data disks/);
+	});
+
+	test("removes it whole where there are none", () => {
+		mkdirSync(join(base, "etc-neo", "disk-keys"), { recursive: true });
+		writeFileSync(join(base, "etc-neo", "neo.env"), "x");
+		expect(existsSync(purge().etc)).toBe(false);
+	});
+});
 
 describe("uninstall and data disks", () => {
 	test("unmounts, then removes the unit, the drop-in and the empty slot folder, and nothing on the disk", () => {

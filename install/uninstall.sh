@@ -490,7 +490,8 @@ if [ "$PURGE" -eq 1 ]; then
 	# /opt/neo goes before the user: this script may be /opt/neo/uninstall.sh itself, its open file survives the unlink.
 	remove_opt_dir
 	log "deleting $NEO_STATE and $NEO_ETC"
-	rm -rf "$NEO_STATE" "$NEO_ETC"
+	rm -rf "$NEO_STATE"
+	neo_etc_remove "$NEO_ETC"
 	# The update folder holds an unpacked release, its status and its log (stage 78).
 	rm -rf /var/lib/neo-update
 	rm -f "$NEO_RECOVERY_FILE"
