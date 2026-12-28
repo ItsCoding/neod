@@ -1,0 +1,275 @@
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parseRecoveryKey, recoveryPassphrase } from "../statelock/recovery.js";
+import {
+	type DiskKeyDeps,
+	DiskKeyRequest,
+	runDiskKeyChild,
+} from "./disk-key-child.js";
+
+// The keys of the encrypted data disks, in a temporary folder. cryptsetup is a stand-in that notes what it was given.
+
+const VOLUME = "aaaaaaaa-1111-4222-8333-444455556666";
+const OTHER = "bbbbbbbb-1111-4222-8333-444455556666";
+const DEVICE = "/dev/sdb1";
+
+let base = "";
+let deps: DiskKeyDeps;
+let calls: { args: string[]; stdin?: string; pipe?: string }[] = [];
+/** Exit codes by the first word, or by the word and the keyslot. */
+let exit = new Map<string, number>();
+/** What was in the key folder when cryptsetup ran. */
+let there: string[][] = [];
+let clock = 1000;
+
+beforeEach(() => {
+	base = mkdtempSync(join(tmpdir(), "neo-diskkeys-"));
+	calls = [];
+	exit = new Map();
+	there = [];
+	clock = 1000;
+	deps = {
+		dir: join(base, "disk-keys"),
+		handoff: join(base, "run"),
+		rootUid: process.getuid?.() ?? 1000,
+		now: () => clock++,
+		cryptsetup: async (args, secret) => {
+			calls.push({ args, ...secret });
+			there.push(existsSync(deps.dir) ? readdirSync(deps.dir).sort() : []);
+			const slot = args[args.indexOf("--key-slot") + 1];
+			return exit.get(`${args[0]} ${slot}`) ?? exit.get(args[0] ?? "") ?? 0;
+		},
+	};
+});
+afterEach(() => rmSync(base, { recursive: true, force: true }));
+
+const at = (...path: string[]) => join(deps.dir, ...path);
+const mode = (path: string) => statSync(path).mode & 0o777;
+const run = (request: DiskKeyRequest) => runDiskKeyChild(request, deps);
+const make = (volume = VOLUME) =>
+	run({ action: "make", slot: "disk1", volume });
+const recoveryText = () => readFileSync(at("recovery", "disk1"), "utf8");
+
+/** What the shell command leaves for the child. */
+async function leave(text: string): Promise<void> {
+	mkdirSync(deps.handoff, { mode: 0o700, recursive: true });
+	writeFileSync(join(deps.handoff, "disk1"), text, { mode: 0o600 });
+}
+/** A real recovery key, by making keys for another slot. */
+async function someRecoveryKey(): Promise<string> {
+	await run({ action: "make", slot: "disk8", volume: OTHER });
+	return readFileSync(at("recovery", "disk8"), "utf8").trim();
+}
+
+describe("making the keys", () => {
+	it("writes 64 random bytes and a recovery key, both for root alone", async () => {
+		expect(await make()).toEqual({ ok: true });
+		const key = readFileSync(at("disk1.key"));
+		expect(key).toHaveLength(64);
+		expect(mode(deps.dir)).toBe(0o700);
+		expect(mode(at("recovery"))).toBe(0o700);
+		for (const path of [
+			at("disk1.key"),
+			at("disk1.volume"),
+			at("recovery", "disk1"),
+			at("recovery", "disk1.unseen"),
+		])
+			expect(mode(path), path).toBe(0o600);
+		expect(parseRecoveryKey(recoveryText())).not.toBeNull();
+		expect(recoveryText()).toMatch(/^([A-Z2-7]{7}-){7}[A-Z2-7]{7}\n$/);
+		await run({ action: "make", slot: "disk2", volume: OTHER });
+		expect(readFileSync(at("disk2.key")).equals(key)).toBe(false);
+	});
+
+	it("never answers with a key", async () => {
+		const answers = [
+			await make(),
+			await run({ action: "volume", slot: "disk1" }),
+			await run({
+				action: "recovery",
+				slot: "disk1",
+				volume: VOLUME,
+				device: DEVICE,
+			}),
+		];
+		expect(answers).toEqual([
+			{ ok: true },
+			{ ok: true, volume: VOLUME },
+			{ ok: true },
+		]);
+	});
+
+	it("keeps the files of an earlier disk of that place", async () => {
+		await make(OTHER);
+		const key = readFileSync(at("disk1.key"));
+		const recovery = recoveryText();
+		await make();
+		expect(readFileSync(at("disk1.key")).equals(key)).toBe(false);
+		const old = readdirSync(at("old"));
+		const kept = (kind: string) =>
+			readFileSync(
+				at("old", old.find((n) => n.endsWith(`.${kind}`)) ?? "none"),
+			);
+		expect(kept("key").equals(key)).toBe(true);
+		expect(kept("recovery").toString()).toBe(recovery);
+		expect(kept("volume").toString()).toBe(`${OTHER}\n`);
+		expect(mode(at("old"))).toBe(0o700);
+	});
+
+	it("refuses a folder that is not root's alone, or a link", async () => {
+		mkdirSync(deps.dir);
+		chmodSync(deps.dir, 0o750);
+		await expect(make()).rejects.toThrow();
+		expect(readdirSync(deps.dir)).toEqual([]);
+		rmSync(deps.dir, { recursive: true });
+		mkdirSync(join(base, "elsewhere"), { mode: 0o700 });
+		symlinkSync(join(base, "elsewhere"), deps.dir);
+		await expect(make()).rejects.toThrow();
+		expect(readdirSync(join(base, "elsewhere"))).toEqual([]);
+	});
+
+	it("takes away only the keys of that volume", async () => {
+		await make();
+		await run({ action: "drop", slot: "disk1", volume: OTHER });
+		expect(existsSync(at("disk1.key"))).toBe(true);
+		await run({ action: "drop", slot: "disk1", volume: VOLUME });
+		expect(readdirSync(deps.dir)).toEqual(["recovery"]);
+		expect(readdirSync(at("recovery"))).toEqual([]);
+	});
+
+	it("does not count keys that were not finished", async () => {
+		await make();
+		rmSync(at("disk1.volume"));
+		expect(await run({ action: "volume", slot: "disk1" })).toEqual({
+			ok: true,
+			volume: null,
+		});
+	});
+});
+
+describe("the recovery key in keyslot 1", () => {
+	const add = () =>
+		run({ action: "recovery", slot: "disk1", volume: VOLUME, device: DEVICE });
+
+	it("goes through a pipe, is proven, and is in no argument", async () => {
+		await make();
+		await add();
+		const secret = recoveryPassphrase(
+			parseRecoveryKey(recoveryText()) as Buffer,
+		);
+		expect(calls.map((c) => c.args[0])).toEqual(["luksAddKey", "open"]);
+		expect(calls[0]?.args.slice(-3)).toEqual(["--", DEVICE, "/dev/fd/3"]);
+		expect(calls[0]?.pipe).toBe(secret);
+		expect(calls[1]?.args).toContain("--test-passphrase");
+		expect(calls[1]?.stdin).toBe(secret);
+		const argv = calls.flatMap((c) => c.args).join(" ");
+		expect(argv).not.toContain(secret);
+		expect(argv).not.toContain(recoveryText().trim());
+	});
+
+	it("fails when it does not open the disk", async () => {
+		await make();
+		exit.set("open 1", 2);
+		expect(await add()).toEqual({ ok: false, refusal: "failed" });
+	});
+
+	it("is not added to another volume", async () => {
+		await make(OTHER);
+		expect(await add()).toEqual({ ok: false, refusal: "failed" });
+		expect(calls).toEqual([]);
+	});
+});
+
+describe("a disk of an earlier system", () => {
+	const adopt = () =>
+		run({ action: "adopt", slot: "disk1", volume: VOLUME, device: DEVICE });
+
+	it("gets a key of this system in keyslot 0, with the recovery key", async () => {
+		const typed = await someRecoveryKey();
+		const secret = recoveryPassphrase(parseRecoveryKey(typed) as Buffer);
+		await leave(`${typed.toLowerCase().replaceAll("-", " ")}\n`);
+		expect(await adopt()).toEqual({ ok: true });
+		expect(calls.map((c) => c.args[0])).toEqual([
+			"open",
+			"luksKillSlot",
+			"luksAddKey",
+			"open",
+		]);
+		expect(calls.slice(0, 3).map((c) => c.stdin)).toEqual([
+			secret,
+			secret,
+			secret,
+		]);
+		expect(calls[2]?.args.at(-1)).toBe(at("disk1.key"));
+		// the new key was on this system's disk before the old one was taken off
+		expect(there[1]).toContain("disk1.key");
+		expect(there[1]).toContain("disk1.volume");
+		expect(recoveryText().trim()).toBe(typed);
+		expect(existsSync(at("recovery", "disk1.unseen"))).toBe(false);
+		expect(calls.flatMap((c) => c.args).join(" ")).not.toContain(secret);
+	});
+
+	it("takes the recovery key it was left away at once, right or wrong", async () => {
+		await leave(await someRecoveryKey());
+		exit.set("open 1", 2);
+		expect(await adopt()).toEqual({ ok: false, refusal: "wrong-key" });
+		expect(readdirSync(deps.handoff)).toEqual([]);
+		expect(calls).toHaveLength(1);
+		expect(existsSync(at("disk1.key"))).toBe(false);
+	});
+
+	it("is left as it is without a recovery key, or with a mistyped one", async () => {
+		expect(await adopt()).toEqual({ ok: false, refusal: "no-key" });
+		const typed = await someRecoveryKey();
+		await leave(typed.replace(/^./, (c) => (c === "A" ? "B" : "A")));
+		expect(await adopt()).toEqual({ ok: false, refusal: "not-a-key" });
+		expect(calls).toEqual([]);
+	});
+
+	it("does not read a recovery key somebody else could have left", async () => {
+		await leave(await someRecoveryKey());
+		chmodSync(join(deps.handoff, "disk1"), 0o644);
+		expect(await adopt()).toEqual({ ok: false, refusal: "no-key" });
+	});
+
+	it("leaves no key file when the new key was not taken", async () => {
+		await leave(await someRecoveryKey());
+		exit.set("luksAddKey", 1);
+		expect(await adopt()).toEqual({ ok: false, refusal: "failed" });
+		expect(existsSync(at("disk1.key"))).toBe(false);
+		expect(existsSync(at("disk1.volume"))).toBe(false);
+	});
+});
+
+describe("what it can be asked", () => {
+	it("is a slot, an id and a device name", () => {
+		const ok = {
+			action: "adopt",
+			slot: "disk1",
+			volume: VOLUME,
+			device: DEVICE,
+		};
+		expect(DiskKeyRequest.safeParse(ok).success).toBe(true);
+		for (const bad of [
+			{ ...ok, slot: "../disk1" },
+			{ ...ok, volume: "x" },
+			{ ...ok, device: "/dev/../etc/passwd" },
+			{ ...ok, device: "/etc/passwd" },
+			{ ...ok, key: "x" },
+		])
+			expect(DiskKeyRequest.safeParse(bad).success).toBe(false);
+	});
+});
