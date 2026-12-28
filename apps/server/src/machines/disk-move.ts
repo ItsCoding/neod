@@ -22,6 +22,7 @@ import {
 import { qcow2HeaderProblem } from "../backups/qcow2-header.js";
 import type { Db } from "../db/open.js";
 import type { DiskMoveParams } from "../jobs/kinds/machine-disk-move.js";
+import { volumePicture } from "../jobs/leftovers.js";
 import type { JobService } from "../jobs/service.js";
 import { holdUntilEnded } from "./create-claims.js";
 import { type DiskMoveNote, DiskMoveNotes } from "./disk-move-notes.js";
@@ -32,7 +33,8 @@ import type { MachineService } from "./service.js";
 // Moving one disk of a machine to another place on this server, and bringing in one whose file neod does not keep. The job
 // (jobs/kinds/machine-disk-move.ts) copies, compares and switches; what may be moved, and how a move that was cut off ends, is
 // decided here. The one question that settles a cut at any point is which file libvirt's definition names: the new one (then the move
-// is finished) or another (then the unfinished copy goes and the machine is as it was). The old file is never removed here.
+// is finished) or another (then the machine is as it was). The old file is never removed here. The new one is only removed before the
+// machine was given it: a machine may have run on it at any time since, also while neod was not there to see it.
 
 const RETRY_MS = 60_000;
 /** How long after it was asked a machine may still shut down: the wait of the move and a little more. */
@@ -47,11 +49,11 @@ export interface DiskMoveDeps {
 	helper: Pick<HelperClient, "call">;
 	machines: MachineService;
 	jobs: JobService;
-	/** Puts a disk neod keeps on the list of old disks, where the owner sees it and removes it. */
+	/** Puts a disk neod keeps on the list of old disks, where the owner sees it and removes it. False when there is no such list. */
 	recordOldDisks: (
 		machine: { name: string; uuid: string },
 		disks: { pool: string; volume: string; why: string }[],
-	) => Promise<void>;
+	) => Promise<boolean>;
 	onError: (what: string, error: unknown) => void;
 	/** How long a shutdown may take, and how often the machine is looked at (tests). */
 	shutdownWaitMs?: number;
@@ -67,6 +69,21 @@ export interface Movable {
 	/** What it takes on its disk now. */
 	allocatedBytes: number;
 }
+
+/** How a move ended. */
+export interface Ended {
+	/** `moved`: the machine is on its new file. */
+	end: "moved" | "undone";
+	/** What the owner has to know besides: why it went back, or that the machine does not run. */
+	said: string | null;
+	/** Where the file is that the machine does not use any more, when it is not on the list of old disks. */
+	unlisted: string | null;
+}
+
+const pathOf = (at: { pool: VmPoolName; volume: string }) =>
+	`${vmPoolDir(at.pool)}/${at.volume}`;
+
+type Start = { ran: "yes" } | { ran: "no" | "not-tried"; why: string };
 
 const conflict = (message: string) => new NeoError("CONFLICT", message);
 
@@ -122,6 +139,10 @@ export class DiskMoves {
 		if (facts.readonly || facts.shareable)
 			throw conflict(
 				`${disk} is ${facts.readonly ? "read-only" : "shared with other machines"}, so neod does not move it`,
+			);
+		if (facts.sourceParts.length > 0)
+			throw conflict(
+				`${disk} has more settings in the machine's definition than its file (${facts.sourceParts.join(", ")}), which a move would lose, so neod does not move it`,
 			);
 		if (facts.others.length > 0)
 			throw conflict(
@@ -208,10 +229,15 @@ export class DiskMoves {
 			: detail.name.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "") ||
 				"machine";
 		const names = (n: number) => `${own}-disk${n}.${format}`;
+		// a machine can name a file that is not there now, and would take this one for it
+		const free = async (name: string) =>
+			!taken.has(name) &&
+			(await this.vm.volumeHolders(pool, name)).length === 0;
 		const now = detail.disks.find((d) => d.target === target)?.volume;
-		if (now && !taken.has(now))
-			for (let n = 0; n < 100; n++) if (names(n) === now) return now;
-		for (let n = 0; n < 1000; n++) if (!taken.has(names(n))) return names(n);
+		if (now)
+			for (let n = 0; n < 100; n++)
+				if (names(n) === now && (await free(now))) return now;
+		for (let n = 0; n < 1000; n++) if (await free(names(n))) return names(n);
 		throw conflict(`There is no free name for the disk of ${detail.name}`);
 	}
 
@@ -277,74 +303,183 @@ export class DiskMoves {
 
 	// ---- how it ends ----
 
-	/** The machine is on the file the note names. */
-	private isOn(facts: DiskFacts, note: DiskMoveNote): boolean {
-		return (
-			note.to !== null &&
-			facts.path === `${vmPoolDir(note.to.pool)}/${note.to.volume}`
+	/**
+	 * Ends a move by what libvirt says the machine's disk is now: "moved" when it is the new file, else "undone". A machine that was
+	 * shut down for the move runs again either way. Throws when something could not be done or is not known yet; the note stays then.
+	 *
+	 * Before the machine was given the new file (`switched`), that file is an unfinished copy and goes. Afterwards nothing here removes
+	 * it. A machine that does not start on it goes back to the old file only in the job itself (`own`), and only while the new file is
+	 * as it was when it was compared: then nothing was written there. In every other case it stays on the new file, which may hold what
+	 * it wrote last.
+	 */
+	async settle(
+		found: DiskMoveNote,
+		opts: { own?: boolean } = {},
+	): Promise<Ended> {
+		const name = await this.nameNow(found);
+		const note = { ...found, name: name ?? found.name };
+		const facts = name ? await this.factsOf(note) : null;
+		if (note.done) return this.startsLater(note, facts);
+		if (!note.switched || !note.to) return this.cutBefore(note, facts);
+		const path = pathOf(note.to);
+		const live = facts?.running ? facts.livePath : null;
+		if (facts?.path !== path) {
+			// it runs on the new file, whatever its definition says: that is no copy to put on a list
+			if (live === path || live === "") throw this.notKnown(note);
+			const start = await this.runsAgain(note, facts);
+			const unlisted = await this.keepUnused(note);
+			this.close(note, start);
+			const said = !name
+				? `${note.name} does not exist any more`
+				: facts?.path === note.from.path
+					? null
+					: `${note.name} has another disk there now`;
+			return { end: "undone", said, unlisted };
+		}
+		// started in the moment before the switch: it runs on the old file, and nothing was ever written to the new one
+		if (live === note.from.path)
+			return this.goBack(
+				note,
+				`${note.name} was started while its disk was switched, so it stays on its old disk`,
+			);
+		if (live !== null && live !== path) throw this.notKnown(note);
+		let start: Start | null = null;
+		let said: string | null = null;
+		if (!facts.running && note.start) {
+			start = await this.starts(note.name, note.to.pool);
+			if (start.ran === "not-tried")
+				said = `${note.name} is not started yet: ${start.why}. neod starts it when that is over`;
+			else if (start.ran === "no") {
+				if (opts.own && (await this.untouched(note)))
+					return this.goBack(
+						note,
+						`${note.name} did not start on its new disk, so it went back to the old one (${start.why})`,
+					);
+				said = `${note.name} did not start (${start.why}). It stays on its new disk, which may hold what it wrote last`;
+			}
+		}
+		const unlisted = await this.finished(note);
+		if (said) this.say(note.name, "warn", said);
+		this.close(note, start);
+		return { end: "moved", said, unlisted };
+	}
+
+	/** By its UUID: a machine may have another name by now. Null when it does not exist any more. */
+	private async nameNow(note: DiskMoveNote): Promise<string | null> {
+		const all = await this.vm.list();
+		return all.find((m) => m.id === note.uuid)?.name ?? null;
+	}
+
+	private notKnown(note: DiskMoveNote): NeoError {
+		return new NeoError(
+			"UNAVAILABLE",
+			`It is not certain yet which file ${note.name} runs on`,
 		);
 	}
 
-	/**
-	 * Ends a move by what libvirt says the machine's disk is now: "moved" when it is the new file, else "undone" (the unfinished copy is
-	 * removed). A machine that was shut down for the move runs again either way; one that does not start on the new file goes back to
-	 * the old one. `startFailed`: it was tried already and did not start. Throws when something could not be done yet; the note stays then.
-	 */
-	async settle(
-		note: DiskMoveNote,
-		opts: { startFailed?: boolean } = {},
-	): Promise<"moved" | "undone"> {
-		const vm = this.vm;
-		const { name, target } = note;
-		const read = async (): Promise<DiskFacts | null> => {
-			const machine = await vm.get(name);
-			if (machine?.id !== note.uuid) return null;
-			return vm.diskFacts(name, target).catch((error) => {
-				if (error instanceof NeoError && error.code === "NOT_FOUND")
-					return null;
-				throw error;
-			});
-		};
-		let facts = await read();
-		if (facts && this.isOn(facts, note)) {
-			const ok =
-				facts.running ||
-				(!opts.startFailed &&
-					(!note.start || (await this.starts(name, note.to?.pool ?? null))));
-			if (ok) {
-				await this.finished(note);
-				return "moved";
-			}
-			// it did not start on the new file, so nothing was written there: back to the old one, which nothing has touched
-			await this.pointAt(note, note.from.path);
-			facts = await read();
-			if (facts && this.isOn(facts, note))
-				throw new NeoError(
-					"UNAVAILABLE",
-					`${name} could not be put back on its old disk yet`,
-				);
-		}
-		if (facts && !facts.running && note.start) {
-			if (await this.starts(name, note.from.pool)) {
-				note = { ...note, start: false };
-				this.notes.put(note);
-			} else
-				this.say(
-					name,
-					"warn",
-					`${name} did not start again after the move of its disk was undone`,
-				);
-		}
-		await this.removeCopy(note);
-		// It still runs, but it was asked to shut down: it may be about to go off, and is to run again then. Looked at once more later.
-		if (
-			facts?.running &&
-			note.start &&
-			this.deps.clock() - note.since < GOING_OFF_MS
-		)
-			this.notes.put({ ...note, to: null });
+	/** Everything is said and done. Only a start that could not be tried stays open. */
+	private close(note: DiskMoveNote, start: Start | null): void {
+		if (start?.ran === "not-tried") this.notes.put({ ...note, done: true });
 		else this.notes.drop(note.jobId);
-		return "undone";
+	}
+
+	/** What is left of a move that is done: the machine is to run again. */
+	private async startsLater(
+		note: DiskMoveNote,
+		facts: DiskFacts | null,
+	): Promise<Ended> {
+		const ended: Ended = { end: "undone", said: null, unlisted: null };
+		if (this.goingOff(note, facts)) return ended;
+		this.close(note, await this.runsAgain(note, facts));
+		return ended;
+	}
+
+	/** It still runs, but it was asked to shut down: it may be about to go off, and is to run again then. Looked at once more later. */
+	private goingOff(note: DiskMoveNote, facts: DiskFacts | null): boolean {
+		return (
+			!!facts?.running &&
+			note.start &&
+			!note.switched &&
+			this.deps.clock() - note.since < GOING_OFF_MS
+		);
+	}
+
+	/** Null when the machine has no such disk any more. */
+	private factsOf(note: DiskMoveNote): Promise<DiskFacts | null> {
+		return this.vm.diskFacts(note.name, note.target).catch((error) => {
+			if (error instanceof NeoError && error.code === "NOT_FOUND") return null;
+			throw error;
+		});
+	}
+
+	/** The machine was not given the new file yet. */
+	private async cutBefore(
+		note: DiskMoveNote,
+		facts: DiskFacts | null,
+	): Promise<Ended> {
+		const start = await this.runsAgain(note, facts);
+		await this.removeCopy(note);
+		if (this.goingOff(note, facts)) this.notes.put({ ...note, done: true });
+		else this.close(note, start);
+		return { end: "undone", said: null, unlisted: null };
+	}
+
+	/** Starts a machine that was shut down for the move, on the file it is on. Null when there is nothing to start. */
+	private async runsAgain(
+		note: DiskMoveNote,
+		facts: DiskFacts | null,
+	): Promise<Start | null> {
+		if (!facts || facts.running || !note.start) return null;
+		const start = await this.starts(
+			note.name,
+			vmFileAt(facts.path)?.pool ?? null,
+		);
+		// what comes after this can fail and be tried again: a machine that runs again is the owner's to turn off
+		if (start.ran === "yes") this.notes.put({ ...note, start: false });
+		if (start.ran === "no")
+			this.say(
+				note.name,
+				"warn",
+				`${note.name} did not start again after the move of its disk (${start.why})`,
+			);
+		return start;
+	}
+
+	/** Nothing was written to the new file since it was compared with the old one. What cannot be looked at is not known to be so. */
+	private async untouched(note: DiskMoveNote): Promise<boolean> {
+		if (!note.to || note.picture === null) return false;
+		const machine = await this.vm.get(note.name).catch(() => null);
+		if (machine?.state !== "stopped") return false;
+		const now = await volumePicture(
+			this.vm,
+			note.to.pool,
+			note.to.volume,
+		).catch(() => null);
+		return now === note.picture;
+	}
+
+	/** Back to the old file, where it is certain that nothing was written to the new one. That one is kept and shown all the same. */
+	private async goBack(note: DiskMoveNote, why: string): Promise<Ended> {
+		await this.pointAt(note, note.from.path);
+		const facts = await this.factsOf(note);
+		if (facts?.running && note.to && facts.livePath === pathOf(note.to)) {
+			// started on the new file in the moment before this: that is the one it writes to
+			await this.pointAt(note, pathOf(note.to));
+			throw this.notKnown(note);
+		}
+		if (facts && facts.path !== note.from.path)
+			throw new NeoError(
+				"UNAVAILABLE",
+				`${note.name} could not be put back on its old disk yet`,
+			);
+		const start = await this.runsAgain(note, facts);
+		const unlisted = await this.keepUnused(note);
+		this.close(note, start);
+		const off =
+			start && start.ran !== "yes"
+				? `. It is off: it did not start there either (${start.why})`
+				: "";
+		return { end: "undone", said: `${why}${off}`, unlisted };
 	}
 
 	/** Gives the machine's disk another file and leaves the rest of its definition as it is. */
@@ -361,43 +496,91 @@ export class DiskMoves {
 		);
 	}
 
-	private async starts(
-		name: string,
-		pool: VmPoolName | null,
-	): Promise<boolean> {
+	/** A disk that is not ready is no answer to whether the machine starts on it (`not-tried`). */
+	private async starts(name: string, pool: VmPoolName | null): Promise<Start> {
+		const words = (error: unknown) =>
+			error instanceof Error ? error.message : "?";
 		try {
 			await this.deps.machines.places.readyFor([{ pool }]);
+		} catch (error) {
+			return { ran: "not-tried", why: words(error) };
+		}
+		try {
 			await this.vm.power(name, "start");
-			return true;
+			return { ran: "yes" };
 		} catch (error) {
 			this.deps.onError(`${name} did not start`, error);
 			// an answer that was lost: the machine itself says whether it runs
-			return (await this.vm.get(name).catch(() => null))?.state === "running";
+			const now = await this.vm.get(name).catch(() => null);
+			return now?.state === "running"
+				? { ran: "yes" }
+				: { ran: "no", why: words(error) };
 		}
 	}
 
-	/** The old disk of neod goes on the list; one outside its folders is the owner's and is only named. */
-	private async finished(note: DiskMoveNote): Promise<void> {
-		const { pool, volume, path } = note.from;
-		if (pool && volume)
-			await this.deps.recordOldDisks(note, [
-				{
-					pool,
-					volume,
-					why: `the disk ${note.target} was moved to ${this.placeName(note.to?.pool ?? "neo-vms")}; this is the file it was on before`,
-				},
-			]);
+	/** The old disk of neod goes on the list; one outside its folders is the owner's and is left alone. */
+	private async finished(note: DiskMoveNote): Promise<string | null> {
+		const { pool, volume } = note.from;
+		const now = this.placeName(note.to?.pool ?? "neo-vms");
+		const unlisted =
+			pool && volume
+				? await this.list(
+						note,
+						{ pool, volume },
+						`the disk ${note.target} was moved to ${now}, and this is the file it was on before`,
+					)
+				: null;
 		this.say(
 			note.name,
 			"info",
-			`The disk ${note.target} is on ${this.placeName(note.to?.pool ?? "neo-vms")} now${pool ? "" : `. The old file still lies at ${path}`}`,
+			`The disk ${note.target} is on ${now} now. ${pool ? "The old file is kept" : "The old file still lies where it was, outside neod's folders"}`,
 		);
-		this.notes.drop(note.jobId);
+		return unlisted;
 	}
 
-	/** Removes the copy a move did not finish. Never a file a machine names, and never one the move did not make. */
+	/** Shows the files of a move that did not end and that no machine uses: the new one, and the old one when the machine left that too. */
+	private async keepUnused(note: DiskMoveNote): Promise<string | null> {
+		const { pool, volume } = note.from;
+		const files = [note.to, pool && volume ? { pool, volume } : null];
+		const paths: string[] = [];
+		for (const at of files) {
+			if (!at) continue;
+			const there = await this.vm.volumes(at.pool, { refresh: true });
+			if (!there.some((v) => v.name === at.volume)) continue;
+			if ((await this.vm.volumeHolders(at.pool, at.volume)).length > 0)
+				continue;
+			const path = await this.list(
+				note,
+				{ pool: at.pool, volume: at.volume },
+				`a move of the disk ${note.target} did not end, and no machine uses this file`,
+			);
+			if (path) paths.push(path);
+		}
+		return paths.join(" and ") || null;
+	}
+
+	/** Puts a file on the list of old disks; its path when there is no list, so that it can be said. */
+	private async list(
+		note: DiskMoveNote,
+		at: { pool: VmPoolName; volume: string },
+		why: string,
+	): Promise<string | null> {
+		if (await this.deps.recordOldDisks(note, [{ ...at, why }])) return null;
+		const path = pathOf(at);
+		this.say(
+			note.name,
+			"warn",
+			`${path} is kept, and neod has no list to show it on: ${why}`,
+		);
+		return path;
+	}
+
+	/**
+	 * Removes the copy a move did not finish. Never a file a machine names, never one the move did not make, and never one a machine was
+	 * given, whatever it names by now.
+	 */
 	private async removeCopy(note: DiskMoveNote): Promise<void> {
-		if (!note.to) return;
+		if (!note.to || note.switched) return;
 		const { pool, volume, made } = note.to;
 		const found = (await this.vm.volumes(pool, { refresh: true })).find(
 			(v) => v.name === volume,
@@ -437,17 +620,23 @@ export class DiskMoves {
 			const running = new Set(
 				this.deps.jobs.activeParams("machine.disk-move").map((j) => j.id),
 			);
-			for (const note of this.notes.list()) {
-				if (running.has(note.jobId)) continue;
+			for (const seen of this.notes.list()) {
+				if (running.has(seen.jobId)) continue;
+				let note = seen;
 				let release: (() => void) | null = null;
 				try {
-					release = await this.deps.machines.hold(note.name, "disk", "local");
-					const end = await this.settle(note);
-					if (end === "undone")
+					const name = (await this.nameNow(seen)) ?? seen.name;
+					release = await this.deps.machines.hold(name, "disk", "local");
+					// the wait for the machine can be long: what is written down now counts
+					const now = this.notes.list().find((n) => n.jobId === seen.jobId);
+					if (!now) continue;
+					note = { ...now, name };
+					const { end, said } = await this.settle(note);
+					if (end === "undone" && !now.done)
 						this.say(
-							note.name,
+							name,
 							"warn",
-							`The move of the disk ${note.target} was cut off. The machine is on its old disk, as it was`,
+							`The move of the disk ${note.target} was cut off. ${said ?? "The machine is on its old disk, as it was"}`,
 						);
 				} catch (error) {
 					this.deps.onError(

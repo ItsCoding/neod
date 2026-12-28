@@ -15,6 +15,7 @@ import {
 import { z } from "zod";
 import {
 	type DiskMoves,
+	type Ended,
 	headProblem,
 	type Movable,
 	NameTaken,
@@ -110,7 +111,7 @@ async function moveDisk(
 		note = { ...note, ...change };
 		notes.put(note);
 	};
-	let startFailed = false;
+	let ended: Ended | null = null;
 	try {
 		// ---- off ----
 		ctx.step(0, "running");
@@ -146,8 +147,15 @@ async function moveDisk(
 		const seen = async () =>
 			off.from
 				? volumePicture(vm, off.from.pool, off.from.volume)
-				: off.facts.path;
-		const before = await seen();
+				: // the helper's stamp of the file: also a machine that ran on it and is off again changes it
+					(
+						await deps.helper.call("machine.disk.look", {
+							name: p.name,
+							uuid: p.uuid,
+							target: p.target,
+						})
+					).stamp;
+		let before = off.from ? await seen() : "";
 		if (before === null)
 			throw new NeoError("CONFLICT", "The disk's file could not be looked at");
 		const to = { pool, volume };
@@ -159,6 +167,8 @@ async function moveDisk(
 			if (error instanceof NameTaken) keep({ to: null });
 			throw error;
 		});
+		// the state of the file when its last byte was read
+		if ("stamp" in copied) before = copied.stamp;
 
 		// ---- check ----
 		step(first + 1);
@@ -178,6 +188,8 @@ async function moveDisk(
 			await headOf(vm, pool, volume),
 		);
 		if (why) throw new NeoError("CONFLICT", why);
+		// taken here, where it is known to be the same as the old file: whoever finds another one later knows that it was used
+		const picture = await volumePicture(vm, pool, volume);
 		const last = await moves.look(p, { mayRun: false });
 		assertSame(off, last);
 		if ((await seen()) !== before)
@@ -192,6 +204,8 @@ async function moveDisk(
 		ctx.uncancellable?.("The machine is being switched to its new disk now");
 		ctx.progress(null, "Switching over");
 		const path = `${vmPoolDir(pool)}/${volume}`;
+		// on the disk before the machine is given the file: from here on nobody removes it
+		keep({ switched: true, picture });
 		await moves.pointAt(note, path);
 		if ((await vm.diskFacts(p.name, p.target)).path !== path)
 			throw new NeoError(
@@ -203,63 +217,56 @@ async function moveDisk(
 		if (note.start) {
 			if (p.running) step(first + 3);
 			ctx.progress(null, `Starting ${p.name}`);
-			try {
-				await places.readyFor([{ pool }]);
-				await vm.power(p.name, "start");
-			} catch (error) {
-				startFailed =
-					(await vm.get(p.name).catch(() => null))?.state !== "running";
-				if (startFailed)
-					throw new NeoError(
-						"CONFLICT",
-						`${p.name} did not start on its new disk, so it goes back to the old one (${error instanceof Error ? error.message : "?"})`,
-					);
-			}
 		}
-		await moves.settle(note);
+		ended = await moves.settle(note, { own: true });
+		if (ended.end === "undone")
+			throw new NeoError("CONFLICT", ended.said ?? "The move was undone");
 		ctx.step(current, "done");
 	} catch (error) {
 		ctx.step(current, "failed");
 		ctx.progress(null, "Undoing what was done");
-		const end = await undo(ctx, moves, note, startFailed);
-		if (end !== "moved") throw error;
+		ended ??= await undo(ctx, moves, note);
+		if (ended?.unlisted)
+			ctx.log(`The copy is kept at ${ended.unlisted}. No machine uses it`);
+		if (ended?.end !== "moved") throw error;
 		ctx.step(current, "done");
-		// the machine is on its new disk and well: what failed came after that
+		// the machine is on its new disk: what failed came after that
 		ctx.log(error instanceof Error ? error.message : "a last step failed");
 	}
-	const left = note.from.pool ? null : note.from.path;
-	if (left) {
-		ctx.log(`The old file still lies at ${left}. neod does not remove it`);
-		ctx.progress(100, `Done. The old file still lies at ${left}`);
-	} else
-		ctx.progress(
-			100,
-			"Done. The old file is on the list of old disks, until you remove it",
-		);
+	const outside = note.from.pool ? null : note.from.path;
+	const old = outside
+		? "The old file still lies where it was, outside neod's folders. neod does not remove it"
+		: ended.unlisted
+			? `The old file is kept at ${ended.unlisted}`
+			: "The old file is on the list of old disks, until you remove it";
+	if (ended.said) ctx.log(ended.said);
+	ctx.log(old);
+	ctx.progress(100, `Done. ${ended.said ? `${ended.said}. ` : ""}${old}`);
 	return {
 		name: p.name,
 		target: p.target,
 		to: p.to,
-		...(left ? { oldFile: left } : {}),
+		...(ended.said ? { said: ended.said } : {}),
+		// for the owner's own page; what the Assistant and tokens read of a job has no path outside neod's folders
+		...(outside ? { oldFile: outside } : {}),
 	};
 }
 
-/** Ends a move that failed. What cannot be put right now is said, and tried again by the server. */
+/** Ends a move that failed; null when nothing was done yet, or not everything can be put right now: the server tries that again. */
 async function undo(
 	ctx: JobContext<DiskMoveParams>,
 	moves: DiskMoves,
 	note: DiskMoveNote,
-	startFailed: boolean,
-): Promise<"moved" | "undone" | "later"> {
+): Promise<Ended | null> {
 	// nothing was written down: nothing was done
-	if (!moves.notes.list().some((n) => n.jobId === note.jobId)) return "undone";
+	if (!moves.notes.list().some((n) => n.jobId === note.jobId)) return null;
 	try {
-		return await moves.settle(note, { startFailed });
+		return await moves.settle(note, { own: true });
 	} catch (error) {
 		ctx.log(
 			`could not undo everything yet, neod tries again: ${error instanceof Error ? error.message : "?"}`,
 		);
-		return "later";
+		return null;
 	}
 }
 
@@ -275,6 +282,9 @@ function assertSame(a: Movable, b: Movable): void {
 interface Copied {
 	bytes: number;
 	sha256: string;
+}
+interface Fetched extends Copied {
+	stamp: string;
 }
 
 const flushMs = (bytes: number): number =>
@@ -355,7 +365,7 @@ async function fetchFile(
 	at: Movable,
 	to: { pool: VmPoolName; volume: string },
 	made: () => void,
-): Promise<Copied> {
+): Promise<Fetched> {
 	const p = ctx.params;
 	const tell = teller(ctx, "Copying");
 	ctx.signal.throwIfAborted();
@@ -396,7 +406,7 @@ async function fetchFile(
 			);
 		// the pool learns of the file the helper made
 		await vm.volumes(to.pool, { refresh: true });
-		return { bytes: done.bytes, sha256: done.sha256 };
+		return { bytes: done.bytes, sha256: done.sha256, stamp: done.stamp };
 	} catch (error) {
 		ctx.signal.throwIfAborted();
 		const taken =

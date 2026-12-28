@@ -65,6 +65,8 @@ export interface DiskRig extends Server {
 	uuid: string;
 	disks: RigDisks;
 	calls: { op: string; args: unknown }[];
+	/** Whether there is a list of old disks (a server without the backup service has none). */
+	lists: { on: boolean };
 	old: { machine: string; pool: string; volume: string }[];
 	now: { value: number };
 	guard: { asked: { bytes: number; pool?: string }[]; full: boolean };
@@ -90,6 +92,7 @@ export async function diskRig(
 	const now = { value: 1_800_000_000_000 };
 	const calls: DiskRig["calls"] = [];
 	const old: DiskRig["old"] = [];
+	const lists = { on: true };
 	const disks = rigDisks();
 	const asked: DiskRig["guard"] = { asked: [], full: false };
 	const guard: DiskGuard = {
@@ -150,6 +153,7 @@ export async function diskRig(
 				for (const d of list)
 					if (!old.some((o) => o.pool === d.pool && o.volume === d.volume))
 						old.push({ machine: machine.name, pool: d.pool, volume: d.volume });
+				return lists.on;
 			},
 			onError: () => {},
 			shutdownWaitMs: 300,
@@ -188,6 +192,7 @@ export async function diskRig(
 		disks,
 		calls,
 		old,
+		lists,
 		now,
 		guard: asked,
 		again: make,

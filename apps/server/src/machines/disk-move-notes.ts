@@ -31,6 +31,15 @@ export const DiskMoveNote = z.object({
 		.nullable(),
 	/** The machine ran and was shut down for this: it is to run again. */
 	start: z.boolean(),
+	/**
+	 * Written before the machine is given the new file. From then on that file may be the only one with what the machine wrote last, so
+	 * no move removes it any more, however it ends.
+	 */
+	switched: z.boolean().default(false),
+	/** What the new file looked like when it was found to be the same as the old one (`volumePicture`); null when that was not known. */
+	picture: z.string().nullable().default(null),
+	/** The move is done and said to be; only the machine could not be started yet, because its disk is not there. */
+	done: z.boolean().default(false),
 	since: z.number(),
 });
 export type DiskMoveNote = z.infer<typeof DiskMoveNote>;

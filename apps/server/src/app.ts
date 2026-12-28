@@ -3709,10 +3709,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				helper: deps.host.helper,
 				machines,
 				jobs,
-				recordOldDisks: async (machine, disks) =>
-					await backups?.recordOldDisks("local", machine, disks, {
+				recordOldDisks: async (machine, disks) => {
+					if (!backups) return false;
+					await backups.recordOldDisks("local", machine, disks, {
 						manual: true,
-					}),
+					});
+					return true;
+				},
 				onError: (what, error) => failed(what)(error),
 			})
 		: undefined;

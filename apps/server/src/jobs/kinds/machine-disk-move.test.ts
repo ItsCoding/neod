@@ -1,6 +1,6 @@
 import type { HelperClient, VmDriver } from "@neo/host";
 import { qcow2Header } from "@neo/host";
-import type { MoveDiskInput } from "@neo/shared";
+import type { MachineDetail, MoveDiskInput } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
 import {
 	content,
@@ -22,6 +22,14 @@ const TO = pathIn("disk1", VOLUME);
 
 let rig: DiskRig;
 afterEach(() => rig?.dispose());
+
+/** The new file of a move that did not end, on the list of old disks. */
+const COPY = { machine: VM1, pool: "neo-disk1", volume: VOLUME };
+/** What the machine itself writes to its disk, later than the copy was made. */
+const guestWrites = (pool: "neo-vms" | "neo-disk1") => {
+	rig.now.value += 1_000;
+	rig.host.putVolume(pool, VOLUME, content(9));
+};
 
 let op = 0;
 const request = (over: Partial<MoveDiskInput> = {}): MoveDiskInput => {
@@ -75,6 +83,37 @@ describe("a disk neod keeps", () => {
 		expect(await files("neo-vms")).toEqual([VOLUME, "vm-1-disk1.qcow2"]);
 		// it is still as large as it was for the guest
 		expect((await rig.host.get(VM1))?.disks[0]?.capacityBytes).toBe(64 * MIB);
+	});
+
+	test("under another name when a machine names a file that is not there now", async () => {
+		rig = await diskRig();
+		const spec = { ...(await specOf(rig)), name: "vm-2" };
+		await rig.host.setDiskPool("neo-disk1", true);
+		await rig.host.createVolume("neo-disk1", VOLUME, MIB, "qcow2");
+		await rig.host.define({
+			...spec,
+			disks: [
+				{
+					target: "vda",
+					bus: "virtio",
+					pool: "neo-disk1",
+					volume: VOLUME,
+					format: "qcow2",
+				},
+			],
+		});
+		const server = rig.again(
+			front(rig, async (name, next) => {
+				const found = await next();
+				return name === "volumes"
+					? (found as { pool: string }[]).filter((v) => v.pool !== "neo-disk1")
+					: found;
+			}),
+		);
+		const at = (await rig.host.get(VM1)) as MachineDetail;
+		expect(await server.moves.freeName(at, "vda", "neo-disk1", "qcow2")).toBe(
+			"vm-1-disk1.qcow2",
+		);
 	});
 
 	test("a machine that runs is shut down only on the owner's word, and runs again", async () => {
@@ -205,6 +244,19 @@ describe("what is refused, before anything changes", () => {
 		await refused(/does not exist/, { name: "vm-9" });
 	});
 
+	test("a disk whose definition says more of its file than where it is, which a move would lose", async () => {
+		rig = await diskRig();
+		const server = rig.again(
+			front(rig, async (name, next) =>
+				name === "diskFacts"
+					? { ...((await next()) as object), sourceParts: ["encryption"] }
+					: next(),
+			),
+		);
+		await expect(server.moves.move(request())).rejects.toThrow(/encryption/);
+		expect(rig.jobs.list()).toEqual([]);
+	});
+
 	test("a machine whose original is kept on another box", async () => {
 		rig = await diskRig();
 		rig.machines.originals.begin({
@@ -232,7 +284,11 @@ describe("a disk in a folder neod does not keep", () => {
 		await foreign({ running: true });
 		const job = await run({ shutDown: true });
 		expect(job?.state).toBe("succeeded");
-		expect(job?.message).toContain(FOREIGN);
+		expect(job?.message).toContain("still lies where it was");
+		// what the Assistant and tokens read of a job names no path outside neod's folders; the owner's page has it from the result
+		expect(job?.message).not.toContain("/mnt");
+		const log = rig.jobs.logLines(job?.id ?? "", 0, 200, true);
+		expect(JSON.stringify(log)).not.toContain("/mnt");
 		expect(job?.result).toMatchObject({ oldFile: FOREIGN });
 		expect(await rig.path()).toBe(TO);
 		expect(
@@ -252,6 +308,8 @@ describe("a disk in a folder neod does not keep", () => {
 			"machine.disk.look",
 			"machine.disk.look",
 			"machine.disk.fetch",
+			// its stamp once more, right before the switch
+			"machine.disk.look",
 		]);
 		expect(JSON.stringify(sent)).not.toContain("/mnt");
 	});
@@ -333,7 +391,6 @@ describe("a move that fails leaves the machine as it was", () => {
 		["the new file cannot be made", "createVolume", 1],
 		["the copy breaks off", "writeVolume", 1],
 		["the disk does not confirm the write", "flushPool", 1],
-		["the definition is refused", "defineXml", 1],
 	])("%s", async (_what, name, nth) => {
 		rig = await diskRig({ running: true });
 		const xml = await rig.host.dumpXml(VM1);
@@ -346,6 +403,28 @@ describe("a move that fails leaves the machine as it was", () => {
 		expect(await files("neo-disk1")).toEqual([]);
 		expect(rig.old).toEqual([]);
 		expect(server.moves.notes.list()).toEqual([]);
+	});
+
+	test("a definition that is refused leaves the machine on its old disk, and the copy is kept and shown", async () => {
+		rig = await diskRig({ running: true });
+		const xml = await rig.host.dumpXml(VM1);
+		const server = rig.again(failing("defineXml"));
+		await server.machines.refresh();
+		expect((await run({ shutDown: true }, server))?.state).toBe("failed");
+		expect(await rig.host.dumpXml(VM1)).toBe(xml);
+		expect(await state()).toBe("running");
+		expect(await files("neo-disk1")).toEqual([VOLUME]);
+		expect(rig.old).toEqual([COPY]);
+		expect(server.moves.notes.list()).toEqual([]);
+	});
+
+	test("without a list of old disks the end says where the old file is", async () => {
+		rig = await diskRig();
+		rig.lists.on = false;
+		const job = await run();
+		expect(job?.state).toBe("succeeded");
+		expect(job?.message).toContain(FROM);
+		expect(job?.message).not.toContain("on the list");
 	});
 
 	test("a copy that is not the same is not used", async () => {
@@ -392,6 +471,111 @@ describe("a move that fails leaves the machine as it was", () => {
 		expect(tries).toBe(1);
 		expect(await rig.host.dumpXml(VM1)).toBe(xml);
 		expect(await state()).toBe("running");
+		expect(await files("neo-disk1")).toEqual([VOLUME]);
+		expect(rig.old).toEqual([COPY]);
+	});
+
+	test("one that wrote to its new disk before its start failed stays there, and the end says so", async () => {
+		rig = await diskRig({ running: true });
+		const server = rig.again(
+			front(rig, async (name, next) => {
+				if (name === "power" && (await rig.path()) === TO) {
+					guestWrites("neo-disk1");
+					throw new Error("it stopped again");
+				}
+				return next();
+			}),
+		);
+		await server.machines.refresh();
+		const job = await run({ shutDown: true }, server);
+		expect(job).toMatchObject({
+			state: "succeeded",
+			message: expect.stringContaining("did not start (it stopped again)"),
+		});
+		expect(await rig.path()).toBe(TO);
+		expect(
+			(await fileOf(rig.host, "neo-disk1", VOLUME)).equals(content(9)),
+		).toBe(true);
+		expect(rig.old).toEqual([
+			{ machine: VM1, pool: "neo-vms", volume: VOLUME },
+		]);
+	});
+
+	test("one whose new data disk went away right after the switch is moved, and starts when the disk is back", async () => {
+		rig = await diskRig({ running: true });
+		const server = rig.again(
+			front(rig, async (name, next) => {
+				const done = await next();
+				if (name === "defineXml") {
+					rig.disks.disk1.state = "missing";
+					await rig.host.setDiskPool("neo-disk1", false);
+				}
+				return done;
+			}),
+		);
+		await server.machines.refresh();
+		const job = await run({ shutDown: true }, server);
+		expect(job).toMatchObject({
+			state: "succeeded",
+			message: expect.stringContaining("is not started yet"),
+		});
+		expect(await rig.path()).toBe(TO);
+		expect(await state()).toBe("stopped");
+		await server.moves.recover();
+		expect(await state()).toBe("stopped");
+		expect(server.moves.notes.list()).toHaveLength(1);
+		rig.disks.disk1.state = "ready";
+		rig.old.length = 0;
+		await server.moves.recover();
+		expect(await state()).toBe("running");
+		expect(server.moves.notes.list()).toEqual([]);
+		// told once: a file the owner removed in the meantime does not come back on the list
+		expect(rig.old).toEqual([]);
+	});
+
+	for (const foreign of [false, true])
+		test(`one that is started between the last look and the switch stays on the file it runs on${foreign ? ", outside neod's folders" : ""}`, async () => {
+			rig = await diskRig();
+			if (foreign) rig.host.setDiskPath(VM1, "vda", FOREIGN, content());
+			let started = false;
+			const server = rig.again(
+				front(rig, async (name, next) => {
+					if (name === "defineXml" && !started) {
+						started = true;
+						await rig.host.power(VM1, "start");
+					}
+					return next();
+				}),
+			);
+			await server.machines.refresh();
+			const job = await run({}, server);
+			expect(job).toMatchObject({
+				state: "failed",
+				message: expect.stringContaining("was started while"),
+			});
+			expect(await rig.path()).toBe(foreign ? FOREIGN : FROM);
+			expect(await state()).toBe("running");
+			expect(rig.old).toEqual([COPY]);
+		});
+
+	test("a file outside neod's folders that changes while the copy is read back is not switched away from", async () => {
+		rig = await diskRig();
+		rig.host.setDiskPath(VM1, "vda", FOREIGN, content(3));
+		const server = rig.again(
+			front(rig, async (name, next) => {
+				// the machine ran for a moment and is off again
+				if (name === "readVolume") rig.host.hostFiles.set(FOREIGN, content(4));
+				return next();
+			}),
+		);
+		await server.machines.refresh();
+		const job = await run({}, server);
+		expect(job).toMatchObject({
+			state: "failed",
+			message: expect.stringContaining("written to while it was copied"),
+		});
+		expect(await rig.path()).toBe(FOREIGN);
+		expect(rig.host.hostFiles.get(FOREIGN)?.equals(content(4))).toBe(true);
 		expect(await files("neo-disk1")).toEqual([]);
 		expect(rig.old).toEqual([]);
 	});
@@ -501,6 +685,7 @@ describe("a cut at any point", () => {
 				let at = 1;
 				let moved = 0;
 				let undone = 0;
+				let listed = 0;
 				for (; ; at++) {
 					rig = await diskRig({ running: true });
 					if (foreign) rig.host.setDiskPath(VM1, "vda", FOREIGN, content());
@@ -534,8 +719,10 @@ describe("a cut at any point", () => {
 						);
 					} else {
 						undone += 1;
-						expect(await files("neo-disk1"), label).toEqual([]);
-						expect(rig.old, label).toEqual([]);
+						// the copy is gone, or the machine was about to get it: then it is kept, and the owner sees it
+						const kept = await files("neo-disk1");
+						listed += kept.length;
+						expect(rig.old, label).toEqual(kept.length > 0 ? [COPY] : []);
 					}
 					// the old file is whole in every case, and the machine runs as before
 					expect(
@@ -553,7 +740,93 @@ describe("a cut at any point", () => {
 				expect(at).toBeGreaterThan(15);
 				expect(moved).toBeGreaterThan(0);
 				expect(undone).toBeGreaterThan(5);
+				expect(listed).toBeGreaterThan(0);
+				expect(listed).toBeLessThan(4);
 			}, 120_000);
+
+	/** A move whose server is gone right after the machine started on its new disk, before anything more was written down. */
+	const cutAfterStart = async () => {
+		rig = await diskRig({ running: true });
+		const gone = new Promise<never>(() => {});
+		let dead = false;
+		let reached: () => void = () => {};
+		const stopped = new Promise<void>((r) => {
+			reached = r;
+		});
+		const server = rig.again(
+			front(rig, async (name, next) => {
+				if (dead) return gone;
+				const done = await next();
+				if (name !== "power" || (await rig.path()) !== TO) return done;
+				dead = true;
+				reached();
+				return gone;
+			}),
+		);
+		await server.machines.refresh();
+		await server.moves.move(request({ shutDown: true }));
+		await stopped;
+		guestWrites("neo-disk1");
+	};
+	const wrote = async () =>
+		(await fileOf(rig.host, "neo-disk1", VOLUME)).equals(content(9));
+
+	test("what the machine wrote to its new disk before the cut is kept, also when it does not start any more", async () => {
+		await cutAfterStart();
+		rig.host.goesOff(VM1, "crashed");
+		const next = rig.again(
+			front(rig, async (name, go) => {
+				if (name === "power") throw new Error("no memory");
+				return go();
+			}),
+		);
+		await next.jobs.startup();
+		await next.machines.refresh();
+		await next.moves.recover();
+		expect(await rig.path()).toBe(TO);
+		expect(await wrote()).toBe(true);
+		expect(rig.old).toEqual([
+			{ machine: VM1, pool: "neo-vms", volume: VOLUME },
+		]);
+		expect(next.moves.notes.list()).toEqual([]);
+	});
+
+	test("a machine that was removed from libvirt meanwhile: both files stay and are shown", async () => {
+		await cutAfterStart();
+		await rig.host.power(VM1, "forceOff");
+		await rig.host.deleteMachine(VM1, { deleteDisks: false } as never);
+		const next = rig.again();
+		await next.jobs.startup();
+		await next.machines.refresh();
+		await next.moves.recover();
+		expect(await wrote()).toBe(true);
+		expect(rig.old).toEqual([
+			COPY,
+			{ machine: VM1, pool: "neo-vms", volume: VOLUME },
+		]);
+		expect(next.moves.notes.list()).toEqual([]);
+	});
+
+	test("a machine that has another name now is found by its UUID", async () => {
+		await cutAfterStart();
+		await rig.host.power(VM1, "forceOff");
+		const xml = await rig.host.dumpXml(VM1);
+		await rig.host.deleteMachine(VM1, { deleteDisks: false } as never);
+		await rig.host.defineXml(
+			xml.replace(`<name>${VM1}</name>`, "<name>vm-9</name>"),
+			"create",
+		);
+		const next = rig.again();
+		await next.jobs.startup();
+		await next.machines.refresh();
+		await next.moves.recover();
+		expect(await rig.path("vm-9")).toBe(TO);
+		expect(await wrote()).toBe(true);
+		expect(await state("vm-9")).toBe("running");
+		expect(rig.old).toEqual([
+			{ machine: "vm-9", pool: "neo-vms", volume: VOLUME },
+		]);
+	});
 
 	test("a data disk that is away at the next start: the machine runs at once, the unfinished copy goes when the disk is back", async () => {
 		rig = await diskRig({ running: true });
