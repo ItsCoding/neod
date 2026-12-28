@@ -4,7 +4,9 @@ import {
 	type FirmwareElsewhere,
 	firmwareElsewhere,
 	NVRAM_DIR,
+	parseDomainXml,
 } from "@neo/host";
+import { slotOfPool, vmPoolDir } from "@neo/shared";
 
 // A machine whose UEFI variables or TPM state are not where neod's helper looks (raw variables, the file of an older name, a TPM folder
 // of its own). The helper would read nothing there: the move would leave the state behind without a word, and a later delete by libvirt,
@@ -44,14 +46,21 @@ export function firmwareNotMoved(xml: string, name: string): NotMoved | null {
 	};
 }
 
+/** The pool the disks of a moved machine lie in on the box it goes to, whatever place they had here. */
+export const MOVED_TO = "neo-vms";
+
 /**
- * The definition as the other box gets it: nothing in the CD drives, and the stock template for the UEFI variables. The variables
+ * The definition as the other box gets it: its disks in the machine storage there, nothing in the CD drives, and the stock template for the UEFI variables. The variables
  * themselves move, so the template is not used; one of this box (a cloned machine names the file of the one it came from) the other box
  * does not have, and refuses.
  */
 export const definitionToSend = (xml: string): string =>
 	editDomain(xml, (doc) => {
 		doc.ejectCdroms();
+		// another box has the machine storage of its system disk only
+		for (const disk of parseDomainXml(xml).disks)
+			if (disk.volume && slotOfPool(disk.pool))
+				doc.setDiskFile(disk.target, `${vmPoolDir(MOVED_TO)}/${disk.volume}`);
 		doc.useStandardNvramTemplate();
 	});
 

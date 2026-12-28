@@ -17,6 +17,7 @@ import {
 	type HelperArgs,
 	type MachineDetail,
 	NeoError,
+	type VmPoolName,
 } from "@neo/shared";
 import { isStagedNvram, NEW_SUFFIX } from "../helper/firmware.js";
 import { fingerprintAfter, fingerprintOf } from "../jobs/firmware-pending.js";
@@ -28,7 +29,7 @@ import {
 } from "../jobs/kinds/on-box.js";
 import { volumePicture, volumeSeen } from "../jobs/leftovers.js";
 import { keepFirmware, keptText } from "./firmware-kept.js";
-import { saidElsewhere } from "./move-firmware.js";
+import { MOVED_TO, saidElsewhere } from "./move-firmware.js";
 import { type FirstBox, sayCopy, sayOriginal, whatOf } from "./move-says.js";
 import type { FirmwareKind, OriginalRow, OriginalStore } from "./originals.js";
 
@@ -61,8 +62,8 @@ export interface MoveEnv {
 
 /** Runs `fn` against a side, waiting for a box that is away to come back for a while; box 1 is called directly. */
 export function onSide<T>(
-	env: MoveEnv,
-	side: MoveSide,
+	env: Pick<MoveEnv, "awayWait">,
+	side: Pick<MoveSide, "box">,
 	fn: () => Promise<T>,
 ): Promise<T> {
 	return side.box === "local" ? fn() : whileAway(fn, env.awayWait);
@@ -96,10 +97,16 @@ export async function flushBoth(
 	bytes: number,
 	/** A shorter wait (tests). */
 	waitOverrideMs?: number,
+	/** Where the disks of the original lie. */
+	fromPools: VmPoolName[] = ["neo-vms"],
 ): Promise<void> {
 	const waitMs = waitOverrideMs ?? flushWaitMs(bytes);
 	const minutes = Math.max(1, Math.round(waitMs / 60_000));
-	for (const side of [env.to, env.from]) {
+	const sides = [
+		{ side: env.to, pool: MOVED_TO as VmPoolName },
+		...fromPools.map((pool) => ({ side: env.from, pool })),
+	];
+	for (const { side, pool } of sides) {
 		const late = () =>
 			new NeoError(
 				"UNAVAILABLE",
@@ -113,7 +120,7 @@ export async function flushBoth(
 			);
 			timer.unref?.();
 		});
-		const flush = side.vm.flushPool("neo-vms", { waitMs });
+		const flush = side.vm.flushPool(pool, { waitMs });
 		flush.catch(() => {});
 		try {
 			await Promise.race([flush, deadline]);
@@ -131,7 +138,7 @@ export async function flushBoth(
 	}
 }
 
-const sleepOf = (env: MoveEnv) =>
+const sleepOf = (env: Pick<MoveEnv, "sleep">) =>
 	env.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
 /**
@@ -139,8 +146,8 @@ const sleepOf = (env: MoveEnv) =>
  * fails and the machine keeps running.
  */
 export async function shutDownClean(
-	env: MoveEnv,
-	side: MoveSide,
+	env: Pick<MoveEnv, "awayWait" | "sleep">,
+	side: Pick<MoveSide, "box" | "vm" | "label">,
 	name: string,
 	opts: { waitMs?: number; pollMs?: number; signal?: AbortSignal } = {},
 ): Promise<void> {
@@ -868,7 +875,7 @@ async function copyDisks(
 	const keys = new Set([
 		...row.targetCreated.map((v) => `${v.pool}/${v.volume}`),
 		...(target?.disks ?? []).flatMap((d) =>
-			d.pool === "neo-vms" && d.volume ? [`${d.pool}/${d.volume}`] : [],
+			d.pool === MOVED_TO && d.volume ? [`${d.pool}/${d.volume}`] : [],
 		),
 	]);
 	const seen: Record<string, string> = {};
@@ -1006,9 +1013,9 @@ export async function assertDefinitionAllowed(
 		);
 	if (wrong.length === 0)
 		for (const volume of used) {
-			if (!(await volumeExists(env, side, "neo-vms", volume))) continue;
+			if (!(await volumeExists(env, side, MOVED_TO, volume))) continue;
 			const holders = await onSide(env, side, () =>
-				side.vm.volumeHolders("neo-vms", volume),
+				side.vm.volumeHolders(MOVED_TO, volume),
 			);
 			if (holders.length > 0)
 				wrong.push(`the disk ${volume} belongs to ${holders.join(", ")}`);
