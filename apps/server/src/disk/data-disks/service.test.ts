@@ -445,9 +445,27 @@ describe("an encrypted disk", () => {
 			.set({ fsUuid: "0f0e0d0c-1111-2222-3333-444455556666" })
 			.run();
 		await expect(s.disks.useAgain("disk1", part)).rejects.toThrow(
-			"neod remembers another disk there, Archive",
+			"neod remembers another disk at this place",
 		);
 		expect(s.calls.filter((c) => c === "datadisk.attach")).toHaveLength(1);
+	});
+
+	test("says before a key is changed which file system may go to a place", async () => {
+		const s = encrypted();
+		await done(s, await erase(s, SPARE, "Archive"));
+		const part = (await driveOf(s, SPARE)).partitions[0]?.path ?? "";
+		const uuid = db.select().from(dataDisk).get()?.fsUuid;
+		s.calls.length = 0;
+		expect(await s.disks.mayUseAgain("disk1", part)).toEqual({ only: uuid });
+		expect(await s.disks.mayUseAgain("disk2", part)).toEqual({ not: [uuid] });
+		expect(s.calls.filter((c) => c.startsWith("datadisk."))).toEqual([]);
+		db.update(dataDisk).set({ finished: false }).run();
+		await expect(s.disks.mayUseAgain("disk1", part)).rejects.toThrow(
+			"has not finished",
+		);
+		await expect(s.disks.mayUseAgain("disk2", "/dev/sdz9")).rejects.toThrow(
+			"not there",
+		);
 	});
 });
 

@@ -95,7 +95,7 @@ export interface DiskLook {
 	entries: string[];
 	more: number;
 	empty: boolean;
-	marker: { diskId: string; slot: DataSlot } | null;
+	marker: { diskId: string; slot: DataSlot; fsUuid: string } | null;
 	neodTaken: boolean;
 	totalBytes: number;
 	freeBytes: number;
@@ -217,7 +217,11 @@ async function look(root: string, deps: DiskChildDeps): Promise<DiskLook> {
 		empty: theirs.length === 0,
 		marker:
 			marker.kind === "file" && marker.marker !== null
-				? { diskId: marker.marker.diskId, slot: marker.marker.slot }
+				? {
+						diskId: marker.marker.diskId,
+						slot: marker.marker.slot,
+						fsUuid: marker.marker.fsUuid,
+					}
 				: null,
 		neodTaken:
 			marker.kind === "not-a-file" || (await folderTaken(root, deps.rootUid)),

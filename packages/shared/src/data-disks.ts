@@ -115,6 +115,8 @@ export const DataDiskKeepProblem = z.enum([
 	"unchecked",
 	"folder",
 	"no-id",
+	/** It is encrypted and this system has its key: `sudo neo disks use-again` connects it, with its files. */
+	"key-here",
 ]);
 export type DataDiskKeepProblem = z.infer<typeof DataDiskKeepProblem>;
 
@@ -204,15 +206,26 @@ export const DataDiskEjectArgs = z.strictObject({
 export type DataDiskEjectArgs = z.infer<typeof DataDiskEjectArgs>;
 
 /**
+ * Which file system may be in a disk that goes to a place: the one neod remembers there, or, at a place that is free, none it
+ * remembers at another.
+ */
+export const DataDiskFits = z.union([
+	z.strictObject({ only: DataFsUuid }),
+	z.strictObject({ not: z.array(DataFsUuid).max(DATA_SLOTS.length) }),
+]);
+export type DataDiskFits = z.infer<typeof DataDiskFits>;
+
+/**
  * Makes sure this system has a key of its own for an encrypted data disk of an earlier one, and says what is in it. The recovery
  * key is not in here: `sudo neo disks use-again` leaves it where only root can (helper/disk-key-child.ts), and without it a
- * disk this system has no key for is refused.
+ * disk this system has no key for is refused. Nothing is changed on a disk that is not a data disk of neod or does not fit.
  */
 export const DataDiskUnlockArgs = z.strictObject({
 	driveId: DriveId,
 	expect: DriveDigest,
 	partition: DriveDevicePath,
 	slot: DataSlot,
+	fits: DataDiskFits,
 });
 export type DataDiskUnlockArgs = z.infer<typeof DataDiskUnlockArgs>;
 export const DataDiskUnlockResult = z.strictObject({
@@ -223,7 +236,10 @@ export const DataDiskUnlockResult = z.strictObject({
 });
 export type DataDiskUnlockResult = z.infer<typeof DataDiskUnlockResult>;
 
-/** Writes the unit of a slot again from what neod has stored (`neo disks repair`). Touches no disk. */
+/**
+ * Writes the unit of a slot again from what neod has stored (`neo disks repair`). Changes no disk; an encrypted one is opened to
+ * see that it is the disk neod remembers.
+ */
 export const DataDiskRestoreArgs = z.strictObject({
 	slot: DataSlot,
 	uuid: DataFsUuid,

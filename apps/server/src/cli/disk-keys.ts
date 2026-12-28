@@ -2,7 +2,12 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { HelperClient } from "@neo/host";
-import { DataSlot, DriveDevicePath, driveLayoutDigest } from "@neo/shared";
+import {
+	DataDiskFits,
+	DataSlot,
+	DriveDevicePath,
+	driveLayoutDigest,
+} from "@neo/shared";
 import {
 	DISK_KEY_HANDOFF,
 	DISK_KEYS_DIR,
@@ -24,7 +29,13 @@ import type { CliIo } from "./neo.js";
 // is typed goes into a file only root can read, in memory, for the helper's one call.
 
 export type DiskKeysCommand =
-	| { sub: "use-again"; slot: DataSlot; partition: string }
+	| {
+			sub: "use-again";
+			slot: DataSlot;
+			partition: string;
+			/** What `neo disks fits` said as the service user, who has the database; null when it was not asked. */
+			fits: DataDiskFits | null;
+	  }
 	| { sub: "recovery-key"; slot: DataSlot };
 
 export interface DiskKeysDeps {
@@ -38,6 +49,19 @@ export interface DiskKeysDeps {
 	handoff: string;
 }
 
+/** `only=<id>` or `not=<id>,<id>`: how install/bin/neo hands it from the service user's half to root's. */
+export const fitsText = (fits: DataDiskFits): string =>
+	"only" in fits ? `only=${fits.only}` : `not=${fits.not.join(",")}`;
+function parseFits(text: string): DataDiskFits | null {
+	const [, how, ids = ""] = /^(only|not)=(.*)$/.exec(text) ?? [];
+	const parsed = DataDiskFits.safeParse(
+		how === "only"
+			? { only: ids }
+			: how && { not: ids.split(",").filter((id) => id !== "") },
+	);
+	return parsed.success ? parsed.data : null;
+}
+
 export function parseDiskKeys(
 	sub: string,
 	rest: string[],
@@ -47,9 +71,11 @@ export function parseDiskKeys(
 	if (sub === "recovery-key" && rest.length === 1)
 		return { sub, slot: slot.data };
 	const partition = DriveDevicePath.safeParse(rest[1]);
-	return sub === "use-again" && rest.length === 2 && partition.success
-		? { sub, slot: slot.data, partition: partition.data }
-		: null;
+	if (sub !== "use-again" || rest.length > 3 || !partition.success) return null;
+	const fits = rest[2] === undefined ? null : parseFits(rest[2]);
+	return rest[2] !== undefined && fits === null
+		? null
+		: { sub, slot: slot.data, partition: partition.data, fits };
 }
 
 export const realDiskKeysDeps = (env: NodeJS.ProcessEnv): DiskKeysDeps => ({
@@ -101,10 +127,14 @@ async function leave(path: string, key: string): Promise<void> {
 }
 
 async function useAgain(
-	{ slot, partition }: Extract<DiskKeysCommand, { sub: "use-again" }>,
+	{ slot, partition, fits }: Extract<DiskKeysCommand, { sub: "use-again" }>,
 	io: CliIo,
 	deps: DiskKeysDeps,
 ): Promise<number> {
+	if (fits === null) {
+		io.err(`Run this as: sudo neo disks use-again ${slot} ${partition}`);
+		return EXIT.failed;
+	}
 	const helper = await deps.helper();
 	const { drives } = await helper.call("disk.drives", {});
 	const drive = drives.find((d) =>
@@ -121,6 +151,7 @@ async function useAgain(
 			expect: driveLayoutDigest(drive),
 			partition,
 			slot,
+			fits,
 		});
 	// An earlier try that was cut off after the key was made does not need the recovery key again.
 	const held = await readPrivate(deps.keys, `${slot}.volume`);

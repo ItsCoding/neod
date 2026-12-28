@@ -20,6 +20,7 @@ import {
 	DATA_DISK_BINS,
 	type DataDiskDeps,
 } from "./data-disks.js";
+import { DISK_KEY_HANDOFF } from "./disk-key-child.js";
 import { createDriveKit } from "./drive-kit.js";
 import {
 	analyse,
@@ -191,6 +192,10 @@ export class World {
 		string,
 		{ code: number; stdout?: string; stderr?: string }[]
 	>();
+	/** Units `systemctl show` calls failed. */
+	failedUnits = new Set<string>();
+	/** What is in /run/neo-disk-unlock. */
+	left: string[] = [];
 	/** Holders by the kernel name of a drive or partition, as `/sys/block` lists them. */
 	holders = new Map<string, string[]>();
 	/** Partitions the kernel knows and lsblk does not list. */
@@ -305,6 +310,10 @@ export class World {
 	inside = new Map<string, N>();
 	/** The volume the keys of each slot are for: what is in the key folder. */
 	keys = new Map<string, string>();
+	/** Volumes whose keys are among the old ones. */
+	oldKeys = new Set<string>();
+	/** What made room for the keys of a slot. */
+	private aside = new Map<string, string | undefined>();
 	/** The recovery key root left for a slot opens the disk. */
 	recoveryLeft = false;
 	/** Volumes whose keyslot 0 holds the key of another system. */
@@ -329,9 +338,9 @@ export class World {
 	}
 
 	/** Opens the volume on a partition under a name; false when that cannot be done. */
-	openVolume(part: N | undefined, name: string): boolean {
+	openVolume(part: N | undefined, name: string, recovery = false): boolean {
 		if (part?.fstype !== LUKS || this.mapper(name)) return false;
-		if (this.foreignKey.has(part.uuid as string)) return false;
+		if (this.foreignKey.has(part.uuid as string) && !recovery) return false;
 		this.volumes += 1;
 		part.children = [
 			dev({
@@ -399,23 +408,57 @@ export class World {
 		return 1;
 	}
 
+	/** Puts the keys of a volume at a slot; the ones that are there go aside. */
+	private place(slot: string, volume: string): void {
+		this.aside.set(slot, this.keys.get(slot));
+		this.keys.set(slot, volume);
+	}
+
 	private keyAnswer(request: ChildRequest): unknown {
 		const slot = request.slot as string;
 		const volume = request.volume as string;
 		if (this.keyFails.has(request.action))
 			return { ok: false, refusal: "failed" };
+		const known =
+			[...this.keys.values()].includes(volume) || this.oldKeys.has(volume);
 		switch (request.action) {
 			case "make":
-				this.keys.set(slot, volume);
+				this.place(slot, volume);
 				return { ok: true };
-			case "drop":
-				if (this.keys.get(slot) === volume) this.keys.delete(slot);
+			case "drop": {
+				if (this.keys.get(slot) !== volume) return { ok: true };
+				const before = this.aside.get(slot);
+				this.keys.delete(slot);
+				if (before !== undefined) this.keys.set(slot, before);
 				return { ok: true };
+			}
 			case "volume":
 				return { ok: true, volume: this.keys.get(slot) ?? null };
+			case "known":
+				return { ok: true, volume: known ? volume : null };
+			case "fetch": {
+				if (!known || this.foreignKey.has(volume))
+					return { ok: true, volume: null, moved: false };
+				const moved = this.keys.get(slot) !== volume;
+				if (moved) this.place(slot, volume);
+				return { ok: true, volume, moved };
+			}
+			case "try":
+				if (!this.recoveryLeft) return { ok: false, refusal: "no-key" };
+				return this.openVolume(
+					this.byPath(request.device as string),
+					`neo-${slot}`,
+					true,
+				)
+					? { ok: true }
+					: { ok: false, refusal: "failed" };
+			case "clear":
+				this.recoveryLeft = false;
+				return { ok: true };
 			case "adopt":
 				if (!this.recoveryLeft) return { ok: false, refusal: "no-key" };
-				this.keys.set(slot, volume);
+				this.recoveryLeft = false;
+				this.place(slot, volume);
 				this.foreignKey.delete(volume);
 				return { ok: true };
 			default:
@@ -424,6 +467,7 @@ export class World {
 	}
 
 	listDir = async (path: string): Promise<string[] | null> => {
+		if (path === DISK_KEY_HANDOFF) return this.left;
 		if (this.noSysfs) return null;
 		const parts = path.split("/");
 		if (path === DRIVES_FIXED.sysClassBlock)
@@ -661,8 +705,13 @@ export class World {
 		this.systemctlTimeouts.set(verb, call.timeoutMs);
 		this.order.push(`systemctl ${verb}`);
 		const code = this.systemctlExit.get(verb) ?? 0;
-		if (verb === "show")
-			return { code, stdout: "ActiveState=active\nResult=success\n" };
+		if (verb === "show") {
+			const failed = this.failedUnits.has(args.at(-1) ?? "");
+			return {
+				code,
+				stdout: `ActiveState=${failed ? "failed" : "active"}\nResult=success\n`,
+			};
+		}
 		if (code !== 0) return { code, stdout: "" };
 		const unit = args.at(-1) ?? "";
 		const textOf = (name: string) =>
@@ -845,7 +894,7 @@ export function rigAs(rootUid: number, ...devices: N[]) {
 		now: () => 1_800_000_000_000,
 	};
 	const kit = createDriveKit(deps);
-	const ops = createDataDiskOpsModule(deps, kit).ops;
+	const { ops } = createDataDiskOpsModule(deps, kit);
 	const call = (name: keyof typeof ops, args: unknown): Promise<unknown> =>
 		(ops[name] as (a: unknown, c: unknown) => Promise<unknown>)(args, {
 			signal: new AbortController().signal,

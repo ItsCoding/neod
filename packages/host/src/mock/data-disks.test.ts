@@ -1,8 +1,13 @@
-import { type DriveList, driveLayoutDigest } from "@neo/shared";
+import {
+	type DataDiskFits,
+	type DriveList,
+	driveLayoutDigest,
+} from "@neo/shared";
 import { describe, expect, it } from "vitest";
 import { createMockHelper } from "./helper.js";
 
 const DISK_ID = "c".repeat(32);
+const OTHER_FS = "0f0e0d0c-1111-2222-3333-444455556666";
 
 const rig = (encryptedSystem = false) => {
 	const helper = createMockHelper({
@@ -211,9 +216,6 @@ describe("data disks of the mock host", () => {
 		const part = (await drive("/dev/sdb")).partitions[0];
 		expect(part?.fsType).toBe("crypto_LUKS");
 		expect(part?.uuid).not.toBe(made.uuid);
-		await expect(
-			attach("/dev/sdb", { uuid: made.uuid, slot: "disk2" }),
-		).rejects.toMatchObject({ code: "INVALID" });
 		expect(await attach("/dev/sdb", { uuid: made.uuid })).toMatchObject({
 			encrypted: true,
 			fsType: "ext4",
@@ -227,11 +229,17 @@ describe("data disks of the mock host", () => {
 			...(await drive("/dev/sdb")).pin,
 			partition: part?.path ?? "",
 		};
-		expect(
-			await helper.call("datadisk.unlock", { ...again, slot: "disk1" }),
-		).toEqual({ uuid: made.uuid, fsType: "ext4", diskId: DISK_ID });
-		await expect(
-			helper.call("datadisk.unlock", { ...again, slot: "disk2" }),
-		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(await helper.call("datadisk.peek", again)).toMatchObject({
+			cannotKeep: "key-here",
+		});
+		const unlock = (slot: "disk1" | "disk2", fits: DataDiskFits) =>
+			helper.call("datadisk.unlock", { ...again, slot, fits });
+		const found = { uuid: made.uuid, fsType: "ext4", diskId: DISK_ID };
+		expect(await unlock("disk1", { not: [] })).toEqual(found);
+		expect(await unlock("disk2", { only: made.uuid })).toEqual(found);
+		for (const fits of [{ not: [made.uuid] }, { only: OTHER_FS }])
+			await expect(unlock("disk1", fits)).rejects.toMatchObject({
+				code: "CONFLICT",
+			});
 	});
 });

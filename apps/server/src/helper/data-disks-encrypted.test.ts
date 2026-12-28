@@ -224,6 +224,19 @@ describe("erasing on an encrypted system", () => {
 		}
 	});
 
+	it("puts the keys of the disk that had the place back when it is refused or fails", async () => {
+		for (const fail of [
+			(r: Rig) => r.world.exit.set(DATA_DISK_BINS.mkfs, 1),
+			(r: Rig) => r.world.holders.set("sdb1", ["dm-77"]),
+		]) {
+			const r = encrypted();
+			r.world.keys.set("disk1", THEIRS);
+			fail(r);
+			await expect(erase(r)).rejects.toThrow();
+			expect(r.world.keys.get("disk1")).toBe(THEIRS);
+		}
+	});
+
 	it("does not close a volume a machine or the owner opened under another name", async () => {
 		const r = encrypted();
 		const part = (r.world.lsblk[1] as { children: N[] }).children[0] as N;
@@ -245,7 +258,7 @@ describe("connecting an encrypted disk", () => {
 			encrypted: true,
 		});
 		expect(steps(r)).toEqual([
-			"keys volume",
+			"keys fetch",
 			"cryptsetup open",
 			"cryptsetup close",
 			"systemctl enable",
@@ -311,16 +324,35 @@ TimeoutSec=60
 			blank(),
 		);
 		r.world.keys.set("disk1", U_PHOTOS);
-		await refused(r.attach({ uuid: THEIRS }), "INVALID", /made for Linux/);
+		await refused(r.attach({ uuid: THEIRS }), "CONFLICT", /no key for it/);
 		await refused(
 			r.attach({ uuid: THEIRS, slot: "disk2" }),
-			"INVALID",
-			/made for Linux/,
+			"CONFLICT",
+			/use-again/,
 		);
-		expect(steps(r).filter((s) => s !== "keys volume")).toEqual([]);
+		expect(steps(r).filter((s) => s !== "keys fetch")).toEqual([]);
 		expect(
 			await r.drive("datadisk.peek", SDB, { partition: "/dev/sdb1" }),
 		).toMatchObject({ cannotKeep: "type" });
+	});
+
+	it("finds the key by the disk, not by the place, and says that it has it", async () => {
+		const r = encrypted();
+		const made = await erase(r);
+		const volume = r.world.uuidOf("/dev/sdb1") as string;
+		// set up at disk1 once and forgotten; then that place went to another disk
+		r.world.oldKeys.add(volume);
+		r.world.keys.set("disk1", THEIRS);
+		expect(
+			await r.drive("datadisk.peek", SDB, { partition: null }),
+		).toMatchObject({ cannotKeep: "key-here" });
+		// refused behind the move: the other disk's keys come back
+		await refused(r.attach({ uuid: U_PHOTOS }), "CONFLICT", /changed/);
+		expect(r.world.keys.get("disk1")).toBe(THEIRS);
+		expect(await r.attach({ uuid: made.uuid })).toMatchObject({
+			encrypted: true,
+		});
+		expect(r.world.keys.get("disk1")).toBe(volume);
 	});
 
 	it("closes the volume again after a refusal and after a mount that failed", async () => {
@@ -526,8 +558,28 @@ describe("writing the units again", () => {
 	it("finds the volume by the key of the place", async () => {
 		const r = encrypted();
 		await erase(r);
+		r.world.order.length = 0;
 		expect(await restore(r)).toEqual({ ok: true, mounted: true });
 		expect(await slot(r)).toMatchObject({ encrypted: true, ours: true });
+		// again, while it is in use: looked into where it is open
+		r.world.order.length = 0;
+		expect(await restore(r)).toEqual({ ok: true, mounted: true });
+		expect(steps(r)).not.toContain("cryptsetup close");
+	});
+
+	it("writes nothing for a volume that holds another file system than the one neod remembers", async () => {
+		const r = encrypted();
+		await erase(r);
+		r.world.order.length = 0;
+		await refused(
+			restore(r, { uuid: U_PHOTOS }),
+			"CONFLICT",
+			/another disk at this place/,
+		);
+		await refused(restore(r, { fsType: "xfs" }), "CONFLICT");
+		expect(readdirSync(unitDir)).toEqual([]);
+		expect(r.world.mapper("neo-disk1")).toBeUndefined();
+		expect(steps(r).filter((s) => s.startsWith("systemctl"))).toEqual([]);
 	});
 
 	it("says what to do when this system has no key, and writes nothing", async () => {
@@ -541,7 +593,7 @@ describe("writing the units again", () => {
 
 describe("a disk of an earlier system", () => {
 	/** An encrypted disk as another system left it. */
-	const earlier = async () => {
+	const earlier = async (marker: object | null = {}) => {
 		const r = encrypted();
 		await erase(r);
 		r.world.keys.clear();
@@ -551,7 +603,12 @@ describe("a disk of an earlier system", () => {
 			entries: [],
 			more: 0,
 			empty: true,
-			marker: { diskId: DISK_ID, slot: "disk3" },
+			marker: marker && {
+				diskId: DISK_ID,
+				slot: "disk3",
+				fsUuid: U_NEW,
+				...marker,
+			},
 			neodTaken: false,
 			totalBytes: 3000,
 			freeBytes: 1000,
@@ -563,6 +620,7 @@ describe("a disk of an earlier system", () => {
 		r.drive("datadisk.unlock", SDB, {
 			partition: "/dev/sdb1",
 			slot: "disk1",
+			fits: { not: [] },
 			...over,
 		});
 
@@ -588,7 +646,58 @@ describe("a disk of an earlier system", () => {
 		expect(r.world.wrote).toEqual(
 			expect.arrayContaining([DATA_DISK_BINS.mkfs]), // of the set up before
 		);
-		expect(steps(r)).toEqual(["keys volume", "keys adopt"]);
+		expect(steps(r)).toEqual(["keys fetch", "keys try", "keys clear"]);
+	});
+
+	it("gets a key only after it was looked into, read only", async () => {
+		const r = await earlier();
+		r.world.recoveryLeft = true;
+		await unlock(r);
+		expect(steps(r)).toEqual([
+			"keys fetch",
+			"keys try",
+			"cryptsetup close",
+			"keys adopt",
+		]);
+		expect(r.world.order.indexOf("child peek")).toBeLessThan(
+			r.world.order.indexOf("keys adopt"),
+		);
+	});
+
+	it("is left as it is without neod's marker for that file system: it may be a system disk", async () => {
+		for (const [marker, fits, text] of [
+			[null, { not: [] }, /no data disk of neod/],
+			[{ fsUuid: U_PHOTOS }, { not: [] }, /no data disk of neod/],
+			// one that neod remembers elsewhere, and a place that belongs to another
+			[{}, { not: [U_NEW] }, /at another place/],
+			[{}, { only: U_PHOTOS }, /another disk at this place/],
+		] as const) {
+			const r = await earlier(marker);
+			r.world.keys.set("disk1", THEIRS);
+			r.world.recoveryLeft = true;
+			const code = /no data disk/.test(text.source) ? "INVALID" : "CONFLICT";
+			await refused(unlock(r, { fits }), code, text);
+			expect(steps(r)).toEqual([
+				"keys fetch",
+				"keys try",
+				"cryptsetup close",
+				"keys clear",
+			]);
+			expect(r.world.keys).toEqual(new Map([["disk1", THEIRS]]));
+			expect(r.world.mapper("neo-disk1")).toBeUndefined();
+		}
+	});
+
+	it("whose key is still here is refused for a place it does not fit, and nothing moves", async () => {
+		const r = await earlier();
+		const volume = r.world.uuidOf("/dev/sdb1") as string;
+		r.world.foreignKey.clear();
+		r.world.oldKeys.add(volume);
+		r.world.keys.set("disk1", THEIRS);
+		await refused(unlock(r, { fits: { only: U_PHOTOS } }), "CONFLICT");
+		expect(r.world.keys.get("disk1")).toBe(THEIRS);
+		expect(await unlock(r)).toMatchObject({ uuid: U_NEW });
+		expect(r.world.keys.get("disk1")).toBe(volume);
 	});
 
 	it("is refused for a plain disk, a taken place and a locked drive", async () => {

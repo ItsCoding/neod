@@ -754,7 +754,7 @@ export const HELPER_OPS = {
 	"datadisk.unlock": {
 		args: DataDiskUnlockArgs,
 		result: DataDiskUnlockResult,
-		timeoutMs: 10 * 60_000,
+		timeoutMs: 25 * 60_000,
 	},
 	"datadisk.start": {
 		args: DataDiskSlotArgs,

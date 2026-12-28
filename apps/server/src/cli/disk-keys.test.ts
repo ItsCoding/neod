@@ -10,7 +10,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Drive, driveLayoutDigest, NeoError } from "@neo/shared";
+import {
+	type DataDiskFits,
+	type Drive,
+	driveLayoutDigest,
+	NeoError,
+} from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	formatRecoveryKey,
@@ -21,6 +26,7 @@ import {
 import {
 	type DiskKeysDeps,
 	diskKeysCommand,
+	fitsText,
 	parseDiskKeys,
 } from "./disk-keys.js";
 import { type CliIo, runNeo } from "./neo.js";
@@ -28,6 +34,9 @@ import { type CliIo, runNeo } from "./neo.js";
 // `sudo neo disks use-again` and `recovery-key`. Nothing here runs cryptsetup or needs root: both are stand-ins.
 
 const VOLUME = "aaaaaaaa-1111-4222-8333-444455556666";
+const FS = "0f0e0d0c-1111-2222-3333-444455556666";
+/** What the service user's half said: the disk of this place holds that file system. */
+const FITS = `only=${FS}`;
 const KEY = formatRecoveryKey(newRecoveryKey());
 const DRIVE = {
 	id: "ATA_ST4000-ZW60",
@@ -112,7 +121,7 @@ const run = (...argv: string[]) => {
 describe("neo disks use-again", () => {
 	test("leaves the typed key where only root reads it, for the one call, and nowhere else", async () => {
 		typed = [KEY.toLowerCase().replaceAll("-", " ")];
-		expect(await run("use-again", "disk1", "/dev/sdb1")).toBe(0);
+		expect(await run("use-again", "disk1", "/dev/sdb1", FITS)).toBe(0);
 		expect(calls).toEqual([
 			{
 				op: "datadisk.unlock",
@@ -121,6 +130,7 @@ describe("neo disks use-again", () => {
 					expect: driveLayoutDigest(DRIVE),
 					partition: "/dev/sdb1",
 					slot: "disk1",
+					fits: { only: FS },
 				},
 				left: KEY,
 				mode: 0o600,
@@ -139,17 +149,37 @@ describe("neo disks use-again", () => {
 				"That recovery key does not open this disk",
 			);
 		};
-		expect(await run("use-again", "disk1", "/dev/sdb1")).not.toBe(0);
+		expect(await run("use-again", "disk1", "/dev/sdb1", FITS)).not.toBe(0);
 		expect(err).toEqual(["That recovery key does not open this disk"]);
 		expect(readdirSync(join(base, "run"))).toEqual([]);
 	});
 
 	test("asks the helper nothing for a mistyped key or another kind of partition", async () => {
 		typed = ["not a key"];
-		expect(await run("use-again", "disk1", "/dev/sdb1")).not.toBe(0);
-		expect(await run("use-again", "disk1", "/dev/sdz1")).not.toBe(0);
+		expect(await run("use-again", "disk1", "/dev/sdb1", FITS)).not.toBe(0);
+		expect(await run("use-again", "disk1", "/dev/sdz1", FITS)).not.toBe(0);
 		expect(calls).toEqual([]);
 		expect(existsSync(join(base, "run"))).toBe(false);
+	});
+
+	test("does nothing before it was asked as neo which disk belongs there", async () => {
+		expect(await run("use-again", "disk1", "/dev/sdb1")).not.toBe(0);
+		expect(err.join()).toMatch(/Run this as: sudo neo disks use-again/);
+		expect(asked).toEqual([]);
+		for (const [text, fits] of [
+			["not=", { not: [] }],
+			[`not=${FS},${VOLUME}`, { not: [FS, VOLUME] }],
+			[FITS, { only: FS }],
+		] as const) {
+			expect(fitsText(fits as DataDiskFits)).toBe(text);
+			expect(
+				parseDiskKeys("use-again", ["disk1", "/dev/sdb1", text]),
+			).toMatchObject({ fits });
+		}
+		for (const bad of ["", "only=", "only=x", "not=x", KEY])
+			expect(
+				parseDiskKeys("use-again", ["disk1", "/dev/sdb1", bad]),
+			).toBeNull();
 	});
 
 	test("does not ask again where this system has the key of that disk", async () => {
@@ -157,7 +187,7 @@ describe("neo disks use-again", () => {
 		writeFileSync(join(base, "keys", "disk1.volume"), `${VOLUME}\n`, {
 			mode: 0o600,
 		});
-		expect(await run("use-again", "disk1", "/dev/sdb1")).toBe(0);
+		expect(await run("use-again", "disk1", "/dev/sdb1", FITS)).toBe(0);
 		expect(asked).toEqual([]);
 		expect(calls).toMatchObject([{ left: null }]);
 	});

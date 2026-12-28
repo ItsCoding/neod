@@ -112,6 +112,8 @@ export const DiskKeyRequest = z.discriminatedUnion("action", [
 	z.strictObject({ action: z.literal("drop"), ...which }),
 	/** Which volume the keys of a slot are for. */
 	z.strictObject({ action: z.literal("volume"), slot: DataSlot }),
+	/** Whether this system has the keys of a volume at all, at a slot or put aside. */
+	z.strictObject({ action: z.literal("known"), volume: DataFsUuid }),
 	/** Puts the key that opens a volume at a slot, from wherever this system has it. */
 	z.strictObject({ action: z.literal("fetch"), ...which, device: Device }),
 	/** Puts the recovery key into keyslot 1 of the volume that was just made. */
@@ -120,6 +122,8 @@ export const DiskKeyRequest = z.discriminatedUnion("action", [
 	z.strictObject({ action: z.literal("try"), ...which, device: Device }),
 	/** Gives it a key of this system. Only after what is in it was looked at. */
 	z.strictObject({ action: z.literal("adopt"), ...which, device: Device }),
+	/** Takes away the recovery key that was left for a slot; for none, every one its command did not take away itself. */
+	z.strictObject({ action: z.literal("clear"), slot: DataSlot.nullable() }),
 ]);
 export type DiskKeyRequest = z.infer<typeof DiskKeyRequest>;
 
@@ -476,6 +480,20 @@ async function leftKey(
 	return "not-a-key";
 }
 
+/** Longer than any call it is left for: one that is older was left by a command that was killed. */
+const LEFT_MS = 30 * 60_000;
+async function clearLeft(
+	slot: DataSlot | null,
+	deps: DiskKeyDeps,
+): Promise<void> {
+	for (const one of slot === null ? DATA_SLOTS : [slot]) {
+		const path = join(deps.handoff, one);
+		const info = await lstat(path).catch(() => null);
+		if (info && (slot !== null || deps.now() - info.mtimeMs > LEFT_MS))
+			await removeFile(path);
+	}
+}
+
 /** The recovery key stays for the `adopt` that follows when it fits. */
 async function tryRecovery(
 	{ slot, device }: Extract<DiskKeyRequest, { action: "try" }>,
@@ -603,6 +621,17 @@ export async function runDiskKeyChild(
 			return { ok: true };
 		case "volume":
 			return { ok: true, volume: await volumeOf(request.slot, deps) };
+		case "known":
+			return {
+				ok: true,
+				volume:
+					(await keySets(deps.dir, deps.rootUid)).find(
+						(s) => s.volume === request.volume,
+					)?.volume ?? null,
+			};
+		case "clear":
+			await clearLeft(request.slot, deps);
+			return { ok: true };
 		case "fetch":
 			return fetch(request, deps);
 		case "recovery":

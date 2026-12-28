@@ -218,6 +218,10 @@ describe("neo disks connect", () => {
 		});
 		const part = (await listDrives(f.mock)).drives.find((d) => d.id === SPARE)
 			?.partitions[0]?.path;
+		// asked first, by the service user, for the half that runs as root
+		expect(await f.run("disks", "fits", "disk1", part ?? "")).toBe(0);
+		expect(f.out).toEqual(["not="]);
+		expect(f.calls).toEqual(["disk.drives"]);
 		expect(await f.run("disks", "connect", "disk1", part ?? "")).toBe(0);
 		expect(f.out).toEqual([
 			"Disk 1 is connected at /srv/disks/disk1. The files on it are as they were.",
@@ -225,5 +229,6 @@ describe("neo disks connect", () => {
 		expect(f.actions()).toEqual([["disk.data.use-again", "disk1"]]);
 		expect(await f.run("disks", "forget", "disk1")).toBe(0);
 		expect(f.out.join("\n")).toMatch(/Its keys stay in \/etc\/neo\/disk-keys/);
+		expect(f.out.join("\n")).toContain("sudo neo disks use-again disk1");
 	});
 });

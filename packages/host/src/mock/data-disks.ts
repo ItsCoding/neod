@@ -43,6 +43,11 @@ const CONTENTS: Readonly<Record<string, { names: string[]; used: number }>> = {
 	},
 };
 
+const NO_KEY =
+	"This disk is encrypted and this system has no key for it. On the server, run: sudo neo disks use-again";
+const ANOTHER_THERE =
+	"neod remembers another disk at this place. Choose another place, or connect that disk there.";
+
 /** What the mock keeps of a slot: what a mount unit would hold, and what is on the disk's marker. */
 interface Slot {
 	uuid: string;
@@ -92,9 +97,11 @@ export function createMockDataDisks(
 	const slots = new Map<DataSlot, Slot>();
 	/** The marker on each file system neod connected once, by its id: it stays on the disk when the unit goes. */
 	const markers = new Map<string, { diskId: string; slot: DataSlot }>();
-	/** What is in each encrypted volume, by its id, and which volume this system has a key for at each place. */
+	/** What is in each encrypted volume, by its id. */
 	const inside = new Map<string, { uuid: string; fsType: DataDiskFs }>();
+	/** The volume the key of each place is for, and those this system has any key of: the real helper keeps the old ones. */
 	const keys = new Map<DataSlot, string>();
+	const known = new Set<string>();
 	let made = 0;
 	const wait = () =>
 		new Promise<void>((resolve) => setTimeout(resolve, opts.stepMs));
@@ -191,6 +198,8 @@ export function createMockDataDisks(
 				sizeBytes: part.sizeBytes,
 				marker: (part.uuid && markers.get(part.uuid)) || null,
 			};
+			if (part.fsType === "crypto_LUKS" && known.has(part.uuid ?? ""))
+				return { ...found, marker: null, cannotKeep: "key-here" };
 			if (part.fsType !== "ext4" && part.fsType !== "xfs")
 				return { ...found, cannotKeep: "type" };
 			const contents = part.uuid ? CONTENTS[part.uuid] : undefined;
@@ -244,6 +253,7 @@ export function createMockDataDisks(
 				const volume = uuid.replace(/^0/, "e");
 				inside.set(volume, { uuid, fsType: "ext4" });
 				keys.set(slot, volume);
+				known.add(volume);
 				Object.assign(part, { fsType: "crypto_LUKS", uuid: volume });
 			} else
 				Object.assign(part, {
@@ -271,10 +281,9 @@ export function createMockDataDisks(
 			requireChangeable(drive);
 			const part = partitionOf(drive, args.partition);
 			const volume = part.fsType === "crypto_LUKS" ? part.uuid : null;
-			const found =
-				volume !== null && keys.get(args.slot) === volume
-					? inside.get(volume)
-					: part;
+			if (volume !== null && !known.has(volume))
+				throw new NeoError("CONFLICT", NO_KEY);
+			const found = volume === null ? part : inside.get(volume);
 			if (found?.fsType !== "ext4" && found?.fsType !== "xfs")
 				throw new NeoError(
 					"INVALID",
@@ -301,6 +310,7 @@ export function createMockDataDisks(
 				progress?.({ step });
 				await wait();
 			}
+			if (volume !== null) keys.set(args.slot, volume);
 			const state: Slot = {
 				uuid: args.uuid,
 				volume,
@@ -319,7 +329,7 @@ export function createMockDataDisks(
 			};
 		},
 
-		unlock({ driveId, expect, partition, slot }) {
+		unlock({ driveId, expect, partition, slot, fits }) {
 			if (slots.has(slot))
 				throw new NeoError(
 					"CONFLICT",
@@ -331,10 +341,17 @@ export function createMockDataDisks(
 			const found = part.uuid === null ? undefined : inside.get(part.uuid);
 			if (part.fsType !== "crypto_LUKS" || !found)
 				throw new NeoError("INVALID", "That partition is not encrypted");
-			if (keys.get(slot) !== part.uuid)
+			if (!known.has(part.uuid ?? ""))
 				throw new NeoError(
 					"CONFLICT",
 					"This system has no key for this disk. On the server, run: sudo neo disks use-again",
+				);
+			if ("only" in fits && fits.only !== found.uuid)
+				throw new NeoError("CONFLICT", ANOTHER_THERE);
+			if ("not" in fits && fits.not.includes(found.uuid))
+				throw new NeoError(
+					"CONFLICT",
+					"neod remembers this disk at another place (sudo neo disks list). Use that place.",
 				);
 			return { ...found, diskId: markers.get(found.uuid)?.diskId ?? null };
 		},
@@ -383,11 +400,9 @@ export function createMockDataDisks(
 					"That place is taken by another data disk",
 				);
 			const volume = encrypted ? (keys.get(slot) ?? null) : null;
-			if (encrypted && volume === null)
-				throw new NeoError(
-					"CONFLICT",
-					"This disk is encrypted and this system has no key for it. On the server, run: sudo neo disks use-again",
-				);
+			if (encrypted && volume === null) throw new NeoError("CONFLICT", NO_KEY);
+			if (volume !== null && inside.get(volume)?.uuid !== uuid)
+				throw new NeoError("CONFLICT", ANOTHER_THERE);
 			const state: Slot = existing ?? {
 				uuid,
 				volume,

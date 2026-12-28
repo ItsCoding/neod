@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import {
 	DATA_DISKS_ROOT,
 	DATA_SLOTS,
+	type DataDiskFits,
 	DataDiskFs,
 	DataDiskId,
 	type DataDiskPeekResult,
@@ -202,7 +203,9 @@ const Look = z.strictObject({
 	entries: z.array(z.string()).max(20),
 	more: z.number().int().nonnegative(),
 	empty: z.boolean(),
-	marker: z.strictObject({ diskId: DataDiskId, slot: DataSlot }).nullable(),
+	marker: z
+		.strictObject({ diskId: DataDiskId, slot: DataSlot, fsUuid: DataFsUuid })
+		.nullable(),
 	neodTaken: z.boolean(),
 	totalBytes: z.number().nonnegative(),
 	freeBytes: z.number().nonnegative(),
@@ -255,6 +258,12 @@ const NO_FLAGS =
 	"The system disk cannot protect the folder for a data disk, so neod does not use data disks on this server.";
 const NO_KEY =
 	"This disk is encrypted and this system has no key for it. On the server, run: sudo neo disks use-again";
+const NOT_OURS =
+	"There is no data disk of neod in that partition. Nothing was changed on it.";
+const ANOTHER_THERE =
+	"neod remembers another disk at this place. Choose another place, or connect that disk there.";
+const ELSEWHERE =
+	"neod remembers this disk at another place (sudo neo disks list). Use that place.";
 const NOT_OPENED =
 	"neod could not open this encrypted disk. Nothing was changed on it.";
 const STILL_TAKEN =
@@ -270,7 +279,9 @@ const CHANGED = "The disk changed since you looked at it. Look at it again.";
 export function createDataDiskOpsModule(
 	deps: DataDiskDeps,
 	kit: DriveKit = createDriveKit(deps),
-): OpsModule & { ops: Pick<Handlers, DataDiskOp> } {
+): OpsModule & {
+	ops: Pick<Handlers, DataDiskOp>;
+} {
 	const pathOf = (slot: DataSlot): string => join(deps.root, slot);
 	const slotKey = (slot: DataSlot): string => `slot:${slot}`;
 	const volumes = createVolumes(deps, kit);
@@ -736,14 +747,16 @@ export function createDataDiskOpsModule(
 		};
 	}
 
+	/** Whether there is a unit at a slot; one that cannot be read counts. */
+	const hasUnit = (slot: DataSlot): Promise<boolean> =>
+		unitAt(slot).then(
+			(unit) => unit !== null,
+			() => true,
+		);
+
 	/** The pinned drive, after what a cut off set up left open on it was closed. */
 	async function findCleared(driveId: string, expect: string) {
 		const found = await kit.findPinned(driveId, expect);
-		const hasUnit = (slot: DataSlot) =>
-			unitAt(slot).then(
-				(unit) => unit !== null,
-				() => true,
-			);
 		return (await volumes.closeLeft(found.drive, hasUnit))
 			? kit.findPinned(driveId, expect)
 			: found;
@@ -770,6 +783,28 @@ export function createDataDiskOpsModule(
 		}
 		await volumes.close(slot, volume);
 		return result;
+	}
+
+	/**
+	 * Goes on with an encrypted disk whose keys may have been moved to the slot for it. When that is refused or fails, the keys
+	 * that were there come back, unless a unit was left that needs these.
+	 */
+	async function withKeys<T>(
+		scope: string,
+		slot: DataSlot,
+		keys: { volume: string | null; moved: boolean },
+		work: () => Promise<T>,
+	): Promise<T> {
+		try {
+			return await work();
+		} catch (error) {
+			const { volume, moved } = keys;
+			if (moved && volume !== null && !(await hasUnit(slot)))
+				await volumes
+					.keys(scope, { action: "drop", slot, volume })
+					.catch(() => {});
+			throw error;
+		}
 	}
 
 	/** The drive without its being a data disk and without its mount at that slot; everything else still counts. */
@@ -856,10 +891,20 @@ export function createDataDiskOpsModule(
 					drive.partitions.find((p) => p.path === partition)?.sizeBytes ??
 					drive.sizeBytes,
 			};
+			const id = DataFsUuid.safeParse(sig?.uuid);
+			if (sig?.type === LUKS && id.success) {
+				const known = await volumes.keys(args.driveId, {
+					action: "known",
+					volume: id.data,
+				});
+				return {
+					...found,
+					cannotKeep: known.volume === null ? "type" : "key-here",
+				};
+			}
 			const fsType = DataDiskFs.safeParse(sig?.type);
 			if (!fsType.success) return { ...found, cannotKeep: "type" };
-			if (!DataFsUuid.safeParse(sig?.uuid).success)
-				return { ...found, cannotKeep: "no-id" };
+			if (!id.success) return { ...found, cannotKeep: "no-id" };
 			if (fsType.data === "ext4") {
 				const refusal = await ext4Refusal(args.driveId, partition);
 				if (refusal !== null) return { ...found, cannotKeep: refusal };
@@ -872,7 +917,10 @@ export function createDataDiskOpsModule(
 				entries: look.entries,
 				more: look.more,
 				empty: look.empty,
-				marker: look.marker,
+				marker: look.marker && {
+					diskId: look.marker.diskId,
+					slot: look.marker.slot,
+				},
 				cannotKeep: look.neodTaken ? "folder" : null,
 			};
 		});
@@ -1192,14 +1240,9 @@ export function createDataDiskOpsModule(
 					"INVALID",
 					"neod can keep disks that were made for Linux",
 				);
-				// An encrypted disk is taken only when the key of this place was made for it.
 				const volume =
-					sig?.type === LUKS
-						? (await volumes.keys(args.driveId, { action: "volume", slot }))
-								.volume
-						: null;
-				if (sig?.type === LUKS && (volume === null || volume !== sig.uuid))
-					throw notOurs;
+					sig?.type === LUKS ? DataFsUuid.safeParse(sig.uuid).data : null;
+				if (volume === undefined) throw notOurs;
 				if (volume === null) {
 					if (!DataDiskFs.safeParse(sig?.type).success) throw notOurs;
 					if (sig?.uuid !== uuid) throw new NeoError("CONFLICT", CHANGED);
@@ -1216,133 +1259,170 @@ export function createDataDiskOpsModule(
 				// Everything attach can refuse the slot for is asked before the disk is written to, and again later.
 				await requireBare(slot);
 				await requireSlotFolder(slot);
-				if (volume !== null) await volumes.requireNameFree(slot);
-				ctx?.progress?.({ step: "check-files" });
-				/** Looks at the file system on `device`, which is the partition or the volume that is open on it. */
-				const judge = async (
-					device: string,
-					found: { type: string | null; uuid: string | null } | undefined,
-					open?: OpenVolume,
-				): Promise<DataDiskFs> => {
-					const fsType = DataDiskFs.safeParse(found?.type);
-					if (!fsType.success) throw notOurs;
-					if (found?.uuid !== uuid) throw new NeoError("CONFLICT", CHANGED);
-					const refusal =
-						fsType.data === "ext4"
-							? await ext4Refusal(args.driveId, device)
-							: null;
-					if (refusal === "errors") throw new NeoError("CONFLICT", ERRORS);
-					if (refusal !== null) throw new NeoError("UNAVAILABLE", UNCHECKED);
-					// Everything a disk can be refused for is looked at before anything is written to it.
-					const look = await lookAt(args.driveId, device, fsType.data);
-					if (look === null) throw new NeoError("UNAVAILABLE", NOT_MOUNTED);
-					if (look.neodTaken) throw new NeoError("CONFLICT", NEOD_TAKEN);
-					if (
-						look.marker !== null &&
-						look.marker.diskId !== args.diskId &&
-						!args.takeOver
-					)
-						throw new NeoError("CONFLICT", REFUSALS["marker-foreign"]);
-					await stillFree(open);
-					await check(args.driveId, device, fsType.data);
-					return fsType.data;
-				};
-				// Closed again after the look: the unit written below is what opens it from then on.
-				const fsType =
-					volume === null
-						? await judge(partition, sig)
-						: await withVolume(
-								args.driveId,
-								slot,
-								volume,
-								partition,
-								async (open) =>
-									judge(
-										open.path,
-										await kit.probe(args.driveId, open.path),
-										open,
-									),
-							);
-
-				// The checks can take long on a large disk: the drive once more.
-				await stillFree();
-				// A copy of the disk may have been plugged in meanwhile.
-				await requireOneDevice(args.driveId, shown, partition);
-				ctx?.progress?.({ step: "protect" });
-				await requireBare(slot);
-				await requireSlotFolder(slot);
-				const path = pathOf(slot);
-				const unit: DataUnit = {
-					uuid,
-					volume,
-					fsType,
-					removable: drive.removable,
-				};
-				try {
-					ctx?.progress?.({ step: "connect" });
-					const notMounted = "The disk did not mount. It may be damaged.";
-					try {
-						await writeUnits(slot, unit);
-						await deps.units.enableNow(dataDiskUnit(slot));
-					} catch {
-						throw new NeoError("UNAVAILABLE", notMounted);
-					}
-					const mounted = await mountedFrom(args.driveId, path);
-					if (
-						mounted?.uuid !== shown ||
-						mounted.drive.id !== args.driveId ||
-						mounted.partition !== partition
-					)
-						throw new NeoError("UNAVAILABLE", notMounted);
-					ctx?.progress?.({ step: "folder" });
-					await writes(
-						args.driveId,
-						{
-							action: "prepare",
-							root: path,
-							device: await mountedNumber(slot, unit, partition),
-							marker: {
-								format: "neod-disk",
-								v: 1,
-								diskId: args.diskId,
-								slot,
-								fsUuid: uuid,
-								createdAt: deps.now(),
-							},
-							takeOver: args.takeOver,
-						},
-						path,
-					);
-				} catch (error) {
-					// Nothing half done stays behind; when that cannot be done either, the owner is told.
-					try {
-						await release(slot, unit);
-					} catch {
-						throw new NeoError("CONFLICT", STILL_TAKEN);
-					}
-					throw error;
+				let keys = { volume, moved: false };
+				if (volume !== null) {
+					await volumes.requireNameFree(slot);
+					await stillFree();
+					// An encrypted disk is taken only when this system has its key, at this place or at another.
+					const on = { slot, volume, device: partition };
+					const found = await volumes.keys(args.driveId, {
+						action: "fetch",
+						...on,
+					});
+					if (found.volume === null) throw new NeoError("CONFLICT", NO_KEY);
+					keys = { volume, moved: found.moved };
 				}
-				return {
-					fsType,
-					removable: drive.removable,
-					encrypted: volume !== null,
-				};
+				return withKeys(args.driveId, slot, keys, async () => {
+					ctx?.progress?.({ step: "check-files" });
+					/** Looks at the file system on `device`, which is the partition or the volume that is open on it. */
+					const judge = async (
+						device: string,
+						found: { type: string | null; uuid: string | null } | undefined,
+						open?: OpenVolume,
+					): Promise<DataDiskFs> => {
+						const fsType = DataDiskFs.safeParse(found?.type);
+						if (!fsType.success) throw notOurs;
+						if (found?.uuid !== uuid) throw new NeoError("CONFLICT", CHANGED);
+						const refusal =
+							fsType.data === "ext4"
+								? await ext4Refusal(args.driveId, device)
+								: null;
+						if (refusal === "errors") throw new NeoError("CONFLICT", ERRORS);
+						if (refusal !== null) throw new NeoError("UNAVAILABLE", UNCHECKED);
+						// Everything a disk can be refused for is looked at before anything is written to it.
+						const look = await lookAt(args.driveId, device, fsType.data);
+						if (look === null) throw new NeoError("UNAVAILABLE", NOT_MOUNTED);
+						if (look.neodTaken) throw new NeoError("CONFLICT", NEOD_TAKEN);
+						if (
+							look.marker !== null &&
+							look.marker.diskId !== args.diskId &&
+							!args.takeOver
+						)
+							throw new NeoError("CONFLICT", REFUSALS["marker-foreign"]);
+						await stillFree(open);
+						await check(args.driveId, device, fsType.data);
+						return fsType.data;
+					};
+					// Closed again after the look: the unit written below is what opens it from then on.
+					const fsType =
+						volume === null
+							? await judge(partition, sig)
+							: await withVolume(
+									args.driveId,
+									slot,
+									volume,
+									partition,
+									async (open) =>
+										judge(
+											open.path,
+											await kit.probe(args.driveId, open.path),
+											open,
+										),
+								);
+
+					// The checks can take long on a large disk: the drive once more.
+					await stillFree();
+					// A copy of the disk may have been plugged in meanwhile.
+					await requireOneDevice(args.driveId, shown, partition);
+					ctx?.progress?.({ step: "protect" });
+					await requireBare(slot);
+					await requireSlotFolder(slot);
+					const path = pathOf(slot);
+					const unit: DataUnit = {
+						uuid,
+						volume,
+						fsType,
+						removable: drive.removable,
+					};
+					try {
+						ctx?.progress?.({ step: "connect" });
+						const notMounted = "The disk did not mount. It may be damaged.";
+						try {
+							await writeUnits(slot, unit);
+							await deps.units.enableNow(dataDiskUnit(slot));
+						} catch {
+							throw new NeoError("UNAVAILABLE", notMounted);
+						}
+						const mounted = await mountedFrom(args.driveId, path);
+						if (
+							mounted?.uuid !== shown ||
+							mounted.drive.id !== args.driveId ||
+							mounted.partition !== partition
+						)
+							throw new NeoError("UNAVAILABLE", notMounted);
+						ctx?.progress?.({ step: "folder" });
+						await writes(
+							args.driveId,
+							{
+								action: "prepare",
+								root: path,
+								device: await mountedNumber(slot, unit, partition),
+								marker: {
+									format: "neod-disk",
+									v: 1,
+									diskId: args.diskId,
+									slot,
+									fsUuid: uuid,
+									createdAt: deps.now(),
+								},
+								takeOver: args.takeOver,
+							},
+							path,
+						);
+					} catch (error) {
+						// Nothing half done stays behind; when that cannot be done either, the owner is told.
+						try {
+							await release(slot, unit);
+						} catch {
+							throw new NeoError("CONFLICT", STILL_TAKEN);
+						}
+						throw error;
+					}
+					return {
+						fsType,
+						removable: drive.removable,
+						encrypted: volume !== null,
+					};
+				});
 			}),
 		);
 	}
 
+	/** What is in the open volume of a slot: the file system, and what its marker says. Read only. */
+	async function inside(scope: string, open: OpenVolume) {
+		const found = await kit.probe(scope, open.path);
+		const fsType = DataDiskFs.safeParse(found.type);
+		const uuid = DataFsUuid.safeParse(found.uuid);
+		if (!fsType.success || !uuid.success)
+			throw new NeoError("INVALID", NOT_OURS);
+		const look = await lookAt(scope, open.path, fsType.data);
+		if (look === null) throw new NeoError("UNAVAILABLE", NOT_MOUNTED);
+		return { uuid: uuid.data, fsType: fsType.data, marker: look.marker };
+	}
+
+	function requireFits(uuid: string, fits: DataDiskFits): void {
+		if ("only" in fits && fits.only !== uuid)
+			throw new NeoError("CONFLICT", ANOTHER_THERE);
+		if ("not" in fits && fits.not.includes(uuid))
+			throw new NeoError("CONFLICT", ELSEWHERE);
+	}
+
 	/**
 	 * An encrypted data disk of an earlier system: this system gets a key of its own for it, and the answer says what is in it.
-	 * Where it has one already the recovery key is not needed. Only looks at the files; the attach that follows does the rest.
+	 * Where it has one already the recovery key is not needed. Without one the disk is opened read only with the recovery key
+	 * first: the encrypted system disk of a server has the same form, with its password where a data disk has its key, so a
+	 * keyslot is changed only when neod's marker is on the file system inside and that is a disk for this place. Only looks at the
+	 * files; the attach that follows does the rest.
 	 */
 	async function unlock(args: {
 		driveId: string;
 		expect: string;
 		partition: string;
 		slot: DataSlot;
+		fits: DataDiskFits;
 	}) {
 		await deps.hostBusy();
-		const { slot, partition, driveId } = args;
+		const { slot, partition, driveId, fits } = args;
 		return exclusiveFor(slot, driveId, async () => {
 			if ((await unitAt(slot)) !== null) throw new NeoError("CONFLICT", TAKEN);
 			await requireBare(slot);
@@ -1357,40 +1437,48 @@ export function createDataDiskOpsModule(
 			if (sig?.type !== LUKS || !volume.success)
 				throw new NeoError("INVALID", "That partition is not encrypted");
 			await requireTool(deps.bins.cryptsetup, "cryptsetup");
-			await requireOneDevice(driveId, volume.data, partition);
-			await kit.recheck(driveId, drive, sigs);
-			await requireNothingOnTop(drive);
 			const id = volume.data;
-			const look = () =>
-				withVolume(driveId, slot, id, partition, async (open) => {
-					const inside = await kit.probe(driveId, open.path);
-					const fsType = DataDiskFs.safeParse(inside.type);
-					const uuid = DataFsUuid.safeParse(inside.uuid);
-					if (!fsType.success || !uuid.success)
-						throw new NeoError(
-							"INVALID",
-							"There is no data disk of neod in that partition",
-						);
-					const found = await lookAt(driveId, open.path, fsType.data);
-					if (found === null) throw new NeoError("UNAVAILABLE", NOT_MOUNTED);
-					return {
-						uuid: uuid.data,
-						fsType: fsType.data,
-						diskId: found.marker?.diskId ?? null,
-					};
-				});
-			// A key that was cut off before the disk took it is there and opens nothing: then it is made again.
-			const held = (await volumes.keys(driveId, { action: "volume", slot }))
-				.volume;
-			if (held === id && (await volumes.opens(driveId, slot, partition)))
-				return look();
-			await volumes.keys(driveId, {
-				action: "adopt",
-				slot,
-				volume: id,
-				device: partition,
-			});
-			return look();
+			/** Right before a write: the same drive, still free, and the only one with that id. */
+			const stillFree = async () => {
+				await requireOneDevice(driveId, id, partition);
+				await kit.recheck(driveId, drive, sigs);
+				await requireNothingOnTop(drive);
+			};
+			await stillFree();
+			const on = { slot, volume: id, device: partition };
+			const held = await volumes.keys(driveId, { action: "fetch", ...on });
+			if (held.volume !== null)
+				return withKeys(driveId, slot, held, () =>
+					withVolume(driveId, slot, id, partition, async (open) => {
+						const { uuid, fsType, marker } = await inside(driveId, open);
+						requireFits(uuid, fits);
+						return { uuid, fsType, diskId: marker?.diskId ?? null };
+					}),
+				);
+			try {
+				await volumes.keys(driveId, { action: "try", ...on });
+				// open already, so this only finds it, and closes it again whatever is in it
+				const found = await withVolume(
+					driveId,
+					slot,
+					id,
+					partition,
+					async (open) => {
+						const { uuid, fsType, marker } = await inside(driveId, open);
+						if (marker === null || marker.fsUuid !== uuid)
+							throw new NeoError("INVALID", NOT_OURS);
+						requireFits(uuid, fits);
+						return { uuid, fsType, diskId: marker.diskId };
+					},
+				);
+				await stillFree();
+				await volumes.keys(driveId, { action: "adopt", ...on });
+				return found;
+			} catch (error) {
+				await volumes.close(slot, id).catch(() => {});
+				await volumes.keys(driveId, { action: "clear", slot }).catch(() => {});
+				throw error;
+			}
 		});
 	}
 
@@ -1506,6 +1594,28 @@ export function createDataDiskOpsModule(
 		});
 	}
 
+	/**
+	 * Refused unless the encrypted disk holds the file system neod remembers: its partition only shows the id of the volume, and
+	 * the key at that place may be of another disk.
+	 */
+	async function requireInside(
+		unit: DataUnit,
+		volume: string,
+		partition: string,
+		slot: DataSlot,
+	): Promise<void> {
+		const compare = async (open: OpenVolume) => {
+			const found = await kit.probe(slot, open.path);
+			if (found.uuid !== unit.uuid || found.type !== unit.fsType)
+				throw new NeoError("CONFLICT", ANOTHER_THERE);
+		};
+		const open = await volumes.at(slot, volume);
+		if (open?.gone) await letGo(slot, unit);
+		// left open where it is in use already
+		else if (open !== null) return compare(open);
+		await withVolume(slot, slot, volume, partition, compare);
+	}
+
 	async function restore(args: {
 		slot: DataSlot;
 		uuid: string;
@@ -1559,6 +1669,7 @@ export function createDataDiskOpsModule(
 				);
 			return kit.exclusive(found.id, async () => {
 				await requireDataPlace(found.id, device, unit, slot);
+				if (volume !== null) await requireInside(unit, volume, device, slot);
 				return write();
 			});
 		});

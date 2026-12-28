@@ -42,6 +42,11 @@ if [ "$(id -u)" -eq 0 ]; then
 	# `neo disks use-again` and `neo disks recovery-key` handle the keys of an encrypted data disk, which only root can read: the
 	# program checks for root itself and takes what is secret from the terminal. A disk that has a key then is connected as neo.
 	if [ "${1:-}" = disks ] && { [ "${2:-}" = use-again ] || [ "${2:-}" = recovery-key ]; }; then
+		# Which disk neod remembers at that place is asked first, as neo: a disk that does not fit gets no key.
+		if [ "$2" = use-again ] && [ "$#" -eq 4 ]; then
+			fits="$(runuser -u neo -- "$0" disks fits "$3" "$4")"
+			set -- "$@" "$fits"
+		fi
 		/opt/neo/node/bin/node --env-file=/etc/neo/neo.env /opt/neo/current/app/dist/cli/neo.js "$@"
 		[ "$2" = use-again ] || exit 0
 		exec runuser -u neo -- "$0" disks connect "$3" "$4"

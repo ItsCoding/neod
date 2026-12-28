@@ -33,11 +33,18 @@ const tool = (path: string, body: string) => {
 	chmodSync(join(dir, path), 0o755);
 };
 
-function run(args: string[], o: { uid?: number; node?: number } = {}) {
+function run(
+	args: string[],
+	o: { uid?: number; node?: number; fits?: number } = {},
+) {
 	const log = join(dir, "log");
 	writeFileSync(log, "");
 	tool("bin/id", `echo ${o.uid ?? 0}`);
-	tool("bin/runuser", `shift 3; shift; echo "neo: $*" >>'${log}'`);
+	tool(
+		"bin/runuser",
+		`shift 3; shift; echo "neo: $*" >>'${log}'
+[ "$2" != fits ] || { echo "not=x"; exit ${o.fits ?? 0}; }`,
+	);
 	tool(
 		"opt/neo/node/bin/node",
 		`shift 2; echo "root: $*" >>'${log}'; exit ${o.node ?? 0}`,
@@ -54,11 +61,12 @@ function run(args: string[], o: { uid?: number; node?: number } = {}) {
 	};
 }
 
-test("use-again: the key as root, then the disk as neo", () => {
+test("use-again: whether the disk fits as neo, the key as root, then the disk as neo", () => {
 	expect(run(["disks", "use-again", "disk1", "/dev/sdb1"])).toEqual({
 		status: 0,
 		log: [
-			"root: disks use-again disk1 /dev/sdb1",
+			"neo: disks fits disk1 /dev/sdb1",
+			"root: disks use-again disk1 /dev/sdb1 not=x",
 			"neo: disks connect disk1 /dev/sdb1",
 		],
 	});
@@ -67,7 +75,19 @@ test("use-again: the key as root, then the disk as neo", () => {
 test("use-again: nothing is connected when the key was refused", () => {
 	expect(
 		run(["disks", "use-again", "disk1", "/dev/sdb1"], { node: 1 }),
-	).toEqual({ status: 1, log: ["root: disks use-again disk1 /dev/sdb1"] });
+	).toEqual({
+		status: 1,
+		log: [
+			"neo: disks fits disk1 /dev/sdb1",
+			"root: disks use-again disk1 /dev/sdb1 not=x",
+		],
+	});
+});
+
+test("use-again: root does nothing for a disk that does not fit", () => {
+	expect(
+		run(["disks", "use-again", "disk1", "/dev/sdb1"], { fits: 1 }),
+	).toEqual({ status: 1, log: ["neo: disks fits disk1 /dev/sdb1"] });
 });
 
 test("recovery-key runs as root alone, the other commands as neo", () => {

@@ -14,6 +14,7 @@ import { DataDisks } from "../disk/data-disks/service.js";
 import { DataDiskStore } from "../disk/data-disks/store.js";
 import { DISK_KEYS_DIR } from "../helper/disk-key-child.js";
 import { JobStore } from "../jobs/store.js";
+import { fitsText } from "./disk-keys.js";
 import { EXIT } from "./exit.js";
 
 // `neo disks list|repair|forget`: the data disks from the server's own shell, for when the panel cannot help (a restore on
@@ -23,8 +24,8 @@ export type DisksCommand =
 	| { sub: "list" }
 	| { sub: "repair" }
 	| { sub: "forget"; slot: DataSlot }
-	/** The second half of `use-again` (cli/disk-keys.ts), as the service user. */
-	| { sub: "connect"; slot: DataSlot; partition: string };
+	/** Before and after `use-again` (cli/disk-keys.ts), as the service user: may the disk go there, and connect it. */
+	| { sub: "fits" | "connect"; slot: DataSlot; partition: string };
 
 export function parseDisks(
 	sub: string | undefined,
@@ -32,7 +33,7 @@ export function parseDisks(
 ): DisksCommand | null {
 	if ((sub === "list" || sub === "repair") && rest.length === 0) return { sub };
 	const slot = DataSlot.safeParse(rest[0]);
-	if (sub === "connect" && rest.length === 2) {
+	if ((sub === "fits" || sub === "connect") && rest.length === 2) {
 		const partition = DriveDevicePath.safeParse(rest[1]);
 		return slot.success && partition.success
 			? { sub, slot: slot.data, partition: partition.data }
@@ -126,6 +127,10 @@ export async function disksCommand(
 		if (answers.length === 0) out("Every disk is set up in this system.");
 		return answers.every((a) => a.done) ? EXIT.done : EXIT.failed;
 	}
+	if (command.sub === "fits") {
+		out(fitsText(await disks.mayUseAgain(command.slot, command.partition)));
+		return EXIT.done;
+	}
 	if (command.sub === "connect") {
 		const name = await disks.useAgain(command.slot, command.partition);
 		out(
@@ -145,7 +150,7 @@ export async function disksCommand(
 		);
 		if (row.encrypted)
 			out(
-				`It is encrypted. Its keys stay in ${DISK_KEYS_DIR} until you remove them: without them only its recovery key opens it (sudo neo disks recovery-key ${command.slot} shows it).`,
+				`It is encrypted. Its keys stay in ${DISK_KEYS_DIR} until you remove them: without them only its recovery key opens it (sudo neo disks recovery-key ${command.slot} shows it). To connect it again with its files: sudo neo disks use-again ${command.slot} <partition>`,
 			);
 	} else {
 		const { leftovers, unreadable } = await disks.list();

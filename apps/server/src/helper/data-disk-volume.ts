@@ -12,6 +12,7 @@ import { parseMountinfo } from "../mountinfo.js";
 import { PB_MAPPER, PB_MAPPER_DEVICE } from "../preboot/paths.js";
 import { openArgs } from "./data-disk-units.js";
 import {
+	DISK_KEY_HANDOFF,
 	DiskKeyAnswer,
 	type DiskKeyRefusal,
 	type DiskKeyRequest,
@@ -209,6 +210,7 @@ export function createVolumes(deps: VolumeDeps, kit: DriveKit) {
 					: [
 							"ProtectSystem=strict",
 							"ReadWritePaths=/etc/neo",
+							`ReadWritePaths=-${DISK_KEY_HANDOFF}`,
 							"DevicePolicy=closed",
 							"CapabilityBoundingSet=",
 						]),

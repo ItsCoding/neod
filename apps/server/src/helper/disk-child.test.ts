@@ -204,7 +204,7 @@ describe("looking at a disk", () => {
 		expect(out).toMatchObject({
 			entries: [],
 			empty: true,
-			marker: { diskId: OTHER.diskId, slot: "disk3" },
+			marker: { diskId: OTHER.diskId, slot: "disk3", fsUuid: OTHER.fsUuid },
 			neodTaken: false,
 		});
 	});

@@ -6,6 +6,7 @@ import {
 	type DataDiskAttachInput,
 	DataDiskAttachResult,
 	type DataDiskEjectArgs,
+	type DataDiskFits,
 	DataDiskFs,
 	type DataDiskList,
 	DataDiskName,
@@ -755,10 +756,14 @@ export class DataDisks {
 	}
 
 	/**
-	 * Connects an encrypted disk of an earlier system, with its files, after this system was given a key for it
-	 * (`neo disks use-again`): at the place neod remembers it at, or as a new disk of a free one.
+	 * What `neo disks use-again` can be refused for here, asked before a key is changed on the disk or on this system. Answers
+	 * which file system may be in it: the one neod remembers at that place, or none it remembers at another.
 	 */
-	async useAgain(slot: DataSlot, partition: string): Promise<string> {
+	async mayUseAgain(slot: DataSlot, partition: string): Promise<DataDiskFits> {
+		return (await this.toUseAgain(slot, partition)).fits;
+	}
+
+	private async toUseAgain(slot: DataSlot, partition: string) {
 		this.requireIdle();
 		const { drives } = await listDrives(this.deps.helper);
 		const drive = drives.find((d) =>
@@ -767,6 +772,19 @@ export class DataDisks {
 		if (!drive) throw new NeoError("NOT_FOUND", "That partition is not there");
 		const row = this.deps.store.get(slot);
 		if (row && !row.finished) throw new NeoError("CONFLICT", UNFINISHED);
+		const known = this.deps.store.list().flatMap((r) => r.fsUuid ?? []);
+		const fits: DataDiskFits = row?.fsUuid
+			? { only: row.fsUuid }
+			: { not: known };
+		return { drive, row, fits };
+	}
+
+	/**
+	 * Connects an encrypted disk of an earlier system, with its files, after this system was given a key for it
+	 * (`neo disks use-again`): at the place neod remembers it at, or as a new disk of a free one.
+	 */
+	async useAgain(slot: DataSlot, partition: string): Promise<string> {
+		const { drive, row, fits } = await this.toUseAgain(slot, partition);
 		return this.hold(async () => {
 			const at = {
 				driveId: drive.id,
@@ -775,18 +793,8 @@ export class DataDisks {
 				slot,
 			};
 			const found = DataDiskUnlockResult.parse(
-				await this.deps.helper.call("datadisk.unlock", at),
+				await this.deps.helper.call("datadisk.unlock", { ...at, fits }),
 			);
-			const known = this.deps.store
-				.list()
-				.find((r) => r.slot === slot || r.fsUuid === found.uuid);
-			if (known && (known.slot !== slot || known.fsUuid !== found.uuid))
-				throw new NeoError(
-					"CONFLICT",
-					known.slot === slot
-						? `neod remembers another disk there, ${known.name}. Choose another place.`
-						: `neod remembers this disk as ${known.name}: use its place, ${known.slot}`,
-				);
 			const diskId =
 				row?.diskId ?? found.diskId ?? randomBytes(16).toString("hex");
 			const result = DataDiskAttachResult.parse(

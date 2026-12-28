@@ -711,7 +711,7 @@ describe("datadisk.attach", () => {
 			entries: [],
 			more: 0,
 			empty: true,
-			marker: { diskId: "d".repeat(32), slot: "disk1" },
+			marker: { diskId: "d".repeat(32), slot: "disk1", fsUuid: U_PHOTOS },
 			neodTaken: false,
 			totalBytes: 1,
 			freeBytes: 1,
