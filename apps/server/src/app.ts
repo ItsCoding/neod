@@ -4682,6 +4682,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		peerAddress: deps.terminal?.peerAddress,
 		uploads: drop.uploads,
 		storage: drop.storage,
+		items: drop.items,
 		devices: drop.devices,
 		rooms: drop.rooms,
 	});

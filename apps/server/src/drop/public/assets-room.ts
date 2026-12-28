@@ -23,6 +23,7 @@ const SOURCE = `"use strict";
   var sendButton = document.getElementById("room-send");
   var closedNote = document.getElementById("room-closed");
   var uploadBox = document.getElementById("drop-upload");
+  var allButton = document.getElementById("room-all");
   var KEY = "drop-name:" + base;
   // a post is at most 64 KiB of text; the socket takes 64 KiB a message, with its wrapper
   var POST_MAX_BYTES = 60000;
@@ -165,6 +166,8 @@ const SOURCE = `"use strict";
     all.sort(function (a, b) { return b.at - a.at; });
     feedList.textContent = "";
     all.forEach(function (entry) { feedList.appendChild(entry.node()); });
+    // one file has its own button
+    if (allButton) allButton.hidden = items.filter(function (item) { return item.kind !== "text"; }).length < 2;
   }
 
   function emit(name, detail) {
@@ -206,6 +209,7 @@ const SOURCE = `"use strict";
     textBox.disabled = true;
     sendButton.disabled = true;
     if (uploadBox) uploadBox.hidden = true;
+    if (allButton) allButton.hidden = true;
     emit("room:closed", {});
   }
 

@@ -47,6 +47,9 @@ What a row offers depends on what it is: **Download** or **Copy**, **Share** (wh
 back too, unless you untick that. If something new hands the file out by the time you press, nothing is removed and you are
 asked again. A file taken back while the copy for a link is still being made stops that link.
 
+When more than three files came through one link or into one room, the newest keeps its row and the rest are one row under it,
+with **Show them** and **Download all** (one zip). A search shows what it found, not folded.
+
 ## What Drop does
 
 - **Between your devices.** Files, folders, text and pasted pictures go to neod and stay there until you take them back. Any
@@ -108,7 +111,8 @@ It names the reasons a link may not open, the same ones every time.
 
 The guest pages say what is there, how large it is and until when it is there, with one button. A page to send files through says
 so when everything has arrived, and offers to send more. In a room a guest sees who is there and what was sent, newest first. When
-the password of a room changes while a guest is in it, the page says the room asks for its password again.
+the password of a room changes while a guest is in it, the page says the room asks for its password again. A room with two or
+more files has **Download all**: one zip of them, one at a time for each guest.
 
 The pages are in German when the browser asks for German first, else in English. They load nothing from outside, and downloads and
 the password form work without scripts.

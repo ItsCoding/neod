@@ -24,6 +24,7 @@ import {
 	STATE_LOCK_CONF,
 	TargetResolver,
 } from "./files/target.js";
+import { freeName } from "./names.js";
 
 export {
 	DEFAULT_LOCAL_ROOT,
@@ -71,6 +72,65 @@ export interface ZipResult {
 }
 
 const forbidden = (message: string) => new DropError("forbidden", message);
+
+/** What goes into a zip: its entries, where each file's bytes are, and how many things were left out. */
+interface ZipParts {
+	items: ZipItem[];
+	sources: Map<string, string>;
+	skipped: number;
+}
+
+/** Adds what is in a folder below the root; with `topName` under a folder of that name. */
+async function addFolder(
+	client: FilesClient,
+	parts: ZipParts,
+	relDir: string,
+	topName?: string,
+): Promise<void> {
+	const walked = await client.walk("root", relDir);
+	const prefix = topName === undefined ? "" : `${topName}/`;
+	parts.skipped += walked.skipped;
+	if (topName !== undefined)
+		parts.items.push({
+			name: prefix,
+			size: 0,
+			mtimeMs: walked.mtimeMs,
+			mode: 0o755,
+		});
+	for (const entry of walked.entries) {
+		const dir = entry.type === "dir";
+		const name = `${prefix}${entry.path}${dir ? "/" : ""}`;
+		parts.items.push({
+			name,
+			size: dir ? 0 : entry.size,
+			mtimeMs: entry.mtimeMs,
+			mode: dir ? 0o755 : 0o644,
+		});
+		if (!dir) parts.sources.set(name, `${relDir}/${entry.path}`);
+	}
+}
+
+function zipOf(client: FilesClient, parts: ZipParts): ZipResult {
+	let layout: ReturnType<typeof zipLayout>;
+	try {
+		layout = zipLayout(parts.items);
+	} catch (error) {
+		if (error instanceof ZipSizeError) {
+			throw new DropError(
+				"bad-input",
+				`This folder cannot be zipped: ${error.message}`,
+			);
+		}
+		throw error;
+	}
+	const open = (item: ZipItem) =>
+		readAll(client, parts.sources.get(item.name) as string);
+	return {
+		stream: Readable.from(writeZip(parts.items, open), { objectMode: false }),
+		size: layout.total,
+		skipped: parts.skipped,
+	};
+}
 
 /**
  * The Drop folder: where it is (local or a NAS share), the quota and every file operation. The operations are not done here:
@@ -247,56 +307,47 @@ export class DropStorage {
 	 */
 	async zipStream(relDir: string, topName?: string): Promise<ZipResult> {
 		const { client } = await this.files();
-		const walked = await client.walk("root", relDir);
-		const prefix = topName === undefined ? "" : `${topName}/`;
-		const items: ZipItem[] = [];
-		const sources = new Map<string, string>();
-		if (topName !== undefined) {
-			items.push({
-				name: prefix,
-				size: 0,
-				mtimeMs: walked.mtimeMs,
-				mode: 0o755,
-			});
-		}
-		for (const entry of walked.entries) {
-			if (entry.type === "dir") {
-				items.push({
-					name: `${prefix}${entry.path}/`,
-					size: 0,
-					mtimeMs: entry.mtimeMs,
-					mode: 0o755,
-				});
-			} else {
-				const name = `${prefix}${entry.path}`;
-				items.push({
-					name,
-					size: entry.size,
-					mtimeMs: entry.mtimeMs,
+		const parts: ZipParts = { items: [], sources: new Map(), skipped: 0 };
+		await addFolder(client, parts, relDir, topName);
+		return zipOf(client, parts);
+	}
+
+	/**
+	 * A zip of several items, each under its own name; a name that is there twice gets a number. An item that is gone by now
+	 * is left out and counted.
+	 */
+	async zipItems(
+		list: readonly { relPath: string; name: string; folder: boolean }[],
+	): Promise<ZipResult> {
+		const { client } = await this.files();
+		const parts: ZipParts = { items: [], sources: new Map(), skipped: 0 };
+		const taken = new Set<string>();
+		for (const { relPath, name, folder } of list) {
+			try {
+				if (folder) {
+					await addFolder(client, parts, relPath, freeName(name, taken));
+					continue;
+				}
+				const info = await client.stat("root", relPath);
+				if (info.type !== "file") {
+					parts.skipped++;
+					continue;
+				}
+				const free = freeName(name, taken);
+				parts.items.push({
+					name: free,
+					size: info.size,
+					mtimeMs: info.mtimeMs,
 					mode: 0o644,
 				});
-				sources.set(name, `${relDir}/${entry.path}`);
+				parts.sources.set(free, relPath);
+			} catch (error) {
+				if (!(error instanceof DropError && error.reason === "not-found"))
+					throw error;
+				parts.skipped++;
 			}
 		}
-		let layout: ReturnType<typeof zipLayout>;
-		try {
-			layout = zipLayout(items);
-		} catch (error) {
-			if (error instanceof ZipSizeError) {
-				throw new DropError(
-					"bad-input",
-					`This folder cannot be zipped: ${error.message}`,
-				);
-			}
-			throw error;
-		}
-		const open = (item: ZipItem) =>
-			readAll(client, sources.get(item.name) as string);
-		return {
-			stream: Readable.from(writeZip(items, open), { objectMode: false }),
-			size: layout.total,
-			skipped: walked.skipped,
-		};
+		return zipOf(client, parts);
 	}
 
 	/**

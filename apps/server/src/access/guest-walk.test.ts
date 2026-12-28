@@ -287,6 +287,7 @@ const OPEN_ROUTES = new Map<string, number>([
 		"/item/:id/content",
 		"/item/:id/zip",
 		"/room/view",
+		"/room/zip",
 		"/room/events",
 	),
 	...answers("drop-api", 404, "GET", "/no-such-address"),

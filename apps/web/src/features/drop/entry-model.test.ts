@@ -8,6 +8,7 @@ import { describe, expect, it, test } from "vitest";
 import { formatWeekdayDate } from "@/lib/format";
 import {
 	entriesOf,
+	foldReceived,
 	iconFor,
 	iconOf,
 	inFilter,
@@ -508,5 +509,63 @@ describe("icons by name", () => {
 		}
 		expect(iconFor("file", "zip.txt")).toBe("file-text");
 		expect(iconFor("folder", "a.zip")).toBe("folder");
+	});
+});
+
+describe("many files through one link or room", () => {
+	const received = (n: number, origin: { linkId?: string; roomId?: string }) =>
+		Array.from({ length: n }, (_, i) =>
+			item({
+				id: `${origin.linkId ?? origin.roomId}-${i}`,
+				size: 100,
+				origin: { by: "guest", ...origin },
+				createdAt: NOW - i * HOUR,
+			}),
+		);
+	const rowsOf = (items: DropItemView[]) =>
+		foldReceived(entriesOf({ items, links: [], rooms: [] }, NOW).entries, {
+			links: [link({ id: "l1", title: "Photos from the wedding" })],
+			rooms: [room({ id: "r1", title: "Trip" })],
+		}).map((r) =>
+			"entry" in r
+				? r.entry.id
+				: `${r.fold.title}: ${r.fold.entries.length}, ${r.fold.size} B`,
+		);
+
+	test("three stay three rows, of four all but the newest are one", () => {
+		expect(rowsOf(received(3, { linkId: "l1" }))).toEqual([
+			"l1-0",
+			"l1-1",
+			"l1-2",
+		]);
+		expect(rowsOf(received(4, { linkId: "l1" }))).toEqual([
+			"l1-0",
+			"Photos from the wedding: 3, 300 B",
+		]);
+	});
+
+	test("each link and room folds for itself, and other rows keep their place", () => {
+		const mine = item({ id: "mine", createdAt: NOW - HOUR / 2 });
+		expect(
+			rowsOf([
+				...received(5, { linkId: "l1" }),
+				...received(4, { roomId: "r1" }),
+				...received(2, { roomId: "gone" }),
+				mine,
+			]),
+		).toEqual([
+			"gone-0",
+			"l1-0",
+			"Photos from the wedding: 4, 400 B",
+			"r1-0",
+			"Trip: 3, 300 B",
+			"mine",
+			"gone-1",
+		]);
+	});
+
+	test("what the owner sent is never folded", () => {
+		const own = Array.from({ length: 6 }, (_, i) => item({ id: `o${i}` }));
+		expect(rowsOf(own)).toHaveLength(6);
 	});
 });

@@ -20,7 +20,13 @@ import {
 } from "../internal-protocol.js";
 import type { DropApi } from "./api-client.js";
 import { ASSETS } from "./assets.js";
-import { linkPage, neutralPage, passwordPage, roomPage } from "./pages.js";
+import {
+	busyPage,
+	linkPage,
+	neutralPage,
+	passwordPage,
+	roomPage,
+} from "./pages.js";
 import { attachRoomSocket } from "./room-socket.js";
 import { languageOf } from "./texts.js";
 
@@ -578,13 +584,15 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 	}
 
 	const download =
-		(zip: boolean) => async (request: FastifyRequest, reply: FastifyReply) => {
+		(pathOf: (id: string | undefined) => string | undefined) =>
+		async (request: FastifyRequest, reply: FastifyReply) => {
 			const start = proxied(request);
-			if (!start?.params.id) return neutral(reply);
+			const path = pathOf(start?.params.id);
+			if (!start || !path) return neutral(reply);
 			try {
 				const up = await deps.api.forward({
 					method: "GET",
-					path: `/item/${start.params.id}/${zip ? "zip" : "content"}`,
+					path,
 					grant: start.grant,
 					ip: start.ip,
 					...(request.method === "HEAD"
@@ -593,6 +601,12 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 				});
 				if (up.statusCode !== 200) {
 					up.resume();
+					// the guest is taking the whole room already, and is told so: the page they came from is a room they are in
+					if (up.statusCode === 429)
+						return html(
+							reply.code(429),
+							busyPage(langOf(reply), `/r/${start.params.token}`),
+						);
 					return neutral(reply);
 				}
 				for (const name of [
@@ -650,10 +664,21 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 		}
 	}
 
+	app.get(
+		"/r/:token/zip",
+		download(() => "/room/zip"),
+	);
+
 	// the same upload and download routes serve a link (/l/<token>) and a room (/r/<token>): neo decides by the grant which it is
 	for (const prefix of ["/l", "/r"]) {
-		app.get(`${prefix}/:token/item/:id/content`, download(false));
-		app.get(`${prefix}/:token/item/:id/zip`, download(true));
+		app.get(
+			`${prefix}/:token/item/:id/content`,
+			download((id) => id && `/item/${id}/content`),
+		);
+		app.get(
+			`${prefix}/:token/item/:id/zip`,
+			download((id) => id && `/item/${id}/zip`),
+		);
 
 		app.post(
 			`${prefix}/:token/upload/begin`,

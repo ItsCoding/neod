@@ -1,5 +1,6 @@
+import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
-import type { Browser, Page, TestInfo } from "@playwright/test";
+import type { Browser, Locator, Page, TestInfo } from "@playwright/test";
 import { expect, type MockServer, test } from "../fixtures/mock-server.ts";
 import { appFrame, gotoApp } from "../fixtures/native.ts";
 import { firstRunSetup } from "../fixtures/session.ts";
@@ -176,7 +177,6 @@ test("a room: two guests join, post text and a file, everyone sees it, the owner
 		.getByRole("link", { name: "Download" })
 		.click();
 	const path = await (await download).path();
-	const { readFile } = await import("node:fs/promises");
 	expect(Buffer.compare(await readFile(path), big)).toBe(0);
 
 	// the owner sends text too; the guests see it
@@ -216,6 +216,66 @@ test("a room: two guests join, post text and a file, everyone sees it, the owner
 	const gone = await anna.goto(url);
 	expect(gone?.status()).toBe(404);
 	await expect(anna.getByText(NEUTRAL)).toBeVisible();
+});
+
+test("Download all: a guest takes the room as one zip, the owner what one room brought", async ({
+	page,
+	browser,
+	server,
+}, testInfo) => {
+	await firstRunSetup(page, server);
+	publish(server);
+	const url = roomUrl(server, await makeRoom(page, "Holiday photos"));
+	await waitForPublic(server);
+	const anna = await guest(browser, testInfo);
+	await enter(anna, url, "Anna");
+	const send = async (names: string[], sent: number) => {
+		await anna.locator("#drop-input").setInputFiles(
+			names.map((name) => ({
+				name,
+				mimeType: "application/octet-stream",
+				buffer: Buffer.from(`this is ${name}`),
+			})),
+		);
+		await expect(
+			anna.locator("#room-feed li", { hasText: "Anna" }),
+		).toHaveCount(sent, { timeout: 30_000 });
+	};
+	const takeAll = async (from: Page, link: Locator) => {
+		const download = from.waitForEvent("download");
+		await link.click();
+		const bytes = await readFile(await (await download).path());
+		expect(bytes.subarray(0, 2).toString()).toBe("PK");
+		return bytes.toString("latin1");
+	};
+
+	// one file has its own button
+	await send(["one.bin"], 1);
+	const all = anna.getByRole("link", { name: "Download all" });
+	await expect(all).toBeHidden();
+	await send(["two.bin", "three.bin", "four.bin"], 4);
+	const zip = await takeAll(anna, all);
+	for (const name of ["one", "two", "three", "four"])
+		expect(zip).toContain(`this is ${name}.bin`);
+	// the guest is still in the room
+	await expect(anna.locator("#room-main")).toBeVisible();
+
+	// in the owner's list the newest keeps its row and the rest are one row, which opens in place
+	await gotoApp(page, "/drop");
+	const drop = appFrame(page, "drop");
+	const fold = drop.locator(".dr-fold", {
+		hasText: "3 more from Holiday photos",
+	});
+	await expect(fold).toBeVisible();
+	const files = drop.locator('.dr-row[data-kind="received"]');
+	await expect(files).toHaveCount(1);
+	await fold.getByRole("button", { name: /^Show them/ }).click();
+	await expect(files).toHaveCount(4);
+	await fold.getByRole("button", { name: /^Show fewer/ }).click();
+	await expect(files).toHaveCount(1);
+	expect(
+		await takeAll(page, fold.getByRole("link", { name: /^Download all/ })),
+	).toContain("this is four.bin");
 });
 
 test("a file put in for several people is what the guests of its room see", async ({

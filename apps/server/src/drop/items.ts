@@ -22,6 +22,8 @@ import {
 } from "./view.js";
 
 const KEEP_MS = DROP_GUEST_KEEP_DAYS * 24 * 60 * 60 * 1000;
+/** The most items one "Download all" of the owner takes. */
+const RECEIVED_ZIP_MAX = 5000;
 
 /**
  * The guest items that are owed a later date when their link or room ended at `end`: still there, not kept, not yet due
@@ -202,6 +204,37 @@ export class DropItems {
 		]) as [DropItemView];
 		this.deps.events.emit("item.changed", view);
 		return view;
+	}
+
+	/** The files and folders guests sent through one link or into one room, oldest first: what "Download all" takes. */
+	received(from: { link: string } | { room: string }) {
+		return this.deps.db
+			.select()
+			.from(dropItem)
+			.where(
+				and(
+					eq(dropItem.originBy, "guest"),
+					"link" in from
+						? eq(dropItem.originLinkId, from.link)
+						: eq(dropItem.originRoomId, from.room),
+					isNull(dropItem.deletedAt),
+					eq(dropItem.hidden, false),
+				),
+			)
+			.orderBy(dropItem.createdAt)
+			.limit(RECEIVED_ZIP_MAX)
+			.all()
+			.flatMap((row) =>
+				row.kind === "text" || row.relPath === null
+					? []
+					: [
+							{
+								relPath: row.relPath,
+								name: row.name,
+								folder: row.kind === "folder",
+							},
+						],
+			);
 	}
 
 	/** The items whose removal has begun: their files go before their row says so. */

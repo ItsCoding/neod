@@ -68,6 +68,29 @@ export function sanitiseName(raw: string): string {
 	return name.replace(/[. ]+$/, "") || "file";
 }
 
+/**
+ * `name`, or `name (2)`, `name (3)` before its ending when it is taken. Two names that differ in case alone are one name: the
+ * guest may unpack on Windows or a Mac. `taken` gets the answer.
+ */
+export function freeName(name: string, taken: Set<string>): string {
+	const dot = name.lastIndexOf(".");
+	const end = dot > 0 ? name.slice(dot) : "";
+	const stem = Array.from(dot > 0 ? name.slice(0, dot) : name);
+	let free = name;
+	for (let n = 2; taken.has(free.normalize("NFC").toLowerCase()); n++) {
+		const rest = ` (${n})${end}`;
+		// the number must fit too, and no character is split
+		while (
+			stem.length > 1 &&
+			Buffer.byteLength(stem.join("") + rest, "utf8") > SEGMENT_MAX_BYTES
+		)
+			stem.pop();
+		free = stem.join("") + rest;
+	}
+	taken.add(free.normalize("NFC").toLowerCase());
+	return free;
+}
+
 /** The relative path of a file inside an uploaded folder: `a/b/c.txt`, at most 32 segments, every one a valid name. */
 export function normaliseRelPath(raw: string): string {
 	const path = prepare(raw);

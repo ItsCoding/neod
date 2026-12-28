@@ -30,6 +30,8 @@ import {
 	entriesOf,
 	FILTERS,
 	type Filter,
+	type Fold,
+	foldReceived,
 	hasPassword,
 	iconOf,
 	inFilter,
@@ -272,6 +274,69 @@ function Row({
 	);
 }
 
+/** How many rows of an opened fold are drawn, and how many more each press adds. */
+const FOLD_STEP = 50;
+
+/** The older files of one link or room: one row that opens in place. */
+function FoldRow({
+	fold,
+	atLeast,
+	children,
+}: {
+	fold: Fold;
+	/** Older pages of the history are not loaded, so there may be more. */
+	atLeast: boolean;
+	children: (entry: Entry) => ReactNode;
+}) {
+	const [shown, setShown] = useState(0);
+	const open = shown > 0;
+	const count = fold.entries.length.toLocaleString("en-GB");
+	const from =
+		fold.title || (fold.id.startsWith("room=") ? "a room" : "a link");
+	const text = `${atLeast ? "At least " : ""}${count} more from ${from}`;
+	return (
+		<>
+			<li className="dr-row dr-fold">
+				<span className="drp-item-ic">
+					<Icon name="layers" />
+				</span>
+				<div className="dr-main">
+					<b title={text}>{text}</b>
+					<span className="dr-meta">{formatBytes(fold.size)}</span>
+				</div>
+				<div className="dr-acts">
+					<Button size="sm" icon="download" asChild>
+						<a
+							href={`/api/drop/received/zip?${fold.id}`}
+							download
+							aria-label={`Download all: ${from}`}
+						>
+							Download all
+						</a>
+					</Button>
+					<Button
+						size="sm"
+						icon={open ? "chevron-down" : "chevron-right"}
+						aria-expanded={open}
+						aria-label={`${open ? "Show fewer" : "Show them"}: ${from}`}
+						onClick={() => setShown(open ? 0 : FOLD_STEP)}
+					>
+						{open ? "Show fewer" : "Show them"}
+					</Button>
+				</div>
+			</li>
+			{fold.entries.slice(0, shown).map(children)}
+			{open && fold.entries.length > shown ? (
+				<li className="dr-row dr-fold">
+					<Button size="sm" onClick={() => setShown(shown + FOLD_STEP)}>
+						Show {Math.min(FOLD_STEP, fold.entries.length - shown)} more
+					</Button>
+				</li>
+			) : null}
+		</>
+	);
+}
+
 /** The links and rooms that no longer work, folded away, with "Remove now". */
 function EndedList({
 	ended,
@@ -426,38 +491,58 @@ function List({
 		{ query: rooms, title: "Could not load the rooms" },
 	].filter((one) => one.query.isError);
 
+	const row = (entry: Entry) => (
+		<Row
+			key={`${entry.kind}:${entry.id}`}
+			entry={entry}
+			meta={metaOf(entry, rooms.data ?? [], now)}
+			state={stateOf(entry, devices.data ?? [], now)}
+		>
+			<RowActions
+				entry={entry}
+				viewOnly={viewOnly}
+				unsure={links.data === undefined || rooms.data === undefined}
+				copying={copyLink.asking(entry.id)}
+				onCopyLink={() =>
+					void copyLink.copy(
+						entry.kind === "room" ? "room" : "link",
+						entry.id,
+						nameOf(entry),
+					)
+				}
+				onOpenRoom={() => onOpenRoom(entry.id)}
+				onChange={() => setChanging(entry)}
+				onTakeBack={() => setTakingBack(entry)}
+				onShare={setSharing}
+			/>
+		</Row>
+	);
+
 	let body: ReactNode;
 	if (history.isPending || links.isPending || rooms.isPending)
 		body = <Skeleton kind="rows" lines={3} />;
 	else if (shown.length > 0)
 		body = (
 			<ul className="dr-list" aria-label="Sent and shared">
-				{shown.map((entry) => (
-					<Row
-						key={`${entry.kind}:${entry.id}`}
-						entry={entry}
-						meta={metaOf(entry, rooms.data ?? [], now)}
-						state={stateOf(entry, devices.data ?? [], now)}
-					>
-						<RowActions
-							entry={entry}
-							viewOnly={viewOnly}
-							unsure={links.data === undefined || rooms.data === undefined}
-							copying={copyLink.asking(entry.id)}
-							onCopyLink={() =>
-								void copyLink.copy(
-									entry.kind === "room" ? "room" : "link",
-									entry.id,
-									nameOf(entry),
-								)
-							}
-							onOpenRoom={() => onOpenRoom(entry.id)}
-							onChange={() => setChanging(entry)}
-							onTakeBack={() => setTakingBack(entry)}
-							onShare={setSharing}
-						/>
-					</Row>
-				))}
+				{searched
+					? // what was found is shown, not folded away
+						shown.map(row)
+					: foldReceived(shown, {
+							links: links.data ?? [],
+							rooms: rooms.data ?? [],
+						}).map((one) =>
+							"entry" in one ? (
+								row(one.entry)
+							) : (
+								<FoldRow
+									key={`fold:${one.fold.id}`}
+									fold={one.fold}
+									atLeast={history.hasNextPage}
+								>
+									{row}
+								</FoldRow>
+							),
+						)}
 			</ul>
 		);
 	else if (failed.length > 0) body = null;

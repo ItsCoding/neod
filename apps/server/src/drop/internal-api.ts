@@ -43,6 +43,7 @@ import {
 	SHA_HEADER,
 } from "./internal-protocol.js";
 import { type DropLinks, linkUploadOwner } from "./links.js";
+import { sanitiseName } from "./names.js";
 import { type DropRooms, roomUploadOwner } from "./rooms.js";
 import type { DropStorage } from "./storage.js";
 import type { DropUploads } from "./uploads.js";
@@ -688,6 +689,43 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 			return reply
 				.header("cache-control", "no-store")
 				.send({ view: roomViewOf(found.room) });
+		});
+
+		/** Guests who are taking a whole room right now: one at a time each, for it reads every file. */
+		const zipping = new Set<string>();
+		scope.get("/room/zip", async (request, reply) => {
+			const found = roomOf(request, reply, false);
+			if (!found) return reply;
+			const ip = request.headers[IP_HEADER];
+			const guest = `${found.room.id}|${
+				found.member?.id ?? limitKeyOf(typeof ip === "string" ? ip : "")
+			}`;
+			if (zipping.has(guest))
+				return reply.code(429).send({ error: "One download at a time" });
+			const files = found.rooms.files(found.room.id);
+			if (files.length === 0) return neutral(reply);
+			zipping.add(guest);
+			reply.raw.once("close", () => zipping.delete(guest));
+			try {
+				const made = await deps.storage.zipItems(files);
+				// the guest may have left while the files were looked up
+				if (reply.raw.destroyed) made.stream.destroy();
+				reply.raw.once("close", () => made.stream.destroy());
+				return reply
+					.header("x-content-type-options", "nosniff")
+					.header("content-security-policy", "default-src 'none'")
+					.header("cache-control", "no-store")
+					.header("referrer-policy", "no-referrer")
+					.header("content-type", "application/zip")
+					.header("content-length", String(made.size))
+					.header(
+						"content-disposition",
+						contentDisposition(`${sanitiseName(found.room.title)}.zip`),
+					)
+					.send(made.stream);
+			} catch (error) {
+				return failure(reply, error);
+			}
 		});
 
 		scope.post("/room/join", { bodyLimit: 2048 }, async (request, reply) => {

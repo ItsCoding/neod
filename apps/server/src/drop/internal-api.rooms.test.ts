@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { OWNER_MEMBER, type RoomEvent } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { audit } from "../db/schema.js";
+import { readZip } from "../files/zip-test-support.js";
 import {
 	createInternalApi,
 	listenDropSocket,
@@ -546,6 +547,81 @@ describe("uploads and downloads in a room", () => {
 			headers: headers(room.grant),
 		});
 		expect(gone.statusCode).toBe(404);
+	});
+
+	const all = (grant: string) =>
+		app.inject({ method: "GET", url: "/room/zip", headers: headers(grant) });
+
+	test("all files of the room come as one zip: no text, no other room's, two of one name both", async () => {
+		const room = await guestIn({ title: "Trip: day 1/2" });
+		const ben = await joinRoom(room.grant, "Ben");
+		await upload(room.memberGrant, "photo.jpg", Buffer.from("one"));
+		await upload(ben.grant, "Photo.jpg", Buffer.from("two"));
+		await post(room.memberGrant, "just text");
+		await h.uploads.ingest(
+			"owner",
+			"owner",
+			{ by: "owner", deviceId: "dev1", roomId: room.id },
+			{ name: "plan.pdf", body: pieces(Buffer.from("three")), maxBytes: 1000 },
+		);
+		const other = await guestIn({ title: "Other" }, "Eve");
+		await upload(other.memberGrant, "secret.txt", Buffer.from("not yours"));
+
+		for (const grant of [room.memberGrant, room.grant]) {
+			const res = await all(grant);
+			expect(res.statusCode).toBe(200);
+			expect(res.headers["content-type"]).toBe("application/zip");
+			expect(res.headers["content-disposition"]).toMatch(/^attachment/);
+			expect(res.headers["x-content-type-options"]).toBe("nosniff");
+			expect(Number(res.headers["content-length"])).toBe(res.rawPayload.length);
+			expect(
+				readZip(res.rawPayload)
+					.map((e) => [e.name, e.data.toString()])
+					.sort(),
+			).toEqual(
+				[
+					["photo.jpg", "one"],
+					["Photo (2).jpg", "two"],
+					["plan.pdf", "three"],
+				].sort(),
+			);
+		}
+	});
+
+	test("a room without a file, a link and a closed room have no such zip", async () => {
+		const room = await guestIn();
+		await post(room.memberGrant, "just text");
+		expect((await all(room.memberGrant)).statusCode).toBe(404);
+		await upload(room.memberGrant, "a.txt", Buffer.from("a"));
+		expect((await all(room.memberGrant)).statusCode).toBe(200);
+		await h.rooms.close(room.id);
+		expect((await all(room.memberGrant)).statusCode).toBe(404);
+	});
+
+	test("one guest takes the room once at a time; another guest is not held up, and the place is free again", async () => {
+		const room = await guestIn();
+		const ben = await joinRoom(room.grant, "Ben");
+		await upload(room.memberGrant, "a.txt", Buffer.from("a"));
+		let go = () => {};
+		const held = new Promise<void>((resolve) => {
+			go = resolve;
+		});
+		const zipItems = h.storage.zipItems.bind(h.storage);
+		const slow = vi
+			.spyOn(h.storage, "zipItems")
+			.mockImplementationOnce(async (list) => {
+				await held;
+				return zipItems(list);
+			});
+		const first = all(room.memberGrant);
+		await vi.waitFor(() => expect(slow).toHaveBeenCalledTimes(1));
+		expect((await all(room.memberGrant)).statusCode).toBe(429);
+		expect((await all(ben.grant)).statusCode).toBe(200);
+		go();
+		expect((await first).statusCode).toBe(200);
+		await vi.waitFor(async () =>
+			expect((await all(room.memberGrant)).statusCode).toBe(200),
+		);
 	});
 
 	test("the owner's file in a room is downloadable by the room too", async () => {

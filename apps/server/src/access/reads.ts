@@ -473,6 +473,7 @@ export const LOOKING: ReadonlySet<string> = new Set([
 	"GET /api/docker/stack-icon/:stackId/:kind",
 	"GET /api/drop/item/:id/content",
 	"GET /api/drop/item/:id/zip",
+	"GET /api/drop/received/zip",
 	"GET /api/drop/upload/:id/status",
 	"GET /api/files/archive",
 	"GET /api/files/download",

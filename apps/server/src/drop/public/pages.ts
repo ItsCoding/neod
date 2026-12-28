@@ -92,6 +92,17 @@ ${wrong ? `<p id="password-error" class="error" role="alert">${t.pwWrong}</p>` :
 	);
 }
 
+/** A guest who takes the whole room asks for it once more before the first is done. */
+export function busyPage(lang: Lang, base: string): string {
+	const t = PAGE_TEXTS[lang];
+	return layout(
+		lang,
+		t.busyTitle,
+		`${head(icon("clock"), t.busyTitle, t.busyText)}
+<a class="button big" href="${esc(base)}">${t.backToRoom}</a>`,
+	);
+}
+
 /** What a download is, by the end of its name. */
 const KINDS: [RegExp, IconName, keyof PageTexts][] = [
 	[/[.]zip$/i, "archive", "zipFile"],
@@ -227,7 +238,10 @@ ${head(icon("users"), esc(view.title), say)}
 </div>
 <p id="room-members" class="muted" aria-live="polite"></p>
 <p id="room-status" class="muted" role="status"></p>
+<div class="line feedhead">
 <h2>${t.inRoom}</h2>
+<a id="room-all" class="button second" href="${esc(base)}/zip" hidden>${icon("download")}${t.downloadAll}</a>
+</div>
 <ul id="room-feed" aria-live="polite"></ul>
 <div id="room-compose">
 <label for="room-text">${t.write}</label>

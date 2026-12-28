@@ -1,6 +1,11 @@
 import { describe, expect, test } from "vitest";
 import { DropError } from "./errors.js";
-import { normaliseName, normaliseRelPath, sanitiseName } from "./names.js";
+import {
+	freeName,
+	normaliseName,
+	normaliseRelPath,
+	sanitiseName,
+} from "./names.js";
 
 describe("normaliseName", () => {
 	test.each([
@@ -98,5 +103,35 @@ describe("characters that turn the reading direction", () => {
 		expect(normaliseName(`holiday${rlo}gpj.exe`)).toBe("holiday\ufffdgpj.exe");
 		expect(sanitiseName(`a${rlm}.txt`)).toBe("a\ufffd.txt");
 		expect(normaliseRelPath(`x${rlo}/y${rlm}.txt`)).toBe("x\ufffd/y\ufffd.txt");
+	});
+});
+
+describe("freeName", () => {
+	test("a name that is taken gets a number before its ending; case and spelling do not make a new name", () => {
+		const taken = new Set<string>();
+		expect(
+			["a.jpg", "A.JPG", "a.jpg", "notes", "notes", ".env", ".env"].map((n) =>
+				freeName(n, taken),
+			),
+		).toEqual([
+			"a.jpg",
+			"A (2).JPG",
+			"a (3).jpg",
+			"notes",
+			"notes (2)",
+			".env",
+			".env (2)",
+		]);
+		expect(freeName("\u00e9.txt", taken)).toBe("\u00e9.txt");
+		expect(freeName("e\u0301.txt", taken)).toBe("e\u0301 (2).txt");
+	});
+
+	test("the number still fits into 255 bytes", () => {
+		const taken = new Set<string>();
+		const long = `${"\u00e9".repeat(125)}.jpg`;
+		expect(freeName(long, taken)).toBe(long);
+		const second = freeName(long, taken);
+		expect(Buffer.byteLength(second)).toBeLessThanOrEqual(255);
+		expect(second).toMatch(/ \(2\)\.jpg$/);
 	});
 });

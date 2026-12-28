@@ -715,6 +715,35 @@ export class DropRooms {
 		return rows.reverse().map((row) => roomItemOf(toItemView(row)));
 	}
 
+	/** The files and folders of the room's feed, for "Download all". */
+	files(roomId: string): { relPath: string; name: string; folder: boolean }[] {
+		return this.deps.db
+			.select()
+			.from(dropItem)
+			.where(
+				and(
+					eq(dropItem.originRoomId, roomId),
+					isNull(dropItem.deletedAt),
+					eq(dropItem.hidden, false),
+				),
+			)
+			.orderBy(desc(dropItem.createdAt), sql`rowid desc`)
+			.limit(FEED_LIMIT)
+			.all()
+			.reverse()
+			.flatMap((row) =>
+				row.kind === "text" || row.relPath === null
+					? []
+					: [
+							{
+								relPath: row.relPath,
+								name: row.name,
+								folder: row.kind === "folder",
+							},
+						],
+			);
+	}
+
 	/** The feed a snapshot carries: the newest items that fit in `SNAPSHOT_BYTES`, oldest first. */
 	private snapshotItems(roomId: string): RoomItem[] {
 		const items = this.feed(roomId);

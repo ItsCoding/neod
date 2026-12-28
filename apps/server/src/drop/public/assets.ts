@@ -296,6 +296,7 @@ input[aria-invalid="true"] { border-color: var(--bad); }
 .files span:first-child { min-width: 0; overflow-wrap: anywhere; }
 .line { display: flex; gap: 8px; }
 .line .button { flex: none; font-weight: 500; }
+.feedhead { align-items: center; justify-content: space-between; }
 summary { cursor: pointer; color: var(--accent); min-height: 34px; display: flex; align-items: center; }
 .offscreen { position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; opacity: 0; overflow: hidden; }
 .offscreen:focus-visible + label { outline: 3px solid var(--accent); outline-offset: 2px; }

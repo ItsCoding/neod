@@ -199,6 +199,71 @@ export function entriesOf(
 	return { entries, ended };
 }
 
+/** This many files of one link or room have a row each; of more, all but the newest are one row. */
+const UNFOLDED = 3;
+
+/** The older files guests sent through one link or into one room, as one row under the newest. */
+export type Fold = {
+	/** `link=<id>` or `room=<id>`: what the server is asked for all of them with. */
+	id: string;
+	/** The link's or room's name; empty when it is not known. */
+	title: string;
+	entries: Entry[];
+	size: number;
+};
+export type ListRow = { entry: Entry } | { fold: Fold };
+
+/** The rows with the received files of each link or room folded, in the order of the entries. */
+export function foldReceived(
+	entries: readonly Entry[],
+	names: {
+		links: readonly DropLinkView[];
+		rooms: readonly DropRoomView[];
+	},
+): ListRow[] {
+	const groupOf = (entry: Entry): string | undefined => {
+		if (entry.kind !== "received") return undefined;
+		const { origin } = entry.item;
+		if (origin.by === "guest" && origin.linkId) return `link=${origin.linkId}`;
+		return origin.roomId ? `room=${origin.roomId}` : undefined;
+	};
+	const groups = new Map<string, Entry[]>();
+	for (const entry of entries) {
+		const id = groupOf(entry);
+		if (id) groups.set(id, [...(groups.get(id) ?? []), entry]);
+	}
+	const rows: ListRow[] = [];
+	for (const entry of entries) {
+		const id = groupOf(entry);
+		const group = id === undefined ? undefined : groups.get(id);
+		if (!id || !group || group.length <= UNFOLDED) {
+			rows.push({ entry });
+			continue;
+		}
+		if (group[0] !== entry) continue;
+		const older = group.slice(1);
+		const own = id.slice(5);
+		rows.push(
+			{ entry },
+			{
+				fold: {
+					id,
+					title:
+						(id.startsWith("link=")
+							? names.links.find((l) => l.id === own)?.title
+							: names.rooms.find((r) => r.id === own)?.title) ?? "",
+					entries: older,
+					size: older.reduce(
+						(sum, e) => sum + (e.kind === "received" ? e.item.size : 0),
+						0,
+					),
+				},
+			},
+		);
+	}
+	return rows;
+}
+
 /** Whether a row, open or ended, belongs under a chip. */
 export function inFilter(
 	entry: { kind: Entry["kind"] },

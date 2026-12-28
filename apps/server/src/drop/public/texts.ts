@@ -75,6 +75,10 @@ const pagesEn = {
 	join: "Enter the room",
 	add: "Add files",
 	inRoom: "In this room",
+	busyTitle: "Already downloading",
+	busyText:
+		"You are downloading everything in this room already. Wait until that is done, then try again.",
+	backToRoom: "Back to the room",
 	write: "Write something",
 	writeHint: "Text or a link",
 	send: "Send",
@@ -125,6 +129,10 @@ const pagesDe: PageTexts = {
 	join: "Raum betreten",
 	add: "Dateien hinzufügen",
 	inRoom: "In diesem Raum",
+	busyTitle: "Download läuft schon",
+	busyText:
+		"Du lädst schon alles aus diesem Raum herunter. Warte, bis das fertig ist, und versuch es dann noch einmal.",
+	backToRoom: "Zurück zum Raum",
 	write: "Schreib etwas",
 	writeHint: "Text oder ein Link",
 	send: "Senden",
