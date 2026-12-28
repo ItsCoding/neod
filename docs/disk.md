@@ -45,7 +45,7 @@ uses, and **locked** with a sentence otherwise:
 
 A drive the helper cannot place is locked, never offered. The rule is one pure function (`apps/server/src/helper/drive-eligibility.ts`)
 so the operations that change a drive can run it again at the time of the operation. On the mock host `NEO_MOCK_DRIVES=usb` plugs
-in a USB stick (add `ext4only` for a host without the exFAT and FAT32 tools).
+in a USB stick (add `ext4only` for a host without the exFAT and FAT32 tools, `encrypted` for one whose system is encrypted).
 
 ### Changing a drive
 
@@ -233,6 +233,25 @@ A stack with a folder on a data disk does not start while the disk is not connec
 below. When the disk goes while the stack runs, neod stops the stack, and starts it again once the disk has been back for half a
 minute. A stack you stopped yourself stays stopped. Home has one item for the disk that says how many apps wait for it. A
 removable disk that nothing uses is quiet.
+
+### An encrypted data disk
+
+On a system whose own disk is encrypted (the preboot encryption, `docs/encrypted-state.md`), a data disk that neod erases is
+encrypted too: LUKS2 on its one partition, ext4 inside. There is no choice, and no second password: the system opens the disk with a
+key of its own at every start. On a system that is not encrypted, also one with the older state lock, the disk stays plain: a key
+on a disk anyone can read would protect nothing. A disk you keep with its files stays as it is.
+
+- **The keys** are in `/etc/neo/disk-keys`, for root alone, on the encrypted system disk: `disk1.key` opens the disk at the place
+  `disk1`, `recovery/disk1` is its recovery key. neod's backup does not hold them.
+- **The recovery key** is what opens the disk when this system is gone. Look at it with `sudo neo disks recovery-key disk1` (it asks for
+  the password of the system disk) and keep it away from the server.
+- **On a new system**: `sudo neo disks use-again disk1 /dev/sdb1` asks for the recovery key, gives the disk a key of the new system in
+  place of the old one, and connects it with its files. `lsblk -f` shows the partition (`crypto_LUKS`).
+- **Forgetting a disk and uninstalling neod** close the disk and leave its keys, also with `--purge-data`: without them only the
+  recovery key opens it. Remove them by hand when you do not need the disk. When another disk is set up at the same place, the older
+  keys go to `/etc/neo/disk-keys/old`.
+- A disk that is there and could not be opened shows in `sudo neo disks list`; `systemctl status neo-data-disk-open@disk1.service`
+  says why. A missing or broken data disk never stops the start of the system: the wait for it ends after ten seconds.
 
 ### When a drive is failing, and when it warns
 

@@ -153,7 +153,10 @@ After=media-neo.mount
 #     Data disks (datadisk.*) use the same transient units, with lsattr, e2fsck, xfs_repair and dumpe2fs besides. The helper
 #     writes their mount units here. The slot folders /srv/disks/disk1 to disk8 are made by the installer (stage 63) and never
 #     changed by the helper, which has no write access there; what is on a disk is read and written only by disk-child.js, in a
-#     unit whose one writable path is that disk.
+#     unit whose one writable path is that disk. On an encrypted system they also run cryptsetup, and disk-key-child.js, the only code
+#     that reads or writes a key (/etc/neo/disk-keys, which this sandbox cannot write). The helper itself never holds a key: it
+#     names one by its path, and no key is in an argument, an answer or a journal line. datadisk.unlock takes no key either:
+#     the recovery key is left by root's own command in /run/neo-disk-unlock.
 #   - a second box (box.release, system.poweroff; the worker role of the installer, stage 59): on a host whose neo.env says
 #     NEO_ROLE=worker, box.release deletes the two key files /etc/neo/ssh/agent.keys and /etc/neo/ssh/terminal.keys (the only way in
 #     for box 1) and nothing else; the folder is root's and the helper checks that before it deletes. That folder is the one new
