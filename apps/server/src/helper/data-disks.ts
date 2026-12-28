@@ -1195,7 +1195,8 @@ export function createDataDiskOpsModule(
 				// An encrypted disk is taken only when the key of this place was made for it.
 				const volume =
 					sig?.type === LUKS
-						? await volumes.keys(args.driveId, { action: "volume", slot })
+						? (await volumes.keys(args.driveId, { action: "volume", slot }))
+								.volume
 						: null;
 				if (sig?.type === LUKS && (volume === null || volume !== sig.uuid))
 					throw notOurs;
@@ -1379,7 +1380,8 @@ export function createDataDiskOpsModule(
 					};
 				});
 			// A key that was cut off before the disk took it is there and opens nothing: then it is made again.
-			const held = await volumes.keys(driveId, { action: "volume", slot });
+			const held = (await volumes.keys(driveId, { action: "volume", slot }))
+				.volume;
 			if (held === id && (await volumes.opens(driveId, slot, partition)))
 				return look();
 			await volumes.keys(driveId, {
@@ -1521,7 +1523,7 @@ export function createDataDiskOpsModule(
 			// The volume of an encrypted disk is the one its unit names, or the one this system has the key of this place for.
 			let volume: string | null = existing?.volume ?? null;
 			if (args.encrypted && volume === null) {
-				volume = await volumes.keys(slot, { action: "volume", slot });
+				volume = (await volumes.keys(slot, { action: "volume", slot })).volume;
 				if (volume === null) throw new NeoError("CONFLICT", NO_KEY);
 			}
 			const unit: DataUnit = { uuid, volume, fsType, removable };

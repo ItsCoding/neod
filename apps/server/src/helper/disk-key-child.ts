@@ -12,7 +12,7 @@ import {
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DATA_SLOTS, DataFsUuid, DataSlot } from "@neo/shared";
+import { DATA_SLOTS, DataFsUuid, DataSlot, dataDiskMapper } from "@neo/shared";
 import { z } from "zod";
 import {
 	formatRecoveryKey,
@@ -116,7 +116,9 @@ export const DiskKeyRequest = z.discriminatedUnion("action", [
 	z.strictObject({ action: z.literal("fetch"), ...which, device: Device }),
 	/** Puts the recovery key into keyslot 1 of the volume that was just made. */
 	z.strictObject({ action: z.literal("recovery"), ...which, device: Device }),
-	/** Gives a volume of an earlier system a key of this one, with the recovery key that was left for it. */
+	/** Opens a volume of an earlier system read only, with the recovery key that was left for it. Changes nothing on the disk. */
+	z.strictObject({ action: z.literal("try"), ...which, device: Device }),
+	/** Gives it a key of this system. Only after what is in it was looked at. */
 	z.strictObject({ action: z.literal("adopt"), ...which, device: Device }),
 ]);
 export type DiskKeyRequest = z.infer<typeof DiskKeyRequest>;
@@ -126,6 +128,8 @@ export const DiskKeyRefusal = z.enum([
 	"no-key",
 	"not-a-key",
 	"wrong-key",
+	/** The key of this system is in the disk, but not yet where a start looks for it. */
+	"half",
 	"failed",
 ]);
 export type DiskKeyRefusal = z.infer<typeof DiskKeyRefusal>;
@@ -455,53 +459,134 @@ async function addRecovery(
 	return proven === 0 ? { ok: true } : failed;
 }
 
+/** The recovery key root left for a slot, or why there is none to use. One that cannot be used is taken away. */
+async function leftKey(
+	slot: DataSlot,
+	deps: DiskKeyDeps,
+): Promise<Buffer | DiskKeyRefusal> {
+	const left = join(deps.handoff, slot);
+	const typed = await readText(left, deps.rootUid);
+	if (typed === null) {
+		await removeFile(left);
+		return "no-key";
+	}
+	const key = parseRecoveryKey(typed);
+	if (key !== null) return key;
+	await removeFile(left);
+	return "not-a-key";
+}
+
+/** The recovery key stays for the `adopt` that follows when it fits. */
+async function tryRecovery(
+	{ slot, device }: Extract<DiskKeyRequest, { action: "try" }>,
+	deps: DiskKeyDeps,
+): Promise<DiskKeyAnswer> {
+	const key = await leftKey(slot, deps);
+	if (typeof key === "string") return { ok: false, refusal: key };
+	const opened = await deps.cryptsetup(
+		[
+			"open",
+			"--batch-mode",
+			"--readonly",
+			"--type",
+			"luks2",
+			"--key-slot",
+			"1",
+			"--key-file=-",
+			"--",
+			device,
+			dataDiskMapper(slot),
+		],
+		recoveryPassphrase(key),
+	);
+	if (opened === 0) return { ok: true };
+	await removeFile(join(deps.handoff, slot));
+	return { ok: false, refusal: opened === WRONG_KEY ? "wrong-key" : "failed" };
+}
+
+/** Keyslots neod does not use otherwise: the new key is in one of them while keyslot 0 changes hands. */
+const SPARE_SLOTS = [2, 3, 4] as const;
+
+/**
+ * Keyslot 0 holds the key of the system that is gone. The new key is put into a spare keyslot and proven before that one is
+ * emptied, so wherever this is cut off two keys open the disk that were both proven, and doing it again carries on.
+ */
 async function adopt(
 	{ slot, volume, device }: Extract<DiskKeyRequest, { action: "adopt" }>,
 	deps: DiskKeyDeps,
 ): Promise<DiskKeyAnswer> {
-	const left = join(deps.handoff, slot);
-	const typed = await readText(left, deps.rootUid);
-	await removeFile(left);
-	if (typed === null) return { ok: false, refusal: "no-key" };
-	const key = parseRecoveryKey(typed);
-	if (key === null) return { ok: false, refusal: "not-a-key" };
-	const stdin = recoveryPassphrase(key);
+	const key = await leftKey(slot, deps);
+	if (typeof key === "string") return { ok: false, refusal: key };
+	await removeFile(join(deps.handoff, slot));
+	const recovery = recoveryPassphrase(key);
 	const fits = await deps.cryptsetup(
 		[...opens(1), "--key-file=-", "--", device],
-		stdin,
+		recovery,
 	);
 	if (fits === WRONG_KEY) return { ok: false, refusal: "wrong-key" };
 	if (fits !== 0) return failed;
-	await make(slot, volume, key, deps);
-	// Keyslot 0 holds the key of the system that is gone. The recovery key stays in keyslot 1 throughout, so a cut anywhere here
-	// is done again with it. An empty keyslot 0 cannot be emptied: whether it is free shows in the next step.
-	await deps.cryptsetup(
-		["luksKillSlot", "--batch-mode", "--key-file=-", "--", device, "0"],
-		stdin,
-	);
-	const path = diskKeyPath(slot, deps.dir);
-	const added = await deps.cryptsetup(
-		[
-			"luksAddKey",
-			"--batch-mode",
-			"--key-slot",
-			"0",
-			"--key-file=-",
-			...KEY_FILE_PBKDF,
-			"--",
-			device,
-			path,
-		],
-		stdin,
-	);
-	if (
-		added === 0 &&
-		(await deps.cryptsetup([...opens(0), "--key-file", path, "--", device])) ===
-			0
-	)
-		return { ok: true };
-	await takeBack(slot, deps);
-	return failed;
+
+	const file = diskKeyPath(slot, deps.dir);
+	const opensIn = async (n: number): Promise<boolean> =>
+		(await deps.cryptsetup([...opens(n), "--key-file", file, "--", device])) ===
+		0;
+	const add = async (n: number): Promise<boolean> =>
+		(await deps.cryptsetup(
+			[
+				"luksAddKey",
+				"--batch-mode",
+				"--key-slot",
+				String(n),
+				"--key-file=-",
+				...KEY_FILE_PBKDF,
+				"--",
+				device,
+				file,
+			],
+			recovery,
+		)) === 0;
+	const empty = async (n: number): Promise<boolean> =>
+		(await deps.cryptsetup(
+			["luksKillSlot", "--batch-mode", "--key-file=-", "--", device, String(n)],
+			recovery,
+		)) === 0;
+	/** The spare keyslot the key of this place opens the disk with. */
+	const spareWith = async (): Promise<number | null> => {
+		for (const n of SPARE_SLOTS) if (await opensIn(n)) return n;
+		return null;
+	};
+
+	// An earlier try that was cut off may have put the key of this place into the disk: that one is carried on with.
+	let spare: number | null = null;
+	let inPlace = false;
+	if ((await volumeOf(slot, deps)) === volume) {
+		inPlace = await opensIn(0);
+		spare = await spareWith();
+	}
+	if (!inPlace && spare === null) {
+		await make(slot, volume, key, deps);
+		for (const n of SPARE_SLOTS) {
+			if (!(await add(n))) continue;
+			if (await opensIn(n)) spare = n;
+			else await empty(n);
+			break;
+		}
+		// Asked once more, whatever was answered: a key file that opens the disk is never taken away.
+		spare ??= await spareWith();
+		if (spare === null) {
+			await takeBack(slot, deps);
+			return failed;
+		}
+	}
+	if (!inPlace) {
+		// It is empty already where an earlier try was cut off here, and then this fails: whether it is free shows in the next step.
+		await empty(0);
+		if (!(await add(0)) || !(await opensIn(0)))
+			return { ok: false, refusal: "half" };
+	}
+	// The same key twice does no harm, so a spare one that stays is no failure.
+	if (spare !== null) await empty(spare);
+	return { ok: true };
 }
 
 export async function runDiskKeyChild(
@@ -522,6 +607,8 @@ export async function runDiskKeyChild(
 			return fetch(request, deps);
 		case "recovery":
 			return addRecovery(request, deps);
+		case "try":
+			return tryRecovery(request, deps);
 		case "adopt":
 			return adopt(request, deps);
 	}
@@ -541,7 +628,7 @@ export const cryptsetupAt =
 				stdio: ["pipe", "ignore", "ignore"],
 				env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL: "C" },
 			});
-			const kill = setTimeout(() => child.kill("SIGKILL"), 2 * 60_000);
+			const kill = setTimeout(() => child.kill("SIGKILL"), 60_000);
 			child.on("error", (error) => {
 				clearTimeout(kill);
 				reject(error);

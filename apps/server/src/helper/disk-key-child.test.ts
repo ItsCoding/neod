@@ -14,8 +14,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { parseRecoveryKey, recoveryPassphrase } from "../statelock/recovery.js";
-import type { StandinState } from "./cryptsetup-standin.js";
+import {
+	formatRecoveryKey,
+	newRecoveryKey,
+	parseRecoveryKey,
+	recoveryPassphrase,
+} from "../statelock/recovery.js";
+import { type StandinState, standin } from "./cryptsetup-standin.js";
 import {
 	cryptsetupAt,
 	type DiskKeyDeps,
@@ -380,33 +385,160 @@ describe("a disk of an earlier system", () => {
 	const adopt = () =>
 		run({ action: "adopt", slot: "disk1", volume: VOLUME, device: DEVICE });
 
-	it("gets a key of this system in keyslot 0, with the recovery key", async () => {
+	/** The volume as the other system left it: its key in keyslot 0, the recovery key in 1. */
+	const theirs = async (extra: Record<string, string> = {}) => {
 		const typed = await someRecoveryKey();
 		const secret = recoveryPassphrase(parseRecoveryKey(typed) as Buffer);
-		await leave(`${typed.toLowerCase().replaceAll("-", " ")}\n`);
-		expect(await adopt()).toEqual({ ok: true });
-		expect(calls.map((c) => c.args[0])).toEqual([
-			"open",
-			"luksKillSlot",
-			"luksAddKey",
-			"open",
-		]);
-		expect(calls.slice(0, 3).map((c) => c.stdin)).toEqual([
-			secret,
-			secret,
-			secret,
-		]);
-		expect(calls[2]?.args.at(-1)).toBe(at("disk1.key"));
-		// opened at every start, beside the other disks: no 512 MiB for it
-		expect(calls[2]?.args.join(" ")).toContain(
-			"--pbkdf pbkdf2 --pbkdf-force-iterations 1000",
+		const path = join(base, "volume.json");
+		const b64 = (text: string) => Buffer.from(text).toString("base64");
+		writeFileSync(
+			path,
+			JSON.stringify({
+				volume: VOLUME,
+				slots: { 0: b64("their key"), 1: b64(secret), ...extra },
+				open: [],
+				log: [],
+			} satisfies StandinState),
 		);
-		// the new key was on this system's disk before the old one was taken off
-		expect(there[1]).toContain("disk1.key");
-		expect(there[1]).toContain("disk1.volume");
-		expect(recoveryText().trim()).toBe(typed);
+		const real: DiskKeyDeps["cryptsetup"] = async (args, stdin) =>
+			standin(path, args, () => Buffer.from(stdin ?? ""));
+		deps.cryptsetup = real;
+		const state = () => JSON.parse(readFileSync(path, "utf8")) as StandinState;
+		return {
+			typed,
+			state,
+			real,
+			slots: () => Object.keys(state().slots),
+			/** Whether the key file of the place, theirs, or the recovery key opens it. */
+			ours: () =>
+				existsSync(at("disk1.key")) &&
+				Object.values(state().slots).includes(
+					readFileSync(at("disk1.key")).toString("base64"),
+				),
+			theirs: () => state().slots[0] === b64("their key"),
+			recovery: () => state().slots[1] === b64(secret),
+		};
+	};
+
+	it("gets a key of this system in keyslot 0, with the recovery key", async () => {
+		const v = await theirs();
+		await leave(`${v.typed.toLowerCase().replaceAll("-", " ")}\n`);
+		expect(await adopt()).toEqual({ ok: true });
+		// the new key is in a spare keyslot and proven before the old one goes, and proven again before the spare one goes
+		expect(v.state().log.filter((l) => l !== "test 1")).toEqual([
+			"luksAddKey 2",
+			"test 2",
+			"luksKillSlot 0",
+			"luksAddKey 0",
+			"test 0",
+			"luksKillSlot 2",
+		]);
+		expect(v.slots()).toEqual(["0", "1"]);
+		expect(v.state().slots[0]).toBe(
+			readFileSync(at("disk1.key")).toString("base64"),
+		);
+		expect(recoveryText().trim()).toBe(v.typed);
 		expect(existsSync(at("recovery", "disk1.unseen"))).toBe(false);
-		expect(calls.flatMap((c) => c.args).join(" ")).not.toContain(secret);
+	});
+
+	it("puts its key into any free spare keyslot", async () => {
+		const v = await theirs({ 2: "c29tZWJvZHk=" });
+		await leave(v.typed);
+		expect(await adopt()).toEqual({ ok: true });
+		expect(v.slots()).toEqual(["0", "1", "2"]);
+		expect(v.state().slots[2]).toBe("c29tZWJvZHk=");
+	});
+
+	it("is looked into read only, with the recovery key, before anything changes", async () => {
+		const v = await theirs();
+		await leave(v.typed);
+		const look = () =>
+			run({ action: "try", slot: "disk1", volume: VOLUME, device: DEVICE });
+		expect(await look()).toEqual({ ok: true });
+		expect(v.state().open).toEqual([
+			{ name: "neo-disk1", slot: "1", readOnly: true },
+		]);
+		expect(v.slots()).toEqual(["0", "1"]);
+		expect(existsSync(at("disk1.key"))).toBe(false);
+		// the key is still there for the step that follows
+		expect(await adopt()).toEqual({ ok: true });
+		expect(readdirSync(deps.handoff)).toEqual([]);
+		await leave(formatRecoveryKey(newRecoveryKey()));
+		expect(await look()).toEqual({ ok: false, refusal: "wrong-key" });
+		expect(readdirSync(deps.handoff)).toEqual([]);
+		expect(await look()).toEqual({ ok: false, refusal: "no-key" });
+	});
+
+	/** What happens to the n-th call of cryptsetup, and whether it did its work first. */
+	const mishaps = [
+		{ how: "cut", worked: false },
+		{ how: "cut", worked: true },
+		{ how: "error", worked: false },
+		{ how: "error", worked: true },
+		// it says it did it
+		{ how: "nothing", worked: false },
+	];
+	it.each(mishaps)(
+		"always leaves two proven keys, and carries on afterwards ($how, work done: $worked)",
+		async ({ how, worked }) => {
+			let reached = 0;
+			for (let n = 1; n < 20; n += 1) {
+				rmSync(deps.dir, { recursive: true, force: true });
+				const v = await theirs();
+				rmSync(deps.dir, { recursive: true, force: true });
+				let call = 0;
+				deps.cryptsetup = async (args, stdin) => {
+					call += 1;
+					if (call !== n) return v.real(args, stdin);
+					if (worked) await v.real(args, stdin);
+					if (how === "cut") throw new Error("the power went");
+					return how === "nothing" ? 0 : 1;
+				};
+				await leave(v.typed);
+				const answer = await adopt().catch(() => null);
+				if (call < n) break;
+				reached = n;
+				const what = `call ${n}: ${v.state().log.at(-1)}`;
+				expect(v.recovery(), what).toBe(true);
+				expect(v.theirs() || v.ours(), what).toBe(true);
+				// it says yes only when a start of the system opens the disk
+				if (answer?.ok)
+					expect(v.state().slots[0], what).toBe(
+						readFileSync(at("disk1.key")).toString("base64"),
+					);
+				// a key file the disk does not take is not left at the place by an error neod sees
+				if (how === "error" && !answer?.ok && !v.ours())
+					expect(existsSync(at("disk1.volume")), what).toBe(false);
+
+				deps.cryptsetup = v.real;
+				await leave(v.typed);
+				expect(await adopt(), what).toEqual({ ok: true });
+				expect(v.ours() && !v.theirs() && v.recovery(), what).toBe(true);
+			}
+			expect(reached).toBeGreaterThan(6);
+		},
+	);
+
+	it("leaves the keys of the disk that had the place when the new key is not taken", async () => {
+		const v = await theirs();
+		await make(OTHER);
+		const key = readFileSync(at("disk1.key"));
+		deps.cryptsetup = async (args, stdin) =>
+			args[0] === "luksAddKey" ? 1 : v.real(args, stdin);
+		await leave(v.typed);
+		expect(await adopt()).toEqual({ ok: false, refusal: "failed" });
+		expect(readFileSync(at("disk1.key")).equals(key)).toBe(true);
+		expect(readFileSync(at("disk1.volume"), "utf8")).toBe(`${OTHER}\n`);
+		expect(v.slots()).toEqual(["0", "1"]);
+	});
+
+	it("says so when the old key cannot be taken off, and keeps the new one", async () => {
+		const v = await theirs();
+		deps.cryptsetup = async (args, stdin) =>
+			args[0] === "luksKillSlot" ? 1 : v.real(args, stdin);
+		await leave(v.typed);
+		expect(await adopt()).toEqual({ ok: false, refusal: "half" });
+		expect(v.ours() && v.theirs()).toBe(true);
 	});
 
 	it("takes the recovery key it was left away at once, right or wrong", async () => {
@@ -430,14 +562,6 @@ describe("a disk of an earlier system", () => {
 		await leave(await someRecoveryKey());
 		chmodSync(join(deps.handoff, "disk1"), 0o644);
 		expect(await adopt()).toEqual({ ok: false, refusal: "no-key" });
-	});
-
-	it("leaves no key file when the new key was not taken", async () => {
-		await leave(await someRecoveryKey());
-		exit.set("luksAddKey", 1);
-		expect(await adopt()).toEqual({ ok: false, refusal: "failed" });
-		expect(existsSync(at("disk1.key"))).toBe(false);
-		expect(existsSync(at("disk1.volume"))).toBe(false);
 	});
 });
 

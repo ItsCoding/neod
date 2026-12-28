@@ -74,6 +74,10 @@ const KEY_REFUSALS: Record<
 		"That is not a recovery key. Check it for typing mistakes.",
 	],
 	"wrong-key": ["INVALID", "That recovery key does not open this disk"],
+	half: [
+		"UNAVAILABLE",
+		"This system's key is in the disk, but not yet where the start of the server uses it. Run the same command again.",
+	],
 	failed: ["UNAVAILABLE", KEYS_FAILED],
 };
 
@@ -184,11 +188,14 @@ export function createVolumes(deps: VolumeDeps, kit: DriveKit) {
 			})
 		).code === 0;
 
-	/** Runs the child that has the keys. Its two kinds of work need different things of the host. */
+	/**
+	 * Runs the child that has the keys. Its two kinds of work need different things of the host. Answers which volume the keys are
+	 * for, and whether they were moved to the place for it.
+	 */
 	async function keys(
 		scope: string,
 		request: DiskKeyRequest,
-	): Promise<string | null> {
+	): Promise<{ volume: string | null; moved: boolean }> {
 		const onDisk = "device" in request;
 		const out = await kit.unit(scope, {
 			kind: "write",
@@ -207,7 +214,7 @@ export function createVolumes(deps: VolumeDeps, kit: DriveKit) {
 						]),
 			],
 			// Longer than what it waits for itself, so that it is not cut off between two of its steps.
-			timeoutMs: onDisk ? 9 * MINUTE : MINUTE,
+			timeoutMs: onDisk ? 15 * MINUTE : MINUTE,
 			maxOutputBytes: 4096,
 			label: "disk keys",
 		});
@@ -219,7 +226,7 @@ export function createVolumes(deps: VolumeDeps, kit: DriveKit) {
 		}
 		if (answer === null) throw new NeoError("UNAVAILABLE", KEYS_FAILED);
 		if (!answer.ok) throw new NeoError(...KEY_REFUSALS[answer.refusal]);
-		return answer.volume ?? null;
+		return { volume: answer.volume ?? null, moved: answer.moved === true };
 	}
 
 	/**
