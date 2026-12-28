@@ -1,10 +1,11 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { DropError } from "./errors.js";
 import {
 	freeName,
 	normaliseName,
 	normaliseRelPath,
 	sanitiseName,
+	takenNames,
 } from "./names.js";
 
 describe("normaliseName", () => {
@@ -108,7 +109,7 @@ describe("characters that turn the reading direction", () => {
 
 describe("freeName", () => {
 	test("a name that is taken gets a number before its ending; case and spelling do not make a new name", () => {
-		const taken = new Set<string>();
+		const taken = takenNames();
 		expect(
 			["a.jpg", "A.JPG", "a.jpg", "notes", "notes", ".env", ".env"].map((n) =>
 				freeName(n, taken),
@@ -126,8 +127,31 @@ describe("freeName", () => {
 		expect(freeName("e\u0301.txt", taken)).toBe("e\u0301 (2).txt");
 	});
 
+	test("a name that looks numbered already is not given twice", () => {
+		const taken = takenNames();
+		expect(
+			["a (2).jpg", "a.jpg", "a.jpg", "a.jpg", "a (2).jpg"].map((n) =>
+				freeName(n, taken),
+			),
+		).toEqual([
+			"a (2).jpg",
+			"a.jpg",
+			"a (3).jpg",
+			"a (4).jpg",
+			"a (2) (2).jpg",
+		]);
+	});
+
+	test("thousands of files of one name are not counted from the start each time", () => {
+		const taken = takenNames();
+		const looks = vi.spyOn(taken.names, "has");
+		for (let i = 0; i < 5000; i++) freeName("image.jpg", taken);
+		expect(taken.names.size).toBe(5000);
+		expect(looks.mock.calls.length).toBeLessThan(5000 * 3);
+	});
+
 	test("the number still fits into 255 bytes", () => {
-		const taken = new Set<string>();
+		const taken = takenNames();
 		const long = `${"\u00e9".repeat(125)}.jpg`;
 		expect(freeName(long, taken)).toBe(long);
 		const second = freeName(long, taken);

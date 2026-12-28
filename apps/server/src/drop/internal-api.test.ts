@@ -551,6 +551,61 @@ describe("downloads", () => {
 		expect((await view({ range: "bytes=0-1,4-5" })).statusCode).toBe(200);
 	});
 
+	/** Holds every call of a storage method until `go`. */
+	const holdAll = (method: "headOf" | "openRead") => {
+		let go = () => {};
+		const held = new Promise<void>((resolve) => {
+			go = resolve;
+		});
+		const real = h.storage[method].bind(h.storage) as (
+			...args: unknown[]
+		) => Promise<never>;
+		const spy = vi
+			.spyOn(h.storage, method)
+			.mockImplementation(async (...args: unknown[]) => {
+				await held;
+				return real(...args);
+			});
+		return { go, spy };
+	};
+	const from = (n: number) => ({ [IP_HEADER]: `203.0.113.${n}` });
+
+	test("a guest has six previews open at once, all guests 24, and the places come back", async () => {
+		const { view } = await picture("a.jpg", jpeg);
+		const { go, spy } = holdAll("headOf");
+		const open = [1, 2, 3, 4].flatMap((n) =>
+			Array.from({ length: 6 }, () => view(from(n))),
+		);
+		await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(24));
+		expect((await view(from(1))).statusCode).toBe(429);
+		expect((await view(from(5))).statusCode).toBe(429);
+		go();
+		for (const res of await Promise.all(open)) expect(res.statusCode).toBe(200);
+		await vi.waitFor(async () =>
+			expect((await view(from(1))).statusCode).toBe(200),
+		);
+	});
+
+	test("one address has 60 downloads open at once; another address still gets its file", async () => {
+		const { grant, item } = await downloadLink("a.txt", "abc");
+		const get = (n: number) =>
+			app.inject({
+				method: "GET",
+				url: `/item/${item.id}/content`,
+				headers: withGrant(grant, from(n)),
+			});
+		const { go, spy } = holdAll("openRead");
+		const open = Array.from({ length: 60 }, () => get(1));
+		await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(60));
+		expect((await get(1)).statusCode).toBe(429);
+		const other = get(2);
+		await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(61));
+		go();
+		expect((await other).body).toBe("abc");
+		await Promise.all(open);
+		await vi.waitFor(async () => expect((await get(1)).statusCode).toBe(200));
+	});
+
 	test("the link of another file does not show it", async () => {
 		const mine = await picture("a.jpg", jpeg);
 		const { grant } = await downloadLink("b.txt", "bbb");

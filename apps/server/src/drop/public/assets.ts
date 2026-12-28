@@ -195,6 +195,8 @@ const UPLOAD_SOURCE = `"use strict";
 
   var queue = Promise.resolve();
   function add(files) {
+    // a new try starts clean: a file that failed before does not keep the page from saying that these have arrived
+    if (pending === 0) failed = 0;
     Array.prototype.forEach.call(files, function (file) {
       var ui = row(file);
       if (file.size > remaining) {

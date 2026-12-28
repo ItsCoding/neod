@@ -99,9 +99,13 @@ export function busyPage(lang: Lang, base: string): string {
 		lang,
 		t.busyTitle,
 		`${head(icon("clock"), t.busyTitle, t.busyText)}
-<a class="button big" href="${esc(base)}">${t.backToRoom}</a>`,
+<a class="button big" href="${esc(base)}">${t.back}</a>`,
 	);
 }
+
+/** Downloads and the password form work without scripts; sending and rooms do not, and say so. */
+const needsScript = (t: PageTexts): string =>
+	`<noscript><p class="error">${t.needsScript}</p></noscript>`;
 
 /** What a download is, by the end of its name. */
 const KINDS: [RegExp, IconName, keyof PageTexts][] = [
@@ -183,6 +187,7 @@ ${until(lang, view.expiresAt)}`,
 		lang,
 		view.title,
 		`${head('<span id="send-icon" class="i i-upload" aria-hidden="true"></span>', esc(view.title), say, "send")}
+${needsScript(t)}
 <div id="drop-upload" data-base="${esc(base)}" data-remaining="${view.remainingBytes}"${chunkBytes === undefined ? "" : ` data-chunk="${chunkBytes}"`}>
 <div id="drop-zone" data-kind="drop">
 <input id="drop-input" class="offscreen" type="file" multiple>
@@ -228,6 +233,7 @@ export function roomPage(
 		view.title,
 		`<div id="room" data-base="${esc(base)}" data-direct="${view.directAllowed ? "1" : "0"}">
 ${head(icon("users"), esc(view.title), say)}
+${needsScript(t)}
 <form id="room-join">
 <label for="room-name">${t.yourName}</label>
 <input id="room-name" name="name" maxlength="40" autocomplete="nickname" placeholder="${t.guest}">

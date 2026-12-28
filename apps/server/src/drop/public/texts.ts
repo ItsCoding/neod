@@ -75,10 +75,12 @@ const pagesEn = {
 	join: "Enter the room",
 	add: "Add files",
 	inRoom: "In this room",
-	busyTitle: "Already downloading",
+	busyTitle: "Try again in a moment",
 	busyText:
-		"You are downloading everything in this room already. Wait until that is done, then try again.",
-	backToRoom: "Back to the room",
+		"You are downloading from here already, or many others are right now. Try again when that is done.",
+	back: "Back",
+	needsScript:
+		"This page needs JavaScript. Turn it on in your browser, then open the link again.",
 	write: "Write something",
 	writeHint: "Text or a link",
 	send: "Send",
@@ -129,10 +131,12 @@ const pagesDe: PageTexts = {
 	join: "Raum betreten",
 	add: "Dateien hinzufügen",
 	inRoom: "In diesem Raum",
-	busyTitle: "Download läuft schon",
+	busyTitle: "Versuch es gleich noch einmal",
 	busyText:
-		"Du lädst schon alles aus diesem Raum herunter. Warte, bis das fertig ist, und versuch es dann noch einmal.",
-	backToRoom: "Zurück zum Raum",
+		"Du lädst hier schon etwas herunter, oder es sind gerade viele andere. Versuch es noch einmal, wenn das fertig ist.",
+	back: "Zurück",
+	needsScript:
+		"Diese Seite braucht JavaScript. Schalte es im Browser ein und öffne den Link dann noch einmal.",
 	write: "Schreib etwas",
 	writeHint: "Text oder ein Link",
 	send: "Senden",

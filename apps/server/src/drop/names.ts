@@ -68,17 +68,30 @@ export function sanitiseName(raw: string): string {
 	return name.replace(/[. ]+$/, "") || "file";
 }
 
+/** The names an archive has so far, and for a name that came more than once the number that is tried next. */
+export interface TakenNames {
+	names: Set<string>;
+	next: Map<string, number>;
+}
+export const takenNames = (): TakenNames => ({
+	names: new Set(),
+	next: new Map(),
+});
+
 /**
  * `name`, or `name (2)`, `name (3)` before its ending when it is taken. Two names that differ in case alone are one name: the
- * guest may unpack on Windows or a Mac. `taken` gets the answer.
+ * guest may unpack on Windows or a Mac. `taken` gets the answer, and remembers how far it counted: thousands of files of one
+ * name are not counted from the start each time.
  */
-export function freeName(name: string, taken: Set<string>): string {
+export function freeName(name: string, taken: TakenNames): string {
+	const key = (n: string) => n.normalize("NFC").toLowerCase();
 	const dot = name.lastIndexOf(".");
 	const end = dot > 0 ? name.slice(dot) : "";
 	const stem = Array.from(dot > 0 ? name.slice(0, dot) : name);
 	let free = name;
-	for (let n = 2; taken.has(free.normalize("NFC").toLowerCase()); n++) {
-		const rest = ` (${n})${end}`;
+	let n = taken.next.get(key(name)) ?? 2;
+	while (taken.names.has(key(free))) {
+		const rest = ` (${n++})${end}`;
 		// the number must fit too, and no character is split
 		while (
 			stem.length > 1 &&
@@ -87,7 +100,8 @@ export function freeName(name: string, taken: Set<string>): string {
 			stem.pop();
 		free = stem.join("") + rest;
 	}
-	taken.add(free.normalize("NFC").toLowerCase());
+	if (free !== name) taken.next.set(key(name), n);
+	taken.names.add(key(free));
 	return free;
 }
 

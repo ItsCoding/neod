@@ -64,10 +64,25 @@ function pick(answers: (path: string) => number, lang = "en") {
 	input.files = [{ name: "a.txt", size: 0 }];
 	input.listeners.change?.();
 	const note = () => at("drop-list").children[0]?.children[2]?.textContent;
-	return { at, calls, waits, note };
+	const again = () => input.listeners.change?.();
+	return { at, calls, waits, note, again };
 }
 
 describe("the upload script", () => {
+	it("says that the files have arrived when a second try worked", async () => {
+		let status = 500;
+		const p = pick(() => status);
+		await vi.waitFor(() =>
+			expect(p.at("drop-list").children[0]?.className).toBe("failed"),
+		);
+		expect(p.at("send-more").hidden).toBe(false);
+		p.at("send-more").hidden = true;
+		status = 200;
+		p.at("drop-input").files = [{ name: "a.txt", size: 0 }];
+		p.again();
+		await vi.waitFor(() => expect(p.at("send-more").hidden).toBe(false));
+	});
+
 	it("waits and asks again while the server is still busy with a file", async () => {
 		let begins = 0;
 		const p = pick((path) =>

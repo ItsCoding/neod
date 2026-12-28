@@ -24,7 +24,7 @@ import {
 	STATE_LOCK_CONF,
 	TargetResolver,
 } from "./files/target.js";
-import { freeName } from "./names.js";
+import { freeName, takenNames } from "./names.js";
 
 export {
 	DEFAULT_LOCAL_ROOT,
@@ -338,7 +338,7 @@ export class DropStorage {
 	): Promise<ZipResult> {
 		const { client } = await this.files();
 		const parts: ZipParts = { items: [], sources: new Map(), skipped: 0 };
-		const taken = new Set<string>();
+		const taken = takenNames();
 		for (const { relPath, name, folder } of list) {
 			try {
 				if (folder) {

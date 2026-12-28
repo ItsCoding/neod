@@ -126,6 +126,19 @@ describe("a download link", () => {
 		).toBeUndefined();
 	});
 
+	test("says so when too many downloads run, with the way back to the link", async () => {
+		rig.fake.links.push(fileLink());
+		const cookie = cookieOf(await rig.get(`/l/${TOKEN}`));
+		rig.fake.full = true;
+		const res = await rig.get(`/l/${TOKEN}/item/I1/content`, {
+			headers: { cookie },
+		});
+		expect(res.statusCode).toBe(429);
+		expect(res.body).toContain("Try again in a moment");
+		expect(res.body).toContain(`href="/l/${TOKEN}"`);
+		headersOk(res.headers);
+	});
+
 	test("shows no preview without the grant, or of another link's file", async () => {
 		rig.fake.links.push(fileLink());
 		const cookie = cookieOf(await rig.get(`/l/${TOKEN}`));

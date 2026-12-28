@@ -31,6 +31,8 @@ export interface ForwardOptions {
 	timeoutMs?: number;
 	/** A call that stays open (a room's event stream): it has its own connections, so streams cannot use up those of the short calls. */
 	stream?: boolean;
+	/** The bytes of a file, either way: open as long as the guest's line needs, so it has its own connections too. */
+	transfer?: boolean;
 }
 
 /** What the public server needs of neo; tests give it a fake. */
@@ -62,6 +64,11 @@ async function readBody(res: IncomingMessage): Promise<Buffer | undefined> {
 
 export class SocketApi implements DropApi {
 	private readonly agent = new Agent({ keepAlive: true, maxSockets: 64 });
+	/** More than neod lets guests hold open (`internal-api.ts`), so what waits here is only ever another transfer. */
+	private readonly transferAgent = new Agent({
+		keepAlive: true,
+		maxSockets: 256,
+	});
 	/** One connection per open room page (at most 50 members per room); none is kept for another call. */
 	private readonly streamAgent = new Agent({
 		keepAlive: false,
@@ -78,6 +85,7 @@ export class SocketApi implements DropApi {
 
 	close(): void {
 		this.agent.destroy();
+		this.transferAgent.destroy();
 		this.streamAgent.destroy();
 	}
 
@@ -167,7 +175,11 @@ export class SocketApi implements DropApi {
 					method: options.method,
 					path: options.path,
 					headers,
-					agent: options.stream ? this.streamAgent : this.agent,
+					agent: options.stream
+						? this.streamAgent
+						: options.transfer
+							? this.transferAgent
+							: this.agent,
 				},
 				started,
 			);
@@ -176,11 +188,15 @@ export class SocketApi implements DropApi {
 					req.destroy(new Error("neod did not answer")),
 				);
 			}
-			if (options.stream) {
-				starting = setTimeout(
-					() => req.destroy(new Error("neod did not answer")),
-					this.streamStartMs,
-				);
+			// (a request's own timeout only starts once it has a connection)
+			const startMs = options.stream ? this.streamStartMs : options.timeoutMs;
+			if (startMs !== undefined) {
+				starting = setTimeout(() => {
+					const late = new Error("neod did not answer");
+					req.destroy(late);
+					// a request that still waits for a connection says nothing about its end until it gets one
+					reject(late);
+				}, startMs);
 			}
 			req.on("error", (error) => {
 				if (starting) clearTimeout(starting);

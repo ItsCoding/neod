@@ -52,14 +52,26 @@ import {
 import { type DropLinks, linkUploadOwner } from "./links.js";
 import { sanitiseName } from "./names.js";
 import { type DropRooms, roomUploadOwner } from "./rooms.js";
+import { Slots } from "./slots.js";
 import type { DropStorage } from "./storage.js";
 import type { DropUploads } from "./uploads.js";
 import { liveItem } from "./view.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** Previews one guest of a link has open at once, and all guests together (the public service has 64 connections to neod). */
+/**
+ * Answers that stay open as long as a guest likes, for one address and for all guests together. The guests of a venue share one
+ * address, so an address gets more than the 50 people a room holds. The public service has connections for all of them and for
+ * uploads beside them, and others for the pages.
+ */
+const TRANSFERS_PER_ADDRESS = 60;
+const TRANSFERS_ALL = 200;
+/** Previews one guest of a link has open at once, and all guests together. */
 const VIEWS_PER_GUEST = 6;
 const VIEWS_ALL = 24;
+/** Whole rooms: each reads every file of the room. Open at once for one address and in all, and begun in 15 minutes. */
+const ZIPS_PER_ADDRESS = 10;
+const ZIPS_ALL = 24;
+const ZIP_STARTS = 120;
 /** A folder's file list in the answer of `/resolve`. */
 const LIST_LIMIT = 500;
 /** What may wait unread on a room stream before it is cut (a client that does not read). */
@@ -628,6 +640,14 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 			}
 		});
 
+		const transfers = new Slots(TRANSFERS_PER_ADDRESS, TRANSFERS_ALL);
+		const addressOf = (request: FastifyRequest) => {
+			const ip = request.headers[IP_HEADER];
+			return limitKeyOf(typeof ip === "string" ? ip : "");
+		};
+		const tooMany = (reply: FastifyReply) =>
+			reply.code(429).send({ error: "Too many downloads at once" });
+
 		const download =
 			(zip: boolean) =>
 			async (request: FastifyRequest, reply: FastifyReply) => {
@@ -645,6 +665,8 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 					return neutral(reply);
 				}
 				if ((row.kind === "folder") !== zip) return neutral(reply);
+				if (!transfers.hold(addressOf(request), reply.raw))
+					return tooMany(reply);
 				const secure = (r: FastifyReply) =>
 					r
 						.header("x-content-type-options", "nosniff")
@@ -690,8 +712,7 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 		 * The picture or video of a link's page. Never of a room: what a guest sent there is not shown by neod's page. A player
 		 * keeps requests open as long as it likes, so a guest has a few at a time, and all guests together leave room for others.
 		 */
-		const viewing = new Map<string, number>();
-		let viewers = 0;
+		const views = new Slots(VIEWS_PER_GUEST, VIEWS_ALL);
 		scope.get("/item/:id/view", async (request, reply) => {
 			const who = principalOf(request);
 			const params = IdParams.safeParse(request.params);
@@ -710,19 +731,8 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 				row.relPath === null
 			)
 				return neutral(reply);
-			const ip = request.headers[IP_HEADER];
-			const guest = `${who.link.id}|${limitKeyOf(typeof ip === "string" ? ip : "")}`;
-			const open = viewing.get(guest) ?? 0;
-			if (open >= VIEWS_PER_GUEST || viewers >= VIEWS_ALL)
-				return reply.code(429).send({ error: "Too many previews" });
-			viewing.set(guest, open + 1);
-			viewers++;
-			reply.raw.once("close", () => {
-				viewers--;
-				const left = (viewing.get(guest) ?? 1) - 1;
-				if (left > 0) viewing.set(guest, left);
-				else viewing.delete(guest);
-			});
+			if (!views.hold(`${who.link.id}|${addressOf(request)}`, reply.raw))
+				return tooMany(reply);
 			try {
 				const preview = await previewOf(row.relPath);
 				if (!preview) return neutral(reply);
@@ -800,21 +810,25 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 				.send({ view: roomViewOf(found.room) });
 		});
 
-		/** Guests who are taking a whole room right now: one at a time each, for it reads every file. */
-		const zipping = new Set<string>();
+		// A whole room reads every file of it: one at a time for each guest, and not over and over from one address.
+		const zipping = new Slots(1, ZIPS_ALL);
+		const zipsFrom = new Slots(ZIPS_PER_ADDRESS, ZIPS_ALL);
+		const zipStarts = new RateLimiter(ZIP_STARTS);
 		scope.get("/room/zip", async (request, reply) => {
-			const found = roomOf(request, reply, false);
-			if (!found) return reply;
-			const ip = request.headers[IP_HEADER];
-			const guest = `${found.room.id}|${
-				found.member?.id ?? limitKeyOf(typeof ip === "string" ? ip : "")
-			}`;
-			if (zipping.has(guest))
-				return reply.code(429).send({ error: "One download at a time" });
+			const found = roomOf(request, reply, true);
+			if (!found?.member) return reply;
 			const files = found.rooms.files(found.room.id);
 			if (files.length === 0) return neutral(reply);
-			zipping.add(guest);
-			reply.raw.once("close", () => zipping.delete(guest));
+			const address = addressOf(request);
+			const now = deps.clock();
+			if (
+				zipStarts.blocked(address, now) ||
+				!zipping.hold(found.member.id, reply.raw) ||
+				!zipsFrom.hold(address, reply.raw) ||
+				!transfers.hold(address, reply.raw)
+			)
+				return tooMany(reply);
+			zipStarts.fail(address, now);
 			try {
 				const made = await deps.storage.zipItems(files);
 				// the guest may have left while the files were looked up

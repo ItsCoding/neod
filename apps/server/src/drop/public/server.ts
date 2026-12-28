@@ -598,6 +598,7 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 					path,
 					grant: start.grant,
 					ip: start.ip,
+					transfer: true,
 					headers: {
 						...(request.method === "HEAD" ? { [PROBE_HEADER]: "1" } : {}),
 						...(view && range !== undefined && RANGE.test(range)
@@ -610,11 +611,14 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 					up.resume();
 					// nobody reads the answer for a picture: no page
 					if (view) return neutral(reply, status === 416 ? 416 : 404);
-					// the guest is taking the whole room already, and is told so: the page they came from is a room they are in
-					if (up.statusCode === 429)
+					// the guest, or all of them together, are taking as much as neod gives out at once, and are told so
+					if (status === 429)
 						return html(
 							reply.code(429),
-							busyPage(langOf(reply), `/r/${start.params.token}`),
+							busyPage(
+								langOf(reply),
+								`/${request.url.startsWith("/r/") ? "r" : "l"}/${start.params.token}`,
+							),
 						);
 					return neutral(reply);
 				}
@@ -661,6 +665,7 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 				ip: start.ip,
 				headers: call.headers,
 				body: call.body,
+				transfer: call.body !== undefined && !Buffer.isBuffer(call.body),
 			});
 			const status = up.statusCode ?? 0;
 			if (!PASSED_STATUS.has(status)) {

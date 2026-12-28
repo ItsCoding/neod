@@ -48,7 +48,8 @@ back too, unless you untick that. If something new hands the file out by the tim
 asked again. A file taken back while the copy for a link is still being made stops that link.
 
 When more than three files came through one link or into one room, the newest keeps its row and the rest are one row under it,
-with **Show them** and **Download all** (one zip). A search shows what it found, not folded.
+with **Show them** and **Download all** (one zip of the newest 5,000 files). Texts keep their own rows. A search shows what it
+found, not folded.
 
 ## What Drop does
 
@@ -119,11 +120,14 @@ It names the reasons a link may not open, the same ones every time.
 The guest pages say what is there, how large it is and until when it is there, with one button. A page to send files through says
 so when everything has arrived, and offers to send more. In a room a guest sees who is there and what was sent, newest first. When
 the password of a room changes while a guest is in it, the page says the room asks for its password again. A room with two or
-more files has **Download all**: one zip of them, one at a time for each guest.
+more files has **Download all**: one zip of them, one at a time for each guest who entered the room.
 
 A link to one picture or video shows it above the button: JPEG, PNG, GIF and WebP up to 25 MiB, MP4 and WebM of any size. neod tells
 the type by the first bytes of the file, not by its name. Anything else, such as an SVG, a web page or a PDF, has only the button,
-and so do folders and rooms. Showing a picture or video does not count as a download.
+and so do folders and rooms. Showing a picture or video does not count as a download, and neither does saving it from the page itself:
+your list then says "Opened, not downloaded".
+
+Sending files and rooms need JavaScript; a page says so where it is off.
 
 The pages are in German when the browser asks for German first, else in English. They load nothing from outside, and downloads and
 the password form work without scripts.
@@ -163,6 +167,7 @@ phone is lost. One request carries at most 2,000,000,000 bytes and 50 files.
 | Live streams | 3 per person (a page, and one that is still dying after a network change), 100 per room |
 | Joins | 60 per address and room in 15 minutes |
 | Room sockets | 60 open per address (an IPv6 guest counts as its whole /64). Each socket takes 10 messages a second, a message is at most 64 KiB, and a socket that is silent for 120 seconds is closed |
+| Downloads open at once | 60 per address, 200 for all guests together; a whole room as a zip: 10 per address, 24 for all, and 120 begun per address in 15 minutes |
 | Pictures and videos shown on a link's page | 6 requests open at once per guest and link, 24 for all guests together |
 | Room feed | the newest 500 items; a room remembers the last 100 "sent directly" entries |
 

@@ -23,7 +23,7 @@ export function createDownloadedNotice(deps: DownloadedNoticeDeps) {
 			if (told.has(link.id)) return;
 			// before the message goes out: two downloads that end together are one message
 			told.set(link.id, now);
-			const { idle } = await deps.notify.send(
+			const { delivered } = await deps.notify.send(
 				{
 					key: `drop.downloaded:${link.id}`,
 					kind: "drop.downloaded",
@@ -33,8 +33,8 @@ export function createDownloadedNotice(deps: DownloadedNoticeDeps) {
 				},
 				{ only: "push" },
 			);
-			// no device gets push messages: nothing was said
-			if (idle) told.delete(link.id);
+			// no device gets push messages, or none could be reached: nothing was said
+			if (delivered === 0) told.delete(link.id);
 		} catch (error) {
 			deps.log?.("drop: the message about a download could not be sent", {
 				code: (error as { code?: string }).code ?? "unknown",

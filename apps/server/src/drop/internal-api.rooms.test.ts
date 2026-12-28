@@ -583,7 +583,9 @@ describe("uploads and downloads in a room", () => {
 		const other = await guestIn({ title: "Other" }, "Eve");
 		await upload(other.memberGrant, "secret.txt", Buffer.from("not yours"));
 
-		for (const grant of [room.memberGrant, room.grant]) {
+		// who opened the link and did not enter is nobody the room shows: they get nothing
+		expect((await all(room.grant)).statusCode).toBe(404);
+		for (const grant of [room.memberGrant, ben.grant]) {
 			const res = await all(grant);
 			expect(res.statusCode).toBe(200);
 			expect(res.headers["content-type"]).toBe("application/zip");
@@ -635,6 +637,33 @@ describe("uploads and downloads in a room", () => {
 		expect((await all(ben.grant)).statusCode).toBe(200);
 		go();
 		expect((await first).statusCode).toBe(200);
+		await vi.waitFor(async () =>
+			expect((await all(room.memberGrant)).statusCode).toBe(200),
+		);
+	});
+
+	test("one address takes ten whole rooms at a time, however many names it entered under", async () => {
+		const room = await guestIn();
+		await upload(room.memberGrant, "a.txt", Buffer.from("a"));
+		const others = await Promise.all(
+			Array.from({ length: 10 }, (_, i) => joinRoom(room.grant, `G${i}`)),
+		);
+		let go = () => {};
+		const held = new Promise<void>((resolve) => {
+			go = resolve;
+		});
+		const zipItems = h.storage.zipItems.bind(h.storage);
+		const slow = vi
+			.spyOn(h.storage, "zipItems")
+			.mockImplementation(async (list) => {
+				await held;
+				return zipItems(list);
+			});
+		const open = others.map((o) => all(o.grant));
+		await vi.waitFor(() => expect(slow).toHaveBeenCalledTimes(10));
+		expect((await all(room.memberGrant)).statusCode).toBe(429);
+		go();
+		for (const res of await Promise.all(open)) expect(res.statusCode).toBe(200);
 		await vi.waitFor(async () =>
 			expect((await all(room.memberGrant)).statusCode).toBe(200),
 		);

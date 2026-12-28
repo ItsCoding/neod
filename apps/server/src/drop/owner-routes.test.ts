@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { CHUNK_MAX_BYTES } from "@neo/shared";
 import Fastify, { type FastifyInstance } from "fastify";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { lanOf } from "../../test/signin.js";
 import type { Auth } from "../auth/sessions.js";
 import type { Csrf } from "../csrf.js";
@@ -499,6 +499,30 @@ describe("everything received through one link or room", () => {
 		await sent("mine.txt", "m", { roomId: room.room.id }, "owner");
 		const zip = await get(url(`?room=${room.room.id}`));
 		expect(readZip(zip.rawPayload).map((e) => e.name)).toEqual(["guest.txt"]);
+	});
+
+	test("runs once at a time, says so, and is free again afterwards", async () => {
+		const { link } = await h.links.create({ kind: "upload", title: "Wedding" });
+		await sent("a.jpg", "one", { linkId: link.id });
+		let go = () => {};
+		const held = new Promise<void>((resolve) => {
+			go = resolve;
+		});
+		const zipItems = h.storage.zipItems.bind(h.storage);
+		const slow = vi
+			.spyOn(h.storage, "zipItems")
+			.mockImplementationOnce(async (list) => {
+				await held;
+				return zipItems(list);
+			});
+		const first = get(url(`?link=${link.id}`));
+		await vi.waitFor(() => expect(slow).toHaveBeenCalledTimes(1));
+		expect((await get(url(`?link=${link.id}`))).statusCode).toBe(429);
+		go();
+		expect((await first).statusCode).toBe(200);
+		await vi.waitFor(async () =>
+			expect((await get(url(`?link=${link.id}`))).statusCode).toBe(200),
+		);
 	});
 
 	test("needs a session and exactly one link or room, and says when there is nothing", async () => {

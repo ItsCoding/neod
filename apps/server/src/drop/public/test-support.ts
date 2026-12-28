@@ -51,6 +51,8 @@ export interface FakeNeo {
 	hostname: string | null;
 	/** The uploads that were committed: name and bytes. */
 	committed: { linkId: string; name: string; data: Buffer }[];
+	/** neod gives out as many downloads as it does at once. */
+	full?: boolean;
 	/** Makes the next answers of /resolve slow or fail. */
 	down: boolean;
 }
@@ -164,6 +166,7 @@ export async function startFakeNeo(): Promise<{
 			const id = (request.params as { id: string }).id;
 			if (!link?.item || link.item.id !== id) return gone(reply);
 			if ((link.item.kind === "folder") !== zip) return gone(reply);
+			if (fake.full) return reply.code(429).send({ error: "full" });
 			secure(reply, {
 				"content-type": zip ? "application/zip" : "application/octet-stream",
 				"content-disposition": `attachment; filename="${link.item.name}"`,
