@@ -6,7 +6,7 @@ export const DEFAULT_RESERVE_PERCENT = 10;
 
 /**
  * What the host has and what the machines are promised: vCPUs and memory of every machine (running or not), the
- * disk capacity they could grow to against the pool, and the free-space reserve.
+ * disk capacity they could grow to against the pool (a disk on a data disk is not in that pool), and the free-space reserve.
  */
 export function computeCapacity(
 	caps: VmCapabilities,
@@ -21,7 +21,7 @@ export function computeCapacity(
 		availableBytes: vms?.availableBytes ?? 0,
 	};
 	const provisionedBytes = machines.reduce(
-		(sum, m) => sum + m.diskCapacityBytes,
+		(sum, m) => sum + m.diskCapacityBytes - (m.dataDiskBytes ?? 0),
 		0,
 	);
 	const reserveBytes = Math.floor((pool.capacityBytes * reservePercent) / 100);

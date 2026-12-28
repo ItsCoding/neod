@@ -8,6 +8,7 @@ import {
 	type PausedReason,
 	type PowerAction,
 	type SnapshotSupport,
+	slotOfPool,
 } from "@neo/shared";
 import { type ParsedDomain, parseDomainXml, parseDomstate } from "./parse.js";
 import { assertDomainName, isAmbiguousDomainRef, type Virsh } from "./virsh.js";
@@ -123,9 +124,16 @@ export interface DomainSnapshotData {
 	disks: Disk[];
 }
 
+/** What the disks on data disks can grow to: that is not promised by the machine storage. */
+export const onDataDisks = (
+	disks: Pick<Disk, "pool" | "capacityBytes">[],
+): number =>
+	disks.reduce((sum, d) => sum + (slotOfPool(d.pool) ? d.capacityBytes : 0), 0);
+
 export function toMachine(data: DomainSnapshotData): Machine {
 	const { parsed, disks } = data;
 	const writable = disks.filter((d) => !d.readonly);
+	const dataDiskBytes = onDataDisks(writable);
 	return {
 		id: parsed.uuid,
 		name: parsed.name,
@@ -140,6 +148,7 @@ export function toMachine(data: DomainSnapshotData): Machine {
 		memoryMiB: Math.round(parsed.currentMemoryKiB / 1024),
 		maxMemoryMiB: Math.round(parsed.memoryKiB / 1024),
 		diskCapacityBytes: writable.reduce((sum, d) => sum + d.capacityBytes, 0),
+		...(dataDiskBytes > 0 ? { dataDiskBytes } : {}),
 		diskAllocationBytes: writable.reduce(
 			(sum, d) => sum + d.allocationBytes,
 			0,

@@ -305,6 +305,8 @@ export const Machine = z.object({
 	memoryMiB: count,
 	maxMemoryMiB: count,
 	diskCapacityBytes: count,
+	/** The part of `diskCapacityBytes` that lies on data disks; absent when there is none. */
+	dataDiskBytes: count.optional(),
 	diskAllocationBytes: count,
 	ip: z.string().nullable(),
 	ipSource: z.enum(["agent", "lease", "arp"]).nullable(),

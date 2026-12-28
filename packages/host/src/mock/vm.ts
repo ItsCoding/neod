@@ -48,6 +48,7 @@ import {
 	MergeRefused,
 	retireOnLayer,
 } from "../libvirt/backup-layer.js";
+import { onDataDisks } from "../libvirt/domains.js";
 import {
 	firmwareHoldersOf,
 	holdersIn,
@@ -689,6 +690,9 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		const d = structuredClone(r.detail);
 		const writable = d.disks.filter((disk) => !disk.readonly);
 		d.diskCapacityBytes = writable.reduce((sum, x) => sum + x.capacityBytes, 0);
+		const dataDiskBytes = onDataDisks(writable);
+		if (dataDiskBytes > 0) d.dataDiskBytes = dataDiskBytes;
+		else delete d.dataDiskBytes;
 		d.diskAllocationBytes = writable.reduce(
 			(sum, x) => sum + x.allocationBytes,
 			0,
