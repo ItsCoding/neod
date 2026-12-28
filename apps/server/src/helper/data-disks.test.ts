@@ -219,6 +219,7 @@ describe("datadisk.erase", () => {
 			driveId: SDB,
 			expect: sdbId(r.world),
 			encrypted: false,
+			headerMissed: false,
 		});
 		expect(r.world.wrote).toEqual([
 			DATA_DISK_BINS.wipefs,

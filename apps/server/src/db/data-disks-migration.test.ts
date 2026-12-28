@@ -48,6 +48,8 @@ describe("migration data_disks", () => {
 			{
 				...row,
 				encrypted: false,
+				headerHere: false,
+				headerShare: null,
 				ejected: false,
 				finished: false,
 				lastMountedAt: null,

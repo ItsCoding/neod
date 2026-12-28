@@ -250,12 +250,13 @@ on a disk anyone can read would protect nothing. A disk you keep with its files 
 - **The header** of the disk holds what its keys open. When that part of the disk is damaged, nothing opens it without a copy, so neod
   keeps two: `/etc/neo/disk-keys/disk1.header` on the system disk, and one on the backup share (the one of the Docker backups), in
   the folder `neo-disk-headers`, encrypted with the disk's own recovery key and named after the id of the encrypted partition. Both are
-  made when a disk is set up or used again, and the older ones of that disk go. When there was no share, or it did not answer, the
-  job says so; `sudo neo disks header-backup disk1` makes the copy then. How to put one back is below.
+  made when a disk is set up or used again, and the older ones of that disk go. When one could not be
+  made, the job says which and why; `sudo neo disks header-backup disk1` makes what is missing then, neod does not try again by itself.
+  How to put one back is below.
 - **On a new system**: `sudo neo disks use-again disk1 /dev/sdb1` asks for the recovery key, gives the disk a key of the new system in
   place of the old one, and connects it with its files. `lsblk -f` shows the partition (`crypto_LUKS`). neod looks into the disk
   first and changes nothing on it unless it finds its own marker there, so another encrypted disk, also the system disk of another
-  server, is left as it is. A command that was cut off can be run again.
+  server, is left as it is. A command that was cut off can be run again and finishes what is left to do.
 - **Forgetting a disk and uninstalling neod** close the disk and leave its keys, also with `--purge-data`: without them only the
   recovery key opens it. Remove them by hand when you do not need the disk. When another disk is set up at the same place, the older
   keys go to `/etc/neo/disk-keys/old`. `sudo neo disks use-again` connects a forgotten disk again, at any free place, without the

@@ -10,6 +10,7 @@ import {
 	DataDiskEraseResult,
 	DataDiskFolderArgs,
 	DataDiskHeaderArgs,
+	DataDiskHeaderResult,
 	DataDiskPeekArgs,
 	DataDiskPeekResult,
 	DataDiskRestoreArgs,
@@ -789,8 +790,8 @@ export const HELPER_OPS = {
 	},
 	"datadisk.header": {
 		args: DataDiskHeaderArgs,
-		result: HelperOk,
-		timeoutMs: 240_000,
+		result: DataDiskHeaderResult,
+		timeoutMs: 20 * 60_000,
 	},
 	"datadisk.status": {
 		args: DataDiskStatusArgs,

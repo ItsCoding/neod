@@ -6,6 +6,8 @@ import {
 	type DataDiskEraseArgs,
 	type DataDiskEraseResult,
 	type DataDiskFs,
+	type DataDiskHeaderArgs,
+	type DataDiskHeaderResult,
 	type DataDiskPeekArgs,
 	type DataDiskPeekResult,
 	type DataDiskRestoreArgs,
@@ -87,7 +89,7 @@ export interface MockDataDisks {
 	detach(args: { slot: DataSlot }): { ok: true };
 	restore(args: DataDiskRestoreArgs): { ok: true; mounted: boolean };
 	folder(args: { slot: DataSlot; folder: "apps" | "drop" }): { ok: true };
-	header(args: { slot: DataSlot; share: string }): { ok: true };
+	header(args: DataDiskHeaderArgs): DataDiskHeaderResult;
 	status(): DataDiskStatus;
 }
 
@@ -269,6 +271,7 @@ export function createMockDataDisks(
 				driveId,
 				expect: driveLayoutDigest(drive),
 				encrypted: opts.encrypted === true,
+				headerMissed: false,
 			};
 		},
 
@@ -424,10 +427,10 @@ export function createMockDataDisks(
 			return { ok: true };
 		},
 
-		header({ slot }) {
+		header({ slot, share }) {
 			if (slotAt(slot).volume === null)
 				throw new NeoError("INVALID", "That disk is not encrypted");
-			return { ok: true };
+			return { here: true, shared: share !== null, olderLeft: false };
 		},
 
 		status() {

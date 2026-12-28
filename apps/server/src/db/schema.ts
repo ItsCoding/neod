@@ -4493,6 +4493,11 @@ export const dataDisk = sqliteTable(
 		encrypted: integer("encrypted", { mode: "boolean" })
 			.notNull()
 			.default(false),
+		/** Encrypted only: there is a copy of its header on this system, and the share that got one last. */
+		headerHere: integer("header_here", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		headerShare: text("header_share"),
 		/** The drive it was last seen on. */
 		driveId: text("drive_id").notNull(),
 		removable: integer("removable", { mode: "boolean" }).notNull(),

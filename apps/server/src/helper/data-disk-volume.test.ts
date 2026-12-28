@@ -136,7 +136,9 @@ describe("making an encrypted volume", () => {
 			slot: "disk1",
 			volume: VOLUME,
 		});
-		expect(await r.volumes.format("x", "disk1", VOLUME, DEVICE)).toBe(true);
+		expect(await r.volumes.format("x", "disk1", VOLUME, DEVICE)).toEqual({
+			header: true,
+		});
 		const key = readFileSync(join(r.keys, "disk1.key"));
 		const text = readFileSync(join(r.keys, "recovery", "disk1"), "utf8");
 		const recovery = recoveryPassphrase(parseRecoveryKey(text) as Buffer);
@@ -157,7 +159,7 @@ describe("making an encrypted volume", () => {
 				volume: VOLUME,
 				device: DEVICE,
 			}),
-		).toEqual({ volume: VOLUME, moved: false });
+		).toMatchObject({ volume: VOLUME, moved: false });
 		const shown = JSON.stringify(r.ran);
 		for (const secret of [text.trim(), recovery, key.toString("base64")])
 			expect(shown).not.toContain(secret);
@@ -173,6 +175,6 @@ describe("making an encrypted volume", () => {
 		});
 		// a recovery key that was changed since is not one the child can hand over
 		writeFileSync(join(r.keys, "recovery", "disk1"), "nothing");
-		expect(await r.volumes.format("x", "disk1", VOLUME, DEVICE)).toBe(false);
+		expect(await r.volumes.format("x", "disk1", VOLUME, DEVICE)).toBeNull();
 	});
 });

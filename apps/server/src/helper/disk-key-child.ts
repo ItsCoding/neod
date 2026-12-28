@@ -142,6 +142,10 @@ export const DiskKeyRequest = z.discriminatedUnion("action", [
 	z.strictObject({ action: z.literal("try"), ...which, device: Device }),
 	/** Gives it a key of this system. Only after what is in it was looked at. */
 	z.strictObject({ action: z.literal("adopt"), ...which, device: Device }),
+	/** Does what a cut `adopt` left to do, and makes the copy of the header when there is none. Only for a key that is in place. */
+	z.strictObject({ action: z.literal("finish"), ...which, device: Device }),
+	/** Whether there is a copy of the header at a slot. */
+	z.strictObject({ action: z.literal("has-header"), ...which }),
 	/** Puts the copy of the header on a share, encrypted with the disk's own recovery key; the older copies go. */
 	z.strictObject({
 		action: z.literal("copy-header"),
@@ -163,7 +167,9 @@ export const DiskKeyRefusal = z.enum([
 	"wrong-key",
 	/** The key of this system is in the disk, but not yet where a start looks for it. */
 	"half",
-	/** There is no copy of the header here, or the share did not take it. */
+	/** There is no copy of the header here. */
+	"no-header",
+	/** The share did not take it. */
 	"not-copied",
 	"failed",
 ]);
@@ -174,6 +180,10 @@ export const DiskKeyAnswer = z.union([
 		volume: DataFsUuid.nullable().optional(),
 		/** The keys were somewhere else and are at the slot now; `drop` puts back what was there. */
 		moved: z.boolean().optional(),
+		/** There is a copy of the header at the slot. */
+		header: z.boolean().optional(),
+		/** An older copy on the share could not be removed. */
+		older: z.boolean().optional(),
 	}),
 	z.strictObject({ ok: z.literal(false), refusal: DiskKeyRefusal }),
 ]);
@@ -448,14 +458,14 @@ export function headerVolume(start: Buffer): string | null {
 
 /**
  * Keeps a copy of the header as it is now, and lets go of the ones of this volume from before: they would bring back a key that was
- * taken off. The disk works without it, so a copy that cannot be made is no failure of what was done to the disk.
+ * taken off. The disk works without it, so a copy that cannot be made is no failure of what was done to the disk: false says so.
  */
 async function keepHeader(
 	slot: DataSlot,
 	volume: string,
 	device: string,
 	deps: DiskKeyDeps,
-): Promise<void> {
+): Promise<boolean> {
 	const { header } = placeSet(slot, deps.dir);
 	const fresh = `${header}.new`;
 	try {
@@ -469,12 +479,12 @@ async function keepHeader(
 			"--",
 			device,
 		]);
-		if (made !== 0) return;
+		if (made !== 0) return false;
 		const handle = await open(fresh, constants.O_RDONLY | constants.O_NOFOLLOW);
 		try {
 			const start = Buffer.alloc(LUKS2_ID.at + LUKS2_ID.length);
 			await handle.read(start, 0, start.length, 0);
-			if (headerVolume(start) !== volume) return;
+			if (headerVolume(start) !== volume) return false;
 			await handle.sync();
 		} finally {
 			await handle.close();
@@ -484,11 +494,23 @@ async function keepHeader(
 		for (const one of await keySets(deps.dir, deps.rootUid))
 			if (one.volume === volume && one.set.header !== header)
 				await removeFile(one.set.header);
+		return true;
 	} catch {
-		// the disk is as it should be; there is no new copy
+		return false;
 	} finally {
 		await removeFile(fresh).catch(() => {});
 	}
+}
+
+/** Whether the copy at a slot is there and of that volume. */
+async function hasHeader(
+	slot: DataSlot,
+	volume: string,
+	deps: DiskKeyDeps,
+): Promise<boolean> {
+	const { header } = placeSet(slot, deps.dir);
+	const start = await readFile(header).catch(() => null);
+	return start !== null && headerVolume(start) === volume;
 }
 
 async function copyHeader(
@@ -501,33 +523,45 @@ async function copyHeader(
 	}: Extract<DiskKeyRequest, { action: "copy-header" }>,
 	deps: DiskKeyDeps,
 ): Promise<DiskKeyAnswer> {
-	const refused: DiskKeyAnswer = { ok: false, refusal: "not-copied" };
-	if ((await volumeOf(slot, deps)) !== volume) return refused;
+	const none: DiskKeyAnswer = { ok: false, refusal: "no-header" };
+	if ((await volumeOf(slot, deps)) !== volume) return none;
 	const set = placeSet(slot, deps.dir);
 	const key = parseRecoveryKey(
 		(await readText(set.recovery, deps.rootUid)) ?? "",
 	);
 	const header = await readFile(set.header).catch(() => null);
 	if (key === null || header === null || headerVolume(header) !== volume)
-		return refused;
+		return none;
+	const kind = dataHeader(volume);
+	let store: HeaderStore;
+	let name: string;
 	try {
-		const store = await deps.store(share, { uid, gid });
-		const kind = dataHeader(volume);
-		const name = await storeHeader(store, header, key, kind, deps.now());
-		await removeOtherHeaderBackups(store, name, kind);
-		return { ok: true };
+		store = await deps.store(share, { uid, gid });
+		name = await storeHeader(store, header, key, kind, deps.now());
 	} catch {
-		return refused;
+		return { ok: false, refusal: "not-copied" };
 	}
+	// The new copy is there and reads back. An older one that stays opens with the keys of its time, so that is said.
+	return removeOtherHeaderBackups(store, name, kind).then(
+		() => ({ ok: true, older: false }),
+		() => ({ ok: true, older: true }),
+	);
 }
 
-/** Whether a key file is what opens the volume at a start. */
+/** Whether a key file opens the volume in that keyslot. Keyslot 0 is what a start uses. */
 const isKeyOf = async (
 	key: string,
 	device: string,
 	deps: DiskKeyDeps,
+	keyslot = 0,
 ): Promise<boolean> =>
-	(await deps.cryptsetup([...opens(0), "--key-file", key, "--", device])) === 0;
+	(await deps.cryptsetup([
+		...opens(keyslot),
+		"--key-file",
+		key,
+		"--",
+		device,
+	])) === 0;
 
 /**
  * The key is looked for by the volume, not by the place: a disk that was forgotten, or set up at another place before, still has
@@ -586,8 +620,7 @@ async function addRecovery(
 		secret,
 	);
 	if (proven !== 0) return failed;
-	await keepHeader(slot, volume, device, deps);
-	return { ok: true };
+	return { ok: true, header: await keepHeader(slot, volume, device, deps) };
 }
 
 /** The recovery key root left for a slot, or why there is none to use. One that cannot be used is taken away. */
@@ -677,9 +710,7 @@ async function adopt(
 	if (fits !== 0) return failed;
 
 	const file = diskKeyPath(slot, deps.dir);
-	const opensIn = async (n: number): Promise<boolean> =>
-		(await deps.cryptsetup([...opens(n), "--key-file", file, "--", device])) ===
-		0;
+	const opensIn = (n: number) => isKeyOf(file, device, deps, n);
 	const add = async (n: number): Promise<boolean> =>
 		(await deps.cryptsetup(
 			[
@@ -736,8 +767,40 @@ async function adopt(
 	}
 	// The same key twice does no harm, so a spare one that stays is no failure.
 	if (spare !== null) await empty(spare);
-	await keepHeader(slot, volume, device, deps);
-	return { ok: true };
+	return { ok: true, header: await keepHeader(slot, volume, device, deps) };
+}
+
+/**
+ * The end of `adopt` for a disk whose key is in place already: an earlier run may have been cut off there. A spare keyslot is
+ * emptied only when keyslot 0 and that one were both seen to open with this system's key, and the key file is what allows it, so
+ * cryptsetup refuses to take the last keyslot it opens. The header is copied again when a keyslot changed or there is no copy.
+ */
+async function finish(
+	{ slot, volume, device }: Extract<DiskKeyRequest, { action: "finish" }>,
+	deps: DiskKeyDeps,
+): Promise<DiskKeyAnswer> {
+	if ((await volumeOf(slot, deps)) !== volume) return failed;
+	const file = diskKeyPath(slot, deps.dir);
+	if (!(await isKeyOf(file, device, deps))) return failed;
+	let changed = false;
+	for (const n of SPARE_SLOTS) {
+		if (!(await isKeyOf(file, device, deps, n))) continue;
+		await deps.cryptsetup([
+			"luksKillSlot",
+			"--batch-mode",
+			"--key-file",
+			file,
+			"--",
+			device,
+			String(n),
+		]);
+		changed = true;
+	}
+	const header =
+		!changed && (await hasHeader(slot, volume, deps))
+			? true
+			: await keepHeader(slot, volume, device, deps);
+	return { ok: true, header };
 }
 
 export async function runDiskKeyChild(
@@ -765,6 +828,13 @@ export async function runDiskKeyChild(
 		case "clear":
 			await clearLeft(request.slot, deps);
 			return { ok: true };
+		case "finish":
+			return finish(request, deps);
+		case "has-header":
+			return {
+				ok: true,
+				header: await hasHeader(request.slot, request.volume, deps),
+			};
 		case "copy-header":
 			return copyHeader(request, deps);
 		case "fetch":

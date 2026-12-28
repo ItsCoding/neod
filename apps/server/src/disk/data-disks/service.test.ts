@@ -387,7 +387,10 @@ describe("an encrypted disk", () => {
 		const plain = setup();
 		await plain.disks.forget("disk1");
 		await done(plain, await keep(plain, SPARE, "Old files"));
-		expect(await one(plain)).toMatchObject({ encrypted: false });
+		expect(await one(plain)).toMatchObject({
+			encrypted: false,
+			headerCopies: null,
+		});
 	});
 
 	test("nothing of the encryption is in the database, the job or the list", async () => {
@@ -441,8 +444,10 @@ describe("an encrypted disk", () => {
 	test("is ready without that copy, and the owner is told how to make it", async () => {
 		const s = encrypted();
 		await done(s, await erase(s, SPARE, "Archive"));
-		expect(s.calls).not.toContain("datadisk.header");
-		expect(await one(s)).toMatchObject({ state: "ready" });
+		expect(await one(s)).toMatchObject({
+			state: "ready",
+			headerCopies: { here: true, share: false },
+		});
 		expect(await s.disks.backUpHeader("disk1")).toBe(false);
 		expect(lines).toEqual([
 			"The copy of the disk's header is only on this system. Set up a backup share (Backups, Docker), then run sudo neo disks header-backup disk1.",
@@ -450,13 +455,73 @@ describe("an encrypted disk", () => {
 		withShare();
 		const call = s.mock.call.bind(s.mock);
 		s.mock.call = (async (op: never, args: never, opts: never) => {
-			if (op === "datadisk.header") throw new NeoError("UNAVAILABLE", "x");
-			return call(op, args, opts);
+			if (op !== "datadisk.header") return call(op, args, opts);
+			if (answer === null) throw new NeoError("UNAVAILABLE", "x");
+			return answer;
 		}) as typeof s.mock.call;
-		expect(await s.disks.backUpHeader("disk1")).toBe(false);
-		expect(lines.at(-1)).toContain("is not on the backup share");
-		s.mock.call = call;
-		expect(await s.disks.backUpHeader("disk1")).toBe(true);
+		const made = { here: true, shared: true, olderLeft: false };
+		let answer: typeof made | null = null;
+		const tell = async (now: typeof made | null) => {
+			answer = now;
+			lines = [];
+			const shared = await s.disks.backUpHeader("disk1");
+			const copies = (await one(s))?.headerCopies;
+			return { shared, said: lines.join(), copies };
+		};
+		expect(await tell(null)).toEqual({
+			shared: false,
+			said: expect.stringContaining("could not see to the copies"),
+			copies: { here: true, share: false },
+		});
+		expect(await tell({ ...made, shared: false })).toMatchObject({
+			shared: false,
+			said: expect.stringContaining("is not on the backup share"),
+		});
+		// none at all is another thing than none on the share
+		expect(await tell({ ...made, here: false, shared: false })).toMatchObject({
+			shared: false,
+			said: expect.stringContaining("there is none on this system"),
+			copies: { here: false, share: false },
+		});
+		expect(await tell({ ...made, olderLeft: true })).toMatchObject({
+			shared: true,
+			said: expect.stringContaining("older one there could not be removed"),
+			copies: { here: true, share: true },
+		});
+		// the one from before is still there when the share does not answer
+		expect((await tell({ ...made, shared: false })).copies?.share).toBe(true);
+		expect(await tell(made)).toEqual({
+			shared: true,
+			said: "",
+			copies: { here: true, share: true },
+		});
+		// the backups went to another share: that one has none
+		writeDockerBackup(
+			db,
+			{
+				...readDockerBackup(db),
+				target: { mount: "other", folder: "neo-backups" },
+			},
+			1,
+		);
+		expect((await one(s))?.headerCopies).toEqual({ here: true, share: false });
+	});
+
+	test("a copy the erase could not make is in the job's log", async () => {
+		withShare();
+		const s = encrypted();
+		const call = s.mock.call.bind(s.mock);
+		s.mock.call = (async (op: never, args: never, opts: never) => {
+			const answer = await call(op, args, opts);
+			return op === "datadisk.erase"
+				? { ...(answer as object), headerMissed: true }
+				: answer;
+		}) as typeof s.mock.call;
+		const { job } = await done(s, await erase(s, SPARE, "Archive"));
+		expect(job?.state).toBe("succeeded");
+		expect(
+			JSON.stringify(s.jobs.logLines(job?.id ?? "", 0, 100, true)),
+		).toContain("could not keep a copy of the disk's header");
 	});
 
 	test("closed: says so, and is connected again by neod", async () => {

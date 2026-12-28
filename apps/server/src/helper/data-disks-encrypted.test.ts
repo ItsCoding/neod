@@ -620,7 +620,8 @@ describe("the copy of the header on the backup share", () => {
 		const r = await connected();
 		const ask = () =>
 			r.call("datadisk.header", { slot: "disk1", share: "nas" });
-		expect(await ask()).toEqual({ ok: true });
+		const all = { here: true, shared: true, olderLeft: false };
+		expect(await ask()).toEqual(all);
 		expect(r.world.keyCalls.at(-1)).toEqual({
 			action: "copy-header",
 			slot: "disk1",
@@ -629,9 +630,42 @@ describe("the copy of the header on the backup share", () => {
 			uid: 995,
 			gid: 994,
 		});
+		r.world.olderLeft = true;
+		expect(await ask()).toEqual({ ...all, olderLeft: true });
 		r.world.keyFails.add("copy-header");
-		await refused(ask(), "UNAVAILABLE");
+		expect(await ask()).toEqual({ ...all, shared: false });
 		expect(await slot(r)).toMatchObject({ mounted: true });
+	});
+
+	it("comes after the one here, which is made first when it was missed", async () => {
+		const r = await connected();
+		r.world.headers.clear();
+		r.world.keyFails.add("header");
+		const ask = (share: string | null) =>
+			r.call("datadisk.header", { slot: "disk1", share });
+		r.world.keyCalls.length = 0;
+		const none = { here: false, shared: false, olderLeft: false };
+		expect(await ask("nas")).toEqual(none);
+		expect(r.world.keyCalls.map((c) => c.action)).toEqual([
+			"finish",
+			"has-header",
+		]);
+		expect(r.world.keyCalls[0]?.device).toBe("/dev/sdb1");
+		r.world.keyFails.clear();
+		expect(await ask(null)).toEqual({ ...none, here: true });
+		// the disk is away: the copy that is here can still go to the share
+		r.world.pull("sdb");
+		r.world.keyCalls.length = 0;
+		expect(await ask("nas")).toMatchObject({ here: true, shared: true });
+		expect(r.world.keyCalls.map((c) => c.action)).not.toContain("finish");
+	});
+
+	it("is said to be missing by the erase that could not make it", async () => {
+		const r = encrypted();
+		expect(await erase(r)).toMatchObject({ headerMissed: false });
+		const missed = encrypted();
+		missed.world.keyFails.add("header");
+		expect(await erase(missed)).toMatchObject({ headerMissed: true });
 	});
 
 	it("is not made for a plain disk, or a place without one", async () => {

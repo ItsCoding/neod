@@ -318,8 +318,14 @@ export class World {
 	recoveryLeft = false;
 	/** Volumes whose keyslot 0 holds the key of another system. */
 	foreignKey = new Set<string>();
+	/** Volumes there is a copy of the header of. */
+	headers = new Set<string>();
+	/** An older copy on the share stays. */
+	olderLeft = false;
 	/** Another child has the lock of the key folder. */
 	keysLocked = false;
+	/** Answers in the place of `keyAnswer`: the real child, for a test that needs what it does. */
+	keyChild: ((request: ChildRequest) => Promise<unknown>) | undefined;
 	/** What the child with the keys was asked. */
 	keyCalls: ChildRequest[] = [];
 	/** Actions of that child that fail. */
@@ -423,7 +429,18 @@ export class World {
 			return { ok: false, refusal: "failed" };
 		const known =
 			[...this.keys.values()].includes(volume) || this.oldKeys.has(volume);
+		const header = () => {
+			if (!this.keyFails.has("header")) this.headers.add(volume);
+			return { ok: true, header: this.headers.has(volume) };
+		};
 		switch (request.action) {
+			case "recovery":
+			case "finish":
+				return header();
+			case "has-header":
+				return { ok: true, header: this.headers.has(volume) };
+			case "copy-header":
+				return { ok: true, older: this.olderLeft };
 			case "make":
 				this.place(slot, volume);
 				return { ok: true };
@@ -593,7 +610,12 @@ export class World {
 				if (args[0]?.includes("disk-key-child")) {
 					this.keyCalls.push(request);
 					this.order.push(`keys ${request.action}`);
-					return { code, stdout: JSON.stringify(this.keyAnswer(request)) };
+					if (!this.keyChild)
+						return { code, stdout: JSON.stringify(this.keyAnswer(request)) };
+					return this.keyChild(request).then(
+						(answer) => ({ code, stdout: JSON.stringify(answer) }),
+						() => ({ code: 2, stdout: "" }),
+					);
 				}
 				this.childCalls.push(request);
 				this.order.push(`child ${request.action}`);

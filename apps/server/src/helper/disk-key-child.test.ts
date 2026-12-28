@@ -140,7 +140,7 @@ describe("making the keys", () => {
 		expect(answers).toEqual([
 			{ ok: true },
 			{ ok: true, volume: VOLUME },
-			{ ok: true },
+			{ ok: true, header: false },
 		]);
 	});
 
@@ -362,7 +362,7 @@ describe("the recovery key in keyslot 1", () => {
 			if (args[0] === "luksHeaderBackup") writeHeader(args, VOLUME);
 			return real(args, stdin);
 		};
-		expect(await add()).toEqual({ ok: true });
+		expect(await add()).toEqual({ ok: true, header: true });
 		expect(calls.map((c) => c.args[0])).toEqual([
 			"luksAddKey",
 			"open",
@@ -398,7 +398,7 @@ describe("the recovery key in keyslot 1", () => {
 				if (args[0] === "luksHeaderBackup") work(args);
 				return real(args, stdin);
 			};
-			expect(await add()).toEqual({ ok: true });
+			expect(await add()).toEqual({ ok: true, header: false });
 			expect(readdirSync(deps.dir).filter((n) => /header/.test(n))).toEqual([]);
 			deps.cryptsetup = real;
 		}
@@ -464,7 +464,7 @@ describe("cryptsetup as it is really started", () => {
 				volume: VOLUME,
 				device: DEVICE,
 			}),
-		).toEqual({ ok: true });
+		).toEqual({ ok: true, header: true });
 		expect(volume().slot(1).toString()).toBe(
 			recoveryPassphrase(parseRecoveryKey(recoveryText()) as Buffer),
 		);
@@ -513,7 +513,7 @@ describe("a disk of an earlier system", () => {
 	it("gets a key of this system in keyslot 0, with the recovery key", async () => {
 		const v = await theirs();
 		await leave(`${v.typed.toLowerCase().replaceAll("-", " ")}\n`);
-		expect(await adopt()).toEqual({ ok: true });
+		expect(await adopt()).toEqual({ ok: true, header: true });
 		// the new key is in a spare keyslot and proven before the old one goes, and proven again before the spare one goes
 		expect(v.state().log.filter((l) => l !== "test 1")).toEqual([
 			"luksAddKey 2",
@@ -536,7 +536,7 @@ describe("a disk of an earlier system", () => {
 	it("puts its key into any free spare keyslot", async () => {
 		const v = await theirs({ 2: "c29tZWJvZHk=" });
 		await leave(v.typed);
-		expect(await adopt()).toEqual({ ok: true });
+		expect(await adopt()).toEqual({ ok: true, header: true });
 		expect(v.slots()).toEqual(["0", "1", "2"]);
 		expect(v.state().slots[2]).toBe("c29tZWJvZHk=");
 	});
@@ -553,7 +553,7 @@ describe("a disk of an earlier system", () => {
 		expect(v.slots()).toEqual(["0", "1"]);
 		expect(existsSync(at("disk1.key"))).toBe(false);
 		// the key is still there for the step that follows
-		expect(await adopt()).toEqual({ ok: true });
+		expect(await adopt()).toEqual({ ok: true, header: true });
 		expect(readdirSync(deps.handoff)).toEqual([]);
 		await leave(formatRecoveryKey(newRecoveryKey()));
 		expect(await look()).toEqual({ ok: false, refusal: "wrong-key" });
@@ -576,6 +576,62 @@ describe("a disk of an earlier system", () => {
 			}),
 		).toEqual({ ok: false, refusal: "wrong-key" });
 		expect(v.state().open).toEqual([]);
+	});
+
+	describe("finished after a cut", () => {
+		const finish = () =>
+			run({ action: "finish", slot: "disk1", volume: VOLUME, device: DEVICE });
+		/** The key of this system in those keyslots, somebody's in the others. */
+		const half = async (ours: number[], other: Record<string, string> = {}) => {
+			await make();
+			const key = readFileSync(at("disk1.key")).toString("base64");
+			const v = await theirs(other);
+			const state = v.state();
+			for (const n of ours) state.slots[n] = key;
+			writeFileSync(join(base, "volume.json"), JSON.stringify(state));
+			return v;
+		};
+
+		it("empties the spare keyslots that hold this system's key and no other, and copies the header", async () => {
+			const v = await half([0, 2, 4], { 3: "c29tZWJvZHk=" });
+			// a copy from before the spare ones went does not do
+			writeFileSync(at("disk1.header"), standinHeader(v.state()), {
+				mode: 0o600,
+			});
+			expect(await finish()).toEqual({ ok: true, header: true });
+			expect(v.slots()).toEqual(["0", "1", "3"]);
+			expect(readFileSync(at("disk1.header"))).toEqual(
+				standinHeader(v.state()),
+			);
+			// again: there is nothing left to do
+			const before = v.state().log.length;
+			expect(await finish()).toEqual({ ok: true, header: true });
+			expect(v.state().log.slice(before)).toEqual([
+				"test 0",
+				"test 2",
+				"test 3",
+				"test 4",
+			]);
+		});
+
+		it("touches no keyslot while keyslot 0 does not open with this system's key", async () => {
+			const v = await half([2]);
+			const before = v.state().slots;
+			expect(await finish()).toEqual({ ok: false, refusal: "failed" });
+			expect(v.state().slots).toEqual(before);
+			expect(existsSync(at("disk1.header"))).toBe(false);
+		});
+
+		it("says when there is still no copy of the header", async () => {
+			await half([0]);
+			const real = deps.cryptsetup;
+			deps.cryptsetup = async (args, stdin) =>
+				args[0] === "luksHeaderBackup" ? 1 : real(args, stdin);
+			expect(await finish()).toEqual({ ok: true, header: false });
+			expect(
+				await run({ action: "has-header", slot: "disk1", volume: VOLUME }),
+			).toEqual({ ok: true, header: false });
+		});
 	});
 
 	/** What happens to the n-th call of cryptsetup, and whether it did its work first. */
@@ -621,7 +677,7 @@ describe("a disk of an earlier system", () => {
 
 				deps.cryptsetup = v.real;
 				await leave(v.typed);
-				expect(await adopt(), what).toEqual({ ok: true });
+				expect(await adopt(), what).toEqual({ ok: true, header: true });
 				expect(v.ours() && !v.theirs() && v.recovery(), what).toBe(true);
 			}
 			expect(reached).toBeGreaterThan(6);
@@ -637,7 +693,7 @@ describe("a disk of an earlier system", () => {
 		await run({ action: "make", slot: "disk2", volume: OTHER });
 		writeFileSync(at("disk2.header"), "another disk's", { mode: 0o600 });
 		await leave(v.typed);
-		expect(await adopt()).toEqual({ ok: true });
+		expect(await adopt()).toEqual({ ok: true, header: true });
 		// the set of before is kept, but not the header that would bring the other system's key back
 		expect(
 			readdirSync(at("old"))
@@ -730,9 +786,9 @@ describe("the copy of the header on the backup share", () => {
 			"neo-luks-header-20260101-000000.bin.enc",
 		];
 		for (const name of others) writeFileSync(join(share(), name), "x");
-		expect(await copy()).toEqual({ ok: true });
+		expect(await copy()).toEqual({ ok: true, older: false });
 		clock += 5000;
-		expect(await copy()).toEqual({ ok: true });
+		expect(await copy()).toEqual({ ok: true, older: false });
 		expect(asked).toEqual(["nas 995:994", "nas 995:994"]);
 		const mine = readdirSync(share()).filter((n) => !others.includes(n));
 		expect(mine).toHaveLength(1);
@@ -749,7 +805,7 @@ describe("the copy of the header on the backup share", () => {
 	});
 
 	it("is refused without a header of that very disk, or when the share does not take it", async () => {
-		const no = { ok: false, refusal: "not-copied" };
+		const no = { ok: false, refusal: "no-header" };
 		await make();
 		expect(await copy()).toEqual(no);
 		writeFileSync(
@@ -764,7 +820,22 @@ describe("the copy of the header on the backup share", () => {
 		deps.store = async () => {
 			throw new Error("the share nas is not mounted");
 		};
-		expect(await copy()).toEqual(no);
+		expect(await copy()).toEqual({ ok: false, refusal: "not-copied" });
+	});
+
+	it("is there although an older one could not be removed, and that is said", async () => {
+		await ready();
+		expect(await copy()).toEqual({ ok: true, older: false });
+		clock += 5000;
+		const real = deps.store;
+		deps.store = async (share, owner) => ({
+			...(await real(share, owner)),
+			remove: async () => {
+				throw new Error("read only");
+			},
+		});
+		expect(await copy()).toEqual({ ok: true, older: true });
+		expect(readdirSync(share())).toHaveLength(2);
 	});
 });
 

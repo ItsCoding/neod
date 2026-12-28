@@ -31,7 +31,7 @@ import {
 import type { JobService } from "../../jobs/service.js";
 import { listDrives } from "../drives.js";
 import { DiskAttachParams } from "./attach-job.js";
-import { copyHeader } from "./header-copy.js";
+import { keepHeader, NO_COPIES } from "./header-copy.js";
 import type { DataDiskRow, DataDiskStore } from "./store.js";
 
 // The data disks of this server. The helper does everything that needs root and reads the drives again itself; this side
@@ -359,6 +359,15 @@ export class DataDisks {
 			fsType: fsType.success ? fsType.data : null,
 			encrypted: row.encrypted,
 			locked: at?.locked === true && at.uuid === row.fsUuid,
+			headerCopies: row.encrypted
+				? {
+						here: row.headerHere,
+						// one on a share the backups have left does not count
+						share:
+							row.headerShare !== null &&
+							row.headerShare === this.deps.headerShare(),
+					}
+				: null,
 			removable: row.removable,
 			driveId: !row.finished
 				? unreadable
@@ -825,6 +834,7 @@ export class DataDisks {
 				});
 			this.deps.store.update(slot, {
 				...result,
+				...NO_COPIES,
 				driveId: drive.id,
 				ejected: false,
 				finished: true,
@@ -835,15 +845,11 @@ export class DataDisks {
 		});
 	}
 
-	/** Puts the copy of the disk's header on the backup share; logs what to do when that cannot be done. */
+	/** Sees to the copies of the disk's header; logs what is left to do. */
 	private async keepHeader(slot: DataSlot): Promise<boolean> {
-		const missing = await copyHeader(
-			this.deps.helper,
-			this.deps.headerShare(),
-			slot,
-		);
-		if (missing) this.deps.log(missing);
-		return missing === null;
+		const { shared, left } = await keepHeader(this.deps, slot);
+		if (left) this.deps.log(left);
+		return shared;
 	}
 
 	/** The same for the owner who asks for it (`neo disks header-backup`). */

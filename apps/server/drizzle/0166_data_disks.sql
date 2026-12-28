@@ -8,6 +8,8 @@ CREATE TABLE IF NOT EXISTS `data_disk` (
 	`fs_type` text,
 	`fs_uuid` text,
 	`encrypted` integer DEFAULT false NOT NULL,
+	`header_here` integer DEFAULT false NOT NULL,
+	`header_share` text,
 	`drive_id` text NOT NULL,
 	`removable` integer NOT NULL,
 	`origin` text NOT NULL,

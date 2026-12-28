@@ -15,7 +15,7 @@ import {
 } from "@neo/shared";
 import { z } from "zod";
 import { defineJob, type JobImpl } from "../../jobs/service.js";
-import { copyHeader } from "./header-copy.js";
+import { keepHeader, NO_COPIES } from "./header-copy.js";
 import type { DataDiskStore } from "./store.js";
 
 // The job `disk.attach`: erases a drive when that is asked, then has the helper connect its file system at a place under
@@ -116,6 +116,7 @@ export function createDiskAttachJob(
 						fsType: null,
 						fsUuid: null,
 						encrypted: false,
+						...NO_COPIES,
 					});
 				}
 				const label = typeof step === "string" ? HELPER_STEPS[step] : undefined;
@@ -167,6 +168,10 @@ export function createDiskAttachJob(
 						DataDiskEraseResult,
 					);
 					encrypted = made.encrypted;
+					if (made.headerMissed)
+						ctx.log(
+							"neod could not keep a copy of the disk's header. It tries again when the disk is connected.",
+						);
 					target = made;
 					erased = true;
 				}
@@ -223,12 +228,8 @@ export function createDiskAttachJob(
 					: new Error("The disk could not be set up");
 			}
 			if (encrypted) {
-				const missing = await copyHeader(
-					deps.helper,
-					deps.headerShare(),
-					p.slot,
-				);
-				if (missing) ctx.log(missing);
+				const { left } = await keepHeader(deps, p.slot);
+				if (left) ctx.log(left);
 			}
 			for (; at < steps.length; at += 1) ctx.step(at, "done");
 			ctx.progress(100, "The disk is ready");

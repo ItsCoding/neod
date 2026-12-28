@@ -164,6 +164,8 @@ export const DataDiskEraseResult = z.strictObject({
 	expect: DriveDigest,
 	/** Whether the disk was encrypted: the helper decides it by the system it runs on, the caller cannot ask for either. */
 	encrypted: z.boolean(),
+	/** It was encrypted, and no copy of its header could be kept. */
+	headerMissed: z.boolean(),
 });
 export type DataDiskEraseResult = z.infer<typeof DataDiskEraseResult>;
 
@@ -256,14 +258,24 @@ export const DataDiskRestoreResult = z.strictObject({
 });
 
 /**
- * Puts the copy of an encrypted disk's header on the backup share, encrypted with the disk's own recovery key. The helper writes it
- * as neod's user, into a folder of its own; the older copies of the same disk go.
+ * Makes the copy of an encrypted disk's header on this system when it is missing, and puts one on the backup share (null: there is
+ * none), encrypted with the disk's own recovery key. The helper writes that as neod's user, into a folder of its own; the older
+ * copies of the same disk go.
  */
 export const DataDiskHeaderArgs = z.strictObject({
 	slot: DataSlot,
-	share: MountName,
+	share: MountName.nullable(),
 });
 export type DataDiskHeaderArgs = z.infer<typeof DataDiskHeaderArgs>;
+export const DataDiskHeaderResult = z.strictObject({
+	/** There is a copy on this system. */
+	here: z.boolean(),
+	/** One was put on the share now. */
+	shared: z.boolean(),
+	/** It was, and an older one could not be removed: that one opens with the keys of its time. */
+	olderLeft: z.boolean(),
+});
+export type DataDiskHeaderResult = z.infer<typeof DataDiskHeaderResult>;
 
 export const DATA_DISK_SUBFOLDERS = ["apps", "drop"] as const;
 export const DataDiskFolderArgs = z.strictObject({
@@ -346,6 +358,13 @@ export const DataDiskView = z.strictObject({
 	encrypted: z.boolean(),
 	/** It is there and neod could not open it (only an encrypted disk can be this). */
 	locked: z.boolean(),
+	/**
+	 * The copies of its header neod knows of, on this system and on the backup share that is set up now: without one a damaged
+	 * header loses the disk. Null for a disk that is not encrypted.
+	 */
+	headerCopies: z
+		.strictObject({ here: z.boolean(), share: z.boolean() })
+		.nullable(),
 	removable: z.boolean(),
 	/** The drive it is on now; null when it is not there. */
 	driveId: DriveId.nullable(),

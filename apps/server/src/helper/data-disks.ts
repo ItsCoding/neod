@@ -1087,9 +1087,16 @@ export function createDataDiskOpsModule(
 		};
 		await still(after.drive);
 		let target = made.path;
+		let headerMissed = false;
 		if (volume !== null) {
-			if (!(await volumes.format(args.driveId, args.slot, volume, made.path)))
-				throw new NeoError("UNAVAILABLE", failed);
+			const locks = await volumes.format(
+				args.driveId,
+				args.slot,
+				volume,
+				made.path,
+			);
+			if (locks === null) throw new NeoError("UNAVAILABLE", failed);
+			headerMissed = !locks.header;
 			await settle();
 			let locked = await kit.find(args.driveId);
 			const isLocked = async () =>
@@ -1148,6 +1155,7 @@ export function createDataDiskOpsModule(
 			driveId: args.driveId,
 			expect: driveLayoutDigest(done.drive),
 			encrypted: volume !== null,
+			headerMissed,
 		};
 	}
 
@@ -1451,13 +1459,25 @@ export function createDataDiskOpsModule(
 			const on = { slot, volume: id, device: partition };
 			const held = await volumes.keys(driveId, { action: "fetch", ...on });
 			if (held.volume !== null)
-				return withKeys(driveId, slot, held, () =>
-					withVolume(driveId, slot, id, partition, async (open) => {
-						const { uuid, fsType, marker } = await inside(driveId, open);
-						requireFits(uuid, fits);
-						return { uuid, fsType, diskId: marker?.diskId ?? null };
-					}),
-				);
+				return withKeys(driveId, slot, held, async () => {
+					const found = await withVolume(
+						driveId,
+						slot,
+						id,
+						partition,
+						async (open) => {
+							const { uuid, fsType, marker } = await inside(driveId, open);
+							requireFits(uuid, fits);
+							return { uuid, fsType, diskId: marker?.diskId ?? null };
+						},
+					);
+					await stillFree();
+					// The key may be in place because an earlier run was cut off right behind that. The disk is ready without it.
+					await volumes
+						.keys(driveId, { action: "finish", ...on })
+						.catch(() => {});
+					return found;
+				});
 			try {
 				await volumes.keys(driveId, { action: "try", ...on });
 				// open already, so this only finds it, and closes it again whatever is in it
@@ -1719,20 +1739,39 @@ export function createDataDiskOpsModule(
 		});
 	}
 
-	/** Puts the copy of an encrypted disk's header on a share. It is there on this system already; the disk is not touched. */
-	async function header(args: { slot: DataSlot; share: string }) {
-		return kit.exclusive(`header:${args.slot}`, async () => {
-			const unit = await requireUnit(args.slot);
-			if (unit.volume === null)
-				throw new NeoError("INVALID", "That disk is not encrypted");
-			await volumes.keys(args.slot, {
-				action: "copy-header",
-				slot: args.slot,
-				volume: unit.volume,
-				share: args.share,
-				...(await neoOwner()),
+	/**
+	 * Sees to the copies of an encrypted disk's header: the one here is made when it is missing and the disk is there, the one on the
+	 * share is made anew. Answers which there are now; what is on the disk is not touched.
+	 */
+	async function header(args: { slot: DataSlot; share: string | null }) {
+		const { slot, share } = args;
+		return kit.exclusive(`header:${slot}`, async () => {
+			const { volume, here } = await kit.exclusive(slotKey(slot), async () => {
+				const unit = await requireUnit(slot);
+				if (unit.volume === null)
+					throw new NeoError("INVALID", "That disk is not encrypted");
+				const on = { slot, volume: unit.volume };
+				const devices = await devicesWith(slot, unit.volume);
+				const [device] = devices;
+				// not when it is away, or when a copy of the disk makes it unclear which is meant
+				if (device !== undefined && devices.length === 1)
+					await volumes
+						.keys(slot, { action: "finish", ...on, device })
+						.catch(() => {});
+				const found = await volumes.keys(slot, { action: "has-header", ...on });
+				return { volume: unit.volume, here: found.header };
 			});
-			return { ok: true as const };
+			if (!here || share === null)
+				return { here, shared: false, olderLeft: false };
+			const owner = await neoOwner();
+			const copied = await volumes
+				.keys(slot, { action: "copy-header", slot, volume, share, ...owner })
+				.catch(() => null);
+			return {
+				here,
+				shared: copied !== null,
+				olderLeft: copied?.older === true,
+			};
 		});
 	}
 

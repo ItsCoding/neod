@@ -79,6 +79,7 @@ const KEY_REFUSALS: Record<
 		"UNAVAILABLE",
 		"This system's key is in the disk, but not yet where the start of the server uses it. Run the same command again.",
 	],
+	"no-header": ["UNAVAILABLE", "There is no copy of the disk's header here"],
 	"not-copied": [
 		"UNAVAILABLE",
 		"The copy of the disk's header could not be put on the share",
@@ -93,6 +94,7 @@ const KEY_REFUSALS: Record<
 const ONLY_READS = new Set<DiskKeyRequest["action"]>([
 	"volume",
 	"known",
+	"has-header",
 	"copy-header",
 	"clear",
 ]);
@@ -211,12 +213,17 @@ export function createVolumes(deps: VolumeDeps, kit: DriveKit) {
 
 	/**
 	 * Runs the child that has the keys. Its two kinds of work need different things of the host. Answers which volume the keys are
-	 * for, and whether they were moved to the place for it.
+	 * for, whether they were moved to the place for it, and whether there is a copy of the header.
 	 */
 	async function keys(
 		scope: string,
 		request: DiskKeyRequest,
-	): Promise<{ volume: string | null; moved: boolean }> {
+	): Promise<{
+		volume: string | null;
+		moved: boolean;
+		header: boolean;
+		older: boolean;
+	}> {
 		const onDisk = "device" in request;
 		// The share is written as neod's user, which root has to become for it.
 		const onShare = request.action === "copy-header";
@@ -267,19 +274,24 @@ export function createVolumes(deps: VolumeDeps, kit: DriveKit) {
 		}
 		if (answer === null) throw new NeoError("UNAVAILABLE", KEYS_FAILED);
 		if (!answer.ok) throw new NeoError(...KEY_REFUSALS[answer.refusal]);
-		return { volume: answer.volume ?? null, moved: answer.moved === true };
+		return {
+			volume: answer.volume ?? null,
+			moved: answer.moved === true,
+			header: answer.header === true,
+			older: answer.older === true,
+		};
 	}
 
 	/**
 	 * Makes the partition an encrypted volume with that id: the key of the system in keyslot 0, the recovery key in 1.
-	 * False when either did not work.
+	 * Null when either did not work, else whether a copy of its header is kept.
 	 */
 	async function format(
 		scope: string,
 		slot: DataSlot,
 		volume: string,
 		partition: string,
-	): Promise<boolean> {
+	): Promise<{ header: boolean } | null> {
 		const made = await cryptsetup(
 			scope,
 			[
@@ -299,15 +311,15 @@ export function createVolumes(deps: VolumeDeps, kit: DriveKit) {
 			],
 			5 * MINUTE,
 		);
-		if (!made) return false;
+		if (!made) return null;
 		return keys(scope, {
 			action: "recovery",
 			slot,
 			volume,
 			device: partition,
 		}).then(
-			() => true,
-			() => false,
+			({ header }) => ({ header }),
+			() => null,
 		);
 	}
 
