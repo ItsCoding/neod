@@ -50,6 +50,23 @@ describe("the old disks of a machine", () => {
 		expect(api.backups.oldDisks.query).not.toHaveBeenCalled();
 	});
 
+	it("says of a disk a move left that it stays until it is removed, and how large it is", async () => {
+		api.backups.oldDisks.query.mockResolvedValue([
+			{
+				...DISK,
+				manual: true,
+				why: "the disk vda was moved to Films",
+				capacityBytes: 3 * 2 ** 30,
+			},
+		]);
+		view(<OldDisks item={MACHINE} />);
+		const row = (await screen.findByText("win11-disk0.qcow2")).closest("li");
+		expect(row?.textContent).toMatch(/up to 3(\.0)? GiB/);
+		expect(row?.textContent).toContain(
+			"is kept until you remove it: the disk vda was moved to Films.",
+		);
+	});
+
 	it("lists a disk with the reason, asks before it removes, and removes on the second click", async () => {
 		api.backups.oldDisks.query.mockResolvedValue([DISK]);
 		api.backups.removeOldDisk.mutate.mockResolvedValue(undefined);

@@ -35,6 +35,7 @@ import {
 	type MountName,
 	machineItemId,
 	NeoError,
+	placeOfPool,
 	type RetentionPolicy,
 	VM_DISK_POOLS,
 	type VmBackup,
@@ -79,6 +80,7 @@ import {
 	readLost,
 	readOldDisks,
 	readUnowned,
+	sameOldDisk,
 	writeOldDisks,
 	writeUnowned,
 } from "./engine-state.js";
@@ -2167,20 +2169,13 @@ export class BackupService {
 		opts: { manual?: boolean } = {},
 	): Promise<void> {
 		if (disks.length === 0) return;
-		const have = readOldDisks(this.deps.db);
 		const vm = vmOn(this.deps.machines.driver, box);
 		// The machine as the box has it now: a volume that is one of ITS disks is not an old disk (a later machine of the same name).
 		const now = await vm.get(machine.name).catch(() => null);
+		const found: OldDisk[] = [];
 		for (const disk of disks) {
 			// Only the machine pool: the holder check answers "no holders" for any other pool, which is not a fact about the disk.
 			if (!isVmDiskPool(disk.pool)) continue;
-			if (
-				have.some(
-					(d) =>
-						d.box === box && d.pool === disk.pool && d.volume === disk.volume,
-				)
-			)
-				continue;
 			if (
 				now?.disks.some((d) => d.pool === disk.pool && d.volume === disk.volume)
 			)
@@ -2192,7 +2187,7 @@ export class BackupService {
 						list.find((v) => v.name === disk.volume)?.capacityBytes ?? null,
 				)
 				.catch(() => null);
-			have.push({
+			found.push({
 				box,
 				pool: disk.pool,
 				volume: disk.volume,
@@ -2204,7 +2199,15 @@ export class BackupService {
 				...(opts.manual ? { manual: true } : {}),
 			});
 		}
-		writeOldDisks(this.deps.db, have, this.deps.clock());
+		// read here and not before: others work on the list while the box is asked
+		const list = readOldDisks(this.deps.db);
+		for (const disk of found) {
+			const at = list.findIndex((d) => sameOldDisk(d, disk));
+			if (at < 0) list.push(disk);
+			// only the owner removes it from now on; the other way round nothing changes
+			else if (disk.manual && !list[at]?.manual) list[at] = disk;
+		}
+		writeOldDisks(this.deps.db, list, this.deps.clock());
 	}
 
 	/**
@@ -2212,11 +2215,8 @@ export class BackupService {
 	 * that machine or its snapshot first. A disk that is gone already only leaves the list.
 	 */
 	async removeOldDisk(box: BoxId, pool: string, volume: string): Promise<void> {
-		const have = readOldDisks(this.deps.db);
-		const rest = have.filter(
-			(d) => !(d.box === box && d.pool === pool && d.volume === volume),
-		);
-		if (rest.length === have.length)
+		const asked = { box, pool, volume };
+		if (!readOldDisks(this.deps.db).some((d) => sameOldDisk(d, asked)))
 			throw new NeoError("NOT_FOUND", "That disk is not on the list");
 		if (!isVmDiskPool(pool))
 			throw new NeoError(
@@ -2241,7 +2241,7 @@ export class BackupService {
 				);
 			await vm.deleteVolume(pool as never, volume);
 		}
-		writeOldDisks(this.deps.db, rest, this.deps.clock());
+		this.dropOldDisks([asked]);
 	}
 
 	/**
@@ -2251,19 +2251,19 @@ export class BackupService {
 	async sweepOldDisks(): Promise<void> {
 		const have = readOldDisks(this.deps.db);
 		if (have.length === 0) return;
-		const keep: OldDisk[] = [];
+		const gone: OldDisk[] = [];
 		for (const disk of have) {
 			try {
 				// not a pool whose holders can be asked: it stays on the list, untouched
-				if (!isVmDiskPool(disk.pool)) {
-					keep.push(disk);
-					continue;
-				}
+				if (!isVmDiskPool(disk.pool)) continue;
 				const vm = vmOn(this.deps.machines.driver, disk.box as BoxId);
 				const found = (await vm.volumes(disk.pool as never)).find(
 					(v) => v.name === disk.volume,
 				);
-				if (!found) continue;
+				if (!found) {
+					gone.push(disk);
+					continue;
+				}
 				// the original of a moved machine is held by no definition: it is not an old disk to be cleaned up
 				if (
 					this.deps.machines.originals?.isKept(
@@ -2271,17 +2271,19 @@ export class BackupService {
 						disk.pool,
 						disk.volume,
 					)
-				) {
-					keep.push(disk);
+				)
 					continue;
-				}
 				const holders = await vm.volumeHolders(disk.pool as never, disk.volume);
 				const same =
 					disk.capacityBytes === null ||
 					found.capacityBytes === disk.capacityBytes;
-				if (holders.length === 0 && same && !disk.manual) {
+				// asked again: it can have become one that only the owner removes since the list was read
+				const now = readOldDisks(this.deps.db).find((d) =>
+					sameOldDisk(d, disk),
+				);
+				if (holders.length === 0 && same && now && !now.manual) {
 					await vm.deleteVolume(disk.pool as never, disk.volume);
-					continue;
+					gone.push(disk);
 				}
 			} catch (error) {
 				// a box that was forgotten has nothing to show or to clean: the entry goes with it
@@ -2290,14 +2292,24 @@ export class BackupService {
 					error.code === "NOT_FOUND" &&
 					/no such box/i.test(error.message)
 				)
-					continue;
-				if (!(error instanceof NeoError && error.code === "UNAVAILABLE"))
+					gone.push(disk);
+				else if (!(error instanceof NeoError && error.code === "UNAVAILABLE"))
 					this.err("an old disk could not be looked at")(error);
 			}
-			keep.push(disk);
 		}
-		if (keep.length !== have.length)
-			writeOldDisks(this.deps.db, keep, this.deps.clock());
+		this.dropOldDisks(gone);
+	}
+
+	/** Takes these off the list as it is now; what was put there in the meantime stays. */
+	private dropOldDisks(gone: Pick<OldDisk, "box" | "pool" | "volume">[]): void {
+		if (gone.length === 0) return;
+		writeOldDisks(
+			this.deps.db,
+			readOldDisks(this.deps.db).filter(
+				(d) => !gone.some((g) => sameOldDisk(d, g)),
+			),
+			this.deps.clock(),
+		);
 	}
 
 	/**
@@ -2777,13 +2789,35 @@ export class BackupService {
 	}
 
 	private oldDiskAttention(): AttentionItem[] {
-		return this.oldDisks().map((d) => ({
-			id: `old-disk:${d.box}:${d.pool}:${d.volume}`,
-			level: "warn" as const,
-			title: `An old disk of ${d.machine} is still in ${d.box === "local" ? "the pool" : `the pool of ${this.boxLabel(d.box as BoxId)}`}`,
-			detail: `${d.volume} was replaced by a restore but ${d.why}, so it stays and uses space. It is removed by itself as soon as nothing uses it, or you can remove it by hand.`,
-			href: `/backups/item/${machineItemId(d.machineUuid)}`,
-		}));
+		return this.oldDisks().map((d) => {
+			const shared = {
+				id: `old-disk:${d.box}:${d.pool}:${d.volume}`,
+				level: "warn" as const,
+				href: `/backups/item/${machineItemId(d.machineUuid)}`,
+			};
+			if (!d.manual)
+				return {
+					...shared,
+					title: `An old disk of ${d.machine} is still in ${d.box === "local" ? "the pool" : `the pool of ${this.boxLabel(d.box as BoxId)}`}`,
+					detail: `${d.volume} was replaced by a restore but ${d.why}, so it stays and uses space. It is removed by itself as soon as nothing uses it, or you can remove it by hand.`,
+				};
+			const place = placeOfPool(d.pool) ?? "system";
+			const where =
+				d.box !== "local"
+					? this.boxLabel(d.box as BoxId)
+					: place === "system"
+						? "the system disk"
+						: this.deps.machines.places.nameOf(place);
+			const size =
+				d.capacityBytes === null
+					? ""
+					: ` (up to ${(d.capacityBytes / 2 ** 30).toFixed(1)} GiB)`;
+			return {
+				...shared,
+				title: `An old disk of ${d.machine} is still on ${where}`,
+				detail: `neod keeps ${d.volume}${size}: ${d.why}. It uses space until you remove it.`,
+			};
+		});
 	}
 
 	/**

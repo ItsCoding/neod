@@ -68,10 +68,15 @@ export const OldDisk = z.object({
 	since: z.number(),
 	/** The volume's size when it was left: a volume of that name that is another size is not the one that was left. */
 	capacityBytes: z.number().nullable(),
-	/** Found after a restore that did not end well: never removed by itself, only by the owner (the machine may still be on it). */
+	/** Left by a move, or by a restore that did not end well: never removed by itself, only by the owner (a machine may have been on it). */
 	manual: z.boolean().optional(),
 });
 export type OldDisk = z.infer<typeof OldDisk>;
+
+export const sameOldDisk = (
+	a: Pick<OldDisk, "box" | "pool" | "volume">,
+	b: Pick<OldDisk, "box" | "pool" | "volume">,
+): boolean => a.box === b.box && a.pool === b.pool && a.volume === b.volume;
 
 export const readOldDisks = (db: Db): OldDisk[] =>
 	read(db, OLD_DISKS_KEY, z.array(OldDisk)) ?? [];
