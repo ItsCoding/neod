@@ -20,6 +20,7 @@ import {
 	DATA_DISK_FOLDER,
 	DATA_DISK_MARKER,
 	DATA_DISK_PEEK_NAMES,
+	DATA_DISK_SUBFOLDERS,
 	DataDiskFs,
 	DataDiskMarker,
 	DataSlot,
@@ -76,7 +77,7 @@ export const DiskChildRequest = z.discriminatedUnion("action", [
 		action: z.literal("folder"),
 		root: Root,
 		device: DeviceNumber,
-		folder: z.enum(["apps", "drop"]),
+		folder: z.enum(DATA_DISK_SUBFOLDERS),
 		uid: Id,
 		gid: Id,
 	}),
@@ -358,6 +359,9 @@ async function prepare(
 	return { ok: true };
 }
 
+/** `machines` is as libvirt makes the folder of a pool: QEMU passes through it, nobody but root sees what is in it. */
+const FOLDER_MODE = { apps: 0o2775, drop: 0o700, machines: 0o711 } as const;
+
 async function subfolder(
 	request: Extract<DiskChildRequest, { action: "folder" }>,
 	deps: DiskChildDeps,
@@ -380,7 +384,7 @@ async function subfolder(
 			join(neod, request.folder),
 			request.uid,
 			request.gid,
-			request.folder === "apps" ? 0o2775 : 0o700,
+			FOLDER_MODE[request.folder],
 			deps,
 		);
 		return { ok: true };

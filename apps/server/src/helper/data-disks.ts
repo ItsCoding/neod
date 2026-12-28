@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import {
 	DATA_DISKS_ROOT,
 	DATA_SLOTS,
+	type DataDiskFolderArgs,
 	DataDiskFs,
 	DataDiskId,
 	type DataDiskPeekResult,
@@ -1562,7 +1563,7 @@ export function createDataDiskOpsModule(
 		});
 	}
 
-	async function folder(args: { slot: DataSlot; folder: "apps" | "drop" }) {
+	async function folder(args: DataDiskFolderArgs) {
 		return kit.exclusive(slotKey(args.slot), async () => {
 			const unit = await requireUnit(args.slot);
 			const path = pathOf(args.slot);
@@ -1572,7 +1573,9 @@ export function createDataDiskOpsModule(
 			const owner =
 				args.folder === "apps"
 					? { uid: deps.rootUid, gid: await stacksGid() }
-					: await neoOwner();
+					: args.folder === "machines"
+						? { uid: deps.rootUid, gid: deps.rootUid }
+						: await neoOwner();
 			await writes(
 				args.slot,
 				{

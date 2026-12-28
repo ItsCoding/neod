@@ -238,7 +238,7 @@ export const DataDiskRestoreResult = z.strictObject({
 	mounted: z.boolean(),
 });
 
-export const DATA_DISK_SUBFOLDERS = ["apps", "drop"] as const;
+export const DATA_DISK_SUBFOLDERS = ["apps", "drop", "machines"] as const;
 export const DataDiskFolderArgs = z.strictObject({
 	slot: DataSlot,
 	folder: z.enum(DATA_DISK_SUBFOLDERS),
