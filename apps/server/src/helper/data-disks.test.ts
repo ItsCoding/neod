@@ -519,6 +519,8 @@ describe("datadisk.attach", () => {
 				"# neod data disk (change it in Disk > Drives)",
 				"[Unit]",
 				"Description=neod data disk disk1",
+				// how long the start of the host waits for it; the mount itself goes on
+				"JobRunningTimeoutSec=60s",
 				"[Mount]",
 				`What=/dev/disk/by-uuid/${U_PHOTOS}`,
 				`Where=${join(root, "disk1")}`,

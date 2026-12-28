@@ -98,8 +98,13 @@ export const shownId = (unit: Pick<DataUnit, "uuid" | "volume">): string =>
  * is also wanted by its device, so plugging it in mounts it again. Options: nothing on a data disk runs with another user's
  * rights and no device file on it works.
  *
- * An encrypted disk is mounted by the name of its opened volume, not by the file system id: only a volume that this system's
- * key opened can have that name, while any stick can carry the id. The ids stand in the unit as notes.
+ * The start of the host waits a minute at most for a disk that is there and answers badly (`JobRunningTimeoutSec`). That ends the
+ * wait, not the mount: one that finishes a long journal goes on and is there later, and so does an unmount that writes a lot.
+ *
+ * An encrypted disk is mounted by the name of its opened volume, not by the file system id. A stick that only carries the id is
+ * kept out by that. A full copy of the disk is not: it has the same header, so the same key opens it, and at a start either can be
+ * found by the id. Two disks with one id are refused when a disk is connected, started or set up again, not while the host starts.
+ * The ids stand in the unit as notes.
  */
 export function renderDataUnit(
 	slot: DataSlot,
@@ -123,6 +128,7 @@ export function renderDataUnit(
 				]),
 		"[Unit]",
 		`Description=neod data disk ${slot}`,
+		"JobRunningTimeoutSec=60s",
 		...(unit.volume === null
 			? []
 			: [
@@ -147,7 +153,8 @@ export function renderDataUnit(
 /**
  * Opens the volume of a slot with this system's key. It belongs to the disk (`BindsTo`): when that goes, the mount, which needs
  * this unit, is taken off and the volume closed. No default dependencies: they would put it after the mounts it comes before.
- * Nothing wants it but the mount unit, so a disk that is missing or does not open costs that mount and nothing else.
+ * Nothing wants it but the mount unit, so a disk that is missing or does not open costs that mount and nothing else. The key
+ * needs no stretching, so a disk that is not open after half a minute answers badly: the start of the host does not wait longer.
  */
 export function renderOpenUnit(slot: DataSlot, volume: string): string {
 	const id = DataFsUuid.parse(volume);
@@ -169,7 +176,8 @@ export function renderOpenUnit(slot: DataSlot, volume: string): string {
 		"RemainAfterExit=yes",
 		`ExecStart=${CRYPTSETUP} ${openArgs(slot, `/dev/disk/by-uuid/${id}`).join(" ")}`,
 		`ExecStop=${CRYPTSETUP} close -- ${name}`,
-		"TimeoutSec=60",
+		"TimeoutStartSec=30",
+		"TimeoutStopSec=10",
 		"",
 	].join("\n");
 }

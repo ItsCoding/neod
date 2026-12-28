@@ -251,7 +251,11 @@ on a disk anyone can read would protect nothing. A disk you keep with its files 
   recovery key opens it. Remove them by hand when you do not need the disk. When another disk is set up at the same place, the older
   keys go to `/etc/neo/disk-keys/old`.
 - A disk that is there and could not be opened shows in `sudo neo disks list`; `systemctl status neo-data-disk-open@disk1.service`
-  says why. A missing or broken data disk never stops the start of the system: the wait for it ends after ten seconds.
+  says why.
+- **At the start of the system** a missing or broken data disk, encrypted or not, never stops it, but it can hold it up. The wait
+  for a disk that is not there ends after ten seconds. A disk that is there and answers badly gets up to a minute to mount; an
+  encrypted one gets half a minute to open before that, and up to 20 seconds more when it has to be given up. A disk that only has a
+  long journal to finish goes on after that minute, and is there when it is done.
 
 ### When a drive is failing, and when it warns
 

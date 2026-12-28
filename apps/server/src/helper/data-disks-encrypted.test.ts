@@ -325,7 +325,8 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/sbin/cryptsetup open --batch-mode --type luks2 --allow-discards --key-slot 0 --key-file /etc/neo/disk-keys/disk1.key -- /dev/disk/by-uuid/${volume} neo-disk1
 ExecStop=/usr/sbin/cryptsetup close -- neo-disk1
-TimeoutSec=60
+TimeoutStartSec=30
+TimeoutStopSec=10
 `);
 		const mount = unitText(MOUNT);
 		expect(mount).toContain(`Requires=${OPEN}\nAfter=${OPEN}\n`);
