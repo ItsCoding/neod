@@ -10,6 +10,7 @@ import {
 	statSync,
 	symlinkSync,
 	truncateSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -186,6 +187,36 @@ describe("the child", () => {
 		expect(readFileSync(target(), "utf8")).toBe("somebody's");
 	});
 
+	test("a disk that is full in the middle is said to be full, and the unfinished copy goes", async () => {
+		writeFileSync(source(), randomBytes(MIB));
+		expect(
+			await copy({
+				onBlock: async () => {
+					throw Object.assign(new Error("write"), { code: "ENOSPC" });
+				},
+			}),
+		).toEqual({ ok: false, refusal: "no-room" });
+		expect(readdirSync(join(base, "pool"))).toEqual([]);
+	});
+
+	test("the stamp of a copy is the one of the next look, until the file is used", async () => {
+		writeFileSync(source(), randomBytes(MIB));
+		const look = async () => {
+			const seen = await runDiskFetch(
+				{ action: "look", path: source(), others: [], head: true },
+				childDeps(),
+			);
+			return seen.ok ? seen.stamp : "";
+		};
+		const done = await copy();
+		expect(await look()).toBe(done.ok ? done.stamp : "?");
+		// written to and given its old size and time again: the time of the change tells
+		const { atime, mtime } = statSync(source());
+		writeFileSync(source(), "x", { flag: "r+" });
+		utimesSync(source(), atime, mtime);
+		expect(await look()).not.toBe(done.ok ? done.stamp : "?");
+	});
+
 	test("a failure takes the unfinished copy away", async () => {
 		writeFileSync(source(), randomBytes(MIB));
 		await expect(
@@ -214,6 +245,7 @@ describe("the child", () => {
 
 const UUID = "11111111-2222-4333-8444-000000000001";
 const FILE = "/mnt/ssd/vm-disk0.qcow2";
+const STAMP = "1:2:10:3:4:1";
 
 const xml = (
 	over: {
@@ -265,6 +297,7 @@ function rig(
 					ok: true,
 					bytes: 10,
 					allocatedBytes: 5,
+					stamp: STAMP,
 					head: "QUJD",
 					...(call.args[1]?.includes('"copy"')
 						? { sha256: "a".repeat(64) }
@@ -275,6 +308,9 @@ function rig(
 		async exclusive<T>(key: string, run: () => Promise<T>) {
 			keys.push(key);
 			return run();
+		},
+		requireFree(key: string) {
+			keys.push(`free ${key}`);
 		},
 	} as unknown as DriveKit;
 	const deps: MachineDiskFetchDeps = {
@@ -345,6 +381,7 @@ describe("machine.disk.fetch", () => {
 			path: FILE,
 			bytes: 10,
 			sha256: "a".repeat(64),
+			stamp: STAMP,
 		});
 		expect(r.request()).toEqual({
 			action: "copy",
@@ -361,7 +398,7 @@ describe("machine.disk.fetch", () => {
 			"MemoryMax=1G",
 			"ReadWritePaths=/srv/disks/disk1/neod/machines",
 		]);
-		expect(r.keys).toEqual(["slot:disk1"]);
+		expect(r.keys).toEqual(["free slot:disk1", "copy:disk1:vm-1"]);
 		await r.fetch({ place: "system" });
 		expect(r.request()).toMatchObject({
 			to: "/var/lib/libvirt/images/neo-vms/vm-1.qcow2",
@@ -377,6 +414,7 @@ describe("machine.disk.fetch", () => {
 			bytes: 10,
 			allocatedBytes: 5,
 			head: "QUJD",
+			stamp: STAMP,
 		});
 		expect(r.units[0]?.kind).toBe("read");
 		expect(r.units[0]?.properties?.join()).not.toContain("ReadWritePaths");
@@ -394,6 +432,17 @@ describe("machine.disk.fetch", () => {
 			xml({
 				inside:
 					"<backingStore type='file'><format type='qcow2'/><source file='/mnt/ssd/base.qcow2'/></backingStore>",
+			}),
+		],
+		[
+			"a disk libvirt encrypts",
+			xml({ inside: "<encryption format='luks'><secret/></encryption>" }),
+		],
+		[
+			"a part of a file",
+			xml({
+				inside:
+					"<x/><slices><slice type='storage' offset='9' size='9'/></slices>",
 			}),
 		],
 		["another format", xml({ format: "vmdk" })],
@@ -463,6 +512,53 @@ describe("machine.disk.fetch", () => {
 		expect(r.request().others).toEqual(["/mnt/link.qcow2"]);
 	});
 
+	test("a volume of any pool another machine names is the file in that pool's folder", async () => {
+		const other = xml({
+			name: "vm-2",
+			uuid: UUID.replace(/1$/, "2"),
+			disk: "type='volume' device='disk'",
+		}).replace(`file='${FILE}'`, "pool='hand-made' volume='vm-disk0.qcow2'");
+		const pool = (path: string) =>
+			`<pool type='dir'><name>hand-made</name><target><path>${path}</path></target></pool>`;
+		const files = { "/etc/libvirt/qemu/vm-2.xml": other };
+		await expect(
+			rig({
+				files: {
+					...files,
+					"/etc/libvirt/storage/hand-made.xml": pool("/mnt/ssd"),
+				},
+			}).fetch(),
+		).rejects.toThrow("Another machine uses the same file");
+		const r = rig({
+			files: { ...files, "/etc/libvirt/storage/hand-made.xml": pool("/mnt/b") },
+		});
+		await r.fetch();
+		expect(r.request().others).toEqual(["/mnt/b/vm-disk0.qcow2"]);
+	});
+
+	test("more files of other machines than can be compared are a refusal, not a shorter list", async () => {
+		const many = (n: number) =>
+			rig({
+				files: {
+					"/etc/libvirt/qemu/vm-2.xml": xml({
+						name: "vm-2",
+						file: "/mnt/x",
+						more: Array.from(
+							{ length: n },
+							(_, i) =>
+								`<disk><source file='/mnt/${"d".repeat(90)}${i}'/></disk>`,
+						).join(""),
+					}),
+				},
+			});
+		const some = many(900);
+		await some.fetch();
+		expect(some.request().others).toHaveLength(901);
+		const r = many(1200);
+		await expect(r.fetch()).rejects.toThrow(/more disk files than neod can/);
+		expect(r.units).toEqual([]);
+	});
+
 	test("the machine is off, without a saved state and without snapshots", async () => {
 		for (const [opts, words] of [
 			[{ files: { "/run/libvirt/qemu/vm-1.xml": xml() } }, /is running/],
@@ -508,6 +604,7 @@ describe("machine.disk.fetch", () => {
 					stdout: JSON.stringify({ ok: false, refusal: "exists" }),
 				}),
 				exclusive: (_key: string, run: () => Promise<unknown>) => run(),
+				requireFree: () => {},
 			} as unknown as DriveKit,
 			{
 				readText: async (p) =>

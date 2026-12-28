@@ -35,6 +35,7 @@ import {
 	unitDir,
 	type World,
 } from "./data-disks-world.js";
+import { copyKey } from "./drive-kit.js";
 
 // The root operations of data disks, on the host of data-disks-world.ts.
 
@@ -1879,6 +1880,30 @@ describe("datadisk.folder", () => {
 			uid: UID,
 			gid: UID,
 		});
+	});
+
+	it("is made while a machine's disk is copied to that disk, which is not taken out of use meanwhile", async () => {
+		const r = rig();
+		await r.attach();
+		await r.kit.exclusive(`${copyKey("disk1")}:vm-1`, async () => {
+			await r.call("datadisk.folder", { slot: "disk1", folder: "machines" });
+			for (const op of ["stop", "detach", "start"] as const)
+				await refused(
+					r.call(`datadisk.${op}`, { slot: "disk1" }),
+					"CONFLICT",
+					/disk of a machine is being copied/,
+				);
+			await refused(
+				r.call("datadisk.eject", {
+					slot: "disk1",
+					driveId: SDB,
+					expect: "a".repeat(32),
+				}),
+				"CONFLICT",
+				/disk of a machine is being copied/,
+			);
+		});
+		await r.call("datadisk.stop", { slot: "disk1" });
 	});
 
 	it("makes nothing when the disk is not there", async () => {

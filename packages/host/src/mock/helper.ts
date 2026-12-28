@@ -720,6 +720,9 @@ export function createMockHelperHandle(
 					throw new NeoError("CONFLICT", "The disk's file is not there");
 				if (facts.others.length > 0)
 					throw new NeoError("CONFLICT", "Another machine uses the same file");
+				// the mock keeps no times of these files: another content is another stamp
+				const sha256 = createHash("sha256").update(data).digest("hex");
+				const stamp = `1:1:${data.length}:${BigInt(`0x${sha256.slice(0, 16)}`)}:1:1`;
 				if (op === "machine.disk.look")
 					return {
 						path: facts.path,
@@ -730,6 +733,7 @@ export function createMockHelperHandle(
 							facts.format === "raw"
 								? ""
 								: data.subarray(0, 65_536).toString("base64"),
+						stamp,
 					} as never;
 				if (facts.running)
 					throw new NeoError(
@@ -743,7 +747,8 @@ export function createMockHelperHandle(
 				return {
 					path: facts.path,
 					bytes: data.length,
-					sha256: createHash("sha256").update(data).digest("hex"),
+					sha256,
+					stamp,
 				} as never;
 			}
 			if (op === "system-move.erase-plan")

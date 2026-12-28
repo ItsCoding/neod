@@ -38,7 +38,13 @@ import {
 import { createVolumes, type OpenVolume } from "./data-disk-volume.js";
 import type { DiskChildRefusal, DiskChildRequest } from "./disk-child.js";
 import { DISK_KEY_HANDOFF } from "./disk-key-child.js";
-import { createDriveKit, type DriveKit, readerSandbox } from "./drive-kit.js";
+import {
+	copyKey,
+	createDriveKit,
+	type DriveKit,
+	readerSandbox,
+	slotKey,
+} from "./drive-kit.js";
 import {
 	DRIVE_MKFS,
 	DRIVES_FIXED,
@@ -287,7 +293,6 @@ export function createDataDiskOpsModule(
 	atStart: () => Promise<void>;
 } {
 	const pathOf = (slot: DataSlot): string => join(deps.root, slot);
-	const slotKey = (slot: DataSlot): string => `slot:${slot}`;
 	const volumes = createVolumes(deps, kit);
 
 	async function program(
@@ -1507,6 +1512,7 @@ export function createDataDiskOpsModule(
 	}
 
 	async function start(args: { slot: DataSlot }) {
+		kit.requireFree(copyKey(args.slot));
 		return kit.exclusive(slotKey(args.slot), async () => {
 			const { slot } = args;
 			const unit = await requireUnit(slot);
@@ -1553,6 +1559,7 @@ export function createDataDiskOpsModule(
 	}
 
 	async function stop(args: { slot: DataSlot }) {
+		kit.requireFree(copyKey(args.slot));
 		return kit.exclusive(slotKey(args.slot), async () => {
 			const unit = await requireUnit(args.slot);
 			await letGo(args.slot, unit);
@@ -1565,6 +1572,7 @@ export function createDataDiskOpsModule(
 		driveId: string;
 		expect: string;
 	}) {
+		kit.requireFree(copyKey(args.slot));
 		return kit.exclusive(slotKey(args.slot), () =>
 			kit.exclusive(args.driveId, async () => {
 				const unit = await requireUnit(args.slot);
@@ -1627,6 +1635,7 @@ export function createDataDiskOpsModule(
 	}
 
 	async function detach(args: { slot: DataSlot }) {
+		kit.requireFree(copyKey(args.slot));
 		return kit.exclusive(slotKey(args.slot), async () => {
 			await release(args.slot, await requireUnit(args.slot));
 			return { ok: true as const };

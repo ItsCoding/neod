@@ -37,14 +37,14 @@ export const DiskFetchRequest = z.discriminatedUnion("action", [
 	z.strictObject({
 		action: z.literal("look"),
 		path: Path,
-		others: z.array(z.string().max(4096)).max(1000),
+		others: z.array(z.string().max(4096)),
 		head: z.boolean(),
 	}),
 	z.strictObject({
 		action: z.literal("copy"),
 		path: Path,
 		/** The files the other machines name: none of them may be this one under another name. */
-		others: z.array(z.string().max(4096)).max(1000),
+		others: z.array(z.string().max(4096)),
 		/** The new file. Its folder is there already. */
 		to: Path,
 		/** The data disk the new file lies on; null for the system disk. */
@@ -70,6 +70,8 @@ export const DiskFetchAnswer = z.union([
 		ok: z.literal(true),
 		bytes: z.number().int().nonnegative(),
 		allocatedBytes: z.number().int().nonnegative(),
+		/** The state of the file (`lookOf`): before it was looked at, or after it was copied. */
+		stamp: z.string().max(200),
 		/** Look: the first bytes, base64. */
 		head: z.string().max(100_000).optional(),
 		/** Copy: of the whole file as it was read. */
@@ -173,6 +175,7 @@ async function look(
 ): Promise<DiskFetchAnswer> {
 	const source = await openSource(request.path, request.others);
 	try {
+		const stamp = await lookOf(source.handle);
 		const head = Buffer.alloc(request.head ? HEAD : 0);
 		const { bytesRead } = request.head
 			? await source.handle.read(head, 0, head.length, 0)
@@ -181,6 +184,7 @@ async function look(
 			ok: true,
 			bytes: source.bytes,
 			allocatedBytes: source.allocatedBytes,
+			stamp,
 			...(request.head
 				? { head: head.subarray(0, bytesRead).toString("base64") }
 				: {}),
@@ -258,11 +262,14 @@ async function copy(
 					ok: true,
 					bytes: at,
 					allocatedBytes: source.allocatedBytes,
+					stamp: before,
 					sha256: hash.digest("hex"),
 				};
 			} catch (error) {
 				// one that was taken away already may have a new file of its name in its place, which is not this child's
 				if ((await target.stat()).nlink > 0) await unlink(to).catch(() => {});
+				if (["ENOSPC", "EDQUOT"].includes(codeOf(error) ?? ""))
+					throw new Refused("no-room");
 				throw error;
 			} finally {
 				await target.close();

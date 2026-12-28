@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+	type DataSlot,
 	DRIVE_CHANGED_MESSAGE,
 	type Drive,
 	type DriveList,
@@ -136,6 +137,9 @@ export const readerSandbox = (devices: string): string[] => [
 	"MemoryMax=50%",
 ];
 
+const ANOTHER =
+	"Another change to this drive is running. Wait until it is done.";
+
 export interface UnitCall {
 	/** A mount must happen in the host's own mount namespace, so a unit that mounts has no sandbox that would make a namespace. */
 	kind: "read" | "write" | "mount";
@@ -152,6 +156,11 @@ export interface UnitCall {
 	/** Further properties of the unit. */
 	properties?: string[];
 }
+
+/** The key of the operations on a data disk's place. */
+export const slotKey = (slot: DataSlot): string => `slot:${slot}`;
+/** What a copy to a data disk holds, with the name of the machine behind it: only what takes the disk out of use waits for it. */
+export const copyKey = (slot: DataSlot): string => `copy:${slot}`;
 
 export function createDriveKit(
 	deps: DriveKitDeps,
@@ -413,13 +422,20 @@ export function createDriveKit(
 		};
 	}
 
-	/** One operation per drive (or per other key, a data disk's slot) at a time. */
-	async function exclusive<T>(key: string, run: () => Promise<T>): Promise<T> {
-		if (busy.has(key))
+	/** Refuses while an operation runs under this key or one below it. */
+	function requireFree(key: string): void {
+		if ([...busy].some((k) => k === key || k.startsWith(`${key}:`)))
 			throw new NeoError(
 				"CONFLICT",
-				"Another change to this drive is running. Wait until it is done.",
+				key.startsWith("copy:")
+					? "The disk of a machine is being copied to this disk. Wait until that is done."
+					: ANOTHER,
 			);
+	}
+
+	/** One operation per drive (or per other key, a data disk's slot) at a time. */
+	async function exclusive<T>(key: string, run: () => Promise<T>): Promise<T> {
+		if (busy.has(key)) throw new NeoError("CONFLICT", ANOTHER);
 		busy.add(key);
 		try {
 			return await run();
@@ -442,6 +458,7 @@ export function createDriveKit(
 		requireUnheld,
 		tableIdOf,
 		exclusive,
+		requireFree,
 	};
 }
 

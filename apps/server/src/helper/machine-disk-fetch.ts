@@ -13,7 +13,7 @@ import {
 	VM_POOL_DIR,
 	vmPoolDir,
 } from "@neo/shared";
-import type { DriveKit } from "./drive-kit.js";
+import { copyKey, type DriveKit, slotKey } from "./drive-kit.js";
 import {
 	DiskFetchAnswer,
 	type DiskFetchRequest,
@@ -34,7 +34,10 @@ import type { OpContext, OpsModule } from "./ops.js";
 const DEFINED = "/etc/libvirt/qemu";
 const RUNNING = "/run/libvirt/qemu";
 const SAVED = "/var/lib/libvirt/qemu/save";
+const POOLS = "/etc/libvirt/storage";
 const SNAPSHOTS = "/var/lib/libvirt/qemu/snapshot";
+/** What fits into the one argument the child is told its work in, with room to spare. */
+const MAX_REQUEST = 100 * 1024;
 const MAX_XML = 4 * 1024 * 1024;
 const HOST_ROOT = "/proc/1/root";
 const PROGRESS_MS = 2000;
@@ -149,12 +152,30 @@ const definitionOf = (xml: string): string =>
 		.replace(/<metadata\b[\s\S]*?<\/metadata>/g, "")
 		.replace(/<(title|description)\b[\s\S]*?<\/\1>/g, "");
 
-/** Every file and device the disks of a definition name, their base images too. */
-const filesIn = (xml: string): string[] =>
-	[...definitionOf(xml).matchAll(/<source\b[^>]*>/g)].flatMap(([tag]) => {
-		const path = attr(tag, "file") ?? attr(tag, "dev");
-		return path?.startsWith("/") ? [path] : [];
-	});
+/** A pool as libvirt names them; one with any other name gives no path. */
+const POOL = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$/;
+
+/**
+ * Every file and device the disks of a definition name, their base images too. A volume of a pool is the file of that name in the
+ * pool's folder (`folderOf`); a pool that is gone holds nothing.
+ */
+const filesIn = async (
+	xml: string,
+	folderOf: (pool: string) => Promise<string | null>,
+): Promise<string[]> => {
+	const found: string[] = [];
+	for (const [tag] of definitionOf(xml).matchAll(/<source\b[^>]*>/g)) {
+		const pool = attr(tag, "pool");
+		const volume = attr(tag, "volume");
+		const folder = pool && volume ? await folderOf(pool) : null;
+		const path =
+			attr(tag, "file") ??
+			attr(tag, "dev") ??
+			(folder ? posix.join(folder, volume ?? "") : null);
+		if (path?.startsWith("/")) found.push(path);
+	}
+	return found;
+};
 
 const REFUSALS: Record<
 	Extract<DiskFetchAnswer, { ok: false }>["refusal"],
@@ -177,6 +198,13 @@ export function createMachineDiskFetchModule(
 	deps: MachineDiskFetchDeps,
 ): OpsModule {
 	type Args = Pick<MachineDiskFetchArgs, "name" | "uuid" | "target">;
+
+	/** The folder of a pool, by libvirt's own file. */
+	const folderOf = async (pool: string): Promise<string | null> => {
+		if (!POOL.test(pool)) return null;
+		const text = await deps.readText(`${POOLS}/${pool}.xml`);
+		return text === null ? null : textOf(definitionOf(text), "path");
+	};
 
 	/** The disk as the machine's definition has it, and what every other machine names. */
 	async function find(args: Args): Promise<{
@@ -224,6 +252,12 @@ export function createMachineDiskFetchModule(
 				"CONFLICT",
 				"The disk is read-only, shared or leans on another file, so neod cannot copy it",
 			);
+		// the new place would get the file without them: a guest that suddenly sees encrypted or shifted data may format the disk
+		if (/<(encryption|slices)\b/.test(disk))
+			throw new NeoError(
+				"CONFLICT",
+				"libvirt encrypts this disk itself, or uses only a part of its file, so neod cannot copy it",
+			);
 		if (
 			!path.startsWith("/") ||
 			posix.normalize(path) !== path ||
@@ -240,13 +274,14 @@ export function createMachineDiskFetchModule(
 				if (!name.endsWith(".xml") || name === `${args.name}.xml`) continue;
 				const text = await deps.readText(`${folder}/${name}`);
 				// one that stopped since the listing
-				if (text !== null) for (const f of filesIn(text)) others.add(f);
+				if (text !== null)
+					for (const f of await filesIn(text, folderOf)) others.add(f);
 			}
 		// a second disk of the same machine is another user of the file, too
-		const mine = filesIn(xml).filter((f) => f === path).length;
-		if (others.has(path) || mine !== 1)
+		const mine = (await filesIn(xml, folderOf)).filter((f) => f === path);
+		if (others.has(path) || mine.length !== 1)
 			throw new NeoError("CONFLICT", REFUSALS.shared);
-		return { path, format, others: [...others].slice(0, 1000), xml };
+		return { path, format, others: [...others], xml };
 	}
 
 	async function requireOff(name: string): Promise<void> {
@@ -270,10 +305,16 @@ export function createMachineDiskFetchModule(
 		writable: string | null,
 		timeoutMs: number,
 	): Promise<Extract<DiskFetchAnswer, { ok: true }>> {
+		const told = JSON.stringify(request);
+		if (Buffer.byteLength(told) > MAX_REQUEST)
+			throw new NeoError(
+				"CONFLICT",
+				"The machines of this server use more disk files than neod can compare this one with, so it does not copy it",
+			);
 		const out = await kit.unit(scope, {
 			kind: writable ? "write" : "read",
 			file: deps.node,
-			args: [CHILD_SCRIPT, JSON.stringify(request)],
+			args: [CHILD_SCRIPT, told],
 			capture: true,
 			properties: [
 				"ProtectSystem=strict",
@@ -318,17 +359,18 @@ export function createMachineDiskFetchModule(
 					bytes: found.bytes,
 					allocatedBytes: found.allocatedBytes,
 					head: found.head ?? "",
+					stamp: found.stamp,
 				};
 			},
 
 			async "machine.disk.fetch"(args, ctx?: OpContext) {
 				await deps.hostBusy();
-				// the key of the data disk's own operations: it is not taken out of use while a disk is written to it
-				const key =
-					args.place === "system"
-						? `machine:${args.name}`
-						: `slot:${args.place}`;
-				return kit.exclusive(key, async () => {
+				// The disk is not taken out of use while this writes to it (`copyKey`), and not written to while it is taken out. All
+				// else that happens on it goes on: a copy can take hours, and other machines start there meanwhile.
+				const place = args.place;
+				if (place !== "system") kit.requireFree(slotKey(place));
+				const key = place === "system" ? "system" : copyKey(place);
+				return kit.exclusive(`${key}:${args.name}`, async () => {
 					await requireOff(args.name);
 					const { path, others, xml } = await find(args);
 					const dir = vmPoolDir(poolOfPlace(args.place));
@@ -364,7 +406,12 @@ export function createMachineDiskFetchModule(
 							"CONFLICT",
 							`${args.name} was changed while its disk was copied. Try again.`,
 						);
-					return { path, bytes: done.bytes, sha256: done.sha256 ?? "" };
+					return {
+						path,
+						bytes: done.bytes,
+						sha256: done.sha256 ?? "",
+						stamp: done.stamp,
+					};
 				});
 			},
 		},

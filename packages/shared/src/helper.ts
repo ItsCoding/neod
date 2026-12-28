@@ -423,6 +423,9 @@ export const APT_OP_TIMEOUT_MS = {
 /** Copying, hashing and unpacking a release of a few hundred MB: far longer than a log read. */
 export const NEO_UPDATE_STAGE_TIMEOUT_MS = 10 * 60_000;
 
+/** Device, inode, size, the times of the last write and change, and names of a file: another stamp is another state of it. */
+const FileStamp = z.string().regex(/^\d+(:\d+){5}$/);
+
 const machineDisk = {
 	name: DomainName,
 	uuid: MachineUuid,
@@ -438,6 +441,7 @@ export const MachineDiskLook = z.strictObject({
 	allocatedBytes: z.number().int().nonnegative(),
 	/** The first 64 KiB of a qcow2 file, base64: its header, which the server judges. Empty for a raw one. */
 	head: z.string().max(100_000),
+	stamp: FileStamp,
 });
 export type MachineDiskLook = z.infer<typeof MachineDiskLook>;
 export const MachineDiskFetchArgs = z.strictObject({
@@ -451,6 +455,8 @@ export const MachineDiskFetched = z.strictObject({
 	bytes: z.number().int().nonnegative(),
 	/** Of the whole source, as it was read. */
 	sha256: z.string().regex(/^[0-9a-f]{64}$/),
+	/** Of the source when the copy was done: a look that gives the same one says that it was not used since. */
+	stamp: FileStamp,
 });
 export type MachineDiskFetched = z.infer<typeof MachineDiskFetched>;
 export const MachineDiskFetchProgress = z.strictObject({
