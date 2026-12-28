@@ -1,9 +1,10 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createMockHelper, type HelperClient } from "@neo/host";
+import { createMockHelper, createMockVm, type HelperClient } from "@neo/host";
 import { driveLayoutDigest } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
+import { minimalSpec } from "../../../../packages/host/src/contract/vm.contract.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { audit, dataDisk } from "../db/schema.js";
@@ -27,6 +28,7 @@ async function fixture(encryptedSystem = false) {
 	runMigrations(db);
 	cleanup.push(() => db.$client.close());
 	const mock = createMockHelper({ dataStepMs: 0, encryptedSystem });
+	const vm = createMockVm();
 	const calls: string[] = [];
 	const helper: HelperClient = {
 		...mock,
@@ -47,7 +49,7 @@ async function fixture(encryptedSystem = false) {
 		out.length = 0;
 		err.length = 0;
 		calls.length = 0;
-		return runNeo(argv, { NEO_DB: path }, io, () => 5, { helper });
+		return runNeo(argv, { NEO_DB: path }, io, () => 5, { helper, vm });
 	};
 	/** A disk as the server leaves it: the unit of the helper and the row. */
 	const setUp = async (slot: "disk1" | "disk2", name: string) => {
@@ -84,7 +86,7 @@ async function fixture(encryptedSystem = false) {
 			.from(audit)
 			.all()
 			.map((a) => [a.action, a.target]);
-	return { db, mock, run, setUp, out, err, calls, actions };
+	return { db, mock, vm, run, setUp, out, err, calls, actions };
 }
 
 describe("neo disks", () => {
@@ -135,6 +137,70 @@ describe("neo disks", () => {
 		expect(f.db.select().from(dataDisk).all()).toEqual([]);
 		expect(f.actions()).toEqual([["disk.data.forget", "disk1"]]);
 		expect((await f.mock.call("datadisk.status", {})).slots).toEqual([]);
+	});
+
+	describe("with a machine that has a disk there", () => {
+		const withMachine = async () => {
+			const f = await fixture();
+			await f.setUp("disk1", "Archive");
+			await f.vm.setDiskPool("neo-disk1", true);
+			await f.vm.createVolume("neo-disk1", "vm-1.qcow2", 2 ** 30, "qcow2");
+			const spec = minimalSpec("vm-1", await f.vm.capabilities());
+			await f.vm.define({
+				...spec,
+				disks: spec.disks.map((d) => ({
+					...d,
+					pool: "neo-disk1" as const,
+					volume: "vm-1.qcow2",
+				})),
+			});
+			return f;
+		};
+
+		test("forget names it and does nothing without --yes", async () => {
+			const f = await withMachine();
+			expect(await f.run("disks", "forget", "disk1")).toBe(1);
+			expect(f.err).toEqual([
+				"Archive holds disks of vm-1, which will not start without it. To take it off all the same: sudo neo disks forget disk1 --yes",
+			]);
+			expect(f.calls).not.toContain("datadisk.detach");
+			expect(f.db.select().from(dataDisk).all()).toHaveLength(1);
+			expect(f.actions()).toEqual([]);
+			expect(await f.run("disks", "forget", "disk1", "--yes")).toBe(0);
+			expect(f.db.select().from(dataDisk).all()).toEqual([]);
+			expect((await f.vm.volumes("neo-disk1")).map((v) => v.name)).toEqual([
+				"vm-1.qcow2",
+			]);
+		});
+
+		test("a machine that runs has to be stopped, also with --yes", async () => {
+			const f = await withMachine();
+			await f.vm.power("vm-1", "start");
+			expect(await f.run("disks", "forget", "disk1", "--yes")).toBe(1);
+			expect(f.err.join(" ")).toContain("in use by vm-1");
+		});
+
+		test("a disk neod has no record of is named by its place", async () => {
+			const f = await withMachine();
+			f.db.delete(dataDisk).run();
+			expect(await f.run("disks", "forget", "disk1")).toBe(1);
+			expect(f.err.join(" ")).toContain(
+				"the disk at disk1 holds disks of vm-1",
+			);
+			expect(await f.run("disks", "forget", "disk1", "--yes")).toBe(0);
+		});
+
+		test("machines that cannot be seen are said, and --yes still works", async () => {
+			const f = await withMachine();
+			f.vm.list = async () => {
+				throw new Error("libvirt is not there");
+			};
+			expect(await f.run("disks", "forget", "disk1")).toBe(1);
+			expect(f.err.join(" ")).toContain(
+				"neod cannot see now which machines have a disk on Archive",
+			);
+			expect(await f.run("disks", "forget", "disk1", "--yes")).toBe(0);
+		});
 	});
 
 	test("a place whose unit cannot be read is listed with what to do by hand", async () => {

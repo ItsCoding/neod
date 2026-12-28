@@ -1,4 +1,4 @@
-import type { HelperClient } from "@neo/host";
+import type { HelperClient, VmDriver } from "@neo/host";
 import {
 	DataSlot,
 	DriveDevicePath,
@@ -15,6 +15,11 @@ import { DataDisks } from "../disk/data-disks/service.js";
 import { DataDiskStore } from "../disk/data-disks/store.js";
 import { DISK_KEYS_DIR } from "../helper/disk-key-child.js";
 import { JobStore } from "../jobs/store.js";
+import {
+	diskWorkOf,
+	MachinePlaces,
+	UNSEEN_MACHINES,
+} from "../machines/places.js";
 import { fitsText } from "./disk-keys.js";
 import { EXIT } from "./exit.js";
 
@@ -24,9 +29,12 @@ import { EXIT } from "./exit.js";
 export type DisksCommand =
 	| { sub: "list" }
 	| { sub: "repair" }
-	| { sub: "forget" | "header-backup"; slot: DataSlot }
+	| { sub: "header-backup"; slot: DataSlot }
+	/** `yes`: also when machines that are off have a disk there. */
+	| { sub: "forget"; slot: DataSlot; yes: boolean }
 	/** Before and after `use-again` (cli/disk-keys.ts), as the service user: may the disk go there, and connect it. */
-	| { sub: "fits" | "connect"; slot: DataSlot; partition: string };
+	| { sub: "fits"; slot: DataSlot; partition: string }
+	| { sub: "connect"; slot: DataSlot; partition: string };
 
 export function parseDisks(
 	sub: string | undefined,
@@ -40,9 +48,14 @@ export function parseDisks(
 			? { sub, slot: slot.data, partition: partition.data }
 			: null;
 	}
-	if ((sub !== "forget" && sub !== "header-backup") || rest.length !== 1)
-		return null;
-	return slot.success ? { sub, slot: slot.data } : null;
+	if (!slot.success) return null;
+	if (sub === "forget") {
+		const yes = rest[1] === "--yes";
+		return rest.length === (yes ? 2 : 1) ? { sub, slot: slot.data, yes } : null;
+	}
+	return sub === "header-backup" && rest.length === 1
+		? { sub, slot: slot.data }
+		: null;
 }
 
 export async function disksCommand(
@@ -50,6 +63,8 @@ export async function disksCommand(
 	deps: {
 		db: Db;
 		helper: HelperClient;
+		/** The machines of this server, asked before a disk is forgotten. */
+		vm: VmDriver;
 		out: (line: string) => void;
 		err: (line: string) => void;
 		now: () => number;
@@ -58,15 +73,16 @@ export async function disksCommand(
 ): Promise<number> {
 	const { db, out, err } = deps;
 	const jobs = new JobStore(db);
+	const activeParams = (kind: string) =>
+		jobs
+			.activeRows()
+			.filter((row) => row.kind === kind)
+			.map((row) => ({ id: row.id, params: row.params }));
 	const disks = new DataDisks({
 		store: new DataDiskStore(db),
 		helper: deps.helper,
 		jobs: {
-			activeParams: (kind) =>
-				jobs
-					.activeRows()
-					.filter((row) => row.kind === kind)
-					.map((row) => ({ id: row.id, params: row.params })),
+			activeParams,
 			start: () =>
 				Promise.reject(
 					new NeoError("UNAVAILABLE", "Set up a disk in the panel"),
@@ -147,9 +163,22 @@ export async function disksCommand(
 		audit("disk.data.use-again", command.slot);
 		return EXIT.done;
 	}
+	const places = new MachinePlaces({
+		driver: deps.vm,
+		helper: deps.helper,
+		disks: () => undefined,
+		work: () => diskWorkOf({ activeParams }),
+		onError: () => {},
+	});
+	disks.registerUser({
+		// where libvirt does not answer, nothing runs that neod could name: `--yes` still gets the disk off
+		usedBy: async (slot) =>
+			(await places.usedBy(slot)).filter((name) => name !== UNSEEN_MACHINES),
+		keptOn: (slot) => places.keptOn(slot),
+	});
 	const row = new DataDiskStore(db).get(command.slot);
 	if (row) {
-		await disks.forget(command.slot);
+		await disks.forget(command.slot, { leave: command.yes });
 		const name = `${escapeUnsafeNameChars(row.name)} (${command.slot})`;
 		out(
 			row.finished
@@ -166,7 +195,7 @@ export async function disksCommand(
 			![...leftovers.map((l) => l.slot), ...unreadable].includes(command.slot)
 		)
 			throw new NeoError("NOT_FOUND", "There is no disk there");
-		await disks.clear(command.slot);
+		await disks.clear(command.slot, { leave: command.yes });
 		out(`neod took away what was left at ${command.slot}.`);
 	}
 	audit("disk.data.forget", command.slot);
