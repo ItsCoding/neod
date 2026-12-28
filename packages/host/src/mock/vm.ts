@@ -1437,7 +1437,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				}));
 		},
 
-		async createVolume(pool, name, capacityBytes, format) {
+		async createVolume(pool, name, capacityBytes, format, opts) {
 			const p = realPool(pool);
 			volumeName(name);
 			if (!Number.isInteger(capacityBytes) || capacityBytes <= 0)
@@ -1446,7 +1446,9 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				throw conflict(`a volume named ${name} already exists in ${p}`);
 			const allocationBytes =
 				format === "raw"
-					? capacityBytes
+					? opts?.sparse
+						? 0
+						: capacityBytes
 					: Math.min(capacityBytes, QCOW2_HEADER_BYTES);
 			if (allocationBytes > available(p))
 				throw conflict("There is not enough free space in the pool");
@@ -1643,7 +1645,11 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 					buf.copy(merged, at);
 					v.data = merged;
 					got += buf.length;
-					if (v.format === "qcow2") v.allocationBytes = merged.length;
+					// a sparse raw volume takes what was written to it
+					v.allocationBytes =
+						v.format === "qcow2"
+							? merged.length
+							: Math.max(v.allocationBytes, merged.length);
 					v.mtime = clock();
 					options.onVolumeWrite?.(pool, name, merged);
 				}
