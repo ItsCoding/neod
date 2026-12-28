@@ -130,7 +130,14 @@ export function fixtureDots({
 	return dots;
 }
 
-const ORDER: MapKind[] = ["project", "group", "conversation", "fact", "page"];
+const ORDER: MapKind[] = [
+	"project",
+	"group",
+	"topic",
+	"conversation",
+	"fact",
+	"page",
+];
 const MONTHS_FROM = 200;
 const FACTS_MONTHS_FROM = 1000;
 const monthOf = (at: number) =>

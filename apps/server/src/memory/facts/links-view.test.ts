@@ -62,7 +62,7 @@ const add = (project: string, text: string, ...names: string[]) => {
 	return made.fact.id;
 };
 
-describe("the map of topics", () => {
+describe("a project kept to itself", () => {
 	test("links nothing of a project kept to itself to another", () => {
 		add("p1", "The beds are watered at night", "Watering");
 		add("p2", "The starter is watered daily", "Watering");
@@ -73,36 +73,20 @@ describe("the map of topics", () => {
 			.where(eq(memoryProject.id, "p3"))
 			.run();
 		topics.setApart("p3");
-		const map = links.map();
-		for (const topic of map.topics) {
+		const { topics: all } = links.list();
+		for (const topic of all) {
 			const on = topic.projects.map((p) => p.project);
 			if (on.includes("p3")) expect(on).toEqual(["p3"]);
 		}
-		expect(map.topics).toHaveLength(2);
-		expect(map.projects.find((p) => p.id === "p3")?.apart).toBe(true);
+		expect(all).toHaveLength(2);
 		expect(links.ofProject("p3")).toMatchObject({
 			apart: true,
 			topics: [{ name: "Watering", others: 0 }],
 		});
 	});
-
-	test("draws the facts of a small memory, and of one project alone", () => {
-		add("p1", "The beds are watered at night", "Watering");
-		add("p2", "The starter is watered daily", "Watering");
-		expect(links.map().facts).toHaveLength(2);
-		expect(links.map("p1").facts.map((f) => f.project)).toEqual(["p1"]);
-	});
 });
 
 describe("the list and one topic", () => {
-	test("draws one project's facts however many newer ones others have on the topic", () => {
-		for (let n = 0; n < 3; n++) add("p1", `The shed door ${n} sticks`, "Sheds");
-		for (let n = 0; n < 205; n++)
-			add("p2", `Recipe ${n} wants a shed`, "Sheds");
-		const drawn = links.map("p1").facts;
-		expect(drawn.map((f) => f.project)).toEqual(["p1", "p1", "p1"]);
-	});
-
 	test("counts by project, says which names look alike, and lists what has not faded", () => {
 		add("p1", "Rain is logged at noon", "Logging");
 		add("p1", "The log rolls over weekly", "Logs");

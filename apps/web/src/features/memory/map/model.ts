@@ -16,6 +16,7 @@ export type ItemKind = Exclude<MapKind, "group">;
 export const KIND_WORDS: Record<MapKind, string> = {
 	project: "Project",
 	page: "Page",
+	topic: "Topic",
 	fact: "Fact",
 	conversation: "Conversation",
 	group: "Group",
@@ -23,12 +24,14 @@ export const KIND_WORDS: Record<MapKind, string> = {
 export const OPEN_WORDS: Record<ItemKind, string> = {
 	project: "Open the project",
 	page: "Open the page",
+	topic: "Open the topic",
 	fact: "Open the fact",
 	conversation: "Open the conversation",
 };
 /** The kinds a filter turns on and off, in the order the list has them. */
 export const FILTERED = [
 	{ kind: "page", title: "Pages" },
+	{ kind: "topic", title: "Topics" },
 	{ kind: "fact", title: "Facts" },
 	{ kind: "conversation", title: "Conversations" },
 ] as const;
@@ -95,6 +98,8 @@ export function hrefOf(node: MapNode): string | null {
 	switch (node.kind) {
 		case "project":
 			return `/memory/projects/${id}`;
+		case "topic":
+			return `/memory/topics/${id}`;
 		case "fact":
 			return `/memory/facts/${id}`;
 		case "conversation":
@@ -133,8 +138,9 @@ const ORDER: Record<MapKind, number> = {
 	project: 0,
 	group: 1,
 	page: 2,
-	fact: 3,
-	conversation: 4,
+	topic: 3,
+	fact: 4,
+	conversation: 5,
 };
 
 export interface Linked {
@@ -164,7 +170,11 @@ export function counts(map: MemoryMap): { items: number; projects: number } {
 	return { items, projects: projects.size };
 }
 
-/** A project of the list; `key` is "none" for what has no project. */
+/** The section of the list a node is in: its project's, that of the topics across projects, or that of no project. */
+export const sectionKey = (node: MapNode): string =>
+	node.project ?? (node.kind === "topic" ? "shared" : "none");
+
+/** A project of the list; `key` is "shared" for topics of several, "none" for what has no project. */
 export interface Section {
 	key: string;
 	name: string;
@@ -182,18 +192,15 @@ const newest = (a: MapNode, b: MapNode) => (b.date ?? 0) - (a.date ?? 0);
 export function sectionsOf(index: MapIndex): Section[] {
 	const of = new Map<string, MapNode[]>();
 	for (const node of index.map.nodes) {
-		const key = node.project ?? "none";
+		const key = sectionKey(node);
 		const have = of.get(key);
 		if (have) have.push(node);
 		else of.set(key, [node]);
 	}
-	// what has no project comes last
-	const none = of.get("none");
-	if (none) {
-		of.delete("none");
-		of.set("none", none);
-	}
-	return [...of].map(([key, nodes]) => {
+	// topics across projects come first, what has no project last
+	const rank = (key: string) => (key === "shared" ? 0 : key === "none" ? 2 : 1);
+	const sorted = [...of].sort(([a], [b]) => rank(a) - rank(b));
+	return sorted.map(([key, nodes]) => {
 		const projectNode = nodes.find((n) => n.kind === "project") ?? null;
 		const group = nodes.find((n) => n.id === `g_${key}`) ?? null;
 		const months = nodes
@@ -207,7 +214,11 @@ export function sectionsOf(index: MapIndex): Section[] {
 		const named = projectNode ?? group;
 		return {
 			key,
-			name: named ? nameOf(named) : "No project",
+			name: named
+				? nameOf(named)
+				: key === "shared"
+					? "Topics across projects"
+					: "No project",
 			total: nodes.reduce(
 				(sum, n) =>
 					sum +

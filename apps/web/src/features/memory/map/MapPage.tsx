@@ -1,30 +1,25 @@
-import { useState } from "react";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { Segmented } from "@/components/ui/segmented";
 import { MemoryFrame } from "../MemoryFrame";
-import { useTopicMap } from "../topics-api";
+import { useTopics } from "../topics-api";
 import { MapView } from "./MapView";
 import { mapSource } from "./source";
-import { TopicMap } from "./TopicMap";
+import { setMapView, useMapView } from "./store";
 
 export function MapPage() {
 	const useMap = mapSource;
-	const [chosen, setChosen] = useState<string>();
-	const topics = useTopicMap("");
-	// the map of topics once there is one; before that everything, as it was
-	const what =
+	const { shows: chosen } = useMapView();
+	const topics = useTopics();
+	// the map of topics once there is one; before that everything
+	const shows =
 		chosen ??
-		(topics.data?.topics.length
+		(topics.data?.topics.some((t) => !t.hidden)
 			? "topics"
 			: topics.isPending
 				? undefined
 				: "all");
 	return (
-		<MemoryFrame
-			section="map"
-			title="Map"
-			fill={useMap !== null && what === "all"}
-		>
+		<MemoryFrame section="map" title="Map" fill={useMap !== null}>
 			<div className="mm-gap">
 				<Segmented
 					label="What the map shows"
@@ -32,16 +27,17 @@ export function MapPage() {
 						{ value: "topics", label: "Projects and topics" },
 						{ value: "all", label: "Everything" },
 					]}
-					value={what}
-					onValueChange={setChosen}
+					value={shows}
+					onValueChange={(value) =>
+						setMapView({ shows: value === "topics" ? "topics" : "all" })
+					}
 				/>
 			</div>
-			{what === undefined ? (
+			{shows === undefined ? (
 				<Skeleton kind="rows" />
-			) : what === "topics" ? (
-				<TopicMap />
 			) : useMap ? (
-				<MapView useMap={useMap} />
+				// a map of its own each, so that all of it is brought into view
+				<MapView key={shows} useMap={useMap} shows={shows} />
 			) : (
 				<Empty
 					icon="network"

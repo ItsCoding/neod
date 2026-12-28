@@ -20,7 +20,7 @@ import { MapGraph } from "./MapGraph";
 import { MapCard } from "./MapItem";
 import { type Found, foundIn, openFor } from "./model";
 import type { UseMemoryMap } from "./source";
-import { setGraphHidden, setMapView, useMapView } from "./store";
+import { EVERY_KIND, setGraphHidden, setMapView, useMapView } from "./store";
 import { useMapActions, useMapIndex, usePhone } from "./use-map";
 import "./map.css";
 
@@ -69,7 +69,7 @@ function SearchMap({
 	// the whole memory: the search's own filters narrow the results, not the map
 	const { index, error } = useMapIndex(useMap, {
 		...view,
-		kinds: { page: true, fact: true, conversation: true },
+		kinds: EVERY_KIND,
 		project: "",
 		days: "",
 		old: true,

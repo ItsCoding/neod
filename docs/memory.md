@@ -941,7 +941,8 @@ ask for your password.
 - **Deleting and forgetting** say how many paragraphs on how many pages go. Where a whole project or everything goes you
   choose: **Keep what I wrote** (ticked) turns a page you wrote on into an ordinary note with only your text, and **Also
   delete what I took over from neod** (not ticked) reaches the paragraphs you made your own with **Edit**.
-- **The map** (Memory, "Map", and beside search results) shows pages, facts and conversations and what links them. **List**
+- **The map** (Memory, "Map", and beside search results) shows topics, pages, facts and conversations and what links them.
+  **Projects and topics** is the same map with those two alone; with one project chosen, also the facts on its topics. **List**
   holds the same items and actions and is what a phone starts with. **Show in map** is on a fact and on a conversation.
 - **The Assistant** reads the pages, and when you ask it to in a chat it writes one, rewrites neod's paragraphs or puts a
   page in the trash of Notes. Each time is one card that shows the lines added and removed (or all that goes, your own

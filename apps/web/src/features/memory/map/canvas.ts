@@ -14,7 +14,14 @@ import { isMonth, type MapIndex, nameOf } from "./model";
 // it on the canvas. The places of the dots are the server's; nothing is laid out here. Text reaches the canvas through
 // `fillText` only.
 
-const RADIUS = { project: 11, page: 7, fact: 5.5, conversation: 4, group: 11 };
+const RADIUS = {
+	project: 11,
+	page: 7,
+	topic: 7,
+	fact: 5.5,
+	conversation: 4,
+	group: 11,
+};
 const MONTH_RADIUS = 11;
 /** With very many lines on screen they step back, so the dots stay readable. */
 const MANY_LINES = 500;
@@ -184,11 +191,16 @@ export function drawPlan(scene: Scene, view: Viewport): DrawPlan {
 			(a.y > size.h && b.y > size.h)
 		)
 			continue;
+		// what a topic links across projects is said by its lines, not by where it stands
+		const across = [a.node, b.node].some(
+			(n) => n.kind === "topic" && !n.project,
+		);
 		const belongs =
-			a.node.kind === "project" ||
-			b.node.kind === "project" ||
-			isBubble(a.node) ||
-			isBubble(b.node);
+			!across &&
+			(a.node.kind === "project" ||
+				b.node.kind === "project" ||
+				isBubble(a.node) ||
+				isBubble(b.node));
 		let alpha = (belongs ? 0.13 : 0.4) * faint;
 		if (isMonth(from) || isMonth(to)) alpha = 0.035;
 		let width =
@@ -256,6 +268,8 @@ export function drawPlan(scene: Scene, view: Viewport): DrawPlan {
 		else if (results?.has(node.id) && !selected)
 			rank =
 				node.kind === "page" ? 62 : results.size <= 12 || cam.k > 1.4 ? 55 : 0;
+		else if (!searching && !selected && node.kind === "topic" && cam.k > 0.25)
+			rank = 42;
 		else if (!searching && !selected && node.kind === "page" && cam.k > 0.45)
 			rank = 40;
 		else if (!searching && !selected && cam.k > 2.1) rank = 20;
@@ -328,6 +342,7 @@ export interface Palette {
 	warn: string;
 	project: string;
 	page: string;
+	topic: string;
 	fact: string;
 	conversation: string;
 	group: string;
@@ -348,6 +363,7 @@ export function readPalette(host: Element): Palette {
 		warn: v("--warn"),
 		project: v("--fg"),
 		page: v("--map-page"),
+		topic: v("--map-topic"),
 		fact: v("--map-fact"),
 		conversation: v("--map-conv"),
 		group: v("--fg-3"),
@@ -390,6 +406,11 @@ export function paint(
 		if (kind === "page") {
 			const s = r * 1.8;
 			ctx.roundRect?.(x - s / 2, y - s / 2, s, s, s * 0.22);
+		} else if (kind === "topic") {
+			ctx.moveTo(x, y - r * 1.25);
+			ctx.lineTo(x + r * 1.25, y + r * 0.95);
+			ctx.lineTo(x - r * 1.25, y + r * 0.95);
+			ctx.closePath();
 		} else if (kind === "fact") {
 			ctx.moveTo(x, y - r * 1.2);
 			ctx.lineTo(x + r * 1.2, y);

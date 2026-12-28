@@ -28,6 +28,8 @@ export function Glyph({
 				</>
 			) : kind === "page" ? (
 				<rect x="3" y="3" width="10" height="10" rx="2.2" />
+			) : kind === "topic" ? (
+				<path d="M8 2 14.4 13.4H1.6Z" />
 			) : kind === "fact" ? (
 				<path d="M8 1.8 14.2 8 8 14.2 1.8 8Z" />
 			) : kind === "group" ? (

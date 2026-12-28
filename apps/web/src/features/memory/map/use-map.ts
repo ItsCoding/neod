@@ -5,7 +5,7 @@ import { useAppHost } from "@/features/native/app-host";
 import { usePhoneDevice } from "@/lib/hooks";
 import { hrefOf, indexMap, type MapIndex, toggleOpen } from "./model";
 import type { UseMemoryMap } from "./source";
-import { filterOf, type MapViewState, setMapView } from "./store";
+import { filterOf, type MapTab, type MapViewState, setMapView } from "./store";
 
 // What the map screen and the graph beside a search share: the map under the filters as they stand, and what can be done
 // with an item of it.
@@ -47,8 +47,12 @@ export function useMapActions(index: MapIndex | null, view: MapViewState) {
 	};
 }
 
-export function useMapIndex(useMap: UseMemoryMap, view: MapViewState) {
-	const { map, error } = useMap(filterOf(view));
+export function useMapIndex(
+	useMap: UseMemoryMap,
+	view: MapViewState,
+	shows?: MapTab,
+) {
+	const { map, error } = useMap(filterOf(view, shows));
 	const index = useMemo(() => (map ? indexMap(map) : null), [map]);
 	return { index, error };
 }
