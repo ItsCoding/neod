@@ -232,6 +232,19 @@ interface Vol {
 	data?: Buffer;
 }
 
+/** The size the guest sees: what the header says of a qcow2 image that was written into a volume made as raw. */
+function guestBytes(v: Vol | undefined, format: string): number {
+	if (!v) return 0;
+	const { data } = v;
+	return format === "qcow2" &&
+		v.format === "raw" &&
+		data !== undefined &&
+		data.length >= 32 &&
+		data.readUInt32BE(0) === 0x514649fb
+		? Number(data.readBigUInt64BE(24))
+		: v.capacityBytes;
+}
+
 /** What libvirt would take a volume for by looking at it: the magic of what was written into it, else what it was made as. */
 function seenFormat(v: Vol): string {
 	const d = v.data;
@@ -1215,7 +1228,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 					volume: disk.volume,
 					path: `${vmPoolDir(disk.pool)}/${disk.volume}`,
 					format: disk.format,
-					capacityBytes: v?.capacityBytes ?? 0,
+					capacityBytes: guestBytes(v, disk.format),
 					allocationBytes: v?.allocationBytes ?? 0,
 					readonly: false,
 				};

@@ -5,6 +5,7 @@ import type { VmPoolName } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { finished } from "../backups/test-rig.js";
 import type { Context } from "../context.js";
+import { audit } from "../db/schema.js";
 import {
 	createMachineCreateJob,
 	type RunTool,
@@ -114,7 +115,7 @@ describe("a new machine", () => {
 	});
 
 	test("is refused with the disk's name while that disk is away, and the name is free again", async () => {
-		rig.disks.disk1.state = "away";
+		rig.disks.disk1.state = "missing";
 		await expect(create({ place: "disk1" })).rejects.toThrow(
 			"The disk Films is not connected",
 		);
@@ -166,7 +167,7 @@ describe("a new machine", () => {
 		await rig.places.ready("disk1");
 		await rig.addMachine("vm-5", "neo-disk1");
 		await rig.machines.refresh();
-		rig.disks.disk1.state = "away";
+		rig.disks.disk1.state = "missing";
 		await expect(
 			create({ source: { kind: "clone", from: "vm-5" } }),
 		).rejects.toThrow("The disk Films is not connected");
@@ -240,8 +241,67 @@ describe("the disks of a machine", () => {
 	});
 });
 
+describe("moving a disk", () => {
+	const actions = () =>
+		rig.db
+			.select()
+			.from(audit)
+			.all()
+			.map((r) => `${r.action} (${r.target})`);
+
+	test("is written down with the machine, the disk and both places", async () => {
+		const { jobId } = await caller().machines.disks.move({
+			name: VM1,
+			target: "vda",
+			to: "disk1",
+			opId: randomUUID(),
+		});
+		expect((await finished(rig.jobs, jobId)).state).toBe("succeeded");
+		expect(actions()).toEqual([
+			`machine.disk.move vda from system to disk1 (${VM1})`,
+		]);
+	});
+
+	test("a disk outside neod's folders is brought in without its path in the row", async () => {
+		const path = "/mnt/ssd/vm-1.qcow2";
+		rig.host.setDiskPath(VM1, "vda", path, content(3));
+		const { jobId } = await caller().machines.disks.move({
+			name: VM1,
+			target: "vda",
+			to: "disk1",
+			opId: randomUUID(),
+		});
+		const view = await finished(rig.jobs, jobId);
+		expect(view.state, view.message).toBe("succeeded");
+		expect(actions()).toEqual([
+			`machine.disk.move vda from outside to disk1 (${VM1})`,
+		]);
+	});
+
+	test("a path cannot be sent", async () => {
+		await expect(
+			caller().machines.disks.move({
+				name: VM1,
+				target: "vda",
+				to: "disk1",
+				path: "/etc/shadow",
+				opId: randomUUID(),
+			} as never),
+		).rejects.toThrow(/Unrecognized key/);
+		await expect(
+			caller().machines.disks.move({
+				name: VM1,
+				target: "vda",
+				to: "/mnt/ssd",
+				opId: randomUUID(),
+			} as never),
+		).rejects.toThrow();
+		expect(actions()).toEqual([]);
+	});
+});
+
 test("the places are listed with their room, the system disk first", async () => {
-	rig.disks.disk2.state = "away";
+	rig.disks.disk2.state = "missing";
 	expect(await caller().machines.places()).toMatchObject([
 		{ place: "system", name: "System disk", ready: true },
 		{ place: "disk1", name: "Films", ready: true, freeBytes: 600 },

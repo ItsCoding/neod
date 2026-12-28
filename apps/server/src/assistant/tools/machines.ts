@@ -14,10 +14,13 @@ import {
 	JobListInput,
 	type JobView,
 	MachineLogsInput,
+	type MachinePlace,
 	MachineRefInput,
+	MoveDiskInput,
 	NeoError,
 	networkName,
 	PowerInput,
+	placeOfPool,
 	type ResultKind,
 	type ResultPair,
 	SnapshotCreateInput,
@@ -266,6 +269,37 @@ export async function boxNames(
 	return new Map(boxes.map((b) => [b.id, b.name]));
 }
 
+/** A place of this server (`system`, `disk1` or what the owner calls the disk) to its id; an unknown one is answered with the places there are. */
+async function placeOf(
+	ctx: Pick<ToolCtx, "caller">,
+	name: string | undefined,
+): Promise<MachinePlace | undefined> {
+	if (name === undefined) return undefined;
+	const wanted = name.trim().toLowerCase();
+	const places = await expectFailures(() => ctx.caller.machines.places());
+	const found = places.filter(
+		(p) => p.place === wanted || p.name.toLowerCase() === wanted,
+	);
+	const [only] = found;
+	if (only && found.length === 1) return only.place;
+	throw new ToolFailure(
+		`${only ? "More than one place has" : "There is no place with"} the name ${name}. The places are: ${places
+			.map(
+				(p) =>
+					`${p.place} (${p.name}, ${p.ready ? (p.freeBytes === null ? "room not known" : `${gib(p.freeBytes)} free`) : "not connected"})`,
+			)
+			.join(", ")}.`,
+	);
+}
+
+const PlaceByName = z
+	.string()
+	.min(1)
+	.max(64)
+	.describe(
+		"Where the disk lies on this server: 'system' for the system disk, or a data disk by its name.",
+	);
+
 const BoxByName = z
 	.string()
 	.min(1)
@@ -296,8 +330,10 @@ const CreateInput = CreateMachineInput.omit({
 	opId: true,
 	source: true,
 	box: true,
+	place: true,
 }).extend({
 	box: BoxByName,
+	place: PlaceByName.optional(),
 	imageBox: z
 		.string()
 		.min(1)
@@ -330,6 +366,15 @@ function sourceOf(
 const PowerToolInput = PowerInput.omit({ opId: true });
 const HardwareToolInput = HardwareInput.omit({ opId: true });
 const ExpandToolInput = ExpandDiskInput.omit({ opId: true });
+const MoveDiskToolInput = MoveDiskInput.omit({ opId: true }).extend({
+	to: PlaceByName,
+	shutDown: z
+		.boolean()
+		.default(false)
+		.describe(
+			"True only when the owner agreed that a running machine is shut down for this; it is started again afterwards.",
+		),
+});
 const SnapshotCreateToolInput = SnapshotCreateInput.omit({ opId: true });
 const SnapshotRevertToolInput = SnapshotRevertInput.omit({ opId: true });
 const DeleteToolInput = DeleteMachineInput.omit({ opId: true });
@@ -729,9 +774,19 @@ function specsOf(options: MachineToolOptions): ToolDefs {
 				const autostart = d.autostart ? "yes" : "no";
 				const ip = d.ip ?? "none";
 				const clipboard = d.clipboard ? "on" : "off";
+				const places =
+					d.box === "local"
+						? await ctx.caller.machines.places().catch(() => [])
+						: [];
+				const lies = (pool: string | null) => {
+					const place = placeOfPool(pool);
+					if (place === null) return ", outside neod's folders";
+					const name = places.find((p) => p.place === place)?.name;
+					return places.length > 1 && name ? `, on ${name}` : "";
+				};
 				const disks = d.disks.map((disk) => ({
 					name: disk.target,
-					value: `${gib(disk.capacityBytes)} (${disk.bus}, ${disk.format})`,
+					value: `${gib(disk.capacityBytes)} (${disk.bus}, ${disk.format}${lies(disk.pool)})`,
 				}));
 				const nics = d.nics.map((nic) => ({
 					value: `${networkName(nic.source)} ${nic.mac}`,
@@ -1113,12 +1168,13 @@ function specsOf(options: MachineToolOptions): ToolDefs {
 			name: "machine_create",
 			shows: "job",
 			description:
-				"Create a machine from the wizard's input (name, preset, source, vCPUs, memory, disk, network, start after creating). With a second box, box says where the machine is made; an image that only another box has is named with imageBox (iso_list says where each one is). Waits for the creation job (up to 10 minutes) and reports how it ended. A machine built from a blank disk or from a .iso file is controlled by this chat without asking; a clone, an import or any other file is not.",
+				"Create a machine from the wizard's input (name, preset, source, vCPUs, memory, disk, network, start after creating). place says on which disk of this server its disk lies (the system disk when left out). With a second box, box says where the machine is made; an image that only another box has is named with imageBox (iso_list says where each one is). Waits for the creation job (up to 10 minutes) and reports how it ended. A machine built from a blank disk or from a .iso file is controlled by this chat without asking; a clone, an import or any other file is not.",
 			risk: "safe",
 			input: CreateInput,
 			machine: (input) => input.name,
 			run: async (input, ctx) => {
-				const { box: boxName, imageBox, ...rest } = input;
+				const { box: boxName, imageBox, place: placeName, ...rest } = input;
+				const place = await placeOf(ctx, placeName);
 				const box = await boxIdOf(ctx, boxName);
 				let source = sourceOf(input.source);
 				if (imageBox !== undefined) {
@@ -1135,6 +1191,7 @@ function specsOf(options: MachineToolOptions): ToolDefs {
 					ctx.caller.machines.create({
 						...rest,
 						...(box ? { box } : {}),
+						...(place ? { place } : {}),
 						source,
 						opId: randomUUID(),
 					}),
@@ -1247,6 +1304,70 @@ function specsOf(options: MachineToolOptions): ToolDefs {
 					ctx.caller.machines.disks.expand({ ...input, opId: randomUUID() }),
 				);
 				return `Disk ${input.target} of ${input.name} is now ${gib(result.capacityBytes)}.`;
+			},
+		}),
+		defineTool({
+			name: "machine_disk_move",
+			shows: "job",
+			description:
+				"Move one disk of a machine to another place of this server (the system disk or a data disk), or bring in a disk that lies outside neod's folders so that it can be backed up. The machine is off while the disk is copied. It cannot be moved while the machine has snapshots. The old file is kept until the owner removes it. Waits up to 9 minutes, then gives the job to look at with job_get.",
+			// stops a machine for as long as the copy takes: the owner is asked, and an API token needs the Always ceiling (mcp/adapter.ts)
+			risk: "control",
+			input: MoveDiskToolInput,
+			machine: (input) => input.name,
+			run: async (input, ctx) => {
+				if (ctx.ownerControls())
+					throw new ToolFailure(
+						"The owner has the console. Hand it back to the Assistant to continue.",
+					);
+				const to = (await placeOf(ctx, input.to)) ?? "system";
+				const started = await expectFailures(() =>
+					ctx.caller.machines.disks.move({
+						...input,
+						to,
+						opId: randomUUID(),
+					}),
+				);
+				announceJob(ctx, started.jobId);
+				const { view, end } = await waitForJob(
+					() =>
+						expectFailures(() => ctx.caller.jobs.get({ id: started.jobId })),
+					ctx.signal,
+					{ ...timing, timeoutMs: Math.min(timing.timeoutMs, MOVE_WAIT_MS) },
+				);
+				const what = `the disk ${input.target} of ${input.name}`;
+				const facts = jobFacts(view);
+				if (end === "final" && view.state === "succeeded") {
+					const old =
+						typeof view.result?.oldFile === "string"
+							? "The old file still lies where it was, outside neod's folders; neod does not remove it."
+							: "The old file is kept until the owner removes it, on the machine's page in Backups.";
+					return {
+						facts: { job: { ...facts, said: [old] } },
+						text: `Moved ${what} to ${input.to}. ${old}`,
+					};
+				}
+				if (end === "final")
+					throw new ToolFailure(
+						`${what} was not moved: the job ${view.state}${view.message ? ` (${shorten(view.message)})` : ""}.`,
+					);
+				const where = `job ${view.id}, ${progressOf(view)}`;
+				return {
+					facts: {
+						job: {
+							...facts,
+							said: [
+								end === "timeout"
+									? GOES_ON
+									: "You stopped waiting. The move goes on.",
+							],
+						},
+					},
+					text:
+						end === "timeout"
+							? `${what} is still being moved (${where}). Look at it with job_get.`
+							: `Stopped waiting; ${what} is still being moved (${where}).`,
+				};
 			},
 		}),
 		defineTool({

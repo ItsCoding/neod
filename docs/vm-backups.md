@@ -56,8 +56,9 @@ Without a repository, a backup is a plain folder on a NAS share, and the disks a
 no "Copied the old way" note: it never reads in place.
 
 A disk outside neod's machine storage (on a NAS share, on another drive or at another path) cannot be backed up either way.
-The backup is refused before anything starts and names the disk: move it into the machine storage
-(`/var/lib/libvirt/images/neo-vms/`) and point the machine at it there, or leave the disk out of the backup.
+The backup is refused before anything starts and names the disk: bring it in with **Move disk** on the machine's Hardware tab, or
+leave the disk out of the backup. A disk on a data disk that neod set up is backed up like one on the system disk (see "Machine disks
+on a data disk" in [disk.md](disk.md)).
 
 ## If something goes wrong
 

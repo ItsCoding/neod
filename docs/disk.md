@@ -234,6 +234,27 @@ below. When the disk goes while the stack runs, neod stops the stack, and starts
 minute. A stack you stopped yourself stays stopped. Home has one item for the disk that says how many apps wait for it. A
 removable disk that nothing uses is quiet.
 
+### Machine disks on a data disk
+
+The disks of virtual machines can lie on the system disk or on a data disk (in its folder `neod/machines`, where only root can
+look). You choose the place when you make a machine or add a disk to one. Each disk of a machine says on the machine's
+**Hardware** tab where it lies.
+
+**Move disk** on that tab brings a disk to another place of this server:
+
+- The machine is off while its disk is copied. If it runs, tick that neod may shut it down for this; it is started again afterwards.
+- neod copies the disk, reads the copy back and compares it, and only then points the machine at the new file. If anything fails
+  before, or neod or the server stops in the middle, the machine stays on its old disk and the unfinished copy is removed.
+- The old file is kept. Remove it on the machine's page in **Backups** when everything works.
+- A machine with snapshots has to lose them first: they belong to where the disk lies now. The same goes for a saved state.
+- A disk in a folder neod does not manage (say `/mnt/ssd`, made by hand) is not backed up, and the tab says so. Move disk brings it in.
+  neod does not touch that old file; the end of the move says where it still lies.
+
+When the data disk is not connected, a machine with a disk on it does not start and says which disk is missing. It starts like any
+other when the disk is back; neod does not start it by itself then. While such a machine runs, the data disk cannot be stopped,
+removed or forgotten. A backup of the machine is restored to the data disk it came from, or to the system disk when that data disk
+is not there. A machine that moves to another box gets its disks in the machine storage there; a second box has no data disks.
+
 ### An encrypted data disk
 
 On a system whose own disk is encrypted (the preboot encryption, `docs/encrypted-state.md`), a data disk that neod erases is

@@ -117,13 +117,16 @@ describe.skipIf(skipRealHost)("the agent's disk guard on real libvirt", () => {
 				),
 			).rejects.toMatchObject({ code: "INVALID" });
 			// 3. vm.define from a spec naming the volume
+			const plain = await specOf(fixture, "ct-n1-2");
 			const spec = {
-				...(await specOf(fixture, "ct-n1-2")),
+				...plain,
+				disks: plain.disks.map((d) => ({
+					...d,
+					// a second box has its machine storage only
+					pool: "neo-vms" as const,
+					volume: "ct-n1-evil.qcow2",
+				})),
 			};
-			spec.disks = spec.disks.map((d) => ({
-				...d,
-				volume: "ct-n1-evil.qcow2",
-			}));
 			await expect(handlers["vm.define"]({ spec }, ctx)).rejects.toMatchObject({
 				code: "INVALID",
 			});
