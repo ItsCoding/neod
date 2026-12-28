@@ -318,20 +318,23 @@ export function createVolumes(deps: VolumeDeps, kit: DriveKit) {
 	}
 
 	/**
-	 * Closes what a set up that was cut off left open on this drive: a volume under a name of neod whose place has no unit.
-	 * cryptsetup refuses one that is in use. True when something was closed.
+	 * Closes what a set up that was cut off left open, on this drive or (null) on any: a volume under a name of neod whose place
+	 * has no unit. cryptsetup refuses one that is in use. True when something was closed.
 	 */
 	async function closeLeft(
-		drive: Drive,
+		drive: Drive | null,
 		hasUnit: (slot: DataSlot) => Promise<boolean>,
 	): Promise<boolean> {
-		const parts = new Set(drive.partitions.map((p) => p.path));
+		const parts = drive && new Set(drive.partitions.map((p) => p.path));
 		let closed = false;
 		for (const [slot, open] of await all()) {
-			const here = open.on.length === 1 && parts.has(`/dev/${open.on[0]}`);
+			const here =
+				parts === null ||
+				(open.on.length === 1 && parts.has(`/dev/${open.on[0]}`));
 			if (!here || open.volume === null || (await hasUnit(slot))) continue;
-			await close(slot, open.volume);
-			closed = true;
+			// for no drive in particular one that is in use does not keep the others open
+			const done = close(slot, open.volume).then(() => true);
+			closed = (await (drive ? done : done.catch(() => false))) || closed;
 		}
 		return closed;
 	}

@@ -323,7 +323,11 @@ const RawInfo = z.looseObject({
 
 const QCOW2_MAGIC = Buffer.from([0x51, 0x46, 0x49, 0xfb]);
 
-export function createOps(deps: OpsDeps): Handlers {
+/** `atStart` gets what a module does once when the helper starts, before it answers anything of that module. */
+export function createOps(
+	deps: OpsDeps,
+	atStart: (() => Promise<void>)[] = [],
+): Handlers {
 	const handlers: Partial<Handlers> = {
 		async "helper.ping"() {
 			return { version: deps.version() };
@@ -505,13 +509,12 @@ export function createOps(deps: OpsDeps): Handlers {
 		handlers,
 		createDriveOpsModule(driveDeps, createDriveKit(driveDeps, busyDrives)),
 	);
-	registerOps(
-		handlers,
-		createDataDiskOpsModule(
-			dataDiskDeps,
-			createDriveKit(dataDiskDeps, busyDrives),
-		),
+	const dataDisks = createDataDiskOpsModule(
+		dataDiskDeps,
+		createDriveKit(dataDiskDeps, busyDrives),
 	);
+	registerOps(handlers, dataDisks);
+	atStart.push(dataDisks.atStart);
 	registerOps(
 		handlers,
 		createSystemMoveEraseModule(deps.systemMoveErase ?? defaultEraseDeps()),

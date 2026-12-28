@@ -894,7 +894,7 @@ export function rigAs(rootUid: number, ...devices: N[]) {
 		now: () => 1_800_000_000_000,
 	};
 	const kit = createDriveKit(deps);
-	const { ops } = createDataDiskOpsModule(deps, kit);
+	const { ops, atStart } = createDataDiskOpsModule(deps, kit);
 	const call = (name: keyof typeof ops, args: unknown): Promise<unknown> =>
 		(ops[name] as (a: unknown, c: unknown) => Promise<unknown>)(args, {
 			signal: new AbortController().signal,
@@ -912,7 +912,7 @@ export function rigAs(rootUid: number, ...devices: N[]) {
 			takeOver: false,
 			...over,
 		});
-	return { world, call, drive, attach, kit };
+	return { world, call, drive, attach, kit, atStart };
 }
 
 export const refused = async (

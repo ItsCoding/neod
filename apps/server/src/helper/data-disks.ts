@@ -36,6 +36,7 @@ import {
 } from "./data-disk-units.js";
 import { createVolumes, type OpenVolume } from "./data-disk-volume.js";
 import type { DiskChildRefusal, DiskChildRequest } from "./disk-child.js";
+import { DISK_KEY_HANDOFF } from "./disk-key-child.js";
 import { createDriveKit, type DriveKit, readerSandbox } from "./drive-kit.js";
 import {
 	DRIVE_MKFS,
@@ -281,6 +282,7 @@ export function createDataDiskOpsModule(
 	kit: DriveKit = createDriveKit(deps),
 ): OpsModule & {
 	ops: Pick<Handlers, DataDiskOp>;
+	atStart: () => Promise<void>;
 } {
 	const pathOf = (slot: DataSlot): string => join(deps.root, slot);
 	const slotKey = (slot: DataSlot): string => `slot:${slot}`;
@@ -852,7 +854,7 @@ export function createDataDiskOpsModule(
 		partition: string | null;
 	}): Promise<DataDiskPeekResult> {
 		return kit.exclusive(args.driveId, async () => {
-			const { drive, facts } = await kit.findPinned(args.driveId, args.expect);
+			const { drive, facts } = await findCleared(args.driveId, args.expect);
 			const sigs = await kit.signatures(args.driveId, drive);
 			kit.requireChangeable(drive, facts, sigs);
 			if (args.partition !== null) kit.partitionOf(drive, args.partition);
@@ -1490,11 +1492,16 @@ export function createDataDiskOpsModule(
 			await requireOneDevice(slot, shownId(unit));
 			if ((await topAt(slot, unit)) === "none") {
 				await requireSlotFolder(slot);
-				// Closed first unless it is open as it should be: a volume whose disk was pulled out leads nowhere, and one that
-				// was closed by hand still counts as open for its unit.
+				// Closed first unless it is open as it should be: a volume whose disk was pulled out leads nowhere, one that was
+				// closed by hand still counts as open for its unit, and one that could not be closed by the last stop has a unit that
+				// would open it a second time and fail.
 				if (unit.volume !== null) {
 					const open = await volumes.at(slot, unit.volume);
-					if (open === null || open.gone)
+					const { ActiveState } = await deps.units.show(
+						dataDiskOpenUnit(slot),
+						["ActiveState"],
+					);
+					if (open === null || open.gone || ActiveState !== "active")
 						await volumes.close(slot, unit.volume);
 				}
 			}
@@ -1798,19 +1805,45 @@ export function createDataDiskOpsModule(
 		return found && found.gid > 0 ? found.gid : null;
 	}
 
+	// ---- the start of the helper --------------------------------------------------------------------------------------------
+
+	/**
+	 * What an earlier helper was cut off with: a volume it had open, which would keep its drive locked, and a recovery key whose
+	 * command was killed. The operations wait for it, so none finds its drive taken by this.
+	 */
+	async function tidy(): Promise<void> {
+		await volumes.closeLeft(null, hasUnit).catch(() => {});
+		const left = await deps.drives.listDir(DISK_KEY_HANDOFF).catch(() => null);
+		if (left !== null && left.length > 0)
+			await volumes
+				.keys("datadisk.start", { action: "clear", slot: null })
+				.catch(() => {});
+	}
+	let tidied: Promise<void> | null = null;
+	const afterTidy =
+		<A extends unknown[], R>(op: (...args: A) => Promise<R>) =>
+		async (...args: A): Promise<R> => {
+			await tidied;
+			return op(...args);
+		};
+
 	return {
+		atStart: () => {
+			tidied ??= tidy();
+			return tidied;
+		},
 		ops: {
-			"datadisk.peek": peek,
-			"datadisk.erase": erase,
-			"datadisk.attach": attach,
-			"datadisk.unlock": unlock,
-			"datadisk.start": start,
-			"datadisk.stop": stop,
-			"datadisk.eject": eject,
-			"datadisk.detach": detach,
-			"datadisk.restore": restore,
-			"datadisk.folder": folder,
-			"datadisk.status": status,
+			"datadisk.peek": afterTidy(peek),
+			"datadisk.erase": afterTidy(erase),
+			"datadisk.attach": afterTidy(attach),
+			"datadisk.unlock": afterTidy(unlock),
+			"datadisk.start": afterTidy(start),
+			"datadisk.stop": afterTidy(stop),
+			"datadisk.eject": afterTidy(eject),
+			"datadisk.detach": afterTidy(detach),
+			"datadisk.restore": afterTidy(restore),
+			"datadisk.folder": afterTidy(folder),
+			"datadisk.status": afterTidy(status),
 		},
 		unitNames: [],
 	};

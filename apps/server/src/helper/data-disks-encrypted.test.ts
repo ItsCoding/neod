@@ -219,9 +219,39 @@ describe("erasing on an encrypted system", () => {
 			const part = (r.world.lsblk[1] as { children: N[] }).children[0] as N;
 			Object.assign(part, { fstype: LUKS, uuid: THEIRS });
 			r.world.openVolume(part, name);
+			// as the owner does it: the drive is looked at first
+			await r.drive("datadisk.peek", SDB, { partition: null });
+			expect(r.world.mapper(name)).toBeUndefined();
+			r.world.openVolume(part, name);
 			expect(await erase(r)).toMatchObject({ encrypted: true });
-			expect(steps(r)[0]).toBe("cryptsetup close");
+			expect(steps(r).filter((s) => s.startsWith("cryptsetup"))[1]).toBe(
+				"cryptsetup close",
+			);
 		}
+	});
+
+	it("closes what is left open when the helper starts, but not the disk of a unit or one in use", async () => {
+		const r = await connected();
+		const stray = Object.assign(r.world.lsblk[2] as N, {
+			fstype: LUKS,
+			uuid: THEIRS,
+		});
+		r.world.openVolume(stray, "neo-disk4");
+		r.world.left = ["disk3"];
+		await r.atStart();
+		expect(r.world.mapper("neo-disk4")).toBeUndefined();
+		expect(r.world.mapper("neo-disk1")).toBeDefined();
+		expect(r.world.keyCalls.at(-1)).toEqual({ action: "clear", slot: null });
+		expect(await slot(r)).toMatchObject({ mounted: true });
+
+		const busy = encrypted();
+		const part = (busy.world.lsblk[1] as { children: N[] }).children[0] as N;
+		Object.assign(part, { fstype: LUKS, uuid: THEIRS });
+		busy.world.openVolume(part, "neo-disk2");
+		(busy.world.mapper("neo-disk2") as N).mountpoints = ["/mnt/x"];
+		await busy.atStart();
+		expect(busy.world.mapper("neo-disk2")).toBeDefined();
+		expect(busy.world.keyCalls).toEqual([]);
 	});
 
 	it("puts the keys of the disk that had the place back when it is refused or fails", async () => {
@@ -399,6 +429,36 @@ describe("an encrypted disk in use", () => {
 		});
 		await r.call("datadisk.start", { slot: "disk1" });
 		expect(await slot(r)).toMatchObject({ locked: false, mounted: true });
+	});
+
+	it("is closed before a start when the last stop could not close it", async () => {
+		const r = await connected();
+		const mount = r.world.mapper("neo-disk1") as N;
+		// another mount namespace still had it: the stop let the folder go, and the unit that opens it failed
+		mount.mountpoints = [null];
+		r.world.failedUnits.add(OPEN);
+		r.world.order.length = 0;
+		await r.call("datadisk.start", { slot: "disk1" });
+		expect(steps(r)).toEqual([
+			"systemctl stop",
+			"closed disk1",
+			"systemctl start",
+		]);
+		expect(await slot(r)).toMatchObject({ mounted: true, ours: true });
+
+		// still held: said as what it is, and not started a second time
+		const held = await connected();
+		const open = held.world.mapper("neo-disk1") as N;
+		open.mountpoints = [null];
+		held.world.failedUnits.add(OPEN);
+		held.world.closeVolume = () => false;
+		held.world.order.length = 0;
+		await refused(
+			held.call("datadisk.start", { slot: "disk1" }),
+			"CONFLICT",
+			/still using this disk/,
+		);
+		expect(steps(held)).not.toContain("systemctl start");
 	});
 
 	it("is closed by detach; its units go and its keys stay", async () => {
