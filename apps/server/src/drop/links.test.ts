@@ -662,6 +662,24 @@ describe("what a visitor's look and download write and tell", () => {
 		expect(events).toHaveBeenCalledTimes(2);
 	});
 
+	test("each whole download is reported with the link's name, and one of an unknown link is not", async () => {
+		const onDownloaded = vi.fn();
+		const links = new DropLinks({
+			db: h.db,
+			items: h.items,
+			uploads: h.uploads,
+			settings: () => h.settings,
+			clock: () => h.now.value,
+			onDownloaded,
+		});
+		const { link } = await links.create({ kind: "upload", title: "photo.jpg" });
+		links.downloaded(link.id);
+		links.downloaded("nothing");
+		expect(onDownloaded.mock.calls).toEqual([
+			[{ id: link.id, title: "photo.jpg" }],
+		]);
+	});
+
 	test("downloads are all counted; open pages are told at most every three seconds", async () => {
 		const { link } = await h.links.create({ kind: "upload", title: "x" });
 		vi.useFakeTimers();

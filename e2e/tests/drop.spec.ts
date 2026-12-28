@@ -205,16 +205,34 @@ test("settings refuse a quota under 1 GB and keep a good one", async ({
 	await firstRunSetup(page, server);
 	await gotoApp(page, "/drop/settings");
 	const drop = appFrame(page, "drop");
-	const quota = drop.getByLabel(/Quota/);
+	const storage = drop.getByRole("region", { name: "Storage" });
+	const quota = storage.getByLabel(/Quota/);
 	await quota.fill("0.5");
-	await drop.getByRole("button", { name: "Save" }).click();
+	await storage.getByRole("button", { name: "Save" }).click();
 	await expect(drop.getByText("The quota is at least 1 GB.")).toBeVisible();
 
 	await quota.fill("20");
-	await drop.getByRole("button", { name: "Save" }).click();
+	await storage.getByRole("button", { name: "Save" }).click();
 	await expect(page.getByText("Drop settings saved")).toBeVisible();
 	await page.reload();
 	await expect(appFrame(page, "drop").getByLabel(/Quota/)).toHaveValue("20");
+});
+
+test("the message about a download is off until it is switched on, and stays on", async ({
+	page,
+	server,
+}) => {
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/drop/settings");
+	const tell = () =>
+		appFrame(page, "drop")
+			.getByRole("region", { name: "Tell me" })
+			.getByRole("switch", { name: /When something is downloaded/ });
+	await expect(tell()).not.toBeChecked();
+	await tell().press("Space");
+	await expect(tell()).toBeChecked();
+	await page.reload();
+	await expect(tell()).toBeChecked();
 });
 
 test("an upload-only token puts things in the history from the inbox, and nothing else", async ({

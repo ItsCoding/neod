@@ -1,5 +1,6 @@
 import {
 	type ApiTokenView,
+	DEFAULT_DROP_SETTINGS,
 	DropSettingsInput,
 	type DropSettings as DropSettingsValue,
 	type TokenLifetime,
@@ -9,6 +10,7 @@ import { type FormEvent, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import { ChangedMeanwhile } from "@/components/ui/changed-meanwhile";
 import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/empty";
@@ -27,6 +29,7 @@ import { useFeatures } from "@/lib/features";
 import { trpcClient } from "@/lib/trpc";
 import { useFollowing } from "@/lib/use-following";
 import { useKeepMounted } from "@/lib/window";
+import { DropNotifyCard } from "./DropNotifyCard";
 import { DropPage } from "./DropPage";
 import { PublicHostname } from "./PublicHostname";
 import {
@@ -104,7 +107,40 @@ export function parseForm(form: FormState): {
 	return { value: parsed.data, errors };
 }
 
-export function StorageForm({ settings }: { settings: DropSettingsValue }) {
+/** The two cards that share one stored row: each has its own fields and its own Save. */
+type Part = "defaults" | "storage";
+
+/**
+ * What saving one card sends: its own fields as typed, and those of the other card exactly as they are stored (the form shows
+ * rounded numbers, which are not to be written back for a field nobody touched).
+ */
+function partOf(part: Part, form: FormState, settings: DropSettingsValue) {
+	const rest = formOf(DEFAULT_DROP_SETTINGS);
+	const { value, errors } = parseForm(
+		part === "defaults"
+			? { ...rest, capGB: form.capGB, expiryDays: form.expiryDays }
+			: { ...form, capGB: rest.capGB, expiryDays: rest.expiryDays },
+	);
+	const own = value && part === "storage" ? value : settings;
+	const set = value && part === "defaults" ? value : settings;
+	return {
+		errors,
+		value: value && {
+			target: own.target,
+			quotaBytes: own.quotaBytes,
+			defaultCapBytes: set.defaultCapBytes,
+			defaultExpiryDays: set.defaultExpiryDays,
+		},
+	};
+}
+
+export function SettingsForm({
+	part,
+	settings,
+}: {
+	part: Part;
+	settings: DropSettingsValue;
+}) {
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const retryAfterConfirm = useRetryAfterConfirm();
@@ -122,7 +158,7 @@ export function StorageForm({ settings }: { settings: DropSettingsValue }) {
 
 	const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
 		followed.set((f) => ({ ...f, [key]: value }));
-	const { value, errors } = parseForm(form);
+	const { value, errors } = partOf(part, form, settings);
 	const shown = attempted ? errors : {};
 
 	const submit = async (event: FormEvent) => {
@@ -147,97 +183,107 @@ export function StorageForm({ settings }: { settings: DropSettingsValue }) {
 
 	return (
 		<form className="drp-form" onSubmit={(event) => void submit(event)}>
-			<Field
-				label="Where Drop keeps its files"
-				htmlFor="drop-target"
-				help={
-					form.target === "local"
-						? "A folder on the host, inside neod's own state."
-						: "A NAS share is not encrypted by neod."
-				}
-			>
-				<Select
-					id="drop-target"
-					value={form.target}
-					onChange={(event) =>
-						set("target", event.target.value as FormState["target"])
-					}
-					options={[
-						{ value: "local", label: "Local folder on the host" },
-						{ value: "nas", label: "A NAS share" },
-					]}
-				/>
-			</Field>
-			{form.target === "nas" ? (
+			{part === "storage" ? (
 				<>
-					<Field label="Share" htmlFor="drop-share" error={shown.share}>
+					<Field
+						label="Where Drop keeps its files"
+						htmlFor="drop-target"
+						help={
+							form.target === "local"
+								? "A folder on the host, inside neod's own state."
+								: "A NAS share is not encrypted by neod."
+						}
+					>
 						<Select
-							id="drop-share"
-							value={form.share}
-							onChange={(event) => set("share", event.target.value)}
+							id="drop-target"
+							value={form.target}
+							onChange={(event) =>
+								set("target", event.target.value as FormState["target"])
+							}
 							options={[
-								{ value: "", label: shares.isPending ? "Loading…" : "Choose…" },
-								...(shares.data ?? []).map((m) => ({
-									value: m.spec.name,
-									label: m.spec.name,
-								})),
+								{ value: "local", label: "Local folder on the host" },
+								{ value: "nas", label: "A NAS share" },
 							]}
 						/>
 					</Field>
+					{form.target === "nas" ? (
+						<>
+							<Field label="Share" htmlFor="drop-share" error={shown.share}>
+								<Select
+									id="drop-share"
+									value={form.share}
+									onChange={(event) => set("share", event.target.value)}
+									options={[
+										{
+											value: "",
+											label: shares.isPending ? "Loading…" : "Choose…",
+										},
+										...(shares.data ?? []).map((m) => ({
+											value: m.spec.name,
+											label: m.spec.name,
+										})),
+									]}
+								/>
+							</Field>
+							<Field
+								label="Folder on the share"
+								htmlFor="drop-subdir"
+								optional
+								error={shown.subdir}
+							>
+								<Input
+									id="drop-subdir"
+									value={form.subdir}
+									placeholder="drop"
+									onChange={(event) => set("subdir", event.target.value)}
+								/>
+							</Field>
+						</>
+					) : null}
 					<Field
-						label="Folder on the share"
-						htmlFor="drop-subdir"
-						optional
-						error={shown.subdir}
+						label="Quota (GB)"
+						htmlFor="drop-quota"
+						help="Everything in Drop counts, uploads in progress too."
+						error={shown.quotaGB}
 					>
 						<Input
-							id="drop-subdir"
-							value={form.subdir}
-							placeholder="drop"
-							onChange={(event) => set("subdir", event.target.value)}
+							id="drop-quota"
+							inputMode="decimal"
+							value={form.quotaGB}
+							onChange={(event) => set("quotaGB", event.target.value)}
 						/>
 					</Field>
 				</>
-			) : null}
-			<Field
-				label="Quota (GB)"
-				htmlFor="drop-quota"
-				help="Everything in Drop counts, uploads in progress too."
-				error={shown.quotaGB}
-			>
-				<Input
-					id="drop-quota"
-					inputMode="decimal"
-					value={form.quotaGB}
-					onChange={(event) => set("quotaGB", event.target.value)}
-				/>
-			</Field>
-			<Field
-				label="Default size limit (GB)"
-				htmlFor="drop-cap"
-				help="For one room or one upload-only link."
-				error={shown.capGB}
-			>
-				<Input
-					id="drop-cap"
-					inputMode="decimal"
-					value={form.capGB}
-					onChange={(event) => set("capGB", event.target.value)}
-				/>
-			</Field>
-			<Field
-				label="Default expiry (days)"
-				htmlFor="drop-expiry"
-				help="For links and rooms, 1 to 30 days."
-				error={shown.expiryDays}
-			>
-				<Input
-					id="drop-expiry"
-					inputMode="numeric"
-					value={form.expiryDays}
-					onChange={(event) => set("expiryDays", event.target.value)}
-				/>
-			</Field>
+			) : (
+				<>
+					<Field
+						label="Default size limit (GB)"
+						htmlFor="drop-cap"
+						help="For one room or one upload-only link."
+						error={shown.capGB}
+					>
+						<Input
+							id="drop-cap"
+							inputMode="decimal"
+							value={form.capGB}
+							onChange={(event) => set("capGB", event.target.value)}
+						/>
+					</Field>
+					<Field
+						label="Default expiry (days)"
+						htmlFor="drop-expiry"
+						help="For links and rooms, 1 to 30 days."
+						error={shown.expiryDays}
+					>
+						<Input
+							id="drop-expiry"
+							inputMode="numeric"
+							value={form.expiryDays}
+							onChange={(event) => set("expiryDays", event.target.value)}
+						/>
+					</Field>
+				</>
+			)}
 			{error ? (
 				<Banner kind="error" title="Not saved">
 					{error}
@@ -527,48 +573,62 @@ function Settings() {
 	const features = useFeatures();
 	const gateway = useGatewayStatus(features?.includes("gateway") ?? false);
 	const host = hostOf(gateway.data?.panelUrl);
+	const form = (part: Part) =>
+		settings.isPending ? (
+			<Skeleton kind="rows" lines={2} />
+		) : settings.isError && !settings.data ? (
+			<Banner
+				kind="error"
+				title="Could not load the settings"
+				action={
+					<RetryButton
+						loading={settings.isFetching}
+						onClick={() => void settings.refetch()}
+					/>
+				}
+			>
+				{errorText(settings.error)}
+			</Banner>
+		) : (
+			<SettingsForm part={part} settings={settings.data} />
+		);
 	return (
 		<div className="drp-sections">
-			<section>
-				<SectionHead
-					title="Storage"
-					desc="Where the files are kept and how much room Drop may use."
-				/>
-				{settings.isPending ? (
-					<Skeleton kind="rows" lines={2} />
-				) : settings.isError && !settings.data ? (
-					<Banner
-						kind="error"
-						title="Could not load the settings"
-						action={
-							<RetryButton
-								loading={settings.isFetching}
-								onClick={() => void settings.refetch()}
-							/>
-						}
-					>
-						{errorText(settings.error)}
-					</Banner>
-				) : (
-					<StorageForm settings={settings.data} />
-				)}
-			</section>
-			<section>
-				<SectionHead
+			<section aria-label="Public address">
+				<Card
 					title="Public address"
-					desc="The address of the links you share with people outside your network."
-				/>
-				<PublicHostname />
+					subtitle="The address of the links you share with people outside your network."
+				>
+					<PublicHostname />
+				</Card>
 			</section>
-			<section>
-				<Tokens host={host} />
+			<section aria-label="New links and rooms">
+				<Card
+					title="New links and rooms"
+					subtitle="What a new one starts with. You can change each one when you make it."
+				>
+					{form("defaults")}
+				</Card>
 			</section>
-			<section>
-				<SectionHead
+			<DropNotifyCard />
+			<section aria-label="Storage">
+				<Card
+					title="Storage"
+					subtitle="Where the files are kept and how much room Drop may use."
+				>
+					{form("storage")}
+				</Card>
+			</section>
+			<section aria-label="iPhone Shortcut">
+				<Card
 					title="iPhone Shortcut"
-					desc="Share a photo, a file or a link from any app straight into Drop."
-				/>
-				<ShortcutGuide host={host} />
+					subtitle="Share a photo, a file or a link from any app straight into Drop."
+				>
+					<div className="stack-16">
+						<Tokens host={host} />
+						<ShortcutGuide host={host} />
+					</div>
+				</Card>
 			</section>
 		</div>
 	);

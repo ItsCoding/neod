@@ -35,6 +35,8 @@ export interface DropWiringDeps {
 	 * same file server runs inside neo.
 	 */
 	files?: { runDir?: string; restart: () => Promise<void> };
+	/** Told after each whole download of a link. */
+	onDownloaded?: (link: { id: string; title: string }) => void;
 	/** Parts a test supplies instead. */
 	override?: Partial<DropParts>;
 	/** Where a failed clean-up says so. */
@@ -124,6 +126,7 @@ export function createDrop(deps: DropWiringDeps): DropParts {
 			log: deps.log,
 			events,
 			addresses,
+			onDownloaded: deps.onDownloaded,
 		});
 	const rooms =
 		deps.override?.rooms ??

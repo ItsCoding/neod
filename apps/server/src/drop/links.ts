@@ -123,6 +123,8 @@ export interface DropLinksDeps {
 	events?: DropEvents;
 	/** Where the addresses of open links are kept sealed; without it none can be shown again. */
 	addresses?: DropAddresses;
+	/** Told after each whole download of a link, with the name the list shows. Nothing waits for it. */
+	onDownloaded?: (link: { id: string; title: string }) => void;
 	log?: (message: string, detail?: Record<string, unknown>) => void;
 }
 
@@ -528,7 +530,8 @@ export class DropLinks {
 	 */
 	downloaded(id: string): void {
 		try {
-			if (!this.rowOf(id)) return;
+			const row = this.rowOf(id);
+			if (!row) return;
 			const now = this.deps.clock();
 			this.deps.db
 				.insert(dropLinkStat)
@@ -542,6 +545,10 @@ export class DropLinks {
 				})
 				.run();
 			this.tellCounts();
+			this.deps.onDownloaded?.({
+				id,
+				title: shownName(row.title || "A file"),
+			});
 		} catch (error) {
 			this.deps.log?.("drop: a download could not be counted", {
 				code: (error as { code?: string }).code ?? "unknown",

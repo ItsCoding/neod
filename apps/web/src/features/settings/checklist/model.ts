@@ -103,7 +103,10 @@ export function tailscaleFact(
 }
 
 /** Under which features the messages of a group can come. */
-const SENT_WITH: Record<keyof typeof NOTIFICATION_GROUPS, readonly string[]> = {
+const SENT_WITH: Record<
+	Exclude<keyof typeof NOTIFICATION_GROUPS, "drop">,
+	readonly string[]
+> = {
 	backups: ["settings.backups", "machines.backups", "docker.backups"],
 	claude: ["terminal"],
 	notes: ["notes"],
@@ -128,7 +131,9 @@ export function pushFact(
 			.flatMap((group) => NOTIFICATION_GROUPS[group]);
 		if (
 			sendable.length > 0 &&
-			sendable.every((event) => events[event] === false)
+			sendable.every((event) => events[event] === false) &&
+			// Drop's are off until they are asked for: off says nothing, on is an alert
+			!NOTIFICATION_GROUPS.drop.some((event) => events[event])
 		)
 			return { state: "todo", detail: "Every alert is switched off" };
 		// only what a message could go out on now

@@ -90,18 +90,25 @@ A link or room that has ended leaves your list 30 days later, or at once when yo
 
 neod counts how often it sent the whole file of a link, and when last. It keeps nothing about who took it.
 
+## Tell me when something is downloaded
+
+Drop > Settings > Tell me has the switch **When something is downloaded**. It is off until you turn it on. Then your devices that get
+push messages from neod say which link's file was downloaded, at most once an hour for each link and 20 times an hour in all. These
+messages never go out by e-mail, are not sent later, and take nothing from the messages about backups. Rooms send none. A download
+of your own through the link counts too, because neod does not know who opens a link.
+
 ## The public hostname
 
 **Nothing is public until you publish a hostname.** Until then the public service answers nothing, Caddy sends no request to it,
 and no link or room can be made ("Set up a public address first").
 
-To publish: open Drop > Settings > Public hostname and choose a name. The default is `drop`, which makes `drop.<your base domain>`
+To publish: open Drop > Settings > Public address and choose a name. The default is `drop`, which makes `drop.<your base domain>`
 through the Cloudflare tunnel. You need the base domain (Settings > Names & DNS) and the Cloudflare tunnel set up first. neod asks for
 your password again if you signed in a while ago, and shows a warning that the name is public. There is **no Cloudflare Access
 login** on this name: anyone on the internet can reach it. Only the links you make lead anywhere. Each has a long secret address,
 and the panel and the rest of neod stay behind their own login. The panel's own names and cookies are never served on this name.
 
-To remove it: Settings > Remove the public hostname. Every link stops working at once and the name is deleted from Cloudflare.
+To remove it: Drop > Settings > Public address > **Remove the public address**. Every link stops working at once and the name is deleted from Cloudflare.
 If you publish again, the links have new addresses.
 
 Every failure looks the same to a guest: one neutral "Not available" page, whether the link is unknown, expired, revoked or wrong.

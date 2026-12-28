@@ -13,7 +13,8 @@ const PAGES = {
 	},
 	settings: {
 		title: "Drop settings",
-		subtitle: "Where Drop keeps its files, how much, and the iPhone Shortcut",
+		subtitle:
+			"The public address, new links, messages, storage and the iPhone Shortcut",
 	},
 };
 

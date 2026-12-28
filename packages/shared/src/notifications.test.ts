@@ -102,6 +102,7 @@ describe("NOTIFICATION_GROUPS", () => {
 			NOTIFICATION_GROUPS.backups.some((e) => e.startsWith("claude.")),
 		).toBe(false);
 		expect(NOTIFICATION_GROUPS.backups).toContain("icloud.starting");
+		expect(NOTIFICATION_GROUPS.backups).not.toContain("drop.downloaded");
 		expect(NOTIFICATION_GROUPS.claude).toEqual([
 			"claude.approval",
 			"claude.waiting",

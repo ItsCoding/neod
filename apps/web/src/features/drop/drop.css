@@ -145,7 +145,7 @@
 
 /* Settings */
 .drp-sections > * + * {
-	margin-top: 32px;
+	margin-top: 16px;
 }
 .drp-form {
 	display: flex;
@@ -185,6 +185,7 @@
 }
 .drp-steps {
 	margin: 0;
+	list-style: decimal;
 	padding-left: 20px;
 	display: flex;
 	flex-direction: column;

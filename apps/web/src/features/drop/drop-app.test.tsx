@@ -11,6 +11,10 @@ import { resetTransfers } from "./transfers";
 const api = vi.hoisted(() => ({
 	auth: { confirm: { mutate: vi.fn() } },
 	storage: { mounts: { list: { query: vi.fn() } } },
+	notifications: {
+		get: { query: vi.fn() },
+		events: { set: { mutate: vi.fn() } },
+	},
 	apiTokens: {
 		list: { query: vi.fn() },
 		create: { mutate: vi.fn() },
@@ -76,6 +80,7 @@ const token = (over: Partial<ApiTokenView> = {}): ApiTokenView => ({
 const FEATURES = ["home", "settings", "settings.storage"] as const;
 let items: DropItemView[] = [];
 let settings: DropSettings = DEFAULT_DROP_SETTINGS;
+let downloadsTold = false;
 
 beforeEach(() => {
 	vi.resetAllMocks();
@@ -116,6 +121,18 @@ beforeEach(() => {
 		reason: null,
 	});
 	api.apiTokens.list.query.mockResolvedValue([]);
+	downloadsTold = false;
+	api.notifications.get.query.mockImplementation(async () => ({
+		smtp: null,
+		events: { "drop.downloaded": downloadsTold },
+		push: { available: true, devices: [], reachable: 0 },
+		secretsAvailable: true,
+	}));
+	api.notifications.events.set.mutate.mockImplementation(
+		async ({ enabled }) => {
+			downloadsTold = enabled;
+		},
+	);
 });
 
 describe("the Drop app is registered", () => {
@@ -495,7 +512,57 @@ describe("the list", () => {
 	});
 });
 
+const saveOf = (win: HTMLElement, card: string) =>
+	within(within(win).getByRole("region", { name: card })).getByRole("button", {
+		name: "Save",
+	});
+
 describe("the settings", () => {
+	it("saves the defaults alone, and leaves the storage exactly as it is stored", async () => {
+		// a size the form can only show rounded
+		settings = { ...DEFAULT_DROP_SETTINGS, quotaBytes: 53_687_091_200 };
+		const user = userEvent.setup();
+		renderNative("/drop/settings", { device: "desktop", features: FEATURES });
+		const win = await screen.findByRole("region", { name: /^Drop/ });
+		const days = await within(win).findByLabelText(/Default expiry/);
+		await user.clear(days);
+		await user.type(days, "31");
+		await user.click(saveOf(win, "New links and rooms"));
+		expect(
+			await within(win).findByText("Use a whole number of days from 1 to 30."),
+		).toBeTruthy();
+		await user.clear(days);
+		await user.type(days, "3");
+		await user.click(saveOf(win, "New links and rooms"));
+		await waitFor(() =>
+			expect(api.drop.settings.set.mutate).toHaveBeenCalledWith({
+				target: { kind: "local" },
+				quotaBytes: 53_687_091_200,
+				defaultCapBytes: settings.defaultCapBytes,
+				defaultExpiryDays: 3,
+			}),
+		);
+	});
+
+	it("tells about downloads only after the switch is turned on, and says when no device would get it", async () => {
+		const user = userEvent.setup();
+		renderNative("/drop/settings", { device: "desktop", features: FEATURES });
+		const win = await screen.findByRole("region", { name: /^Drop/ });
+		const toggle = (await within(win).findByLabelText(
+			/When something is downloaded/,
+		)) as HTMLInputElement;
+		expect(toggle.checked).toBe(false);
+		expect(
+			within(win).getByText(/No device gets push messages yet/),
+		).toBeTruthy();
+		await user.click(toggle);
+		expect(api.notifications.events.set.mutate).toHaveBeenCalledWith({
+			event: "drop.downloaded",
+			enabled: true,
+		});
+		await waitFor(() => expect(toggle.checked).toBe(true));
+	});
+
 	it("refuses a quota below 1 GB without asking the server", async () => {
 		const user = userEvent.setup();
 		renderNative("/drop/settings", { device: "desktop", features: FEATURES });
@@ -503,7 +570,7 @@ describe("the settings", () => {
 		const quota = await within(win).findByLabelText(/Quota/);
 		await user.clear(quota);
 		await user.type(quota, "0.5");
-		await user.click(within(win).getByRole("button", { name: "Save" }));
+		await user.click(saveOf(win, "Storage"));
 		expect(
 			await within(win).findByText("The quota is at least 1 GB."),
 		).toBeTruthy();
@@ -517,7 +584,7 @@ describe("the settings", () => {
 		const quota = await within(win).findByLabelText(/Quota/);
 		await user.clear(quota);
 		await user.type(quota, "20");
-		await user.click(within(win).getByRole("button", { name: "Save" }));
+		await user.click(saveOf(win, "Storage"));
 		await waitFor(() =>
 			expect(api.drop.settings.set.mutate).toHaveBeenCalledWith({
 				target: { kind: "local" },
