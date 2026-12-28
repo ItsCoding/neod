@@ -113,6 +113,9 @@ export const DropSettingsInput = DropSettingsSchema.omit({
 	publicHostname: true,
 });
 export type DropSettingsInput = z.infer<typeof DropSettingsInput>;
+/** What one save changes. The rest stays as it is stored, also when another card or device changed it meanwhile. */
+export const DropSettingsChange = DropSettingsInput.partial();
+export type DropSettingsChange = z.infer<typeof DropSettingsChange>;
 
 /** The relative path of one file of a folder upload, and its size. The chunks are the files' bytes in this order. */
 export const UploadFileEntry = z.object({

@@ -1,6 +1,7 @@
 import {
 	type ApiTokenView,
 	DEFAULT_DROP_SETTINGS,
+	type DropSettingsChange,
 	DropSettingsInput,
 	type DropSettings as DropSettingsValue,
 	type TokenLifetime,
@@ -54,7 +55,8 @@ interface FormState {
 	expiryDays: string;
 }
 
-const round = (n: number) => String(Math.round(n * 100) / 100);
+/** Down to a MB, the smallest limit there is. */
+const round = (n: number) => String(Math.round(n * 1000) / 1000);
 
 function formOf(settings: DropSettingsInput): FormState {
 	return {
@@ -110,28 +112,40 @@ export function parseForm(form: FormState): {
 /** The two cards that share one stored row: each has its own fields and its own Save. */
 type Part = "defaults" | "storage";
 
+const TARGET = ["target", "share", "subdir"] as const;
+const FIELDS = {
+	defaults: ["capGB", "expiryDays"],
+	storage: [...TARGET, "quotaGB"],
+} as const satisfies Record<Part, readonly (keyof FormState)[]>;
+
 /**
- * What saving one card sends: its own fields as typed, and those of the other card exactly as they are stored (the form shows
- * rounded numbers, which are not to be written back for a field nobody touched).
+ * What saving one card sends: the fields that say something else than what is stored, and no other. The form shows rounded
+ * numbers, and its copy of a field nobody touched may be older than the stored one: neither is to be written back.
  */
-function partOf(part: Part, form: FormState, settings: DropSettingsValue) {
-	const rest = formOf(DEFAULT_DROP_SETTINGS);
-	const { value, errors } = parseForm(
-		part === "defaults"
-			? { ...rest, capGB: form.capGB, expiryDays: form.expiryDays }
-			: { ...form, capGB: rest.capGB, expiryDays: rest.expiryDays },
-	);
-	const own = value && part === "storage" ? value : settings;
-	const set = value && part === "defaults" ? value : settings;
-	return {
-		errors,
-		value: value && {
-			target: own.target,
-			quotaBytes: own.quotaBytes,
-			defaultCapBytes: set.defaultCapBytes,
-			defaultExpiryDays: set.defaultExpiryDays,
-		},
+function changeOf(part: Part, form: FormState, settings: DropSettingsValue) {
+	const stored = formOf(settings);
+	const numbers: readonly string[] = ["quotaGB", "capGB", "expiryDays"];
+	const touched = (key: keyof FormState) =>
+		numbers.includes(key) && form[key].trim() !== ""
+			? Number(form[key]) !== Number(stored[key])
+			: form[key] !== stored[key];
+	const typed: FormState = formOf(DEFAULT_DROP_SETTINGS);
+	const own = FIELDS[part].filter(touched);
+	const moved = part === "storage" && TARGET.some(touched);
+	for (const key of moved ? [...own, ...TARGET] : own)
+		Object.assign(typed, { [key]: form[key] });
+	const { value, errors } = parseForm(typed);
+	const has = (key: keyof FormState) =>
+		(own as readonly (keyof FormState)[]).includes(key);
+	const change: DropSettingsChange | undefined = value && {
+		...(moved ? { target: value.target } : {}),
+		...(has("quotaGB") ? { quotaBytes: value.quotaBytes } : {}),
+		...(has("capGB") ? { defaultCapBytes: value.defaultCapBytes } : {}),
+		...(has("expiryDays")
+			? { defaultExpiryDays: value.defaultExpiryDays }
+			: {}),
 	};
+	return { errors, change };
 }
 
 export function SettingsForm({
@@ -158,19 +172,21 @@ export function SettingsForm({
 
 	const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
 		followed.set((f) => ({ ...f, [key]: value }));
-	const { value, errors } = partOf(part, form, settings);
+	const { change, errors } = changeOf(part, form, settings);
 	const shown = attempted ? errors : {};
 
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
 		setAttempted(true);
-		if (!value) return;
+		if (!change) return;
 		setBusy(true);
 		setError(undefined);
 		try {
-			await retryAfterConfirm(() => trpcClient.drop.settings.set.mutate(value));
+			await retryAfterConfirm(() =>
+				trpcClient.drop.settings.set.mutate(change),
+			);
 			// as neod keeps it: a number or a folder written another way is not an unsaved change
-			followed.saved(form, formOf(value));
+			followed.saved(form, formOf({ ...settings, ...change }));
 			await queryClient.invalidateQueries({ queryKey: SETTINGS_KEY });
 			await queryClient.invalidateQueries({ queryKey: USAGE_KEY });
 			toast("Drop settings saved", { kind: "success" });

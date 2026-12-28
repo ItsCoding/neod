@@ -292,6 +292,21 @@ describe("drop router", () => {
 			).toContain("drop.settings");
 		});
 
+		test("set changes what it is given and leaves the rest as it is stored, also with two at once", async () => {
+			const ctx = await signIn(MAC);
+			await Promise.all([
+				call(ctx).drop.settings.set({ defaultExpiryDays: 3 }),
+				call(ctx).drop.settings.set({ quotaBytes: 10 * 1024 ** 3 }),
+			]);
+			expect(await call(ctx).drop.settings.get()).toEqual({
+				target: { kind: "local" },
+				quotaBytes: 10 * 1024 ** 3,
+				defaultCapBytes: 2_000_000_000,
+				defaultExpiryDays: 3,
+				publicHostname: null,
+			});
+		});
+
 		test("set refuses values outside the limits", async () => {
 			const ctx = await signIn(MAC);
 			const ok = {

@@ -518,9 +518,13 @@ const saveOf = (win: HTMLElement, card: string) =>
 	});
 
 describe("the settings", () => {
-	it("saves the defaults alone, and leaves the storage exactly as it is stored", async () => {
-		// a size the form can only show rounded
-		settings = { ...DEFAULT_DROP_SETTINGS, quotaBytes: 53_687_091_200 };
+	it("saves what was changed and nothing else, whatever the other fields can show", async () => {
+		// sizes the form can only show rounded, and one it would refuse as typed
+		settings = {
+			...DEFAULT_DROP_SETTINGS,
+			quotaBytes: 53_687_091_200,
+			defaultCapBytes: 1_048_576,
+		};
 		const user = userEvent.setup();
 		renderNative("/drop/settings", { device: "desktop", features: FEATURES });
 		const win = await screen.findByRole("region", { name: /^Drop/ });
@@ -536,9 +540,6 @@ describe("the settings", () => {
 		await user.click(saveOf(win, "New links and rooms"));
 		await waitFor(() =>
 			expect(api.drop.settings.set.mutate).toHaveBeenCalledWith({
-				target: { kind: "local" },
-				quotaBytes: 53_687_091_200,
-				defaultCapBytes: settings.defaultCapBytes,
 				defaultExpiryDays: 3,
 			}),
 		);
@@ -587,10 +588,7 @@ describe("the settings", () => {
 		await user.click(saveOf(win, "Storage"));
 		await waitFor(() =>
 			expect(api.drop.settings.set.mutate).toHaveBeenCalledWith({
-				target: { kind: "local" },
 				quotaBytes: 20_000_000_000,
-				defaultCapBytes: 2_000_000_000,
-				defaultExpiryDays: 7,
 			}),
 		);
 	});

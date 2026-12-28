@@ -22,7 +22,7 @@ import {
 	DropRoomCreateInput,
 	DropRoomUpdateInput,
 	DropRoomView,
-	DropSettingsInput,
+	DropSettingsChange,
 	DropSettingsSchema,
 	DropUsage,
 	NeoError,
@@ -319,12 +319,11 @@ export const dropRouter = router({
 			.query(({ ctx }) => readDropSettings(ctx.deps.db)),
 
 		set: panelOnly
-			.input(DropSettingsInput)
+			.input(DropSettingsChange)
 			.output(DropSettingsSchema)
 			.mutation(async ({ ctx, input }) => {
 				const db = ctx.deps.db;
-				const current = readDropSettings(db);
-				if (input.target.kind === "nas") {
+				if (input.target?.kind === "nas") {
 					const storage = ctx.services.storage;
 					if (!storage) {
 						throw new NeoError("UNAVAILABLE", "NAS shares are not available");
@@ -335,8 +334,11 @@ export const dropRouter = router({
 						throw new NeoError("INVALID", "That NAS share does not exist");
 					}
 				}
+				// read after the look at the shares, and written without a pause: two saves at once both count
+				const current = readDropSettings(db);
+				const next = { ...current, ...input };
 				const moved =
-					JSON.stringify(current.target) !== JSON.stringify(input.target);
+					JSON.stringify(current.target) !== JSON.stringify(next.target);
 				if (moved) {
 					// Items are stored relative to the Drop folder: moving it would leave every one of them behind.
 					const anyItem = db
@@ -356,18 +358,17 @@ export const dropRouter = router({
 						);
 					}
 				}
-				const next = { ...input, publicHostname: current.publicHostname };
 				writeDropSettings(db, next, ctx.deps.clock());
 				writeAudit(db, ctx.deps.clock(), {
 					...auditActor(ctx),
 					action: "drop.settings",
 					target:
-						input.target.kind === "nas" ? `nas ${input.target.share}` : "local",
+						next.target.kind === "nas" ? `nas ${next.target.share}` : "local",
 					ip: ctx.ip,
 					detail: {
-						quotaBytes: input.quotaBytes,
-						defaultCapBytes: input.defaultCapBytes,
-						defaultExpiryDays: input.defaultExpiryDays,
+						quotaBytes: next.quotaBytes,
+						defaultCapBytes: next.defaultCapBytes,
+						defaultExpiryDays: next.defaultExpiryDays,
 					},
 				});
 				return next;
