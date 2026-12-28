@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import {
 	DiskBus,
+	type DiskPoolName,
 	DiskTarget,
 	DomainName,
 	DriveTarget,
@@ -35,6 +36,12 @@ import {
 	type Snapshot,
 	SnapshotName,
 	type SnapshotSupport,
+	slotOfPool,
+	VM_DISK_POOLS,
+	type VmPoolName,
+	vmPoolDir,
+	vmVolumeOfRef,
+	vmVolumeRef,
 } from "@neo/shared";
 import {
 	keptOnLayer,
@@ -46,7 +53,11 @@ import {
 	holdersIn,
 	holdingsOf,
 } from "../libvirt/holdings.js";
-import { type ParsedDomain, parseDomainXml } from "../libvirt/parse.js";
+import {
+	type ParsedDomain,
+	parseDomainXml,
+	poolDir,
+} from "../libvirt/parse.js";
 import { qcow2Header } from "../libvirt/qcow2-fixture.js";
 import { buildDomainXml } from "../libvirt/xml/build.js";
 import type {
@@ -92,11 +103,9 @@ export interface MockVmOptions {
 	onVolumeWrite?: (pool: string, name: string, data: Buffer) => void;
 }
 
-const POOL_DIRS = {
-	"neo-vms": "/var/lib/libvirt/images/neo-vms",
-	"neo-iso": "/var/lib/libvirt/images/neo-iso",
-} as const;
-type RealPool = keyof typeof POOL_DIRS;
+type RealPool = VmPoolName | "neo-iso";
+/** What a data disk of the mock holds. */
+const DATA_DISK_BYTES = 500_000_000_000;
 
 const QCOW2_HEADER_BYTES = 196_608;
 /** What the mock finds in a NAS folder: the image files that really lie in that directory (none when it is absent). */
@@ -146,8 +155,15 @@ interface Rec {
 	/** The backup snapshot that is in place: per disk the frozen base volume and the overlay the machine writes into. */
 	backup?: {
 		id: string;
-		disks: { target: string; base: string; overlay: string }[];
+		disks: {
+			target: string;
+			pool: VmPoolName;
+			base: string;
+			overlay: string;
+		}[];
 	} | null;
+	/** Its memory was saved when it was stopped. */
+	savedState?: boolean;
 	/** What its definition says of the UEFI variables and the TPM that the builder would not (see `MockVm.setFirmwarePlace`). */
 	place?: FirmwarePlace;
 }
@@ -356,6 +372,12 @@ export interface MockVm extends VmDriver, VmKeptDefinitions, VmLayerFacts {
 	setAgent(name: string, present: boolean): void;
 	/** The guest writes `bytes` while a backup snapshot is in place: the overlays grow (and the pool fills). */
 	writeToBackupOverlay(name: string, bytes: number): void;
+	/** Puts the disk of a machine at a path of the host that neod does not manage; its volume is gone. */
+	setDiskPath(name: string, target: string, path: string): void;
+	/** What the file of a volume holds; a volume that is not there is made (what the helper writes into a pool). */
+	putVolume(pool: VmPoolName, name: string, data: Buffer): void;
+	/** Gives a machine that is off a saved state, as `libvirt-guests` makes one when the host shuts down. */
+	setSavedState(name: string, saved: boolean): void;
 	/** Somebody else merges the backup layer of one disk (a `blockcommit` by hand) while the machine is on the layers. */
 	mergeBackupTarget(name: string, target: string): void;
 	/**
@@ -440,10 +462,24 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		});
 	};
 
-	const usedBytes = () => {
-		let used = baseUsedBytes;
-		for (const v of volumes.values()) used += v.allocationBytes;
+	/** The pools of data disks that were defined, and whether each runs. */
+	const dataPools = new Map<DiskPoolName, boolean>();
+	const usedOf = (pool: RealPool) => {
+		const slot = slotOfPool(pool);
+		let used = slot ? 0 : baseUsedBytes;
+		for (const v of volumes.values())
+			if (slotOfPool(v.pool) === slot) used += v.allocationBytes;
 		return used;
+	};
+	/** A pool that does not run answers nothing. */
+	const active = <P extends RealPool>(pool: P): P => {
+		const slot = slotOfPool(pool);
+		if (slot && !dataPools.get(`neo-${slot}`))
+			throw new NeoError(
+				"UNAVAILABLE",
+				`The storage pool ${pool} is not active`,
+			);
+		return pool;
 	};
 
 	// The guest side (A4): what was typed, what was run, the files, which agents are down.
@@ -474,6 +510,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		volumes.clear();
 		snapshotXml.clear();
 		nasPools.clear();
+		dataPools.clear();
 		const now = clock();
 		let seeded = 0;
 		for (const m of options.seed === "box-2"
@@ -585,7 +622,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		const disk = writable[0] as MachineDetail["disks"][number];
 		if (disk.format !== "qcow2")
 			return no(`The disk of ${r.detail.name} is not a qcow2 image`);
-		if (disk.pool !== "neo-vms" || !disk.volume)
+		if (!isVmDiskPool(disk.pool) || !disk.volume)
 			return no(
 				`The disk of ${r.detail.name} is not in neod's machine storage (a NAS share or another place)`,
 			);
@@ -636,7 +673,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				return no(`The disk ${target} of ${name} is read-only`);
 			if (disk.format !== "qcow2")
 				return no(`The disk ${target} of ${name} is not a qcow2 image`);
-			if (disk.pool !== "neo-vms" || !disk.volume)
+			if (!isVmDiskPool(disk.pool) || !disk.volume)
 				return no(
 					`The disk ${target} of ${name} is not in neod's machine storage (a NAS share or another place)`,
 				);
@@ -744,23 +781,35 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		if (transitionMs > 0) await sleep(transitionMs);
 	};
 
-	// The files an external snapshot leaves in neo-vms, named like the real driver names them: an overlay per writable disk
+	// The files an external snapshot leaves in the pool of each disk, named like the real driver names them: an overlay per writable disk
 	// (`<disk>.<snapshot>.qcow2`) and the memory file (`<machine>.<snapshot>.mem`).
 	const externalFiles = (
 		r: Rec,
 		snapshot: string,
 		memory: boolean,
-	): string[] => [
-		...r.detail.disks
-			.filter(
-				(disk) => !disk.readonly && isVmDiskPool(disk.pool) && disk.volume,
-			)
-			.map(
-				(disk) =>
-					`${(disk.volume ?? "").replace(/\.[^.]*$/, "")}.${snapshot}.qcow2`,
-			),
-		...(memory ? [`${r.detail.name}.${snapshot}.mem`] : []),
-	];
+	): { pool: VmPoolName; name: string }[] => {
+		const overlays = r.detail.disks.flatMap((disk) =>
+			!disk.readonly && isVmDiskPool(disk.pool) && disk.volume
+				? [
+						{
+							pool: disk.pool,
+							name: `${disk.volume.replace(/\.[^.]*$/, "")}.${snapshot}.qcow2`,
+						},
+					]
+				: [],
+		);
+		return [
+			...overlays,
+			...(memory
+				? [
+						{
+							pool: overlays[0]?.pool ?? ("neo-vms" as const),
+							name: `${r.detail.name}.${snapshot}.mem`,
+						},
+					]
+				: []),
+		];
+	};
 
 	const usedByMachine = (pool: string, name: string): string | null => {
 		for (const r of machines.values()) {
@@ -778,6 +827,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 	const volumeOf = (pool: PoolName, name: string): Vol => {
 		if (isNasPool(pool)) throw notFound(`the pool ${pool} has no such volume`);
 		volumeName(name);
+		active(pool);
 		const v = volumes.get(volKey(pool, name));
 		if (!v) throw notFound(`no volume ${name} in ${pool}`);
 		return v;
@@ -785,10 +835,13 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 
 	const realPool = (pool: PoolName): RealPool => {
 		if (isNasPool(pool)) throw notFound(`the pool ${pool} does not exist`);
-		return pool;
+		return active(pool);
 	};
 
-	const available = () => Math.max(0, poolBytes - usedBytes());
+	const sizeOf = (pool: RealPool) =>
+		slotOfPool(pool) ? DATA_DISK_BYTES : poolBytes;
+	const available = (pool: RealPool) =>
+		Math.max(0, sizeOf(pool) - usedOf(pool));
 
 	const diskFor = (r: Rec, target: string) => {
 		const disk = r.detail.disks.find((x) => x.target === target);
@@ -796,6 +849,8 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		return disk;
 	};
 
+	const imageDir = (pool: ImageRef["pool"]): string =>
+		(isNasPool(pool) ? nasPools.get(pool) : undefined) ?? poolDir("neo-iso");
 	const checkImage = (image: ImageRef) => {
 		const parsed = ImageRef.safeParse(image);
 		if (!parsed.success) throw invalid("invalid image reference");
@@ -852,8 +907,17 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			throw invalid("The path must be 1 to 4096 characters without NUL");
 	};
 
-	const xmlOf = (r: Rec): string =>
-		withPlace(buildDomainXml(specOfDetail(r.detail)), r.place);
+	/** The definition of a machine; a disk outside the pools, which the builder does not write, gets its path. */
+	const xmlOf = (r: Rec): string => {
+		let xml = buildDomainXml(specOfDetail(r.detail));
+		for (const disk of r.detail.disks)
+			if (!isVmDiskPool(disk.pool) && disk.path)
+				xml = xml.replace(
+					`'${vmPoolDir("neo-vms")}/${outside(disk.target)}'`,
+					`'${disk.path}'`,
+				);
+		return withPlace(xml, r.place);
+	};
 
 	const api: MockVm = {
 		reset: seed,
@@ -870,11 +934,34 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			if (present) agentDown.delete(name);
 			else agentDown.add(name);
 		},
+		setDiskPath(name, target, path) {
+			const disk = diskFor(recOf(name), target);
+			if (disk.pool && disk.volume)
+				volumes.delete(volKey(disk.pool, disk.volume));
+			disk.pool = null;
+			disk.volume = null;
+			disk.path = path;
+		},
+		putVolume(pool, name, data) {
+			const there = volumes.get(volKey(active(pool), volumeName(name)));
+			volumes.set(volKey(pool, name), {
+				pool,
+				name,
+				capacityBytes: there?.capacityBytes ?? data.length,
+				allocationBytes: there?.allocationBytes ?? data.length,
+				format: there?.format ?? "raw",
+				mtime: clock(),
+				data,
+			});
+		},
+		setSavedState(name, saved) {
+			recOf(name).savedState = saved;
+		},
 		writeToBackupOverlay(name, bytes) {
 			const r = recOf(name);
 			const layers = r.backup?.disks ?? [];
 			for (const layer of layers) {
-				const v = volumes.get(volKey("neo-vms", layer.overlay));
+				const v = volumes.get(volKey(layer.pool, layer.overlay));
 				if (v) v.allocationBytes += Math.floor(bytes / layers.length);
 			}
 		},
@@ -884,8 +971,8 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			const disk = r.detail.disks.find((d) => d.target === target);
 			if (!r.backup || !layer || !disk) return;
 			disk.volume = layer.base;
-			disk.path = `${POOL_DIRS["neo-vms"]}/${layer.base}`;
-			volumes.delete(volKey("neo-vms", layer.overlay));
+			disk.path = `${vmPoolDir(layer.pool)}/${layer.base}`;
+			volumes.delete(volKey(layer.pool, layer.overlay));
 			r.backup.disks = r.backup.disks.filter((d) => d !== layer);
 		},
 		onExec(pattern, result) {
@@ -1011,6 +1098,13 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				case "start": {
 					if (d.state !== "stopped" && d.state !== "crashed")
 						throw conflict(`${name} is already running`);
+					for (const disk of d.disks)
+						if (slotOfPool(disk.pool) && !dataPools.get(disk.pool as never))
+							throw new NeoError(
+								"INTERNAL",
+								`Cannot access storage file '${disk.path}': No such file or directory`,
+							);
+					r.savedState = false;
 					await adrift();
 					setRunning(r);
 					emit(name, "lifecycle", "Started Booted");
@@ -1106,7 +1200,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 					bus: disk.bus,
 					pool: disk.pool,
 					volume: disk.volume,
-					path: `${POOL_DIRS[disk.pool]}/${disk.volume}`,
+					path: `${vmPoolDir(disk.pool)}/${disk.volume}`,
 					format: disk.format,
 					capacityBytes: v?.capacityBytes ?? 0,
 					allocationBytes: v?.allocationBytes ?? 0,
@@ -1161,7 +1255,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 					bus: "sata",
 					image: cd.image,
 					path: cd.image
-						? `${isNasPool(cd.image.pool) ? (nasPools.get(cd.image.pool) ?? POOL_DIRS["neo-iso"]) : POOL_DIRS[cd.image.pool]}/${cd.image.volume}`
+						? `${imageDir(cd.image.pool)}/${cd.image.volume}`
 						: null,
 				})),
 				nics: spec.nics.map((nic) => ({
@@ -1206,13 +1300,13 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			if (opts.deleteDisks) {
 				// like the real driver, which follows the backing chain: the bases behind a backup layer go too
 				for (const layer of r.backup?.disks ?? []) {
-					volumes.delete(volKey("neo-vms", layer.base));
-					volumes.delete(volKey("neo-vms", layer.overlay));
+					volumes.delete(volKey(layer.pool, layer.base));
+					volumes.delete(volKey(layer.pool, layer.overlay));
 				}
 				for (const s of r.snapshots)
 					if (s.kind === "external")
 						for (const file of externalFiles(r, s.name, s.includesMemory))
-							volumes.delete(volKey("neo-vms", file));
+							volumes.delete(volKey(file.pool, file.name));
 				for (const disk of r.detail.disks) {
 					if (
 						disk.pool &&
@@ -1242,17 +1336,19 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		},
 
 		async pools(): Promise<PoolInfo[]> {
-			const used = usedBytes();
-			const infos: PoolInfo[] = (Object.keys(POOL_DIRS) as RealPool[]).map(
-				(name) => ({
+			const infos: PoolInfo[] = (
+				["neo-vms", "neo-iso", ...dataPools.keys()] as RealPool[]
+			).map((name) => {
+				const active = dataPools.get(name as DiskPoolName) ?? true;
+				return {
 					name,
-					path: POOL_DIRS[name],
-					active: true,
-					capacityBytes: poolBytes,
-					allocationBytes: used,
-					availableBytes: Math.max(0, poolBytes - used),
-				}),
-			);
+					path: poolDir(name),
+					active,
+					capacityBytes: active ? sizeOf(name) : 0,
+					allocationBytes: active ? usedOf(name) : 0,
+					availableBytes: active ? available(name) : 0,
+				};
+			});
 			for (const [name, path] of nasPools)
 				infos.push({
 					name,
@@ -1278,6 +1374,33 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			for (const [pool, path] of next) nasPools.set(pool, path);
 		},
 
+		async setDiskPool(pool, on) {
+			if (!slotOfPool(pool))
+				throw invalid(`Not the pool of a data disk: ${pool}`);
+			if (on || dataPools.has(pool)) dataPools.set(pool, on);
+		},
+
+		diskFacts: async (name, target) => {
+			const r = recOf(name);
+			const disk = diskFor(r, diskTarget(target));
+			return {
+				uuid: r.detail.id,
+				running: r.detail.state !== "stopped",
+				path: disk.path,
+				type: "file",
+				format: disk.format,
+				readonly: disk.readonly,
+				shareable: false,
+				savedState: r.savedState === true,
+				snapshots: r.snapshots.length,
+				others: [...machines.values()]
+					.filter(
+						(o) => o !== r && o.detail.disks.some((d) => d.path === disk.path),
+					)
+					.map((o) => o.detail.name),
+			};
+		},
+
 		async volumes(pool): Promise<VolumeInfo[]> {
 			if (isNasPool(pool)) {
 				const dir = nasPools.get(pool);
@@ -1297,7 +1420,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				.filter((v) => v.pool === p)
 				.map((v) => ({
 					name: v.name,
-					path: `${POOL_DIRS[p]}/${v.name}`,
+					path: `${poolDir(p)}/${v.name}`,
 					format: v.format,
 					capacityBytes: v.capacityBytes,
 					allocationBytes: v.allocationBytes,
@@ -1316,7 +1439,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				format === "raw"
 					? capacityBytes
 					: Math.min(capacityBytes, QCOW2_HEADER_BYTES);
-			if (allocationBytes > available())
+			if (allocationBytes > available(p))
 				throw conflict("There is not enough free space in the pool");
 			volumes.set(volKey(p, name), {
 				pool: p,
@@ -1352,7 +1475,10 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				throw invalid(
 					`the new capacity must be larger than the current ${v.capacityBytes} bytes`,
 				);
-			if (v.format === "raw" && capacityBytes - v.capacityBytes > available())
+			if (
+				v.format === "raw" &&
+				capacityBytes - v.capacityBytes > available(v.pool)
+			)
 				throw conflict("There is not enough free space in the pool");
 			v.capacityBytes = capacityBytes;
 			if (v.format === "raw") v.allocationBytes = capacityBytes;
@@ -1370,7 +1496,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			const route = routeOf(src, format);
 			if (volumes.has(volKey(src.pool, to)))
 				throw conflict(`a volume named ${to} already exists in ${pool}`);
-			if (src.allocationBytes > available())
+			if (src.allocationBytes > available(src.pool))
 				throw conflict("There is not enough free space in the pool");
 			volumes.set(volKey(src.pool, to), {
 				...src,
@@ -1560,7 +1686,10 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			if (!DiskTarget.safeParse(target).success)
 				throw invalid("Invalid disk name");
 			if (!/^[a-z0-9]{12}$/.test(opts.id)) throw invalid("Invalid backup id");
-			if (opts.scratchDir !== "/var/lib/libvirt/images/neo-vms")
+			const scratch = VM_DISK_POOLS.find(
+				(p) => vmPoolDir(p) === opts.scratchDir,
+			);
+			if (!scratch)
 				throw invalid("The copy goes into the machine pool directory");
 			opts.signal?.throwIfAborted();
 			const disk = r.detail.disks.find((d) => d.target === target);
@@ -1578,12 +1707,12 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				);
 			const volume = `neo-backup-${opts.id}-${target}.qcow2`;
 			await opts.claim?.([volume]);
-			if (volumes.has(volKey("neo-vms", volume)))
+			if (volumes.has(volKey(active(scratch), volume)))
 				throw conflict(`a volume named ${volume} already exists`);
-			if (src.allocationBytes > available())
+			if (src.allocationBytes > available(scratch))
 				throw conflict("There is not enough free space in the pool");
-			volumes.set(volKey("neo-vms", volume), {
-				pool: "neo-vms",
+			volumes.set(volKey(scratch, volume), {
+				pool: scratch,
 				name: volume,
 				capacityBytes: src.capacityBytes,
 				allocationBytes: src.allocationBytes,
@@ -1683,7 +1812,10 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 					// a stopped machine's disk is resized by the volume, with the format of the definition (like the real driver)
 					if (r.detail.state === "stopped")
 						routeOf(v, disk.format === "raw" ? "raw" : "qcow2");
-					if (v.format === "raw" && newBytes - v.capacityBytes > available())
+					if (
+						v.format === "raw" &&
+						newBytes - v.capacityBytes > available(v.pool)
+					)
 						throw conflict("There is not enough free space in the pool");
 					v.capacityBytes = newBytes;
 					if (v.format === "raw") v.allocationBytes = newBytes;
@@ -1708,17 +1840,22 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				);
 			const target = nextFree(r, bus === "virtio" ? "vd" : "sd");
 			let k = r.detail.disks.length;
-			while (volumes.has(volKey("neo-vms", `${name}-disk${k}.qcow2`))) k++;
+			const pool = active(opts?.pool ?? "neo-vms");
+			while (
+				volumes.has(volKey(pool, `${name}-disk${k}.qcow2`)) ||
+				r.detail.disks.some((d) => d.volume === `${name}-disk${k}.qcow2`)
+			)
+				k++;
 			const volume = `${name}-disk${k}.qcow2`;
 			if (volume.length > 200) throw invalid("the machine name is too long");
 			const allocationBytes = Math.min(sizeBytes, QCOW2_HEADER_BYTES);
-			if (allocationBytes > available())
+			if (allocationBytes > available(pool))
 				throw conflict("There is not enough free space in the pool");
 			await opts?.claim?.([volume]);
-			if (volumes.has(volKey("neo-vms", volume)))
+			if (volumes.has(volKey(pool, volume)))
 				throw conflict(`a volume named ${volume} already exists`);
-			volumes.set(volKey("neo-vms", volume), {
-				pool: "neo-vms",
+			volumes.set(volKey(pool, volume), {
+				pool,
 				name: volume,
 				capacityBytes: sizeBytes,
 				allocationBytes,
@@ -1728,9 +1865,9 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			r.detail.disks.push({
 				target,
 				bus,
-				pool: "neo-vms",
+				pool,
 				volume,
-				path: `${POOL_DIRS["neo-vms"]}/${volume}`,
+				path: `${vmPoolDir(pool)}/${volume}`,
 				format: "qcow2",
 				capacityBytes: sizeBytes,
 				allocationBytes,
@@ -1761,7 +1898,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			}
 			drive.image = checked;
 			drive.path = checked
-				? `${isNasPool(checked.pool) ? (nasPools.get(checked.pool) ?? POOL_DIRS["neo-iso"]) : POOL_DIRS[checked.pool]}/${checked.volume}`
+				? `${imageDir(checked.pool)}/${checked.volume}`
 				: null;
 			emit(name, "device-added", drive.target);
 		},
@@ -1782,8 +1919,9 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			const overlay = safetyOverlay(base, id);
 			await opts?.claim?.([overlay]);
 			const savedXml = xmlOf(r);
-			volumes.set(volKey("neo-vms", overlay), {
-				pool: "neo-vms",
+			const pool = disk.pool as VmPoolName;
+			volumes.set(volKey(pool, overlay), {
+				pool,
 				name: overlay,
 				capacityBytes: disk.capacityBytes,
 				allocationBytes: OVERLAY_BYTES,
@@ -1818,7 +1956,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				throw invalid("The saved definition still points at an overlay");
 			await api.defineXml(savedXml, "replace");
 			for (const v of [...volumes.values()])
-				if (v.pool === "neo-vms" && v.name.endsWith(`.neo-au-${id}.qcow2`))
+				if (v.name.endsWith(`.neo-au-${id}.qcow2`))
 					volumes.delete(volKey(v.pool, v.name));
 			const after = machines.get(name);
 			if (after) after.safety = null;
@@ -1841,7 +1979,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 					r.safety?.base ?? disk.volume.replace(/\.neo-au-.*$/, ".qcow2");
 			}
 			for (const v of [...volumes.values()])
-				if (v.pool === "neo-vms" && v.name.endsWith(`.neo-au-${id}.qcow2`))
+				if (v.name.endsWith(`.neo-au-${id}.qcow2`))
 					volumes.delete(volKey(v.pool, v.name));
 			r.safety = null;
 		},
@@ -1862,14 +2000,15 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				const base = disk.volume as string;
 				return {
 					target,
+					pool: disk.pool as VmPoolName,
 					base,
 					overlay: `${base.replace(/\.[^.]*$/, "")}.neo-bk-${id}.qcow2`,
 				};
 			});
 			for (const layer of disks) {
 				const disk = diskFor(r, layer.target);
-				volumes.set(volKey("neo-vms", layer.overlay), {
-					pool: "neo-vms",
+				volumes.set(volKey(layer.pool, layer.overlay), {
+					pool: layer.pool,
 					name: layer.overlay,
 					capacityBytes: disk.capacityBytes,
 					allocationBytes: OVERLAY_BYTES,
@@ -1877,14 +2016,14 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 					mtime: clock(),
 				});
 				disk.volume = layer.overlay;
-				disk.path = `${POOL_DIRS["neo-vms"]}/${layer.overlay}`;
+				disk.path = `${vmPoolDir(layer.pool)}/${layer.overlay}`;
 			}
 			r.backup = { id, disks };
 			return {
 				id,
-				disks: disks.map((layer) => ({
+				disks: disks.map(({ pool, ...layer }) => ({
 					...layer,
-					basePath: `${POOL_DIRS["neo-vms"]}/${layer.base}`,
+					basePath: `${vmPoolDir(pool)}/${layer.base}`,
 				})),
 			};
 		},
@@ -1905,12 +2044,12 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				const disk = r.detail.disks.find((d) => d.target === layer.target);
 				if (disk) {
 					disk.volume = layer.base;
-					disk.path = `${POOL_DIRS["neo-vms"]}/${layer.base}`;
+					disk.path = `${vmPoolDir(layer.pool)}/${layer.base}`;
 				}
 			}
 			// only the layers that were merged go (a stray file of the run is removeBackupLayer's)
 			for (const layer of layers)
-				volumes.delete(volKey("neo-vms", layer.overlay));
+				volumes.delete(volKey(layer.pool, layer.overlay));
 			if (layers.length > 0) r.backup = null;
 			if (layers.length === 0) return "nothing";
 			return part ? "part" : "merged";
@@ -1919,12 +2058,13 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		async removeBackupLayer(volume, opts) {
 			if (!/\.neo-bk-[a-z0-9]{12}\.qcow2$/.test(volume))
 				throw invalid("That is not the layer of a backup");
-			const v = volumeOf("neo-vms", volume);
+			const at = vmVolumeOfRef(volume);
+			const v = volumeOf(at.pool, at.volume);
 			// the mock keeps no bytes of a layer: one that grew was written into
 			if (v.allocationBytes > OVERLAY_BYTES) return "data";
-			if (usedByMachine("neo-vms", volume)) return "used";
+			if (usedByMachine(at.pool, at.volume)) return "used";
 			if (!opts.remove) return "empty";
-			volumes.delete(volKey("neo-vms", volume));
+			volumes.delete(volKey(at.pool, at.volume));
 			return "removed";
 		},
 
@@ -1935,7 +2075,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			let total = 0;
 			for (const layer of r.backup.disks)
 				total +=
-					volumes.get(volKey("neo-vms", layer.overlay))?.allocationBytes ?? 0;
+					volumes.get(volKey(layer.pool, layer.overlay))?.allocationBytes ?? 0;
 			return total;
 		},
 
@@ -1944,13 +2084,16 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		},
 
 		async backupLayerVolumes() {
-			return [...volumes.values()]
-				.filter(
-					(v) =>
-						v.pool === "neo-vms" &&
-						/\.neo-bk-[a-z0-9]{12}\.qcow2$/.test(v.name),
-				)
-				.map((v) => ({ volume: v.name, allocationBytes: v.allocationBytes }));
+			return [...volumes.values()].flatMap((v) =>
+				isVmDiskPool(v.pool) && /\.neo-bk-[a-z0-9]{12}\.qcow2$/.test(v.name)
+					? [
+							{
+								volume: vmVolumeRef(v.pool, v.name),
+								allocationBytes: v.allocationBytes,
+							},
+						]
+					: [],
+			);
 		},
 
 		async backupOverlays() {
@@ -1958,13 +2101,13 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				[];
 			for (const v of volumes.values()) {
 				const m = /\.neo-bk-([a-z0-9]{12})\.qcow2$/.exec(v.name);
-				if (v.pool !== "neo-vms" || !m?.[1]) continue;
+				if (!isVmDiskPool(v.pool) || !m?.[1]) continue;
 				const user = [...machines.values()].find((r) =>
-					r.detail.disks.some((d) => d.volume === v.name),
+					r.detail.disks.some((d) => d.pool === v.pool && d.volume === v.name),
 				);
 				found.push({
 					id: m[1],
-					volume: v.name,
+					volume: vmVolumeRef(v.pool, v.name),
 					machine: user?.detail.name ?? null,
 				});
 			}
@@ -2002,25 +2145,27 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			const files = external
 				? externalFiles(r, input.snapshot, withMemory)
 				: [];
-			if (files.length > 0) await opts?.claim?.(files);
+			if (files.length > 0)
+				await opts?.claim?.(files.map((f) => vmVolumeRef(f.pool, f.name)));
 			// as the real driver (and libvirt for an overlay): the files a snapshot makes are new
-			const there = files.find((f) => volumes.has(volKey("neo-vms", f)));
+			const there = files.find((f) => volumes.has(volKey(f.pool, f.name)));
 			if (there)
 				throw conflict(
-					`The file ${there} is already there; remove it before this snapshot is taken`,
+					`The file ${there.name} is already there; remove it before this snapshot is taken`,
 				);
 			// what libvirt keeps with the snapshot: the definition as it is now, and the files the snapshot makes
-			const pathOf = (file: string) => `${POOL_DIRS["neo-vms"]}/${file}`;
+			const pathOf = (file: { pool: VmPoolName; name: string }) =>
+				`${vmPoolDir(file.pool)}/${file.name}`;
 			snapshotXml.set(
 				`${name}/${input.snapshot}`,
 				[
 					`<domainsnapshot><name>${input.snapshot}</name>`,
 					...files
-						.filter((f) => f.endsWith(".mem"))
+						.filter((f) => f.name.endsWith(".mem"))
 						.map((f) => `<memory snapshot='external' file='${pathOf(f)}'/>`),
 					"<disks>",
 					...files
-						.filter((f) => !f.endsWith(".mem"))
+						.filter((f) => !f.name.endsWith(".mem"))
 						.map(
 							(f) =>
 								`<disk name='x' snapshot='external' type='file'><driver type='qcow2'/><source file='${pathOf(f)}'/></disk>`,
@@ -2047,11 +2192,11 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			r.snapshots.push(snapshot);
 			if (external) {
 				for (const file of externalFiles(r, input.snapshot, withMemory)) {
-					const isMemory = file.endsWith(".mem");
+					const isMemory = file.name.endsWith(".mem");
 					const bytes = isMemory ? d.memoryMiB * 2 ** 20 : OVERLAY_BYTES;
-					volumes.set(volKey("neo-vms", file), {
-						pool: "neo-vms",
-						name: file,
+					volumes.set(volKey(file.pool, file.name), {
+						pool: file.pool,
+						name: file.name,
 						// an overlay is as large as its disk (and, like a file libvirt made, it holds a qcow2 header)
 						capacityBytes: isMemory
 							? bytes
@@ -2117,7 +2262,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			snapshotXml.delete(`${name}/${gone.name}`);
 			if (gone.kind === "external")
 				for (const file of externalFiles(r, gone.name, gone.includesMemory))
-					volumes.delete(volKey("neo-vms", file));
+					volumes.delete(volKey(file.pool, file.name));
 			for (const s of r.snapshots) {
 				if (s.parent === gone.name) s.parent = gone.parent;
 			}
@@ -2226,6 +2371,9 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			const r = recOf(name);
 			return [
 				{ kind: "persistent" as const, xml: await api.dumpXml(name) },
+				...(r.savedState
+					? [{ kind: "managed-save" as const, xml: await api.dumpXml(name) }]
+					: []),
 				...r.snapshots.flatMap((s) => {
 					const xml = snapshotXml.get(`${name}/${s.name}`);
 					return xml ? [{ kind: "snapshot" as const, xml }] : [];
@@ -2241,7 +2389,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 
 		// the mock keeps its volumes in memory: written is durable
 		async flushPool(pool) {
-			if (pool !== "neo-vms")
+			if (!isVmDiskPool(pool))
 				throw new NeoError("INVALID", "Only the machine storage is flushed");
 		},
 
@@ -2274,8 +2422,26 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			}
 			const next = machines.get(parsed.name) as Rec;
 			next.place = placeOf(xml, xmlOf(next));
+			// a disk outside the pools is not in the spec: it is as the definition says, with the size it had
+			for (const d of parsed.disks) {
+				if (isVmDiskPool(d.pool) || !d.path) continue;
+				const had = previous.detail.disks.find((x) => x.path === d.path);
+				next.detail.disks.push({
+					target: d.target,
+					bus: d.bus,
+					pool: d.pool,
+					volume: d.volume,
+					path: d.path,
+					format: d.format,
+					capacityBytes: had?.capacityBytes ?? 0,
+					allocationBytes: had?.allocationBytes ?? 0,
+					readonly: d.readonly,
+				});
+			}
+			next.savedState = previous.savedState;
 			next.detail = {
 				...next.detail,
+				autostart: previous.detail.autostart,
 				state: previous.detail.state,
 				startedAt: previous.detail.startedAt,
 				stoppedAt: previous.detail.stoppedAt,
@@ -2290,6 +2456,9 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 	};
 	return api;
 }
+
+/** Stands in a spec for a disk outside the pools, until `xmlOf` puts its path there. */
+const outside = (target: string): string => `outside-${target}`;
 
 /** The spec a mock machine would have been defined from (the mock keeps details, not specs). */
 function specOfDetail(d: MachineDetail): DomainSpec {
@@ -2308,20 +2477,14 @@ function specOfDetail(d: MachineDetail): DomainSpec {
 				? { kind: "bios" }
 				: { kind: "uefi", secureBoot: d.firmware === "uefi-secure" },
 		tpm: d.tpm,
-		disks: d.disks.flatMap((disk) =>
-			disk.pool === "neo-vms" && disk.volume
-				? [
-						{
-							target: disk.target,
-							bus: disk.bus as DiskBus,
-							pool: "neo-vms" as const,
-							volume: disk.volume,
-							format:
-								disk.format === "raw" ? ("raw" as const) : ("qcow2" as const),
-						},
-					]
-				: [],
-		),
+		disks: d.disks.map((disk) => ({
+			target: disk.target,
+			bus: disk.bus as DiskBus,
+			...(isVmDiskPool(disk.pool) && disk.volume
+				? { pool: disk.pool, volume: disk.volume }
+				: { pool: "neo-vms" as const, volume: outside(disk.target) }),
+			format: disk.format === "raw" ? ("raw" as const) : ("qcow2" as const),
+		})),
 		cdroms: d.cdroms.map((cd) => ({ target: cd.target, image: cd.image })),
 		nics: d.nics.map((nic) => ({
 			mac: nic.mac,
@@ -2357,12 +2520,12 @@ function specOfParsed(p: ParsedDomain): DomainSpec {
 				: { kind: "uefi", secureBoot: p.firmware === "uefi-secure" },
 		tpm: p.tpm,
 		disks: p.disks.flatMap((d) =>
-			d.pool === "neo-vms" && d.volume
+			isVmDiskPool(d.pool) && d.volume
 				? [
 						{
 							target: d.target,
 							bus: d.bus as DiskBus,
-							pool: "neo-vms" as const,
+							pool: d.pool,
 							volume: d.volume,
 							format:
 								d.format === "raw" ? ("raw" as const) : ("qcow2" as const),

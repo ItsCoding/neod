@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { POOL_DIRS } from "../parse.js";
+import { poolDir } from "../parse.js";
 import {
 	auditAgentDomain,
 	auditRestoredDomain,
@@ -16,7 +16,7 @@ function expectationOf(spec: typeof BASE_SPEC): RestoreExpectation {
 		name: spec.name,
 		uuid: spec.uuid,
 		disks: Object.fromEntries(
-			spec.disks.map((d) => [d.target, `${POOL_DIRS[d.pool]}/${d.volume}`]),
+			spec.disks.map((d) => [d.target, `${poolDir(d.pool)}/${d.volume}`]),
 		),
 		nvram:
 			spec.firmware.kind === "uefi"

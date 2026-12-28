@@ -7,6 +7,7 @@ import {
 	type HardwareResult,
 	ImageRef,
 	isNasPool,
+	isVmDiskPool,
 	NeoError,
 	type NetworkChoice,
 	type PoolName,
@@ -366,6 +367,8 @@ export function createHardware(deps: HardwareDeps): Hardware {
 				);
 			if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 1)
 				invalid("The size must be a positive whole number of bytes");
+			const pool = opts?.pool ?? "neo-vms";
+			if (!isVmDiskPool(pool)) invalid("Not a place for the disk of a machine");
 			const ref = await domainRef(virsh, name);
 			const { state } = await domains.state(name);
 			const active = state !== "stopped";
@@ -382,9 +385,11 @@ export function createHardware(deps: HardwareDeps): Hardware {
 				targetsOf(saved, live),
 			);
 
-			const existing = new Set(
-				(await storage.volumes("neo-vms")).map((v) => v.name),
-			);
+			const existing = new Set([
+				...(await storage.volumes(pool)).map((v) => v.name),
+				// also in no other place: what is named after a disk (a layer, a backup's part) goes by the name alone
+				...[...saved.disks, ...live.disks].map((d) => d.volume),
+			]);
 			let index = saved.disks.length;
 			while (existing.has(`${name}-disk${index}.qcow2`)) index++;
 			const volume = `${name}-disk${index}.qcow2`;
@@ -392,7 +397,7 @@ export function createHardware(deps: HardwareDeps): Hardware {
 
 			// from before it exists until the machine has it, nobody else writes it (a hot-plug opens it as qcow2 right away)
 			await opts?.claim?.([volume]);
-			await storage.createVolume("neo-vms", volume, sizeBytes, "qcow2");
+			await storage.createVolume(pool, volume, sizeBytes, "qcow2");
 			try {
 				await virsh.run(
 					[
@@ -408,14 +413,14 @@ export function createHardware(deps: HardwareDeps): Hardware {
 						input: `${diskDeviceXml({
 							target,
 							bus,
-							pool: "neo-vms",
+							pool,
 							volume,
 							format: "qcow2",
 						})}\n`,
 					},
 				);
 			} catch (error) {
-				await storage.deleteVolume("neo-vms", volume).catch(() => {});
+				await storage.deleteVolume(pool, volume).catch(() => {});
 				throw error;
 			}
 			domains.invalidate(name);

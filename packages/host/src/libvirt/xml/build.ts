@@ -12,6 +12,8 @@ import {
 	NeoError,
 	NormalisedAbsolutePath,
 	VideoModel,
+	VmPoolName,
+	vmPoolDir,
 } from "@neo/shared";
 import type { DomainSpec } from "../../ports.js";
 import { NEO_XMLNS, POOL_DIRS } from "../parse.js";
@@ -104,6 +106,7 @@ function validate(spec: DomainSpec): void {
 			);
 		check(DiskTarget, disk.target, "disk target");
 		check(IsoName, disk.volume, "disk volume name");
+		check(VmPoolName, disk.pool, "disk pool");
 		if (!disk.target.startsWith(BUS_PREFIX[disk.bus]))
 			invalid(`The disk ${disk.target} does not fit the ${disk.bus} bus`);
 		claim(disk.target);
@@ -163,7 +166,7 @@ export function diskDeviceXml(
 	check(IsoName, d.volume, "disk volume name");
 	return `    <disk type='file' device='disk'>
       <driver name='qemu' type='${d.format}' discard='unmap'/>
-      <source file='${e(POOL_DIRS[d.pool])}/${e(d.volume)}'/>
+      <source file='${e(vmPoolDir(d.pool))}/${e(d.volume)}'/>
       <target dev='${e(d.target)}' bus='${d.bus}'/>${boot(bootOrder, true)}
     </disk>`;
 }

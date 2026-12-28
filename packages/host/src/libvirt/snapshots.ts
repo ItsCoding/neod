@@ -1,9 +1,24 @@
-import { NeoError, type Snapshot, SnapshotName } from "@neo/shared";
+import {
+	NeoError,
+	type Snapshot,
+	SnapshotName,
+	VM_DISK_POOLS,
+	type VmPoolName,
+	vmPoolDir,
+	vmVolumeRef,
+} from "@neo/shared";
 import { XMLParser } from "fast-xml-parser";
 import { isExecTimeout } from "../exec.js";
 import type { VmDriver, VmEvent } from "../ports.js";
 import { type Domains, domainRef } from "./domains.js";
 import { type ParsedCdrom, POOL_DIRS } from "./parse.js";
+
+/** The folder of every pool a disk can be named by. */
+const DISK_DIRS: Record<string, string> = {
+	...POOL_DIRS,
+	...Object.fromEntries(VM_DISK_POOLS.map((pool) => [pool, vmPoolDir(pool)])),
+};
+
 import { snapshotSupport } from "./snapshot-support.js";
 import type { Virsh } from "./virsh.js";
 import { editDomain, stripBackingStore } from "./xml/edit.js";
@@ -311,7 +326,7 @@ export function createSnapshots(
 		const xml = await virsh.run(["dumpxml", "--domain", ref, "--inactive"]);
 		if (volumeDisk.test(xml)) {
 			const edited = stripBackingStore(
-				editDomain(xml, (doc) => doc.setDiskFiles(POOL_DIRS)),
+				editDomain(xml, (doc) => doc.setDiskFiles(DISK_DIRS)),
 			);
 			await virsh.run(["define", "--file", "/dev/stdin"], { input: edited });
 			domains.invalidate(name);
@@ -495,10 +510,11 @@ export function createSnapshots(
 			let how: string[] = [];
 			/** The files of the pool the snapshot makes (claimed before libvirt makes them). */
 			const made: string[] = [];
+			const pools = new Set<VmPoolName>();
+			let memory: { pool: VmPoolName; file: string } | null = null;
 			if (support.strategy === "external") {
 				await useFileDisks(name, ref, running);
 				// L9: every writable disk gets an overlay next to it, CDs and read-only disks none.
-				const dir = POOL_DIRS["neo-vms"];
 				const withMemory = running && input.memory;
 				if (withMemory && !support.live.memoryOptional)
 					throw new NeoError(
@@ -510,21 +526,30 @@ export function createSnapshots(
 					if (disk.readonly)
 						specs.push("--diskspec", `${disk.target},snapshot=no`);
 					else {
+						// `support` allows an external snapshot only when each of these lies in a pool of machine disks
+						const pool = disk.pool as VmPoolName;
 						const overlay = `${(disk.volume ?? "").replace(/\.[^.]*$/, "")}.${snapshot}.qcow2`;
-						made.push(overlay);
+						made.push(vmVolumeRef(pool, overlay));
+						pools.add(pool);
 						specs.push(
 							"--diskspec",
-							`${disk.target},snapshot=external,file=${dir}/${overlay}`,
+							`${disk.target},snapshot=external,file=${vmPoolDir(pool)}/${overlay}`,
 						);
 					}
 				}
 				for (const cd of data.parsed.cdroms)
 					specs.push("--diskspec", `${cd.target},snapshot=no`);
-				if (withMemory) made.push(`${name}.${snapshot}.mem`);
+				// the memory goes where the first disk of the machine is
+				const memoryPool = [...pools][0] ?? "neo-vms";
+				const memoryFile = `${name}.${snapshot}.mem`;
+				if (withMemory) {
+					made.push(vmVolumeRef(memoryPool, memoryFile));
+					memory = { pool: memoryPool, file: memoryFile };
+				}
 				how = withMemory
 					? [
 							"--memspec",
-							`file=${dir}/${name}.${snapshot}.mem,snapshot=external`,
+							`file=${vmPoolDir(memoryPool)}/${memoryFile},snapshot=external`,
 							...specs,
 						]
 					: [
@@ -535,12 +560,12 @@ export function createSnapshots(
 			}
 			if (made.length > 0) await opts?.claim?.(made);
 			// libvirt refuses an overlay file that is there already, but not a memory file: that one has to be new too (whoever wrote it)
-			const memory = made.find((file) => file.endsWith(".mem"));
 			if (memory && media?.volumes) {
-				if ((await media.volumes("neo-vms")).some((v) => v.name === memory))
+				const { pool, file } = memory;
+				if ((await media.volumes(pool)).some((v) => v.name === file))
 					throw new NeoError(
 						"CONFLICT",
-						`The file ${memory} is already there; remove it before this snapshot is taken`,
+						`The file ${file} is already there; remove it before this snapshot is taken`,
 					);
 			}
 			const ejected =
@@ -573,9 +598,9 @@ export function createSnapshots(
 			}
 			// No event follows a snapshot (L7). The overlays and the memory file are new files in the pool.
 			domains.invalidate(name);
-			if (support.strategy === "external")
+			for (const pool of pools)
 				await virsh
-					.run(["pool-refresh", "--pool", "neo-vms"])
+					.run(["pool-refresh", "--pool", pool])
 					.catch(() => undefined);
 			return read(ref, snapshot, await currentOf(ref));
 		},

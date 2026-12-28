@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { type Machine, NeoError } from "@neo/shared";
+import { isVmDiskPool, type Machine, NeoError, vmVolumeRef } from "@neo/shared";
 import type { KeptDefinition, VmDriver, VmKeptDefinitions } from "../ports.js";
 import { isScratchVolume } from "./backup.js";
 import { domainRef } from "./domains.js";
@@ -8,6 +8,7 @@ import {
 	chainOf,
 	type DiskUse,
 	hardDiskVolumes,
+	sourceVmVolume,
 	sourceVolume,
 } from "./image-guard.js";
 import { settledLimited } from "./limit.js";
@@ -83,7 +84,7 @@ export function machineFiles(defs: readonly KeptDefinition[]): MachineFiles {
 		])
 			addDomain(domain);
 		for (const memory of kids(root, "memory")) {
-			const volume = sourceVolume(memory, "neo-vms");
+			const volume = sourceVmVolume(memory);
 			if (volume !== null) files.add(volume);
 		}
 		// the overlays of an external snapshot: libvirt makes them as qcow2 and a revert opens them as such
@@ -93,7 +94,7 @@ export function machineFiles(defs: readonly KeptDefinition[]): MachineFiles {
 				const type = kids(disk, "driver")[0]?.attrs.type ?? "qcow2";
 				const format = type === "qcow2" || type === "raw" ? type : null;
 				for (const source of kids(disk, "source")) {
-					const volume = sourceVolume(source, "neo-vms");
+					const volume = sourceVmVolume(source);
 					if (volume !== null) addDisk({ volume, format });
 				}
 			}
@@ -103,7 +104,7 @@ export function machineFiles(defs: readonly KeptDefinition[]): MachineFiles {
 
 /** What the machines of a box hold (HOLDINGS). */
 export interface Holdings {
-	/** Every volume of the machine pool a machine holds, with the machines that hold it. */
+	/** Every volume of the machine pools a machine holds (by `vmVolumeRef`, as everywhere below), with the machines that hold it. */
 	vms: Map<string, Set<string>>;
 	/** Every image of the image library in a drive, with the machines. */
 	iso: Map<string, Set<string>>;
@@ -232,9 +233,11 @@ export async function holdingsOf(
 		for (const { volume, format, links } of disks) {
 			if (format !== "qcow2") h.raw.add(volume);
 			for (const link of links) {
-				add(h.vms, link.name, machine.name);
-				if (link.qcow2) h.qcow2.add(link.name);
-				if (live) h.live.add(link.name);
+				if (!isVmDiskPool(link.pool)) continue;
+				const ref = vmVolumeRef(link.pool, link.name);
+				add(h.vms, ref, machine.name);
+				if (link.qcow2) h.qcow2.add(ref);
+				if (live) h.live.add(ref);
 			}
 		}
 		for (const file of files.files) {
@@ -250,12 +253,11 @@ export async function holdingsOf(
 export function holdersIn(h: Holdings, pool: string, volume: string): string[] {
 	// who holds a volume is a question about every machine: one that cannot be read may hold it
 	assertReadable(h, { volume });
-	const set =
-		pool === "neo-vms"
-			? h.vms.get(volume)
-			: pool === "neo-iso"
-				? h.iso.get(volume)
-				: undefined;
+	const set = isVmDiskPool(pool)
+		? h.vms.get(vmVolumeRef(pool, volume))
+		: pool === "neo-iso"
+			? h.iso.get(volume)
+			: undefined;
 	return [...(set ?? [])].sort();
 }
 

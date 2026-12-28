@@ -296,6 +296,7 @@ export type {
 	ContainerRecord,
 	ContainerSecurity,
 	ContainerStats,
+	DiskFacts,
 	DockerDriver,
 	DockerEvent,
 	DockerInfo,

@@ -569,6 +569,9 @@ export function createCompositeVm(o: {
 		},
 		pools: (opts) => local.pools(opts),
 		setNasPools: (dirs) => local.setNasPools(dirs),
+		// data disks are on this server only, and so are the machines asked about here
+		setDiskPool: (pool, on) => local.setDiskPool(pool, on),
+		diskFacts: (name, target) => local.diskFacts(name, target),
 		volumes: (pool, opts) => local.volumes(pool, opts),
 		createVolume: (pool, name, capacity, format, opts) =>
 			local.createVolume(pool, name, capacity, format, opts),

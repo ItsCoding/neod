@@ -4,6 +4,7 @@ import {
 	type ImageRef,
 	IsoName,
 	isNasPool,
+	isVmDiskPool,
 	Keymap,
 	type MachineState,
 	NeoError,
@@ -11,6 +12,10 @@ import {
 	type PausedReason,
 	type PoolName,
 	Preset,
+	VM_POOL_DIR,
+	type VmPoolName,
+	vmFileAt,
+	vmPoolDir,
 } from "@neo/shared";
 import { XMLParser } from "fast-xml-parser";
 
@@ -19,9 +24,13 @@ export const NEO_XMLNS = "https://neo.lab/xmlns/machine/1";
 
 /** L15: where the directory pools point. */
 export const POOL_DIRS: Record<"neo-vms" | "neo-iso", string> = {
-	"neo-vms": "/var/lib/libvirt/images/neo-vms",
+	"neo-vms": VM_POOL_DIR,
 	"neo-iso": "/var/lib/libvirt/images/neo-iso",
 };
+
+/** The folder of a pool whose folder is fixed: every one but those of the NAS. */
+export const poolDir = (pool: VmPoolName | "neo-iso"): string =>
+	pool === "neo-iso" ? POOL_DIRS[pool] : vmPoolDir(pool);
 
 export interface ParsedDisk {
 	target: string;
@@ -151,15 +160,14 @@ function kibOf(node: unknown): number {
 	return Math.round(value * (KIB_PER_UNIT[unit] ?? 1));
 }
 
-function poolOf(path: string): { pool: PoolName; volume: string } | null {
-	for (const [pool, dir] of Object.entries(POOL_DIRS)) {
-		if (path.startsWith(`${dir}/`)) {
-			const volume = path.slice(dir.length + 1);
-			if (volume && !volume.includes("/"))
-				return { pool: pool as PoolName, volume };
-		}
-	}
-	return null;
+/** The pool a path lies in and which file of it; null for a file in none (also one of a NAS pool, whose folder is not fixed). */
+export function poolOf(
+	path: string,
+): { pool: PoolName; volume: string } | null {
+	const iso = `${POOL_DIRS["neo-iso"]}/`;
+	if (!path.startsWith(iso)) return vmFileAt(path);
+	const volume = path.slice(iso.length);
+	return volume && !volume.includes("/") ? { pool: "neo-iso", volume } : null;
 }
 
 interface Source {
@@ -174,14 +182,10 @@ function parseSource(disk: Node): Source {
 	const poolName = attr(source, "pool");
 	const volume = attr(source, "volume");
 	if (type === "volume" && poolName && volume) {
-		const known =
-			["neo-vms", "neo-iso"].includes(poolName) || isNasPool(poolName);
-		const dir =
-			poolName === "neo-vms" || poolName === "neo-iso"
-				? POOL_DIRS[poolName]
-				: null;
+		const fixed = poolName === "neo-iso" || isVmDiskPool(poolName);
+		const dir = fixed ? poolDir(poolName) : null;
 		return {
-			pool: known ? (poolName as PoolName) : null,
+			pool: fixed || isNasPool(poolName) ? poolName : null,
 			volume,
 			path: dir ? `${dir}/${volume}` : null,
 		};
