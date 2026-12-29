@@ -43,7 +43,7 @@ import type { DataDiskRow, DataDiskStore } from "./store.js";
 export interface DiskUse {
 	/** The names of what uses the disk at `slot` now, as the owner knows them. */
 	usedBy(slot: DataSlot): Promise<string[]>;
-	/** What does not use the disk now and still needs it: a machine that is off with a file there. */
+	/** What does not use the disk now and still needs it: a machine or an app that is off with files there. */
 	keptOn?(slot: DataSlot): Promise<string[]>;
 }
 
@@ -655,7 +655,9 @@ export class DataDisks {
 		this.deps.store.update(slot, { ejected: false });
 	}
 
-	private async requireUnused(row: DataDiskRow): Promise<void> {
+	private async requireUnused(
+		row: Pick<DataDiskRow, "slot" | "name">,
+	): Promise<void> {
 		const names = await this.usersOf(row.slot);
 		if (names.length > 0)
 			throw new NeoError(
@@ -879,9 +881,17 @@ export class DataDisks {
 		const names = (
 			await Promise.all([...this.users].map((u) => u.keptOn?.(slot) ?? []))
 		).flat();
-		const why = names.includes(UNSEEN_MACHINES)
-			? `neod cannot see now which machines have a disk on ${name}`
-			: `${name} holds disks of ${names.join(", ")}, which will not start without it`;
+		const known = names.filter((n) => n !== UNSEEN_MACHINES);
+		const why = [
+			...(known.length < names.length
+				? [`neod cannot see now which machines have a disk on ${name}`]
+				: []),
+			...(known.length > 0
+				? [
+						`${name} holds data of ${known.join(", ")}, which will not start without it`,
+					]
+				: []),
+		].join(". ");
 		if (names.length > 0)
 			throw new NeoError(
 				"CONFLICT",
@@ -897,8 +907,11 @@ export class DataDisks {
 		if (this.preparing().some((p) => p.slot === slot))
 			throw new NeoError("CONFLICT", "A disk is being set up there");
 		const row = this.deps.store.get(slot);
-		if (!row && !opts.leave)
-			await this.requireUnneeded(slot, `the disk at ${slot}`);
+		if (!row) {
+			const name = `the disk at ${slot}`;
+			await this.requireUnused({ slot, name });
+			if (!opts.leave) await this.requireUnneeded(slot, name);
+		}
 		if (row?.finished)
 			throw new NeoError("CONFLICT", "neod remembers a disk there");
 		// Asked again after each answer of the helper: a set up may have taken the row up meanwhile.

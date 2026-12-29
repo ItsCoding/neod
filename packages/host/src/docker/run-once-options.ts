@@ -1,4 +1,5 @@
 import { NeoError } from "@neo/shared";
+import type { FileRight } from "../ports.js";
 
 /** The label every throwaway container of the TV-versions feature carries, so a restart can find leftovers. */
 export const MEDIA_LABEL = "dev.neo.media";
@@ -11,6 +12,15 @@ export const MEDIA_LABEL_FILTER = `${MEDIA_LABEL}=1` as const;
 export const csvField = (field: string): string =>
 	/[,"]/.test(field) ? `"${field.replaceAll('"', '""')}"` : field;
 
+const FILE_RIGHTS: ReadonlySet<string> = new Set<FileRight>([
+	"CHOWN",
+	"DAC_OVERRIDE",
+	"DAC_READ_SEARCH",
+	"FOWNER",
+	"FSETID",
+	"SETFCAP",
+]);
+
 const inRange = (value: number, min: number, max: number) =>
 	Number.isInteger(value) && value >= min && value <= max;
 
@@ -19,7 +29,12 @@ export function runOnceHostFlags(spec: {
 	devices?: string[];
 	groupAdd?: string[];
 	cpuShares?: number;
-	confined?: { memoryMiB: number; pids: number; cpus: number };
+	confined?: {
+		memoryMiB: number;
+		pids: number;
+		cpus: number;
+		rights?: readonly string[];
+	};
 	joinNetwork?: string;
 }): string[] {
 	const flags: string[] = [];
@@ -31,7 +46,9 @@ export function runOnceHostFlags(spec: {
 	)
 		throw new NeoError("INVALID", "not a network a container can join");
 	if (spec.confined) {
-		const { memoryMiB, pids, cpus } = spec.confined;
+		const { memoryMiB, pids, cpus, rights = [] } = spec.confined;
+		if (rights.some((right) => !FILE_RIGHTS.has(right)))
+			throw new NeoError("INVALID", "not a right a container is given");
 		if (
 			!inRange(memoryMiB, 64, 65536) ||
 			!inRange(pids, 8, 4096) ||
@@ -43,6 +60,7 @@ export function runOnceHostFlags(spec: {
 			"--tmpfs",
 			"/tmp:rw,noexec,nosuid,size=64m",
 			"--cap-drop=ALL",
+			...rights.map((right) => `--cap-add=${right}`),
 			"--security-opt=no-new-privileges",
 			// what it says goes to neo, not into Docker's log files
 			"--log-driver=none",

@@ -1544,6 +1544,8 @@ export interface ComposeRunner {
 			builds?: ComposeBuilds;
 			/** A missing image is not built: the start then fails on it (`--no-build`). */
 			noBuild?: boolean;
+			/** Every container is made anew and none is started (`--no-start --force-recreate`). It waits for nothing. */
+			noStart?: boolean;
 			onLine(line: string): void;
 			signal?: AbortSignal;
 		},
@@ -1579,6 +1581,15 @@ export interface ComposeRunner {
 	/** The command as the owner can run it without neo (shell-quoted). */
 	commandLine(p: ComposeProject, verb: string): string;
 }
+
+/** What root in a confined container may be allowed about files: read and write any, give them their owner, rights and attributes. */
+export type FileRight =
+	| "CHOWN"
+	| "DAC_OVERRIDE"
+	| "DAC_READ_SEARCH"
+	| "FOWNER"
+	| "FSETID"
+	| "SETFCAP";
 
 export interface RunOnceSpec {
 	image: string;
@@ -1616,7 +1627,13 @@ export interface RunOnceSpec {
 	 * For a program that handles secrets or talks to the internet: read-only root, no capabilities, no new privileges, no
 	 * Docker log, hard limits, and bind mounts without what is mounted below them.
 	 */
-	confined?: { memoryMiB: number; pids: number; cpus: number };
+	confined?: {
+		memoryMiB: number;
+		pids: number;
+		cpus: number;
+		/** The rights a program needs that copies files of other owners. Nothing else can be given. */
+		rights?: readonly FileRight[];
+	};
 	/** An existing network of another container to join instead of `network`. */
 	joinNetwork?: string;
 	onLine(line: string): void;

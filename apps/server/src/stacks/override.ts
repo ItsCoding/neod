@@ -11,6 +11,7 @@ import {
 } from "@neo/shared";
 import { Document, isMap, isSeq, type Node, Scalar, YAMLSeq } from "yaml";
 import { NAS_ROOT } from "./analyze.js";
+import { type PlacedData, placeData } from "./data/override.js";
 import { isInside } from "./layout.js";
 import { isRefusedPath, realPath } from "./risk.js";
 
@@ -50,6 +51,8 @@ export interface OverrideInput {
 	 * would make a missing folder for root, in a place that belongs to the login user.
 	 */
 	home?: string | null;
+	/** Where neod has put data of the app (`data/placing.ts`): written last, over everything above. */
+	data?: readonly PlacedData[];
 }
 
 export const PROXY_NETWORK = "neo-proxy";
@@ -367,7 +370,8 @@ export function buildOverride(input: OverrideInput): {
 	}
 	// Quote every string value that merely looks like another YAML type (limits such as "1.5", versions, digests).
 	quoteNumeric(document.contents);
-	return { yaml: document.toString({ lineWidth: 0 }), issues };
+	const yaml = document.toString({ lineWidth: 0 });
+	return { yaml: placeData(yaml, input.data ?? []), issues };
 }
 
 function quoteNumeric(node: unknown): void {

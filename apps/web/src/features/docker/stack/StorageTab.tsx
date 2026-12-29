@@ -15,6 +15,8 @@ import { RetryButton } from "@/components/ui/retry-button";
 import { Table, Tile } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
 import { ItemSummary } from "@/features/backups/summary/ItemSummary";
+import { DataCard } from "@/features/docker/data/DataCard";
+import { useStackData } from "@/features/docker/data/queries";
 import {
 	formatSize,
 	formatVolumeSize,
@@ -26,6 +28,7 @@ import { VolumeBrowserDialog } from "@/features/docker/lists/VolumeBrowserDialog
 import {
 	refreshVolumes,
 	stackDetailKey,
+	stackStorageKey,
 	useDockerFeatures,
 } from "@/features/docker/queries";
 import { AddMountDialog } from "@/features/docker/stack/AddMountDialog";
@@ -37,8 +40,6 @@ import { dockerStackKey } from "@/features/settings/backups/dockerQueries";
 import { copyText } from "@/lib/hooks";
 import { useHostInfo } from "@/lib/host";
 import { trpcClient } from "@/lib/trpc";
-
-const storageKey = (name: string) => ["docker", "storage", name] as const;
 
 type MountState = {
 	kind: "ok" | "info" | "warn" | "bad";
@@ -108,7 +109,7 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 	const queryClient = useQueryClient();
 	const timeZone = useHostInfo().data?.timeZone;
 	const storage = useQuery({
-		queryKey: storageKey(stack.name),
+		queryKey: stackStorageKey(stack.name),
 		queryFn: () => trpcClient.stacks.storage.list.query({ name: stack.name }),
 	});
 	const backup = useQuery({
@@ -118,6 +119,10 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 		enabled: features.backups,
 		retry: false,
 	});
+	const data = useStackData(
+		stack.name,
+		!stack.box || stack.box === "local",
+	).data;
 	const [adding, setAdding] = useState(false);
 	const [editing, setEditing] = useState<MountView | null>(null);
 	const [browsing, setBrowsing] = useState<string | null>(null);
@@ -126,7 +131,9 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 	const [redeploy, setRedeploy] = useState(false);
 
 	const refresh = () => {
-		void queryClient.invalidateQueries({ queryKey: storageKey(stack.name) });
+		void queryClient.invalidateQueries({
+			queryKey: stackStorageKey(stack.name),
+		});
 		void queryClient.invalidateQueries({
 			queryKey: stackDetailKey(stack.name),
 		});
@@ -161,9 +168,22 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 	if (!storage.data) {
 		return <Skeleton kind="rows" lines={3} />;
 	}
-	const volumes = storage.data.volumes;
+	// an old copy of the app's data is on the card above, not among what the app uses
+	const volumes = storage.data.volumes.filter(
+		(v) => !v.data || v.data.state === "used",
+	);
+	/** The data this mount of the compose file has elsewhere now, by neod's override. */
+	const movedTo = (m: MountView) =>
+		data?.items.find(
+			(i) =>
+				!i.home &&
+				i.uses.some((u) => u.service === m.service && u.target === m.target),
+		);
 	const mounts = storage.data.mounts.filter(
-		(m) => m.kind !== "volume" && m.kind !== "nfs-volume",
+		(m) =>
+			m.kind !== "volume" &&
+			m.kind !== "nfs-volume" &&
+			movedTo(m) === undefined,
 	);
 	const hidden = (m: MountView) => (m.kind === "nas" ? !features.nas : false);
 	const binds = mounts.filter((m) => !hidden(m));
@@ -171,6 +191,9 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 		storage.data.mounts.find(
 			(m) =>
 				(m.kind === "volume" || m.kind === "nfs-volume") && m.source === v.name,
+		) ??
+		storage.data.mounts.find(
+			(m) => v.data !== undefined && movedTo(m)?.name === v.data.name,
 		);
 	const bad = binds
 		.map((m) => ({ m, s: mountState(m) }))
@@ -282,6 +305,7 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 					</Banner>
 				</div>
 			))}
+			<DataCard stack={stack} />
 			<Section
 				title="Named volumes"
 				count={volumes.length}
@@ -327,8 +351,9 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 								<div className="cell-name">
 									<Tile icon="database" />
 									<div className="name-2">
-										<b className="mono">{v.name}</b>
+										<b className="mono">{v.data?.name ?? v.name}</b>
 										<span>
+											{v.data ? `on ${v.data.placeName} · ` : ""}
 											{mountOfVolume(v)?.origin === "neo"
 												? "added in neod"
 												: "compose"}
@@ -422,12 +447,13 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 								<Tile icon="database" />
 								<div className="name-2">
 									<b className="mono" style={{ fontSize: 13 }}>
-										{v.name}
+										{v.data?.name ?? v.name}
 									</b>
 									<span className="mono">
 										{mountOfVolume(v)?.target ?? "-"}
 									</span>
 									<span>
+										{v.data ? `on ${v.data.placeName} · ` : ""}
 										{formatVolumeSize(v.sizeBytes)}
 										{features.backups
 											? backupOf(v)

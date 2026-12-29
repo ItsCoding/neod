@@ -1,0 +1,129 @@
+import type { StackDetail } from "@neo/shared";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Tile } from "@/components/ui/table";
+import {
+	DeleteCopyDialog,
+	type OldCopy,
+	useCopyDeletion,
+} from "@/features/docker/data/DeleteCopyDialog";
+import { MoveDataDialog } from "@/features/docker/data/MoveDataDialog";
+import { MOVE_HASH, useStackData } from "@/features/docker/data/queries";
+import { formatSize, formatWhen } from "@/features/docker/format";
+import { hasChoice, placeText } from "@/features/machines/places";
+import { useHostInfo } from "@/lib/host";
+
+/**
+ * On which disk the app's data lies, "Move data", and the old copies. Nothing is shown while there is no data disk and no old copy: with
+ * one disk there is nothing to know.
+ */
+export function DataCard({ stack }: { stack: StackDetail }) {
+	const here = !stack.box || stack.box === "local";
+	const data = useStackData(stack.name, here);
+	const timeZone = useHostInfo().data?.timeZone;
+	const navigate = useNavigate();
+	const asked = useRouterState({
+		select: (s) => s.location.hash === MOVE_HASH,
+	});
+	const [moving, setMoving] = useState(asked);
+	const [deleting, setDeleting] = useState<OldCopy | null>(null);
+	const [job, setJob] = useState<{ id: string; copy: string } | null>(null);
+	useCopyDeletion(job?.id ?? null, () => setJob(null));
+	useEffect(() => {
+		if (!asked) return;
+		setMoving(true);
+		// taken once: a reload or a way back to this page does not open it again
+		void navigate({ to: ".", hash: "", replace: true });
+	}, [asked, navigate]);
+	const view = data.data;
+	if (!view || (!hasChoice(view.places) && view.old.length === 0)) return null;
+	const { items, places, old } = view;
+	const on = [...new Set(items.map((i) => i.place))];
+	const where =
+		items.length === 0
+			? `New data goes to ${placeText(view.place, places)}`
+			: on.map((p) => placeText(p, places)).join(" and ");
+	const later =
+		items.length > 0 && (on.length > 1 || on[0] !== view.place)
+			? `New data goes to ${placeText(view.place, places)}`
+			: null;
+	return (
+		<Card className="mb12">
+			<div className="list">
+				<div className="lrow">
+					<Tile icon="hard-drive" />
+					<div className="name-2">
+						<b>{items.length === 0 ? "No data yet" : "This app's data"}</b>
+						<span>{where}</span>
+						{later ? <span>{later}</span> : null}
+					</div>
+					{hasChoice(places) ? (
+						<div className="lrow-trail">
+							<Button
+								size="sm"
+								icon="hard-drive"
+								disabledReason={view.blocked ?? undefined}
+								onClick={() => setMoving(true)}
+							>
+								{view.jobId ? "Show the move" : "Move data…"}
+							</Button>
+						</div>
+					) : null}
+				</div>
+				{old.map((copy) => (
+					<div className="lrow data-old" key={copy.id}>
+						<Tile icon="archive" />
+						<div className="name-2">
+							<b>
+								{copy.why === "tried" ? "Unused copy" : "Old copy"} of{" "}
+								{copy.name}
+							</b>
+							<span>
+								{[
+									placeText(copy.place, places),
+									copy.bytes === null ? null : formatSize(copy.bytes),
+									`${copy.why === "tried" ? "the app went back" : "moved"} ${formatWhen(copy.at, Date.now(), timeZone)}`,
+								]
+									.filter(Boolean)
+									.join(" · ")}
+							</span>
+						</div>
+						{job?.copy === copy.id ? (
+							<span className="dim">Deleting…</span>
+						) : (
+							<Button
+								size="sm"
+								variant="danger"
+								disabledReason={
+									job ? "Another copy is being deleted" : undefined
+								}
+								aria-label={`Delete the ${copy.why === "tried" ? "unused" : "old"} copy of ${copy.name}`}
+								onClick={() => setDeleting({ ...copy, stack: stack.name })}
+							>
+								{copy.why === "tried"
+									? "Delete the unused copy"
+									: "Delete the old copy"}
+							</Button>
+						)}
+					</div>
+				))}
+			</div>
+			{moving ? (
+				<MoveDataDialog
+					name={stack.name}
+					view={view}
+					onClose={() => setMoving(false)}
+				/>
+			) : null}
+			{deleting ? (
+				<DeleteCopyDialog
+					copy={deleting}
+					onClose={() => setDeleting(null)}
+					onStarted={(id) => setJob({ id, copy: deleting.id })}
+				/>
+			) : null}
+		</Card>
+	);
+}

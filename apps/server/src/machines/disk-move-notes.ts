@@ -1,9 +1,7 @@
 import { DiskTarget, DomainName, MachineUuid, VmPoolName } from "@neo/shared";
-import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { durably } from "../db/durably.js";
 import type { Db } from "../db/open.js";
-import { setting } from "../db/schema.js";
+import { MoveNotes } from "../jobs/move-notes.js";
 
 // What a move of a machine's disk writes down before each step that a cut would leave half done. Whoever finds a note after a restart
 // asks libvirt which file the machine names now, and settles by that: the note only says what there is to look for.
@@ -44,14 +42,7 @@ export const DiskMoveNote = z.object({
 });
 export type DiskMoveNote = z.infer<typeof DiskMoveNote>;
 
-const KEY = "machines.disk_moves";
-
-export class DiskMoveNotes {
-	constructor(
-		private readonly db: Db,
-		private readonly clock: () => number,
-	) {}
-
+export class DiskMoveNotes extends MoveNotes<DiskMoveNote> {
 	/** A move that is not over works on this file: nobody else removes it. */
 	names(at: { pool: string; volume: string }): boolean {
 		return this.list().some(({ from, to }) =>
@@ -59,45 +50,7 @@ export class DiskMoveNotes {
 		);
 	}
 
-	/** One that cannot be read is left out here and kept by `write`. */
-	list(): DiskMoveNote[] {
-		return this.raw().flatMap((value) => {
-			const note = DiskMoveNote.safeParse(value);
-			return note.success ? [note.data] : [];
-		});
-	}
-
-	put(note: DiskMoveNote): void {
-		this.write([...this.others(note.jobId), DiskMoveNote.parse(note)]);
-	}
-
-	drop(jobId: string): void {
-		this.write(this.others(jobId));
-	}
-
-	private raw(): unknown[] {
-		const row = this.db
-			.select()
-			.from(setting)
-			.where(eq(setting.key, KEY))
-			.get();
-		return Array.isArray(row?.value) ? row.value : [];
-	}
-
-	private others(jobId: string): unknown[] {
-		return this.raw().filter(
-			(value) => (value as { jobId?: unknown } | null)?.jobId !== jobId,
-		);
-	}
-
-	private write(value: unknown[]): void {
-		const updatedAt = this.clock();
-		durably(this.db, () =>
-			this.db
-				.insert(setting)
-				.values({ key: KEY, value, updatedAt })
-				.onConflictDoUpdate({ target: setting.key, set: { value, updatedAt } })
-				.run(),
-		);
+	constructor(db: Db, clock: () => number) {
+		super(db, clock, "machines.disk_moves", DiskMoveNote);
 	}
 }

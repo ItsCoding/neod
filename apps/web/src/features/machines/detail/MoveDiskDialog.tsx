@@ -11,8 +11,8 @@ import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Checkbox, Field, Select } from "@/components/ui/fields";
-import { Progress } from "@/components/ui/progress";
 import { useJobRefusal } from "@/features/access/FullAccessOnly";
+import { MoveFailed, MoveProgress } from "@/features/disk/MoveJob";
 import { detailKey, messageOf } from "@/features/machines/detail/queries";
 import { formatBytes } from "@/features/machines/format";
 import {
@@ -220,33 +220,14 @@ export function MoveDiskDialog({
 						</p>
 					</>
 				) : null}
-				{running ? (
-					<Progress
-						value={job?.progress ?? 0}
-						max={100}
-						indeterminate={job?.progress == null}
-						label={
-							job?.steps.find((s) => s.state === "running")?.label ?? "Working"
-						}
-						right={job?.message ?? ""}
-					/>
-				) : null}
+				{running ? <MoveProgress job={job} /> : null}
 				{error ? (
 					<Banner kind="error" title="That did not work">
 						{error}
 					</Banner>
 				) : null}
 				{ended && !done ? (
-					<Banner
-						kind="error"
-						title={
-							job?.state === "cancelled"
-								? "The move was stopped"
-								: "The disk was not moved"
-						}
-					>
-						{job?.message || "The move did not finish."}
-					</Banner>
+					<MoveFailed job={job} title="The disk was not moved" />
 				) : null}
 				{done ? (
 					<Banner kind={said ? "warn" : "success"} title="The disk was moved">

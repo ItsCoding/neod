@@ -4,6 +4,7 @@ import { basename, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	DATA_DISKS_ROOT,
+	DATA_FOLDER_THERE,
 	DATA_SLOTS,
 	type DataDiskFits,
 	type DataDiskFolderArgs,
@@ -204,6 +205,7 @@ const Refusal = z.strictObject({
 		"marker-foreign",
 		"marker-link",
 		"link",
+		"there",
 	]),
 });
 const Done = z.union([z.strictObject({ ok: z.literal(true) }), Refusal]);
@@ -260,6 +262,7 @@ const REFUSALS: Record<DiskChildRefusal, string> = {
 	"marker-link":
 		"There is something on the disk where neod puts its marker. Rename .neod-disk on the disk first.",
 	link: "Something else is where neod keeps that folder on the disk. Rename it there first.",
+	there: DATA_FOLDER_THERE,
 };
 const NO_FOLDER =
 	"The folder for this disk is missing or not protected. Run the neod installer again. If it stays, the system disk cannot protect it and neod cannot use data disks on this server.";
@@ -1744,6 +1747,7 @@ export function createDataDiskOpsModule(
 					device: await mountedNumber(args.slot, unit, mounted.partition),
 					folder: args.folder,
 					...owner,
+					...(args.app ? { app: args.app } : {}),
 				},
 				path,
 			);

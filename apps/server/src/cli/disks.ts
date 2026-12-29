@@ -1,4 +1,4 @@
-import type { HelperClient, VmDriver } from "@neo/host";
+import type { DockerDriver, HelperClient, VmDriver } from "@neo/host";
 import {
 	DataSlot,
 	DriveDevicePath,
@@ -20,6 +20,7 @@ import {
 	MachinePlaces,
 	UNSEEN_MACHINES,
 } from "../machines/places.js";
+import { appsOnDisk } from "../stacks/data/disk-use.js";
 import { fitsText } from "./disk-keys.js";
 import { EXIT } from "./exit.js";
 
@@ -30,7 +31,7 @@ export type DisksCommand =
 	| { sub: "list" }
 	| { sub: "repair" }
 	| { sub: "header-backup"; slot: DataSlot }
-	/** `yes`: also when machines that are off have a disk there. */
+	/** `yes`: also when something that is off has its data there. */
 	| { sub: "forget"; slot: DataSlot; yes: boolean }
 	/** Before and after `use-again` (cli/disk-keys.ts), as the service user: may the disk go there, and connect it. */
 	| { sub: "fits"; slot: DataSlot; partition: string }
@@ -65,6 +66,8 @@ export async function disksCommand(
 		helper: HelperClient;
 		/** The machines of this server, asked before a disk is forgotten. */
 		vm: VmDriver;
+		/** The apps of this server, asked before a disk is forgotten. */
+		docker: Pick<DockerDriver, "containers">;
 		out: (line: string) => void;
 		err: (line: string) => void;
 		now: () => number;
@@ -176,6 +179,7 @@ export async function disksCommand(
 			(await places.usedBy(slot)).filter((name) => name !== UNSEEN_MACHINES),
 		keptOn: (slot) => places.keptOn(slot),
 	});
+	disks.registerUser(appsOnDisk(db, deps.docker));
 	const row = new DataDiskStore(db).get(command.slot);
 	if (row) {
 		await disks.forget(command.slot, { leave: command.yes });

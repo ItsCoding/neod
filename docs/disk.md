@@ -264,6 +264,13 @@ have a disk there, and takes the disk off the list only with `--yes`. A clone an
 disk. A backup of the machine is restored to the data disk it came from, or to the system disk when that data disk
 is not there. A machine that moves to another box gets its disks in the machine storage there; a second box has no data disks.
 
+### Apps on a data disk
+
+Docker stacks can keep their data on a data disk too (in its folder `neod/apps`). You choose the disk when you make the app and move
+the data later on the app's **Storage** tab. While such an app runs or waits, the disk cannot be stopped, ejected or forgotten.
+`sudo neo disks forget disk1` names the apps that are off and have data there; with `--yes` it takes the disk off all the same, and
+those apps go on waiting for it. All of it is in [stack-data.md](stack-data.md).
+
 ### An encrypted data disk
 
 On a system whose own disk is encrypted (the preboot encryption, `docs/encrypted-state.md`), a data disk that neod erases is

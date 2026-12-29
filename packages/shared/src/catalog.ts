@@ -3,6 +3,7 @@
 
 import { z } from "zod";
 import { InternalLabel, Port, SetDirectInput } from "./publishing.js";
+import { StackDataPlace } from "./stack-data.js";
 import { EnvKey, EnvValue } from "./stack-env.js";
 import { NewStackName, ServiceName } from "./stack-names.js";
 import { ComposeCheck, RiskCode } from "./stacks.js";
@@ -453,6 +454,8 @@ export const InstallInput = z
 		values: CatalogValues,
 		confirmedEmpty: ConfirmedEmpty,
 		folders: Folders,
+		/** Where the app's own data goes: the system disk (absent) or a data disk. */
+		dataPlace: StackDataPlace.optional(),
 		addresses: z.array(AddressInput).max(20),
 		/** Which address is the app's own URL. */
 		primary: z.number().int().nonnegative().nullable(),

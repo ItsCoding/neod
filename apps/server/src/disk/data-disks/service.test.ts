@@ -1490,6 +1490,21 @@ describe("taking a disk out of use", () => {
 		await s.disks.stop("disk1");
 	});
 
+	test("a disk with an app's data is not forgotten while the app is off, unless the owner says it once more", async () => {
+		const s = setup();
+		await done(s, await keep(s, SPARE, "Archive"));
+		s.disks.registerUser({
+			usedBy: async () => [],
+			keptOn: async (slot) => (slot === "disk1" ? ["stack shop"] : []),
+		});
+		await expect(s.disks.forget("disk1")).rejects.toThrow(
+			"Archive holds data of stack shop, which will not start without it. To take it off all the same: sudo neo disks forget disk1 --yes",
+		);
+		expect(s.calls).not.toContain("datadisk.detach");
+		await s.disks.forget("disk1", { leave: true });
+		expect((await s.disks.list()).disks).toEqual([]);
+	});
+
 	test("a new name, and no name another disk has", async () => {
 		const s = setup();
 		await done(s, await keep(s, SPARE, "Archive"));

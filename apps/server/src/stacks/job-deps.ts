@@ -55,17 +55,18 @@ export interface StackJobDeps {
 
 export type { StackLayout };
 
-let cached: StackJobDeps | undefined;
+let cached: { dbPath: string; deps: StackJobDeps } | undefined;
 
 /**
  * The deps of a job process: the same database file and key file as the server (a job process does not see `neo.env`,
- * so `JobService` hands these variables down), opened once and kept for the life of the process.
+ * so `JobService` hands these variables down), opened once and kept for the life of the process. A test that starts a second app over
+ * another database gets that one.
  */
 export function envJobDeps(
 	env: Record<string, string | undefined> = process.env,
 ): StackJobDeps {
-	if (cached) return cached;
 	const dbPath = env.NEO_DB ?? "/var/lib/neo/neo.db";
+	if (cached?.dbPath === dbPath) return cached.deps;
 	const keyPath = env.NEO_SECRET_KEY ?? "/var/lib/neo/secret.key";
 	const db = openDb(dbPath);
 	const key = existsSync(keyPath) ? loadKeyFile(keyPath) : undefined;
@@ -75,7 +76,7 @@ export function envJobDeps(
 		state: env.NEO_STACKS_STATE ?? "/var/lib/neo/stacks",
 	};
 	const mock = mockGitCompose(env);
-	cached = {
+	const deps: StackJobDeps = {
 		db,
 		secrets,
 		roots,
@@ -89,5 +90,6 @@ export function envJobDeps(
 			: createGitPrepare({ db, secrets, roots, clock: Date.now }),
 		gitRestore: mock ? mockGitRestore(roots) : createGitRestore({ roots }),
 	};
-	return cached;
+	cached = { dbPath, deps };
+	return deps;
 }

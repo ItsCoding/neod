@@ -1,4 +1,5 @@
 import {
+	DATA_FOLDER_THERE,
 	DATA_SLOTS,
 	type DataDiskAttachArgs,
 	type DataDiskAttachResult,
@@ -98,6 +99,8 @@ export function createMockDataDisks(
 	opts: { stepMs: number; encrypted?: boolean },
 ): MockDataDisks {
 	const slots = new Map<DataSlot, Slot>();
+	/** The folders of apps' data made so far, by the file system they are on. */
+	const appData = new Set<string>();
 	/** The marker on each file system neod connected once, by its id: it stays on the disk when the unit goes. */
 	const markers = new Map<string, { diskId: string; slot: DataSlot }>();
 	/** What is in each encrypted volume, by its id. */
@@ -421,9 +424,15 @@ export function createMockDataDisks(
 			return { ok: true, mounted: state.mounted };
 		},
 
-		folder({ slot }) {
+		folder({ slot, app }) {
 			if (!slotAt(slot).mounted)
 				throw new NeoError("UNAVAILABLE", "The disk is not there");
+			if (app) {
+				const made = `${slotAt(slot).uuid}/${app.stack}/${app.data}`;
+				if (appData.has(made))
+					throw new NeoError("CONFLICT", DATA_FOLDER_THERE);
+				appData.add(made);
+			}
 			return { ok: true };
 		},
 

@@ -41,6 +41,7 @@ import type {
 } from "../ports.js";
 import { shellQuote } from "../quote.js";
 import { buildModel } from "./compose-model.js";
+import { MOCK_DATA_LABEL, MockDataTrees } from "./data-copy.js";
 import {
 	BOX2_SEED,
 	fakeId,
@@ -95,6 +96,8 @@ export type MockDocker = DockerDriver & {
 	setVolumeFiles(volume: string, files: MockVolumeFiles): void;
 	/** The `readVolume` calls so far. */
 	readVolumeCalls: VolumeReadSpec[];
+	/** What the program that copies apps' data finds and leaves behind (`runOnce` with its label). */
+	dataTrees: MockDataTrees;
 	/** How many `readVolume` processes were killed before they ended. */
 	volumeReadKills: { count: number };
 };
@@ -267,6 +270,12 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 	const readVolumeCalls: VolumeReadSpec[] = [];
 	const volumeFiles = new Map<string, MockVolumeFiles>();
 	const killed = { count: 0 };
+	const dataTrees = new MockDataTrees((name) => {
+		const vol = volumes.get(name);
+		return vol
+			? { bytes: vol.sizeBytes, device: vol.options.device ?? null }
+			: null;
+	});
 	let counter = 0;
 
 	const emit = (event: DockerEvent) => {
@@ -409,6 +418,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 		execStreamCalls.length = 0;
 		readVolumeCalls.length = 0;
 		volumeFiles.clear();
+		dataTrees.clear();
 		killed.count = 0;
 		counter = 0;
 		const now = clock();
@@ -914,6 +924,17 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 							? volumeName(model, p.name, key)
 							: unnamedAt(String(v.target ?? ""));
 						const def = key ? objectOf(model.volumes?.[key]) : {};
+						const device = objectOf(def.driver_opts).device;
+						if (
+							typeof device === "string" &&
+							[...nasDown].some(
+								(d) => device === d || device.startsWith(`${d}/`),
+							)
+						)
+							throw new NeoError(
+								"CONFLICT",
+								`failed to mount local volume: mount ${device}: no such file or directory`,
+							);
 						if (!volumes.has(name)) {
 							if (def.external)
 								throw new NeoError(
@@ -1009,7 +1030,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 				const found = [...containers.values()].find(
 					(c) => c.project === p.name && c.service === n,
 				);
-				if (found && found.configHash === hash) {
+				if (found && found.configHash === hash && !opts.noStart) {
 					if (found.state !== "running") startContainer(found);
 					opts.onLine(` Container ${found.name}  Running`);
 					continue;
@@ -1023,7 +1044,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 					service: n,
 					image,
 					imageId,
-					state: transitionMs > 0 ? "created" : "running",
+					state: transitionMs > 0 || opts.noStart ? "created" : "running",
 					health: bad ? "unhealthy" : null,
 					exitCode: null,
 					startedAt: null,
@@ -1048,6 +1069,10 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 				const at = clock();
 				for (const [i, text] of out.lines.entries())
 					c.lines.push({ at: at + i, stream: "stdout", text });
+				if (opts.noStart) {
+					opts.onLine(` Container ${c.name}  Created`);
+					continue;
+				}
 				if (transitionMs > 0) {
 					const timer = setTimeout(() => {
 						timers.delete(timer);
@@ -1084,10 +1109,15 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 					networks.delete(net.name);
 			}
 			if (opts.volumes) {
+				// the volumes the files name now, as Compose does it: one an earlier file named stays
+				const named = new Set(
+					Object.entries(objectOf(model.volumes)).flatMap(([key, def]) =>
+						objectOf(def).external ? [] : [volumeName(model, p.name, key)],
+					),
+				);
 				for (const vol of [...volumes.values()])
 					if (
-						(vol.labels["com.docker.compose.project"] === p.name ||
-							unnamed.has(vol.name)) &&
+						(named.has(vol.name) || unnamed.has(vol.name)) &&
 						!inUseVolume(vol.name)
 					)
 						volumes.delete(vol.name);
@@ -1448,6 +1478,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 			if (inUseVolume(name))
 				throw new NeoError("CONFLICT", `volume ${name} is in use`);
 			volumes.delete(name);
+			dataTrees.volumeGone(name);
 		},
 
 		async networks(): Promise<NetworkRecord[]> {
@@ -1582,6 +1613,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 		async runOnce(spec) {
 			runOnceHostFlags(spec);
 			runOnceCalls.push(spec);
+			if (spec.labels?.[MOCK_DATA_LABEL] === "1") return dataTrees.run(spec);
 			return { code: 0 };
 		},
 
@@ -1679,6 +1711,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 			volumeFiles.set(volume, files);
 		},
 		readVolumeCalls,
+		dataTrees,
 		volumeReadKills: killed,
 		setNasDown(path, down) {
 			if (down) nasDown.add(path);

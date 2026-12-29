@@ -15,7 +15,7 @@ import { createAuth } from "./auth/sessions.js";
 import { issueSetupToken } from "./auth/setup-token.js";
 import { runMigrations } from "./db/migrate.js";
 import { openDb } from "./db/open.js";
-import { neoUpdate } from "./db/schema.js";
+import { audit, neoUpdate } from "./db/schema.js";
 import { RestartGate } from "./host-settings/gate.js";
 
 // Data disks inside the real app on the mock host: setting one up and an update of neod wait for each other, and so does a
@@ -85,6 +85,8 @@ async function setup(with_: { features?: FeatureId[] } = {}) {
 		auth,
 		host,
 		services: { restart },
+		// the folders the jobs work in
+		stacks: { projects: join(root, "stacks"), state: join(root, "state") },
 		clock: () => Date.now() + time.ahead,
 		// neod's own updates switched on, over folders of the test: nothing is ever installed
 		neoUpdate: {
@@ -436,6 +438,164 @@ describe("data disks in the app", () => {
 		await reaches("running");
 		await new Promise((r) => setTimeout(r, 500));
 		expect(await state()).toBe("running");
+	}, 90_000);
+
+	test("an app whose data neod put on a data disk waits for it, holds it, and moves home and away", async () => {
+		vi.stubEnv("NEO_NAS_WATCH_MS", "50");
+		const t = await setup({ features: ["settings", "docker"] });
+		const create = (opId: string) =>
+			t.mutate("stacks.create", {
+				opId,
+				name: "notes",
+				source: { kind: "inline" },
+				compose:
+					"services:\n  web:\n    image: busybox:1.36\n    command: sleep 3600\n    volumes:\n      - data:/data\nvolumes:\n  data: {}\n",
+				tags: [],
+				description: "",
+				env: [],
+				internal: null,
+				publicHostname: null,
+				deploy: false,
+				dataPlace: "disk1",
+			});
+		const op = (n: number) =>
+			`0f0f0f0f-0000-4000-8000-0000000001${String(n).padStart(2, "0")}`;
+		// no such disk yet: there is no app either
+		expect((await create(op(1))).statusCode).not.toBe(200);
+		expect(
+			(await t.query("stacks.list")).json().result.data,
+		).not.toContainEqual(expect.objectContaining({ name: "notes" }));
+		expect((await t.erase()).statusCode).toBe(200);
+		await vi.waitFor(
+			async () =>
+				expect(
+					(await t.query("disk.data.list")).json().result.data.disks,
+				).toMatchObject([{ state: "ready" }]),
+			{ timeout: 20_000 },
+		);
+		expect((await create(op(2))).statusCode).toBe(200);
+		const deploy = (n: number) =>
+			t.mutate("stacks.deploy", {
+				name: "notes",
+				opId: op(n),
+				acknowledge: [],
+			});
+		expect((await deploy(3)).statusCode).toBe(200);
+		const reaches = (wanted: string) =>
+			vi.waitFor(
+				async () =>
+					expect(
+						(await t.query("stacks.list"))
+							.json()
+							.result.data.find((s: { name: string }) => s.name === "notes"),
+					).toMatchObject({ state: wanted, busy: null }),
+				{ timeout: 20_000, interval: 100 },
+			);
+		await reaches("running");
+		const input = encodeURIComponent(JSON.stringify({ name: "notes" }));
+		const data = async () =>
+			(await t.query(`stacks.data.get?input=${input}`)).json().result.data;
+		expect(await data()).toMatchObject({
+			place: "disk1",
+			places: [{ place: "system" }, { place: "disk1", name: "Archive" }],
+			items: [
+				{
+					name: "data",
+					place: "disk1",
+					home: false,
+					uses: [{ service: "web", target: "/data" }],
+				},
+			],
+			old: [],
+			running: true,
+			blocked: null,
+		});
+		const placed = async () =>
+			(await t.query("docker.volumes.list?input=%7B%7D"))
+				.json()
+				.result.data.filter((v: { data?: unknown }) => v.data);
+		const [volume] = await placed();
+		expect(volume.data).toEqual({
+			state: "used",
+			stack: "notes",
+			name: "data",
+			placeName: "Archive",
+		});
+		expect(
+			messageOf(
+				await t.mutate("docker.volumes.remove", {
+					name: volume.name,
+					confirm: volume.name,
+				}),
+			),
+		).toContain("This is the data of the app notes");
+		expect(messageOf(await t.mutate("disk.data.stop", { slot: "disk1" }))).toBe(
+			"Archive is in use by stack notes. Stop that first.",
+		);
+
+		t.disk.away = true;
+		await reaches("waiting-disk");
+		expect(messageOf(await deploy(4))).toBe(
+			"The disk Archive is not connected",
+		);
+		t.disk.away = false;
+		await vi.waitFor(async () =>
+			expect(
+				(await t.query("disk.data.list")).json().result.data.disks,
+			).toMatchObject([{ state: "ready" }]),
+		);
+		await new Promise((r) => setTimeout(r, 200));
+		t.time.ahead += 31_000;
+		await reaches("running");
+
+		const moved = await t.mutate("stacks.data.move", {
+			name: "notes",
+			opId: op(5),
+			to: "system",
+			stop: true,
+		});
+		expect([moved.statusCode, messageOf(moved)]).toEqual([200, undefined]);
+		await vi.waitFor(async () => expect((await data()).old).toHaveLength(1), {
+			timeout: 20_000,
+		});
+		await reaches("running");
+		expect(await data()).toMatchObject({
+			place: "system",
+			items: [{ name: "data", place: "system" }],
+			old: [{ name: "data", place: "disk1", why: "moved" }],
+		});
+		// the old copy is called what it is, and only its own button deletes it
+		const old = (await placed()).find(
+			(v: { data: { state: string } }) => v.data.state === "moved",
+		);
+		expect(old).toMatchObject({ inUse: false, data: { placeName: "Archive" } });
+		expect(
+			messageOf(
+				await t.mutate("docker.volumes.remove", {
+					name: old.name,
+					confirm: old.name,
+				}),
+			),
+		).toContain("old copy");
+		expect(
+			(await t.mutate("stacks.data.deleteCopy", { id: old.data.copy }))
+				.statusCode,
+		).toBe(200);
+		await vi.waitFor(async () => expect((await data()).old).toEqual([]), {
+			timeout: 20_000,
+		});
+
+		expect(
+			t.db
+				.select()
+				.from(audit)
+				.all()
+				.map((r) => `${r.action} ${r.target}`)
+				.filter((x) => x.startsWith("stack.data")),
+		).toEqual([
+			"stack.data.move notes from Archive to System disk",
+			"stack.data.deleteCopy notes data on Archive",
+		]);
 	}, 90_000);
 
 	test("while neod is updated no disk is set up", async () => {

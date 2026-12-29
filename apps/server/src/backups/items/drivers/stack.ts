@@ -285,6 +285,8 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 					listed.tags
 						.filter((t) => t.startsWith("volume:"))
 						.map((t) => t.slice(7)),
+					undefined,
+					listed.tags.includes("project") ? listed.tags : undefined,
 				);
 			// the bind mounts that come back as a copy (all of them for a copy, the ones the stack cannot take back for in place) are
 			// written into neo's restore area: together they must fit beside the reserve before the first step stops or moves anything

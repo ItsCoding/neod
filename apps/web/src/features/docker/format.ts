@@ -98,6 +98,7 @@ export const BUSY_TEXT: Record<StackOp, string> = {
 	restore: "Restoring…",
 	pause: "Pausing…",
 	unpause: "Resuming…",
+	"data-move": "Moving its data…",
 };
 
 /** A stack on another box that cannot be asked now: what is shown of it is what it was. */

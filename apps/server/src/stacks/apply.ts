@@ -108,6 +108,8 @@ export interface ApplyEnv extends StepSink {
 	running?: { record(commit: string | null): void; swapped(): void };
 	/** Tests only: a point where the job is "killed" (it throws there; the files stay as they are). */
 	kill?: KillPoint;
+	/** With the action `up`: every container is made anew, and none is started. */
+	noStart?: boolean;
 	/** This is the unit of another box: only the deploy of an inline stack, and nothing that runs outside its containers. */
 	boxed?: boolean;
 }
@@ -399,6 +401,7 @@ async function applyAction(
 				await compose.up(project, {
 					...(builds ? { builds } : {}),
 					...(closed ? { noBuild: true } : {}),
+					...(env.noStart ? { noStart: true } : {}),
 					pull: "never",
 					build: false,
 					wait: true,

@@ -143,6 +143,7 @@ export * from "./snapshot-paths.js";
 export * from "./speedtest.js";
 export * from "./ssh-servers.js";
 export * from "./stack-apply.js";
+export * from "./stack-data.js";
 export * from "./stack-env.js";
 export * from "./stack-risk-keys.js";
 export * from "./stack-risk-text.js";

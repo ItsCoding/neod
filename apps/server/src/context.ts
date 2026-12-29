@@ -102,6 +102,7 @@ import type { PrebootHost } from "./preboot-host/service.js";
 import type { Publishing } from "./publishing/service.js";
 import type { SpeedtestOptions, SpeedtestParts } from "./speedtest/wire.js";
 import type { SshServerService } from "./ssh-servers/service.js";
+import type { StackData } from "./stacks/data/service.js";
 import type { StackMounts } from "./stacks/mounts.js";
 import type { NasStorage } from "./stacks/nas.js";
 import type { StackService } from "./stacks/service.js";
@@ -186,6 +187,8 @@ export interface AppServices {
 	moves?: Moves;
 	/** Moving one disk of a machine to another place of this server. */
 	diskMoves?: DiskMoves;
+	/** Where the data of the apps of this server lies. */
+	stackData?: StackData;
 	/** Chunked ISO uploads; present with `machines`. */
 	uploads?: UploadStore;
 	/** Where disk exports are made and kept, and where they are staged; present with `machines`. */

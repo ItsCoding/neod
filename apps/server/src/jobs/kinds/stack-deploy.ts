@@ -267,6 +267,7 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 					layout: planLayout,
 					...(box ? { box } : {}),
 					docker,
+					helper: ctx.host.helper,
 					signal: ctx.signal,
 					log,
 					redactor,

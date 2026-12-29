@@ -21,6 +21,7 @@ import {
 	DATA_DISK_MARKER,
 	DATA_DISK_PEEK_NAMES,
 	DATA_DISK_SUBFOLDERS,
+	DataDiskFolderArgs,
 	DataDiskFs,
 	DataDiskMarker,
 	DataSlot,
@@ -80,6 +81,8 @@ export const DiskChildRequest = z.discriminatedUnion("action", [
 		folder: z.enum(DATA_DISK_SUBFOLDERS),
 		uid: Id,
 		gid: Id,
+		/** A new folder below `apps`, for a part of one app's data. The names are plain ones: neither can lead anywhere. */
+		app: DataDiskFolderArgs.shape.app,
 	}),
 	z.strictObject({
 		action: z.literal("status"),
@@ -89,7 +92,13 @@ export const DiskChildRequest = z.discriminatedUnion("action", [
 export type DiskChildRequest = z.infer<typeof DiskChildRequest>;
 
 export type DiskChildRefusal =
-	"not-mounted" | "neod-taken" | "marker-foreign" | "marker-link" | "link";
+	| "not-mounted"
+	| "neod-taken"
+	| "marker-foreign"
+	| "marker-link"
+	| "link"
+	/** The new folder of an app's data is there already. */
+	| "there";
 
 export interface DiskLook {
 	ok: true;
@@ -363,8 +372,15 @@ async function prepare(
 	return { ok: true };
 }
 
-/** `machines` is as libvirt makes the folder of a pool: QEMU passes through it, nobody but root sees what is in it. */
-const FOLDER_MODE = { apps: 0o2775, drop: 0o700, machines: 0o711 } as const;
+/**
+ * `machines` is as libvirt makes the folder of a pool: QEMU passes through it, nobody but root sees what is in it. In `apps` only root
+ * makes, renames and removes: each app's data has a folder there that Docker mounts by its path.
+ */
+const FOLDER_MODE = { apps: 0o750, drop: 0o700, machines: 0o711 } as const;
+/** The folder of one app: neod passes through it, and nobody lists it. */
+const APP_MODE = 0o710;
+/** The data of an app as Docker makes the folder of a new volume: the app may run as any user. The folder above it is what is closed. */
+const DATA_MODE = 0o755;
 
 async function subfolder(
 	request: Extract<DiskChildRequest, { action: "folder" }>,
@@ -391,9 +407,56 @@ async function subfolder(
 			FOLDER_MODE[request.folder],
 			deps,
 		);
-		return { ok: true };
+		return request.app === undefined
+			? { ok: true }
+			: await appData(inside, request, request.app, deps);
 	} finally {
 		await held.close();
+	}
+}
+
+/** `apps/<stack>/<data>`: the first is made or is root's own already, the second is always new. */
+async function appData(
+	apps: string,
+	request: Extract<DiskChildRequest, { action: "folder" }>,
+	app: { stack: string; data: string },
+	deps: DiskChildDeps,
+): Promise<DiskChildAnswer> {
+	const shown = join(request.root, DATA_DISK_FOLDER, request.folder, app.stack);
+	const heldApps = await openFolder(apps);
+	try {
+		const own = `/proc/self/fd/${heldApps.fd}/${app.stack}`;
+		const there = await lstatOrNull(own);
+		if (there !== null && !(there.isDirectory() && there.uid === deps.rootUid))
+			return { ok: false, refusal: "link" };
+		await ownFolder(own, shown, request.uid, request.gid, APP_MODE, deps);
+		const heldOwn = await openFolder(own);
+		try {
+			const data = `/proc/self/fd/${heldOwn.fd}/${app.data}`;
+			await mkdir(data, { mode: 0o700 });
+			const made = await openFolder(data);
+			try {
+				await deps.setOwner(
+					made,
+					join(shown, app.data),
+					deps.rootUid,
+					deps.rootUid,
+					DATA_MODE,
+				);
+			} finally {
+				await made.close();
+			}
+			await heldOwn.sync();
+			return { ok: true };
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "EEXIST")
+				return { ok: false, refusal: "there" };
+			throw error;
+		} finally {
+			await heldOwn.close();
+		}
+	} finally {
+		await heldApps.close();
 	}
 }
 

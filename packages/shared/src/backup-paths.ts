@@ -169,7 +169,7 @@ export const BindKey = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/, {
 export type BindKey = z.infer<typeof BindKey>;
 
 /** FNV-1a over the UTF-8 bytes, 32 bits, as 8 hex digits. */
-function fnv1a(text: string): string {
+export function fnv1a(text: string): string {
 	let hash = 0x811c9dc5;
 	for (const byte of new TextEncoder().encode(text)) {
 		hash ^= byte;

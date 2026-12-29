@@ -56,6 +56,7 @@ export const TOOL_NAMES: Readonly<Record<string, string>> = {
 	machine_delete: "Delete machine",
 	machine_disk_expand: "Grow disk",
 	machine_disk_move: "Move disk",
+	stack_data_move: "Move app data",
 	machine_exec: "Command",
 	machine_file_read: "Read file",
 	machine_file_write: "Write file",

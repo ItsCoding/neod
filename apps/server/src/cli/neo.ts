@@ -10,7 +10,7 @@ import {
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
-import type { HelperClient, VmDriver } from "@neo/host";
+import type { DockerDriver, HelperClient, VmDriver } from "@neo/host";
 import {
 	escapeUnsafeNameChars,
 	type GatewayRoute,
@@ -1115,6 +1115,8 @@ export async function runNeo(
 		helper?: HelperClient;
 		/** The machines of this server (`disks forget`); a test brings its own. */
 		vm?: VmDriver;
+		/** The containers of this server (`disks forget`); a test brings its own. */
+		docker?: Pick<DockerDriver, "containers">;
 		diskKeys?: DiskKeysDeps;
 	} = {},
 ): Promise<number> {
@@ -1181,10 +1183,16 @@ export async function runNeo(
 				const { createRealVm } = await import("@neo/host");
 				vm = createRealVm({});
 			}
+			let docker = extras.docker;
+			if (!docker) {
+				const { createRealDocker } = await import("@neo/host");
+				docker = createRealDocker({});
+			}
 			return await disksCommand(parsed, {
 				db,
 				helper,
 				vm,
+				docker,
 				out: io.out,
 				err: io.err,
 				now,

@@ -29,6 +29,7 @@ import {
 	type StackBackupVolume,
 	type StackName,
 	StackVolumePlace,
+	stackDataVolumeHash,
 	stackItemId,
 	UNREAD_DEPLOYED,
 	VolumeName,
@@ -52,6 +53,7 @@ import {
 	silentForBuild,
 	UNREAD_COMPOSE,
 } from "../../stacks/answers.js";
+import type { StackData } from "../../stacks/data/service.js";
 import { modelBinds, readModelBinds } from "../../stacks/files-protect.js";
 import { isInside, type StackLayout } from "../../stacks/layout.js";
 import type { StackRow } from "../../stacks/store.js";
@@ -205,6 +207,8 @@ export interface DockerBackupDeps {
 		busy(name: string): boolean;
 	};
 	volumes: () => Promise<DockerVolume[]>;
+	/** Where neod has put the apps' data (`stacks/data/service.ts`). */
+	data?: Pick<StackData, "targetOf" | "movedFolders">;
 	/** The containers say which unnamed volumes a stack has, and where. */
 	docker: Pick<DockerDriver, "runOnce" | "containers">;
 	/**
@@ -742,6 +746,36 @@ export class DockerBackupService {
 		});
 	}
 
+	/** The switches follow the app's data to its new volumes; one that was a folder has the switch of the stack's folder. */
+	dataMoved(
+		stackId: string,
+		items: readonly { from: string | null; to: string }[],
+	): void {
+		const stored = this.storedConfig(stackId);
+		if (!stored) return;
+		const volumes = stored.volumes.map((v) => {
+			const to = items.find((i) => i.from === v.name)?.to;
+			return to ? { ...v, name: to } : v;
+		});
+		for (const { from, to } of items)
+			if (from === null && !stored.projectDir)
+				volumes.push({ name: to, enabled: false, nfs: false });
+		this.patchConfig(stackId, { volumes });
+	}
+
+	/** Why the stack's folder does not go back in place from this backup, or null: it holds files of a folder that lies elsewhere now. */
+	projectProblem(row: StackRow, tags: readonly string[]): string | null {
+		const lost = this.d.data
+			?.movedFolders(row)
+			.find(
+				({ hash }) =>
+					!tags.some((t) => t.startsWith("volume:") && t.includes(`.${hash}.`)),
+			);
+		return lost
+			? `This backup is from before the folder ./${lost.key} was moved, and has its files in the project folder. In place they would not reach the app. Nothing was changed. Restore the project folder as a copy.`
+			: null;
+	}
+
 	private async stackVolumes(
 		row: StackRow,
 		o: { patient?: boolean } = {},
@@ -766,7 +800,9 @@ export class DockerBackupService {
 		).map((v) => {
 			const mine = found.get(v.name);
 			const mount = mine?.mounts?.[0];
-			return mount && mine?.label ? { ...v, mount, label: mine.label } : v;
+			return mine?.label
+				? { ...v, ...(mount ? { mount } : {}), label: mine.label }
+				: v;
 		});
 		for (const gone of gonePlaces(switches, uses)) {
 			if (volumes.some((v) => v.name === gone.name)) continue;
@@ -1963,7 +1999,16 @@ export class DockerBackupService {
 				if (input.target === "copy")
 					copyName = copyVolumeName(row.name, plan.place, plan.from, stamp);
 			} else {
-				const volume = live.find((v) => v.name === name);
+				const into = input.target === "in-place" ? plan.into : name;
+				const volume = live.find((v) => v.name === into);
+				if (plan.data !== undefined) {
+					item = { kind: "volume", name: into };
+					from = plan.from;
+					volumeLabel = plan.data;
+				}
+				// neod's own names say the place, which is not the copy's, and leave no room for more
+				if (input.target === "copy" && stackDataVolumeHash(name) !== null)
+					copyName = `${(name.split(".")[0] ?? "").slice(0, 38)}-restored-${stamp}`;
 				// one that moved to the NAS since: a backup from before holds it, and a copy of that touches nothing on the NAS
 				if (volume?.nfs) {
 					const held = (await this.snapshotsWithTag(stackTag(row.name)))
@@ -1996,7 +2041,7 @@ export class DockerBackupService {
 						"NOT_FOUND",
 						`The volume ${name} does not exist; restore it as a copy`,
 					);
-				if (input.target === "copy" && name.length > 41)
+				if (input.target === "copy" && !copyName && name.length > 41)
 					throw new NeoError(
 						"INVALID",
 						"The volume name is too long for a copy",
@@ -2006,6 +2051,18 @@ export class DockerBackupService {
 			await mustAnswer([layout.projectDir], { patient: true });
 			if (!existsSync(layout.projectDir) && input.target === "in-place")
 				throw new NeoError("NOT_FOUND", "The project folder does not exist");
+			if (
+				input.target === "in-place" &&
+				this.d.data?.movedFolders(row).length
+			) {
+				const held = (await this.snapshotsWithTag(stackTag(row.name))).find(
+					(s) =>
+						s.id === input.snapshotId ||
+						(input.snapshotId.length >= 8 && s.id.startsWith(input.snapshotId)),
+				);
+				const problem = this.projectProblem(row, held?.tags ?? []);
+				if (problem) throw new NeoError("INVALID", problem);
+			}
 		}
 		// a bind mount copy is written into neo's restore area, on the disk that holds neo's database: it must fit beside the reserve
 		// (the job asks again before it writes)
@@ -2055,6 +2112,17 @@ export class DockerBackupService {
 	): Promise<VolumeRestorePlan> {
 		const plain = { from: name, into: name, place: null };
 		const unnamed = ANONYMOUS_VOLUME.test(name);
+		const moved = unnamed ? null : this.d.data?.targetOf(row, name);
+		if (moved) {
+			if (inPlace && moved.into === null)
+				throw new VolumePlaceError(
+					"INVALID",
+					moved.name.startsWith("./")
+						? `${moved.name} is a folder of the app's own now, not a volume. Nothing was changed. Restore it as a copy.`
+						: `The app does not use ${moved.name} any more. Nothing was changed. Restore it as a copy.`,
+				);
+			return { ...plain, into: moved.into ?? name, data: moved.name };
+		}
 		// no unnamed volume was ever here: there is nothing to look up
 		if (!unnamed && storedUnnamed(this.configOf(row.id)).length === 0)
 			return plain;
@@ -2131,7 +2199,7 @@ export class DockerBackupService {
 				unnamed.push(blocked ? { ...volume, blocked } : volume);
 			}
 			const wholeBlocked =
-				held.length > 0
+				held.length > 0 || snap.tags.some((t) => this.isMoved(row, t))
 					? await why(
 							this.checkVolumeRestores(
 								stack,
@@ -2140,6 +2208,7 @@ export class DockerBackupService {
 									.filter((t) => t.startsWith("volume:"))
 									.map((t) => t.slice(7)),
 								read,
+								snap.tags.includes("project") ? snap.tags : undefined,
 							),
 						)
 					: undefined;
@@ -2151,6 +2220,20 @@ export class DockerBackupService {
 			});
 		}
 		return out;
+	}
+
+	/** The folders of the stack's own that lie elsewhere now. */
+	movedFolders(row: StackRow): string[] {
+		return this.d.data?.movedFolders(row).map((f) => f.key) ?? [];
+	}
+
+	/** Whether a tag names a volume that has another place now, or the stack's folder while a folder of it has one. */
+	private isMoved(row: StackRow, tag: string): boolean {
+		const { data } = this.d;
+		if (!data) return false;
+		return tag === "project"
+			? data.movedFolders(row).length > 0
+			: tag.startsWith("volume:") && data.targetOf(row, tag.slice(7)) !== null;
 	}
 
 	/**
@@ -2178,8 +2261,12 @@ export class DockerBackupService {
 		snapshotId: string,
 		names: readonly string[],
 		read = this.planReader(this.requireStack(stack)),
+		/** The tags of the backup, when the stack's folder is to go back too. */
+		project?: readonly string[],
 	): Promise<void> {
 		const row = this.requireStack(stack);
+		const problem = project ? this.projectProblem(row, project) : null;
+		if (problem) throw new VolumePlaceError("INVALID", problem);
 		const targets = new Set<string>();
 		for (const name of names) {
 			const { into } = await this.volumePlan(

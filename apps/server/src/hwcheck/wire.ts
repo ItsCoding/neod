@@ -23,6 +23,7 @@ const BUSY_KINDS: ReadonlyArray<readonly [JobKind, string]> = [
 	["image.update", "An image job"],
 	["image.build", "An image job"],
 	["stack.deploy", "A stack deployment"],
+	["stack.data-move", "A move"],
 	["icloud.sync", "A backup"],
 	["takeout.import", "A move"],
 	["vm.backup", "A backup"],

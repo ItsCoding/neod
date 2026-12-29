@@ -30,6 +30,30 @@ export const SYSTEM_PLACE = "System disk";
 /** What a disk is told to be in use by when libvirt cannot say which machines run. */
 export const UNSEEN_MACHINES = "machines neod cannot see now";
 
+/** What the owner calls a place. */
+export const placeNameOf = (
+	place: MachinePlace,
+	disks: Pick<DataDisks, "seenNow"> | undefined,
+): string =>
+	place === "system"
+		? SYSTEM_PLACE
+		: (disks?.seenNow().find((d) => d.slot === place)?.name ??
+			`Disk ${place.slice(4)}`);
+
+/** The data disks as places to choose from. */
+export const diskPlaces = (
+	list: Pick<DataDiskList, "disks"> | undefined,
+): MachinePlaceView[] =>
+	(list?.disks ?? [])
+		.filter((d) => d.state !== "preparing" && d.state !== "not-finished")
+		.map((d) => ({
+			place: d.slot,
+			name: d.name,
+			ready: d.state === "ready",
+			totalBytes: d.totalBytes,
+			freeBytes: d.freeBytes,
+		}));
+
 /** The machines' disk files the running jobs work on. The params of a job of an older neod may lack a field: it is not counted. */
 export function diskWorkOf(jobs: Pick<JobService, "activeParams">): DiskWork[] {
 	const text = (params: unknown, key: string): string | null => {
@@ -173,13 +197,7 @@ export class MachinePlaces implements DiskUse {
 
 	/** What the owner calls a place. */
 	nameOf(place: MachinePlace): string {
-		if (place === "system") return SYSTEM_PLACE;
-		return (
-			this.deps
-				.disks()
-				?.seenNow()
-				.find((d) => d.slot === place)?.name ?? `Disk ${place.slice(4)}`
-		);
+		return placeNameOf(place, this.deps.disks());
 	}
 
 	/**
@@ -315,15 +333,7 @@ export class MachinePlaces implements DiskUse {
 				totalBytes: system?.capacityBytes ?? null,
 				freeBytes: system?.availableBytes ?? null,
 			},
-			...(disks?.disks ?? [])
-				.filter((d) => d.state !== "preparing" && d.state !== "not-finished")
-				.map((d) => ({
-					place: d.slot,
-					name: d.name,
-					ready: d.state === "ready",
-					totalBytes: d.totalBytes,
-					freeBytes: d.freeBytes,
-				})),
+			...diskPlaces(disks),
 		];
 	}
 

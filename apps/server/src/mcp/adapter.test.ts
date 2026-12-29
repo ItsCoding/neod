@@ -153,6 +153,11 @@ describe("the exclusion list", () => {
 		expect(
 			riskOf(disk, { name: "a", target: "vda", to: "Films", shutDown: true }),
 		).toBe("always");
+		// and so does the move of an app's data
+		const data = registry.tool("stack_data_move");
+		if (!data) throw new Error("no stack_data_move");
+		expect(data.risk).toBe("control");
+		expect(riskOf(data, { name: "a", to: "Films" })).toBe("always");
 	});
 
 	test("every offered tool of the real registry has an object input schema that converts", () => {
@@ -1993,6 +1998,7 @@ const OFFERED: string[] = [
 	"snapshot_delete",
 	"snapshot_revert",
 	"stack_create",
+	"stack_data_move",
 	"stack_delete",
 	"stack_deploy",
 	"stack_get",
