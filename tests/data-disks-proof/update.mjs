@@ -123,7 +123,11 @@ virsh pool-list --all --name | sort | tr '\\n' ' '; echo; virsh net-list --all -
 		done("backups.items.runNow", {
 			id: items.find((o) => o.kind === "stack" && o.name === "pg").id,
 		});
-		done("backups.machine.run", { name: "alpha", target: TARGET });
+		const refused = vm.neodTry("mutate", "backups.machine.run", {
+			name: "alpha",
+			target: TARGET,
+		});
+		assert.match(refused.error ?? "", /outside neod's machine storage/);
 		held = rows();
 		before = untouched();
 		group.note(before);
