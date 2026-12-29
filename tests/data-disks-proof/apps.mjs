@@ -533,7 +533,7 @@ function cuts(
 				"docker exec pg-writer-1 sh -c 'echo carried >/var/lib/postgresql/data/word; sync'",
 			);
 			// nobody's business but the owner's: one of this app that ran and ended, one of another project that never ran, one that was stopped
-			vm.sh(`docker run --name pg-once --label com.docker.compose.project=pg --label com.docker.compose.service=once --label com.docker.compose.oneoff=True busybox:1.37 true
+			vm.sh(`docker run --name pg-once --label com.docker.compose.project=pg --label com.docker.compose.service=once --label com.docker.compose.oneoff=True --label neo.oneshot=1 busybox:1.37 true
 docker create --name other-never --label com.docker.compose.project=other --label com.docker.compose.service=never busybox:1.37 true
 docker run -d --name other-stopped --label com.docker.compose.project=other --label com.docker.compose.service=stopped busybox:1.37 sleep 86400; docker stop -t 0 other-stopped; sync`);
 			strangers = theirs();
