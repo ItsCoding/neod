@@ -71,6 +71,21 @@ function move(vm, to) {
 	});
 	return vm.neod("job", jobId, "1500");
 }
+/** Waits until neod has put a move right that was cut off, and says how long that took. */
+function settled(vm, limitS = 300) {
+	const from = Date.now();
+	for (;;) {
+		const now = store(vm);
+		const s = Math.round((Date.now() - from) / 1000);
+		if (now.refused === null && now.held === null && now.jobId === null)
+			return { ...now, after: s };
+		if (s > limitS)
+			throw new Error(
+				`neod still puts the move right after ${s} s: ${now.refused} / ${now.held}`,
+			);
+		pause(2000);
+	}
+}
 const unnamed = (vm, container) =>
 	vm.sh(`docker exec ${container} cat /unnamed/file`);
 const waits = (vm) =>
@@ -415,7 +430,7 @@ const AWAY = [
 		`bytes_in('${ON_DISK}/containerd.neo-part') > 60_000_000`,
 		"system",
 	],
-	["in the comparison", "runs('--itemize-changes')", "system"],
+	["in the comparison", "runs('--out-format=%i')", "system"],
 	["the copy has its name", `there('${ON_DISK}/containerd')`, "system"],
 	[
 		"the unit is written",
@@ -448,7 +463,7 @@ const AWAY = [
 const HOME = [
 	["Docker is being stopped", "not on('containerd.service')", "disk1"],
 	["in the copy", `bytes_in('${SYSTEM}.neo-part') > 60_000_000`, "disk1"],
-	["in the comparison", "runs('--itemize-changes')", "disk1"],
+	["in the comparison", "runs('--out-format=%i')", "disk1"],
 	["the copy has its name", `there('${SYSTEM}.neo-new')`, "disk1"],
 	[
 		"the script exchanges the names",
@@ -520,9 +535,9 @@ function cuts(group, id, to, points) {
 				vm.waitNeod();
 				waitDocker(vm);
 				samePicture(vm, before);
-				const now = store(vm);
+				const now = settled(vm);
 				group.note(
-					`${now.place}, copies ${JSON.stringify(now.copies.map((c) => c.path))}`,
+					`right again ${now.after} s after the apps ran; ${now.place}, copies ${JSON.stringify(now.copies.map((c) => c.path))}`,
 				);
 				if (place) assert.equal(now.place, place);
 				assert.equal(unnamed(vm, "web-web-1"), "web");
