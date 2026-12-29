@@ -230,7 +230,8 @@ Open **Disk > Drives** and press **Set up as data disk...** on the card of a dri
 2. You choose what happens to it:
    - **Keep the files**: for a disk that was made for Linux (ext4 or XFS) and has no errors. Your folders stay as they are. If the disk was not
      shut down cleanly, neod first finishes writing what was still waiting. Files that belong to another user can be read only for neod.
-   - **Erase and start empty**: everything on it goes for good. The page says how much and in which folders. You tick that you have a copy,
+   - **Erase and start empty**: everything on the whole disk goes for good. The page names every part of the disk, also one that
+     neod did not look into or cannot read, with its size, and what is in the part it looked at. You tick that you have a copy,
      type the phrase (`erase sdb`, or `sdb` when the disk is empty) and give your password.
 3. You give it a name, which can be changed later.
 4. neod checks the disk again, erases or checks the files, connects the disk and adds its folder. You can close the window: the card
@@ -308,9 +309,15 @@ Copy what can still be read, then replace the drive. neod keeps the disk on the 
    command line can do that.
 3. Restore machines and apps from their backups. Drop then asks for another place.
 
+The card of a disk that is missing or cannot be connected shows the command of step 2 as well.
+
+A disk that you set up afterwards may get the same place (`/srv/disks/disk1`). It is another disk for neod: Drop does not go to it until you
+choose it, with the tick when it is not encrypted, and a stack that waited for the old one is not started on it by itself. Start the stack
+once its files are there.
+
 ### Take it out
 
-- **Stop using...** disconnects the disk until you press **Use again**. Every file stays on it. While something runs on it the page names
+- **Stop using...** disconnects the disk until you press **Use again**, also over a restart of the server. Every file stays on it. While something runs on it the page names
   what that is, with links; what is off and has its things there is named too, and does not start until the disk is back.
 - **Eject** is for a removable disk: neod writes out what is left and switches it off. It connects by itself when you plug it in again.
 - To give the disk away for good, move or remove what is on it, then `sudo neo disks forget disk1`. The files stay on the disk: erase it

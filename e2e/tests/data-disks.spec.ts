@@ -175,7 +175,7 @@ test.describe("a server that is encrypted", () => {
 		await dialog.getByRole("button", { name: "Next" }).click();
 		await expect(
 			dialog.getByRole("list", { name: "What is lost" }),
-		).toContainText(/1\.2 TB in documents/);
+		).toContainText(/1\.2 TB used in documents/);
 		const erase = dialog.getByRole("button", { name: "Erase and use" });
 		await dialog.getByLabel("Type erase sdb to confirm").fill("erase sdb");
 		await expect(erase).toBeDisabled();
