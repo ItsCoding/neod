@@ -338,10 +338,11 @@ export function readOnly(group) {
 			vm.sh(
 				`echo 'of the owner' >${PLACE}/old; head -c 8M /dev/urandom >${PLACE}/big; sync; echo 3 >/proc/sys/vm/drop_caches`,
 			);
-			const dev = vm.sh(
-				`basename "$(readlink -f "$(findmnt -no SOURCE ${PLACE})")"`,
-			);
+			// asked each time: after a restart the disk can have another name
+			const device = () =>
+				vm.sh(`basename "$(readlink -f "$(findmnt -no SOURCE ${PLACE})")"`);
 			const look = (when) => {
+				const dev = device();
 				group.note(
 					vm.sh(`echo '--- ${when}'; uname -r; grep PRETTY /etc/os-release
 echo "mountinfo: $(grep ' ${PLACE} ' /proc/self/mountinfo)"
@@ -360,7 +361,7 @@ dmesg | grep -iE '${dev}|ext4' | tail -n 8`),
 				return disk.state;
 			};
 			look("before");
-			vm.sh(`echo 1 >/sys/fs/ext4/${dev}/trigger_fs_error`);
+			vm.sh(`echo 1 >/sys/fs/ext4/${device()}/trigger_fs_error`);
 			look("right after the error");
 			pause(90_000);
 			const state = look("90 s later");
@@ -380,9 +381,7 @@ dmesg | grep -iE '${dev}|ext4' | tail -n 8`),
 			waitState(vm, "stopped");
 			vm.neod("mutate", "disk.data.retry", { slot: "disk1" });
 			works("after Stop using and Use again");
-			vm.sh(
-				`echo 1 >/sys/fs/ext4/$(basename "$(readlink -f "$(findmnt -no SOURCE ${PLACE})")")/trigger_fs_error`,
-			);
+			vm.sh(`echo 1 >/sys/fs/ext4/${device()}/trigger_fs_error`);
 			assert.notEqual(vm.try(`touch ${PLACE}/new-4`).code, 0);
 			vm.reboot();
 			vm.waitNeod();
