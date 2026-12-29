@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import {
 	createHost,
@@ -165,6 +166,7 @@ async function setup(
 				start: () => {},
 				stop: () => {},
 				subscribe: () => () => {},
+				events: new EventEmitter(),
 			} as never,
 		},
 		config: {

@@ -5,6 +5,8 @@ import {
 	type ReadyArch,
 	type ReadySystem,
 	type ReadySystemId,
+	type Regional,
+	utcDay,
 } from "@neo/shared";
 import {
 	type Checksum,
@@ -71,15 +73,16 @@ export interface ReadyFetch {
 	now: () => number;
 	/** The time of the newest list of this system that neod has used. */
 	newest?: number | undefined;
+	/** The owner's form of a date, for what is said about the list. */
+	regional: Regional;
 }
 
 const DAY_MS = 24 * 3_600_000;
-const dayOf = (at: number): string => new Date(at).toISOString().slice(0, 10);
 
 /** How old the maker's list is, for the job's log. */
-export function listAge(at: number, now: number): string {
+export function listAge(at: number, now: number, regional: Regional): string {
 	const days = Math.max(0, Math.floor((now - at) / DAY_MS));
-	return `The maker's list is from ${dayOf(at)}, ${days === 1 ? "1 day" : `${days} days`} ago`;
+	return `The maker's list is from ${utcDay(at, regional)}, ${days === 1 ? "1 day" : `${days} days`} ago`;
 }
 
 /** Fetches the image of `id` into `target`. Throws, and leaves nothing, when a signature or a checksum does not fit. */
@@ -140,12 +143,12 @@ export async function fetchReady(
 			const now = o.now();
 			if (listAt > now + DAY_MS)
 				throw new DownloadError(
-					`The list of checksums of ${system.label} was signed on ${dayOf(listAt)}, but by the clock of this computer it is ${dayOf(now)}, so the image is not used. Set the clock, and try again`,
+					`The list of checksums of ${system.label} was signed on ${utcDay(listAt, o.regional)}, but by the clock of this computer it is ${utcDay(now, o.regional)}, so the image is not used. Set the clock, and try again`,
 				);
 			// a mirror, or somebody in between, can serve an old list with its good signature, and with it an image with known holes
 			if (o.newest !== undefined && listAt < o.newest)
 				throw new DownloadError(
-					`The list of ${system.label} is from ${dayOf(listAt)}, older than the one neod has seen before (${dayOf(o.newest)}), so the image is not used. Try again later. If the maker has taken a newer build back, fetch the image by its address, with the checksum from the maker's own page`,
+					`The list of ${system.label} is from ${utcDay(listAt, o.regional)}, older than the one neod has seen before (${utcDay(o.newest, o.regional)}), so the image is not used. Try again later. If the maker has taken a newer build back, fetch the image by its address, with the checksum from the maker's own page`,
 				);
 		}
 		return {

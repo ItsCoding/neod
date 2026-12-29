@@ -88,6 +88,8 @@ describe.skipIf(skipRealHost)("power, services and the log", () => {
 			).rejects.toMatchObject({ code: expect.any(String) });
 			return;
 		}
+		// installed just now, and a service that started less than half a minute ago is not started again
+		await pause(31_000);
 		const caddy = invocation("neo-caddy.service");
 		const neo = invocation("neo.service");
 		await helper().call("service.restart", { service: "caddy" });
@@ -125,7 +127,11 @@ describe.skipIf(skipRealHost)("power, services and the log", () => {
 		}
 		// the lock dpkg and apt take, held the way they do
 		sh(
-			`systemd-run --quiet --unit=neo-looktest-dpkg perl -e 'use Fcntl; open(F, "+>>", "/var/lib/dpkg/lock-frontend"); fcntl(F, F_SETLK, pack("s s l! l! i x4", F_WRLCK, 0, 0, 0, 0)) or die; sleep 60' && sleep 1`,
+			`systemd-run --quiet --unit=neo-looktest-dpkg perl -e 'use Fcntl; open(F, "+>>", "/var/lib/dpkg/lock-frontend") or die; my $l = pack("s s x![l!] l! l! i x![l!]", F_WRLCK, 0, 0, 0, 0); fcntl(F, F_SETLK, $l) or die; sleep 60' && sleep 1`,
+		);
+		// without the lock there is nothing to refuse
+		expect(sh("systemctl is-active neo-looktest-dpkg.service").trim()).toBe(
+			"active",
 		);
 		try {
 			await refused();

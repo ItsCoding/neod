@@ -220,6 +220,7 @@ const KINDS_OF: Array<[readonly AppId[], readonly JobKind[]]> = [
 			"iso.upload",
 			"iso.download",
 			"disk.export",
+			"image.from-disk",
 			"machine.move",
 			"machine.moveback",
 			"machine.disk-move",

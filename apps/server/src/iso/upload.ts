@@ -222,7 +222,7 @@ export class UploadStore {
 			)
 				throw new UploadError(413, "The chunk is too big", row.receivedBytes);
 
-			const path = this.file(uploadId);
+			const path = this.file(row.id);
 			let seen = 0;
 			const counter = async function* (source: NodeJS.ReadableStream) {
 				for await (const chunk of source) {
@@ -298,7 +298,7 @@ export class UploadStore {
 					"CONFLICT",
 					`The upload is not complete (${row.receivedBytes} of ${row.sizeBytes} bytes)`,
 				);
-			const path = this.file(uploadId);
+			const path = this.file(row.id);
 			const onDisk = await stat(path).catch(() => null);
 			if (!onDisk || onDisk.size !== row.sizeBytes) {
 				await this.drop(uploadId, "aborted");

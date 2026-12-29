@@ -1,3 +1,4 @@
+import type { ContainerRecord } from "@neo/host";
 import {
 	formatSize,
 	NeoError,
@@ -14,6 +15,7 @@ import {
 	type DataMoveNote,
 	type DataMoves,
 	dataEnd,
+	hasMounted,
 	type MoveItem,
 	type Situation,
 } from "../../stacks/data/move.js";
@@ -155,6 +157,9 @@ async function moveData(
 			fresh: [],
 			switched: false,
 			seen: [],
+			rest: null,
+			unsure: false,
+			chosen: false,
 			before: ran.map((c) => ({
 				service: c.service ?? "",
 				well:
@@ -174,6 +179,7 @@ async function moveData(
 			await moves.stop(row, log);
 		}
 		const off = await assertOff(moves, p.stack);
+		keep({ rest: off });
 		ctx.signal.throwIfAborted();
 
 		// ---- copy ----
@@ -249,7 +255,7 @@ async function moveData(
 			});
 		}
 		const last = lookAgain(moves, p);
-		if ((await assertOff(moves, p.stack)) !== off)
+		if (same(await assertOff(moves, p.stack)) !== same(off))
 			throw new NeoError(
 				"CONFLICT",
 				`${p.stack} was started or changed while its data was copied, so the copy may be behind and was not used. Try again`,
@@ -268,7 +274,21 @@ async function moveData(
 		keep({ phase: "switch", switched: true, override: next.sha256 });
 		moves.writeOverride(last.layout, next);
 		if (before.length > 0) {
-			await moves.remake(row, log);
+			// until this is looked at a cut leaves open whether the app wrote to its old place in between
+			keep({ unsure: true });
+			const old = (c: ContainerRecord) =>
+				ends.some((end) => hasMounted(c, end));
+			const { how, error } = await moves.replace(row, log, old, off);
+			if (how === "ran") {
+				const now = await moves.containers(p.stack);
+				keep({ phase: "back", unsure: false, seen: rest(now) });
+				throw new NeoError(
+					"CONFLICT",
+					`${p.stack} was started while it was switched to its new place, so the copy may be behind and was not used. Try again`,
+				);
+			}
+			if (how === "same") keep({ unsure: false });
+			if (error) throw error;
 			// an app that still had its old place would write on there while neod calls that the old copy
 			await moves.assertNew(note);
 		}
@@ -336,7 +356,10 @@ function lookAgain(moves: DataMoves, p: StackDataMoveParams): Situation {
 }
 
 /** Nothing of the app runs. Answers with which containers there are and when each last ran: that stays the same until the switch. */
-async function assertOff(moves: DataMoves, stack: string): Promise<string> {
+async function assertOff(
+	moves: DataMoves,
+	stack: string,
+): Promise<DataMoveNote["seen"]> {
 	const all = await moves.containers(stack);
 	const on = all.find(
 		(c) => c.state !== "exited" && c.state !== "created" && c.state !== "dead",
@@ -346,8 +369,13 @@ async function assertOff(moves: DataMoves, stack: string): Promise<string> {
 			"CONFLICT",
 			`${on.name} runs again although the app was stopped, so its data was not moved`,
 		);
-	return JSON.stringify(all.map((c) => [c.id, c.startedAt]).sort());
+	return rest(all);
 }
+
+const rest = (all: readonly ContainerRecord[]): DataMoveNote["seen"] =>
+	all.map(({ id, startedAt }) => ({ id, startedAt }));
+const same = (all: DataMoveNote["seen"]): string =>
+	JSON.stringify(all.map((c) => [c.id, c.startedAt]).sort());
 
 type Pieces = Situation["pieces"];
 

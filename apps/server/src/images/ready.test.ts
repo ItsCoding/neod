@@ -65,6 +65,7 @@ function maker(files: Record<string, () => Buffer>) {
 			maxBytes: 1e9,
 			now: () => now,
 			newest,
+			regional: { date: "dmy", time: "auto" },
 		});
 	return { asked, get };
 }
@@ -249,7 +250,7 @@ describe("fetching", () => {
 		await expect(
 			m.get("almalinux-9", "x86_64", (listAt as number) + 1000),
 		).rejects.toThrow(
-			/older than the one neod has seen.*by its address, with the checksum/,
+			/is from \d+ [A-Z][a-z]+ \d{4}, older than the one neod has seen.*by its address, with the checksum/,
 		);
 		expect(m.asked.some((a) => a.url.endsWith(".qcow2"))).toBe(false);
 		expect(existsSync(join(dir, "image"))).toBe(false);

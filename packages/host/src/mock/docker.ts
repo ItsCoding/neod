@@ -100,6 +100,11 @@ export type MockDocker = DockerDriver & {
 	dataTrees: MockDataTrees;
 	/** How many `readVolume` processes were killed before they ended. */
 	volumeReadKills: { count: number };
+	/**
+	 * Docker's daemon starts anew, after a power cut or by hand. As the real one it starts by itself what has run before and has
+	 * `restart: always`, also when it was stopped, and `unless-stopped` or `on-failure` where they say so. One that never ran stays off.
+	 */
+	restartDaemon(): void;
 	/** Told after each step by which `up` replaces a container: a test that never answers cuts Compose off there. */
 	replacing: {
 		at:
@@ -135,6 +140,9 @@ interface Ctr {
 	cpuPercent: number | null;
 	memoryBytes: number | null;
 	configHash: string;
+	/** The `restart` of the compose file, and whether it was stopped by a call. */
+	restart?: string;
+	stopped?: boolean;
 	lines: { at: number; stream: "stdout" | "stderr"; text: string }[];
 	/** The text a followed container prints once a second. */
 	loop: string;
@@ -294,7 +302,15 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 		for (const listener of [...listeners])
 			queueMicrotask(() => listener(event));
 	};
-	const emitContainer = (action: string, c: Ctr) =>
+	/** What the daemon still knows; it forgets it with its own start. */
+	let past: {
+		action: string;
+		id: string;
+		project: string | null;
+		at: number;
+	}[] = [];
+	const emitContainer = (action: string, c: Ctr) => {
+		past.push({ action, id: c.id, project: c.project, at: clock() });
 		emit({
 			type: "container",
 			action,
@@ -303,6 +319,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 			project: c.project,
 			at: clock(),
 		});
+	};
 
 	function addImage(ref: string, megabytes: number, digestSeed = ref): Img {
 		const tag = withTag(ref);
@@ -833,6 +850,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 
 	function startContainer(c: Ctr) {
 		c.state = "running";
+		c.stopped = false;
 		c.exitCode = null;
 		c.startedAt = Math.max(clock(), (c.startedAt ?? 0) + 1);
 		c.cpuPercent = c.cpuPercent ?? 0.1;
@@ -1144,6 +1162,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 					cpuPercent: 0.1,
 					memoryBytes: 8 * 1024 * 1024,
 					configHash: hash,
+					restart: String(svc.restart ?? "no"),
 					lines: [],
 					loop: out.loop ?? "still running",
 				};
@@ -1228,6 +1247,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 				if (verb === "stop") {
 					if (c.state === "running" || c.state === "paused") {
 						c.state = "exited";
+						c.stopped = true;
 						c.exitCode = 0;
 						emitContainer("die", c);
 					}
@@ -1345,6 +1365,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 			} else if (action === "stop" || action === "kill") {
 				if (c.state === "running" || c.state === "restarting") {
 					c.state = "exited";
+					c.stopped = true;
 					c.exitCode = action === "kill" ? 137 : 0;
 					emitContainer("die", c);
 				}
@@ -1812,6 +1833,30 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 		readVolumeCalls,
 		dataTrees,
 		volumeReadKills: killed,
+		async containerEvents(project, since) {
+			return past
+				.filter((e) => e.project === project && e.at >= since)
+				.map(({ action, id }) => ({ action, id }));
+		},
+		restartDaemon() {
+			past = [];
+			for (const c of containers.values())
+				if (["running", "paused", "restarting"].includes(c.state)) {
+					c.state = "exited";
+					c.exitCode = 137;
+					emitContainer("die", c);
+				}
+			for (const c of containers.values()) {
+				if (c.state !== "exited" || c.startedAt === null) continue;
+				const [policy] = (c.restart ?? "no").split(":");
+				if (
+					policy === "always" ||
+					(policy === "unless-stopped" && !c.stopped) ||
+					(policy === "on-failure" && c.exitCode !== 0)
+				)
+					startContainer(c);
+			}
+		},
 		replacing,
 		setNasDown(path, down) {
 			if (down) nasDown.add(path);

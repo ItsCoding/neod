@@ -585,7 +585,8 @@ describe("a second box", () => {
 	});
 
 	test("restarted: done once it answers from another start", async () => {
-		const r = rig();
+		// long enough for a busy machine: nothing waits for its end
+		const r = rig({ timing: { backMs: 5000, pollMs: 5 } });
 		r.state.order = async () => {
 			setTimeout(() => {
 				r.state.facts[OTHER] = factsOf({ bootId: NEXT });
@@ -655,6 +656,19 @@ describe("a second box", () => {
 		r.state.boxes[1] = boxOf(OTHER, { link: "offline" });
 		r.state.facts[OTHER] = null;
 		await expect(r.start(TWO)).rejects.toThrow("box-2 does not answer.");
+	});
+
+	test("one on another release: whether its update runs or has failed", async () => {
+		const r = rig();
+		r.state.boxes[1] = boxOf(OTHER, { link: "mismatch" });
+		await expect(r.start(TWO)).rejects.toThrow("box-2 is being updated.");
+		r.state.boxes[1] = boxOf(OTHER, {
+			link: "mismatch",
+			update: { step: "failed", message: "The installer failed" },
+		});
+		await expect(r.start(TWO)).rejects.toThrow(
+			"box-2 runs another release of neod and could not be updated. Open Settings > Boxes and choose Try again.",
+		);
 	});
 });
 

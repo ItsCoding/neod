@@ -23,7 +23,7 @@ const PAGE: JournalPage = {
 beforeEach(() => void vi.useFakeTimers({ now: 1_798_522_320_000 }));
 afterEach(() => void vi.useRealTimers());
 
-function rig(link: BoxView["link"] = "online") {
+function rig(link: BoxView["link"] = "online", update?: BoxView["update"]) {
 	const state = {
 		begun: [] as number[],
 		active: 0,
@@ -34,7 +34,7 @@ function rig(link: BoxView["link"] = "online") {
 		ended: 0,
 	};
 	const reader = new JournalReader({
-		boxes: () => [{ id: TWO, name: "box-2", link } as BoxView],
+		boxes: () => [{ id: TWO, name: "box-2", link, update } as BoxView],
 		helper: () =>
 			({
 				call: async (
@@ -199,6 +199,10 @@ test("a box that is away or being updated is said by name, and not asked", async
 		await expect(reader.boots(TWO)).rejects.toThrow(text);
 		expect(state.begun).toEqual([]);
 	}
+	const failed = rig("mismatch", { step: "failed", message: null });
+	await expect(failed.reader.read(TWO, ASK)).rejects.toThrow(
+		"box-2 runs another release of neod and could not be updated, so its log cannot be read now.",
+	);
 	await expect(rig().reader.read("box-00000000", ASK)).rejects.toMatchObject({
 		code: "NOT_FOUND",
 	});

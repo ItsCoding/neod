@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import {
 	createHost,
 	createMockHelperHandle,
@@ -100,6 +101,7 @@ async function setup(
 				start: () => {},
 				stop: () => {},
 				subscribe: () => () => {},
+				events: new EventEmitter(),
 			} as never,
 		},
 		config: {
