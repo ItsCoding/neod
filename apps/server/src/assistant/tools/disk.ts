@@ -236,7 +236,7 @@ export const diskTools: ToolModule = (registry: ToolRegistry) => {
 		name: "disk_usage",
 		shows: "list",
 		description:
-			"What uses the disk space, from the Disk app's stored scans (nothing is scanned or changed by this tool). Without `path`: the file systems and NAS shares with their space and when each was last scanned. With an absolute `path`: the biggest folders and files under it (at most `limit`, default 10), who uses them (a container, a stack, a machine, neod itself), and what grew since the scan before. The sizes are as of the last scan, which the answer dates; a path that was never scanned says so. Starting a scan is done by the owner in the Disk app.",
+			"What uses the disk space of this server (not of a second box), from the Disk app's stored scans (nothing is scanned or changed by this tool). Without `path`: the file systems and NAS shares with their space and when each was last scanned. With an absolute `path`: the biggest folders and files under it (at most `limit`, default 10), who uses them (a container, a stack, a machine, neod itself), and what grew since the scan before. The sizes are as of the last scan, which the answer dates; a path that was never scanned says so. Starting a scan is done by the owner in the Disk app.",
 		risk: "read",
 		input: z.object({
 			path: NormalisedAbsolutePath.optional(),

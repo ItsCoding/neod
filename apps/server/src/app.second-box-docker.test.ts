@@ -87,6 +87,7 @@ describe("a second box's Docker does not leak into this server's facts", () => {
 				start: async () => ({ id: "abcdefghijkl" }) as never,
 				list: () => [],
 				activeParams: () => [],
+				activeOn: () => [],
 				cancel: async () => {},
 			},
 			storage: { list: async () => [] },
@@ -102,7 +103,7 @@ describe("a second box's Docker does not leak into this server's facts", () => {
 			log: () => {},
 			onError: () => {},
 		});
-		const owners = await disk.parts.owners.of([
+		const owners = await disk.parts.owners.of("local", [
 			"/var/lib/docker/volumes/uptime_data/_data",
 			"/var/lib/docker/overlay2",
 		]);
@@ -249,12 +250,14 @@ describe("a second box's Docker does not leak into this server's facts", () => {
 			)
 			.map((f) => relative(".", f))
 			.sort();
-		// disk, netflows, sleep, statelock, vulns, activity, backups, publishing, autoupdate, media and catalog are not here
+		// netflows, sleep, statelock, vulns, activity, backups, publishing, autoupdate, media and catalog are not here
 		expect(users).toEqual([
 			// attaches each box
 			"app.ts",
 			"apps/service.ts",
 			"boxes/wire.ts",
+			// who uses a folder of a box is asked from that box's Docker, and from no other box's
+			"disk/wiring.ts",
 			// the counting of disk use names a box's containers with that box's Docker, and no other box's
 			"diskuse/wiring.ts",
 			"docker/box-of.ts",

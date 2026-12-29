@@ -16,7 +16,7 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 const at = (iso: string) => Date.parse(iso);
 
-type Active = { id: string; kind: JobKind }[];
+type Active = { id: string; kind: JobKind; params?: unknown }[];
 
 function rig(
 	opts: {
@@ -45,7 +45,7 @@ function rig(
 	const jobs = {
 		async start(kind: JobKind, params: unknown) {
 			started.push({ kind, params });
-			active.push({ id: `job${started.length}`, kind });
+			active.push({ id: `job${started.length}`, kind, params });
 			return { id: `job${started.length}`, kind } as unknown as JobView;
 		},
 		list(filter?: { active?: boolean; kind?: JobKind }) {
@@ -54,6 +54,11 @@ function rig(
 				(j) => !filter?.kind || j.kind === filter.kind,
 			) as unknown as JobView[];
 		},
+		activeParams: (kind: JobKind) =>
+			active.flatMap((j) =>
+				j.kind === kind ? [{ id: j.id, params: j.params }] : [],
+			),
+		activeOn: () => [],
 		get(id: string) {
 			return (active.find((j) => j.id === id) ??
 				null) as unknown as JobView | null;
@@ -163,7 +168,7 @@ function rig(
 describe("filesystems", () => {
 	test("the local file systems of the host and the mounted NAS shares, with used, free and percent", async () => {
 		const { service } = rig();
-		const list = await service.filesystems();
+		const list = await service.filesystems("local");
 		expect(list).toEqual([
 			{
 				mount: "/",
@@ -205,7 +210,7 @@ describe("filesystems", () => {
 				{ mount: "/data", fstype: "zfs", totalBytes: 10, usedBytes: 1 },
 			],
 		});
-		expect((await service.filesystems()).map((f) => f.mount)).toEqual([
+		expect((await service.filesystems("local")).map((f) => f.mount)).toEqual([
 			"/mnt/neo/media",
 		]);
 	});
@@ -228,7 +233,9 @@ describe("filesystems", () => {
 			zone: "UTC",
 			onError: () => {},
 		});
-		expect((await noStorage.filesystems()).map((f) => f.mount)).toEqual(["/"]);
+		expect((await noStorage.filesystems("local")).map((f) => f.mount)).toEqual([
+			"/",
+		]);
 		const broken = new DiskService({
 			store: r.store,
 			jobs: {} as never,
@@ -244,7 +251,7 @@ describe("filesystems", () => {
 			zone: "UTC",
 			onError: (what) => r.errors.push(what),
 		});
-		expect(await broken.filesystems()).toEqual([]);
+		expect(await broken.filesystems("local")).toEqual([]);
 		expect(r.errors).toEqual(["the list of file systems"]);
 	});
 });
@@ -359,9 +366,9 @@ describe("start, stop, status", () => {
 
 	test("status says which job runs and what each root's last run was", async () => {
 		const r = rig();
-		expect((await r.service.status()).running).toBeNull();
+		expect((await r.service.status("local")).running).toBeNull();
 		await r.service.startScan({});
-		const status = await r.service.status();
+		const status = await r.service.status("local");
 		expect(status.running).toMatchObject({ id: "job1" });
 		expect(status.roots.map((x) => x.root)).toEqual([
 			"/",
@@ -445,14 +452,14 @@ describe("the nightly scan", () => {
 	test("a NAS scan that started after the planned time is not the night's scan of the local disks (review m-4)", async () => {
 		const r = rig();
 		r.setNow(at("2026-11-26T04:30:00Z"));
-		r.store.begin("/mnt/neo/media", "nas");
+		r.store.begin("local", "/mnt/neo/media", "nas");
 		await r.service.tick(at("2026-11-26T04:40:00Z"));
 		expect(r.started).toHaveLength(1);
 	});
 
 	test("a nightly scan that started after the planned time counts for the night; a manual one does not, it would leave the night without its nightly row (review m-17)", async () => {
 		const r = rig();
-		const id = r.store.begin("/", "local", "nightly");
+		const id = r.store.begin("local", "/", "local", "nightly");
 		await r.store.finish(id, {
 			root: "/",
 			fsType: "ext4",
@@ -467,7 +474,7 @@ describe("the nightly scan", () => {
 		});
 		// the row was made at 2026-11-26T00:00Z; the planned time that matters is 04:00 of the 26th
 		r.setNow(at("2026-11-26T04:30:00Z"));
-		const late = r.store.begin("/", "local", "nightly");
+		const late = r.store.begin("local", "/", "local", "nightly");
 		expect(late).toBeGreaterThan(id);
 		await r.service.tick(at("2026-11-26T04:40:00Z"));
 		expect(r.started).toHaveLength(0);
@@ -476,7 +483,7 @@ describe("the nightly scan", () => {
 	test("a manual scan of the local disks after the planned time does not stand in for the night: the nightly scan still runs (review m-17)", async () => {
 		const r = rig();
 		r.setNow(at("2026-11-26T04:20:00Z"));
-		r.store.begin("/", "local"); // Scan now, while the night waited behind a backup
+		r.store.begin("local", "/", "local"); // Scan now, while the night waited behind a backup
 		await r.service.tick(at("2026-11-26T04:25:00Z"));
 		expect(r.started).toHaveLength(1);
 		expect(r.started[0]?.params).toMatchObject({ origin: "nightly" });
@@ -592,7 +599,7 @@ describe("the nightly scan", () => {
 describe("on start", () => {
 	test("rows a stopped server left running are failed", async () => {
 		const r = rig();
-		const id = r.store.begin("/", "local");
+		const id = r.store.begin("local", "/", "local");
 		r.service.recover();
 		expect(r.store.get(id)).toMatchObject({ state: "failed" });
 		expect(r.store.get(id)?.error).toMatch(/restarted/);

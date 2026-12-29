@@ -97,7 +97,7 @@ export function mockTransportFor(o: {
 				: undefined;
 		// the box's own counters of disk use: its mock containers and machines
 		const activity = o.docker
-			? createMockActivity({ docker: o.docker, vm })
+			? createMockActivity({ docker: o.docker, vm, secondBox: true })
 			: undefined;
 		const hardware = createMockHardware();
 		const metrics = createMockMetrics();

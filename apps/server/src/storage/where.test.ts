@@ -729,7 +729,7 @@ describe("usedFolders", () => {
 				{ name: "media", disk: 300, size: 300, dir: true },
 			],
 		};
-		const id = store.begin("/mnt/neo/nas", "nas");
+		const id = store.begin("local", "/mnt/neo/nas", "nas");
 		await store.finish(id, {
 			root: tree.name,
 			fsType: "nfs4",

@@ -14,16 +14,38 @@ import { useHostInfo } from "@/lib/host";
 import { trpcClient } from "@/lib/trpc";
 import { isUpdating } from "./BoxSwitch";
 import type { ShownBox } from "./box-context";
+import "./boxes.css";
 
 /** A text from elsewhere (the server, a box's installer), ended as a sentence, so that the next can follow it. */
 const ended = (text: string): string =>
 	/[.!?]$/.test(text) ? text : `${text}.`;
 
+/** What the page cannot do while the box is not there, in its own words. */
+const WORDS = {
+	activity: {
+		not: "its live numbers cannot be read",
+		updating: "Live numbers start again by themselves in a few minutes.",
+		away: "There are no live numbers until it answers again. What was saved before stays below.",
+	},
+	disk: {
+		not: "its disks cannot be scanned",
+		updating: "Its disks can be scanned again in a few minutes.",
+		away: "Its disks can be scanned again once it is on. What is below is what was known before.",
+	},
+} as const;
+
 /**
  * Why a box has no live numbers, and what can be done about it: it is away (since when, and a way to wake it), neod is
  * updating it, its neod is older (where to see to it), or it is this server that is behind.
  */
-export function AwayNotice({ box }: { box: ShownBox }) {
+export function AwayNotice({
+	box,
+	about = "activity",
+}: {
+	box: ShownBox;
+	about?: keyof typeof WORDS;
+}) {
+	const words = WORDS[about];
 	const toast = useToast();
 	const timeZone = useHostInfo().data?.timeZone;
 	const feature = useFeatures()?.includes("settings") === true;
@@ -59,14 +81,13 @@ export function AwayNotice({ box }: { box: ShownBox }) {
 				title="Update this server first"
 				action={open("/settings/updates", "Open Settings › Updates")}
 			>
-				{`${name} runs a newer neod, so its live numbers cannot be read.`}
+				{`${name} runs a newer neod, so ${words.not}.`}
 			</Banner>
 		);
 	else if (isUpdating(box))
 		notice = (
 			<Banner kind="info" title={`${name} is being updated`}>
-				neod is installing its own release there. Live numbers start again by
-				themselves in a few minutes.
+				neod is installing its own release there. {words.updating}
 			</Banner>
 		);
 	else if (box.state === "old") {
@@ -79,7 +100,7 @@ export function AwayNotice({ box }: { box: ShownBox }) {
 				title={`Update ${name} first`}
 				action={open("/settings/boxes", "Open Settings › Boxes")}
 			>
-				{`It runs an older neod, so its live numbers cannot be read.${why ? ` The update did not work: ${ended(why)}` : failed ? " The update did not work." : ""}`}
+				{`It runs an older neod, so ${words.not}.${why ? ` The update did not work: ${ended(why)}` : failed ? " The update did not work." : ""}`}
 			</Banner>
 		);
 	} else {
@@ -106,8 +127,7 @@ export function AwayNotice({ box }: { box: ShownBox }) {
 					) : undefined
 				}
 			>
-				There are no live numbers until it answers again. What was saved before
-				stays below.
+				{words.away}
 			</Banner>
 		);
 	}

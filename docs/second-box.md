@@ -170,8 +170,9 @@ back), it compares the two releases.
   tries once per release, then raises an item and shows the reason on the box's card with **Try again**.
 - **Machines and apps keep running.** Updating a box does not stop its machines or containers, or restart libvirt, QEMU or its
   network. Docker is restarted only when neod changed its settings.
-- **It waits for an app, and for a machine's backup, restore or move.** While an app of that box is being deployed or changed,
-  or one of its machines is being backed up, restored or moved, the box's release is not switched. After half an hour Home says
+- **It waits for an app, for a machine's backup, restore or move, and for a scan of the box's disks.** While an app of that box
+  is being deployed or changed, one of its machines is being backed up, restored or moved, or the Disk app scans the box, the
+  box's release is not switched. After half an hour Home says
   so; cancel that job to update at once. Updating the first box does not wait: what runs on the second box goes on, and is
   followed again afterwards.
 - **A first box installed by hand** has no signed build to send: `install.sh` keeps none, also when you run it from a signed
@@ -863,6 +864,8 @@ there).
 - **Disk > Drives.** The drives stand under a heading per box, with each box's health and writes (`docs/disk.md`, "Drive health").
   The second box's drives are only looked at: no partitions, no buttons. While it is off its cards keep the last values and say
   from when; **Check now** waits until it answers.
+- **Disk > Overview and Space.** A switch chooses whose disks are shown, scanned and drawn. The box is scanned every night at
+  04:00 like this server, if it is on; it is not woken for it (`docs/disk.md`, "The disks of a second box").
 - **Machines list.** Each machine carries a chip with its box's name and colour, and a second row of filter chips ("All boxes",
   each box, with counts) sits beside the status filter. The sidebar names the box under each machine and, in place of the host
   capacity, shows **Free on each box** (free memory and free disk of each; a box that is not online says so and shows no numbers).

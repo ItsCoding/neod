@@ -1,9 +1,13 @@
 import type { Filesystem } from "@neo/shared";
 import { Skeleton } from "@/components/ui/empty";
+import { fromOutside } from "@/features/activity/box-context";
 import { useFilesystems } from "@/features/disk/queries";
 import { formatBytes } from "@/features/machines/format";
 import { RowLink, TileHead } from "./parts";
 import type { TileDef } from "./registry";
+
+/** This server's disks, whichever computer the Disk app showed last. */
+const DISK = fromOutside("/disk");
 
 /** "/" is the system, "/srv/data" is data: the last part of the mount point, capitalised. */
 export function mountLabel(fs: Filesystem): string {
@@ -81,7 +85,7 @@ function DisksBody({ size }: { size: string }) {
 				aside={`${local.length} file system${local.length === 1 ? "" : "s"}${nas.length > 0 ? ` · ${nas.length} share${nas.length === 1 ? "" : "s"}` : ""}`}
 			/>
 			<div className="hm-cols">
-				<Group title="Local" rows={local} href="/disk" limit={limit} />
+				<Group title="Local" rows={local} href={DISK} limit={limit} />
 				{nas.length > 0 ? (
 					<div>
 						<Group
@@ -106,5 +110,5 @@ export const disksTile: TileDef = {
 	sizes: ["2x1", "2x2", "row"],
 	defaultSize: "2x1",
 	component: ({ size }) => <DisksBody size={size} />,
-	open: () => "/disk",
+	open: () => DISK,
 };

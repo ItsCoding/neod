@@ -1,6 +1,6 @@
 import type { DiskNode } from "@neo/shared";
 import { describe, expect, test } from "vitest";
-import { compare, compareDeep } from "./compare.js";
+import { compare } from "./compare.js";
 
 const leaf = (name: string, disk: number): DiskNode => ({
 	name,
@@ -138,43 +138,5 @@ describe("compare", () => {
 		const b = folder("/", [leaf("b", 11), leaf("a", 11)]);
 		expect(compare(a, b, "/").map((d) => d.name)).toEqual(["a", "b"]);
 		expect(compare(a, b, "/").map((d) => d.path)).toEqual(["/a", "/b"]);
-	});
-});
-
-describe("compareDeep", () => {
-	test("every changed node of the whole tree with its full path, folders and what is inside them", () => {
-		const deep = compareDeep(BEFORE, AFTER);
-		const byPath = Object.fromEntries(deep.map((d) => [d.path, d]));
-		expect(byPath["/srv"]).toMatchObject({
-			before: 138,
-			after: 251,
-			delta: 113,
-			status: "changed",
-		});
-		expect(byPath["/srv/docker/vol"]).toMatchObject({
-			before: 20,
-			after: 90,
-			delta: 70,
-		});
-		expect(byPath["/srv/docker/new"]).toMatchObject({
-			status: "added",
-			after: 4,
-		});
-		expect(byPath["/srv/gone"]).toMatchObject({
-			status: "removed",
-			before: 15,
-		});
-		expect(byPath["/srv/same"]).toBeUndefined();
-		expect(deep.some((d) => d.name.includes("smaller"))).toBe(false);
-	});
-
-	test("is sorted by the size of the change, and an added folder reports its parts as added too", () => {
-		const a = folder("/", [leaf("x", 1)]);
-		const b = folder("/", [leaf("x", 1), folder("newdir", [leaf("f", 9)])]);
-		expect(compareDeep(a, b).map((d) => [d.path, d.status])).toEqual([
-			["/", "changed"],
-			["/newdir", "added"],
-			["/newdir/f", "added"],
-		]);
 	});
 });

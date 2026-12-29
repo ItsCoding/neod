@@ -4,7 +4,7 @@ import { useLayoutEffect, useMemo, useRef } from "react";
 import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { useRefetchOnFront } from "@/lib/visible-interval";
-import { chooseBox, useChosenBox } from "./box-choice";
+import { activityChoice, type BoxChoice } from "./box-choice";
 import type { ShownBox } from "./box-context";
 
 export const activityBoxesKey = ["activity", "boxes"] as const;
@@ -36,20 +36,28 @@ export function useActivityBoxes(enabled: boolean) {
 
 const NONE: ActivityBoxView[] = [];
 
+/** Which computer a page of Activity shows. */
+export const useActivityBox = (
+	asked: Parameters<typeof useShownBox>[1],
+): ReturnType<typeof useShownBox> => useShownBox(activityChoice, asked);
+
 /**
- * Which computer a page shows. `address` is the box the page's address names; it wins when it is new, after that the choice
+ * Which computer a page shows, of an app with the choice `choice`. `address` is the box the page's address names; it wins when it is new, after that the choice
  * does (a click on the switch). A box that is not there is this server.
  */
-export function useActivityBox({
-	address,
-	enabled,
-	always = false,
-}: {
-	address?: string;
-	enabled: boolean;
-	/** Read the list also while this server is chosen: the page draws the switch. */
-	always?: boolean;
-}): {
+export function useShownBox(
+	choice: BoxChoice,
+	{
+		address,
+		enabled,
+		always = false,
+	}: {
+		address?: string;
+		enabled: boolean;
+		/** Read the list also while this server is chosen: the page draws the switch. */
+		always?: boolean;
+	},
+): {
 	/** The computer asked for, whether or not it is there. */
 	asked: BoxId;
 	/** The computer shown. */
@@ -63,15 +71,15 @@ export function useActivityBox({
 	/** The computers of the switch: none while there is only one. */
 	boxes: ActivityBoxView[];
 } {
-	const chosen = useChosenBox();
+	const chosen = choice.useChosen();
 	const named = BoxId.safeParse(address).data;
 	const applied = useRef<BoxId>(undefined);
 	const asked =
 		named !== undefined && applied.current !== named ? named : chosen;
 	useLayoutEffect(() => {
 		applied.current = named;
-		if (named !== undefined) chooseBox(named);
-	}, [named]);
+		if (named !== undefined) choice.choose(named);
+	}, [named, choice]);
 
 	const query = useActivityBoxes(enabled && (always || asked !== "local"));
 	const found =

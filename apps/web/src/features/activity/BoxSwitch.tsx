@@ -1,6 +1,7 @@
 import type { ActivityBoxView, BoxId } from "@neo/shared";
 import { colourMark } from "@/components/colour";
 import "@/components/box-chip.css";
+import "./boxes.css";
 
 /** Whether neod is updating the box by itself just now. */
 export const isUpdating = (box: ActivityBoxView): boolean =>

@@ -53,7 +53,7 @@ import type { DiskAttention } from "./disk/attention.js";
 import type { DataDisks } from "./disk/data-disks/service.js";
 import type { DockerStore } from "./disk/docker-store/service.js";
 import type { DriveHealthService } from "./disk/health/service.js";
-import type { DiskOwners } from "./disk/owners.js";
+import type { OwnersByBox } from "./disk/owners.js";
 import type { DiskService } from "./disk/service.js";
 import type { DiskStore } from "./disk/store.js";
 import type { DiskUseService } from "./diskuse/service.js";
@@ -371,7 +371,7 @@ export interface DiskParts {
 	dockerStore?: DockerStore;
 	service: DiskService;
 	store: DiskStore;
-	owners: Pick<DiskOwners, "of">;
+	owners: Pick<OwnersByBox, "of">;
 	attention: DiskAttention;
 }
 

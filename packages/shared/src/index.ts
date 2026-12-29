@@ -17,6 +17,7 @@ export * from "./backup-paths.js";
 export * from "./backup-servers.js";
 export * from "./backups.js";
 export * from "./box-activity.js";
+export * from "./box-disk.js";
 export * from "./box-docker.js";
 export * from "./box-stacks.js";
 export * from "./box-vm.js";

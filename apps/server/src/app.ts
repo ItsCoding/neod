@@ -20,6 +20,7 @@ import {
 	linkGuest,
 	type MockRemote,
 	parseDomainXml,
+	scanOnBox,
 	vmOn,
 } from "@neo/host";
 import {
@@ -3607,7 +3608,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 							const kinds = jobs.activeOn(id as BoxId).map((job) => job.kind);
 							if (kinds.includes("vm.backup")) return "backup";
 							if (kinds.includes("vm.restore")) return "restore";
-							return kinds.includes("machine.move") ? "move" : null;
+							if (kinds.includes("machine.move")) return "move";
+							return kinds.includes("disk.scan") ? "scan" : null;
 						},
 					},
 					deps.boxes,
@@ -3906,12 +3908,31 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// The Disk app: the stored scans, the `disk.scan` job (registered here with its dependencies, replacing the placeholder of
 	// `JOB_KINDS`) and the nightly schedule at 04:00. Always on: it needs only the helper, and a host without one answers
 	// UNAVAILABLE on the first scan.
+	const activityOfBoxes = () => deps.services?.boxActivity ?? boxActivity;
 	const disk = createDisk({
 		gate: scheduleGate(() => deps.catchUp?.ready("disk") ?? true, hwcheckHolds),
 		db: deps.db,
 		host: deps.host,
 		jobs,
 		storage,
+		// what a second box says of its file systems comes with its Activity; without that feature the Disk app is about this server
+		boxes: {
+			list: () => activityOfBoxes()?.list() ?? [],
+			filesystems: (box) => {
+				const activity = activityOfBoxes();
+				if (!activity) throw new NeoError("NOT_FOUND", "There is no such box");
+				return activity.filesystems(box);
+			},
+			measured: (box) => hwcheck?.isRunning(box) ?? false,
+		},
+		scanOnBox: async (box, root, opts) => {
+			const source = boxesParts?.service;
+			const name = source?.list().find((b) => b.id === box)?.name;
+			if (!source || name === undefined)
+				throw new NeoError("NOT_FOUND", "There is no such box");
+			return await scanOnBox(source.connection(box), root, { ...opts, name });
+		},
+		listed: boxesParts?.service,
 		clock: deps.clock,
 		roots: {
 			stacks: "/srv/stacks",
@@ -3975,7 +3996,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	}
 	if (stackDiskUse) dataDisks.registerUser(stackDiskUse);
 	if (machinePlaces) dataDisks.registerUser(machinePlaces);
-	attentionSources.push(() => disk.parts.attention.attention());
+	attentionSources.push((reader) => disk.parts.attention.attention(reader));
 	// A move of the system to another disk: "finish the move", "the old disk can be erased", a record that cannot be read.
 	const systemMove = new SystemMoveWatch({
 		helper: deps.host.helper,
@@ -3986,9 +4007,6 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	attentionSources.push(() => systemMove.attention());
 	app.addHook("onReady", async () => systemMove.start());
 	app.addHook("onClose", async () => systemMove.stop());
-	// Scans a stopped neo left running are over before the job service settles its own rows.
-	app.addHook("onReady", async () => disk.start());
-	app.addHook("onClose", async () => disk.stop());
 	// Who reads and writes how much (Disk > Drives, Activity > Disk use): one look a minute at this server and each box.
 	const diskUse = createDiskUse({
 		db: deps.db,
@@ -4018,6 +4036,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			: undefined;
 	app.addHook("onReady", async () => boxActivity?.start());
 	app.addHook("onClose", async () => boxActivity?.stop());
+	// After the Activity of the boxes: until that has started the Disk app knows of no box, and what grew on one would be missing on
+	// Home until its next scan.
+	app.addHook("onReady", async () => disk.start());
+	app.addHook("onClose", async () => disk.stop());
 	if (boxActivity)
 		attentionSources.push((reader) => boxActivity.attention(reader));
 	// Without the feature nothing else would remove what was saved about a box that is removed.

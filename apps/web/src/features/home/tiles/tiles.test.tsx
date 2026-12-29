@@ -74,7 +74,7 @@ describe("the base tiles", () => {
 		expect(open("machines")).toBe("/machines");
 		expect(open("stacks")).toBe("/docker");
 		expect(open("backups")).toBe("/backups");
-		expect(open("disks")).toBe("/disk");
+		expect(open("disks")).toBe("/disk?box=local");
 		expect(open("reachability")).toBe("/settings/names");
 		expect(open("recent-events")).toBe("/activity?box=local");
 	});

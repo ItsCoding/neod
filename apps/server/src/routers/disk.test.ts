@@ -5,6 +5,8 @@ import {
 	NeoError,
 } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import type { z } from "zod";
+import { LOOKING } from "../access/reads.js";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
@@ -15,11 +17,14 @@ let db: Db;
 let now: number;
 let active: boolean;
 let store: DiskStore;
-let started: { root?: string }[];
+let started: { box?: string; root?: string }[];
 let stopped: number;
+let stoppedOf: string;
 let running: boolean;
 let asked: string[][];
+let askedOf: string[];
 
+const BOX = "box-0a1b2c3d";
 const FS: Filesystem[] = [
 	{
 		mount: "/",
@@ -42,6 +47,7 @@ beforeEach(() => {
 	started = [];
 	stopped = 0;
 	asked = [];
+	askedOf = [];
 	store = new DiskStore(db, () => now);
 });
 afterEach(() => db.$client.close());
@@ -64,9 +70,10 @@ async function scan(
 	root: string,
 	tree: DiskNode,
 	complete = true,
+	box = "local",
 ): Promise<number> {
 	now += 1000;
-	const id = store.begin(root, "local");
+	const id = store.begin(box, root, "local");
 	const result: DiskScanResult = {
 		root,
 		fsType: "ext4",
@@ -93,9 +100,16 @@ const ctx = (over: Partial<Context> = {}): Context =>
 			disk: {
 				store,
 				service: {
-					filesystems: async () => FS,
-					status: async () => ({
+					assertKnown: (box: string) => {
+						if (box !== "local" && box !== BOX)
+							throw new NeoError("NOT_FOUND", "There is no such box");
+					},
+					filesystems: async (box: string) =>
+						box === BOX ? [{ ...FS[0], mount: "/theirs" }] : FS,
+					status: async (box: string) => ({
 						running: running ? { id: "abcdefghijkl" } : null,
+						others: [],
+						box: box === BOX ? { state: "away", asOf: 5 } : null,
 						roots: [{ root: "/", kind: "local", last: null }],
 					}),
 					startScan: async (input: { root?: string }) => {
@@ -105,15 +119,17 @@ const ctx = (over: Partial<Context> = {}): Context =>
 						running = true;
 						return { jobId: "abcdefghijkl" };
 					},
-					stopScan: async () => {
+					stopScan: async (box: string) => {
+						stoppedOf = box;
 						if (!running) throw new NeoError("NOT_FOUND", "No scan is running");
 						stopped += 1;
 						running = false;
 					},
 				},
 				owners: {
-					of: async (paths: string[]) => {
+					of: async (box: string, paths: string[]) => {
 						asked.push(paths);
+						askedOf.push(box);
 						return Object.fromEntries(
 							paths.map((p) => [
 								p,
@@ -267,7 +283,7 @@ describe("reading", () => {
 
 	test("node: an unknown scan, a scan with no tree and a path that is not in it are NOT_FOUND", async () => {
 		const id = await scan("/srv", TREE);
-		const failed = store.begin("/srv", "local");
+		const failed = store.begin("local", "/srv", "local");
 		store.fail(failed, "no");
 		await expect(
 			caller().disk.node({ scanId: 999, path: "/srv" }),
@@ -434,5 +450,126 @@ describe("starting and stopping", () => {
 			});
 		expect(started).toEqual([]);
 		expect(audits()).toEqual([]);
+	});
+});
+
+describe("a second box", () => {
+	test("every question goes to the computer that is named, and to this server without a name", async () => {
+		const mine = await scan("/", folder("/", [leaf("mine", 1)]));
+		const theirs = await scan("/", folder("/", [leaf("b", 2)]), true, BOX);
+		const c = caller();
+		expect((await c.disk.filesystems({ box: BOX }))[0]?.mount).toBe("/theirs");
+		expect(await c.disk.filesystems()).toEqual(FS);
+		expect(await c.disk.filesystems({ box: "local" })).toEqual(FS);
+		expect((await c.disk.latest({ root: "/" }))?.id).toBe(mine);
+		expect((await c.disk.latest({ box: BOX, root: "/" }))?.id).toBe(theirs);
+		expect((await c.disk.history({ root: "/" })).map((h) => h.id)).toEqual([
+			mine,
+		]);
+		expect(
+			(await c.disk.history({ box: BOX, root: "/" })).map((h) => h.id),
+		).toEqual([theirs]);
+		await c.disk.owners({ box: BOX, paths: ["/srv"] });
+		await c.disk.owners({ paths: ["/srv"] });
+		expect(askedOf).toEqual([BOX, "local"]);
+		expect((await c.disk.scan.status({ box: BOX })).box).toEqual({
+			state: "away",
+			asOf: 5,
+		});
+		expect((await c.disk.scan.status()).box).toBeNull();
+	});
+
+	test("a scan is started and stopped on the box that is named, and the audit says which", async () => {
+		const c = caller();
+		await c.disk.scan.start({ box: BOX, root: "/" });
+		await c.disk.scan.stop({ box: BOX });
+		expect(started).toEqual([{ box: BOX, root: "/" }]);
+		expect(stoppedOf).toBe(BOX);
+		expect(audits().map((a) => [a.action, a.target])).toEqual([
+			["disk.scan.start", "/"],
+			["disk.scan.stop", "all"],
+		]);
+		for (const row of audits()) expect(row.detail).toContain(BOX);
+		await expect(
+			c.disk.scan.start({ box: "box-ffffffff" }),
+		).rejects.toMatchObject({ code: "NOT_FOUND" });
+		await expect(
+			c.disk.scan.stop({ box: "box-ffffffff" }),
+		).rejects.toMatchObject({ code: "NOT_FOUND" });
+	});
+
+	test("a token that may only look cannot start or stop a scan, of no computer", () => {
+		for (const name of ["disk.scan.start", "disk.scan.stop"]) {
+			expect(LOOKING.has(name)).toBe(false);
+		}
+		expect(LOOKING.has("disk.scan.status")).toBe(true);
+	});
+
+	test("a box there is not is NOT_FOUND, and what is no box is refused", async () => {
+		const box = "box-ffffffff";
+		const c = caller();
+		for (const call of [
+			() => c.disk.filesystems({ box }),
+			() => c.disk.latest({ box, root: "/" }),
+			() => c.disk.history({ box, root: "/" }),
+			() => c.disk.owners({ box, paths: ["/"] }),
+			() => c.disk.scan.status({ box }),
+		])
+			await expect(call()).rejects.toMatchObject({ code: "NOT_FOUND" });
+		await expect(c.disk.filesystems({ box: "../x" })).rejects.toMatchObject({
+			code: "BAD_REQUEST",
+		});
+	});
+
+	test("two scans of `/` are compared only when they are of one computer", async () => {
+		const mine = await scan("/", folder("/", [leaf("a", 1)]));
+		const one = await scan("/", folder("/", [leaf("b", 2)]), true, BOX);
+		const two = await scan("/", folder("/", [leaf("b", 9)]), true, BOX);
+		const ask = (fromScanId: number, toScanId: number, box?: string) =>
+			caller().disk.compare({
+				...(box ? { box } : {}),
+				root: "/",
+				path: "/",
+				fromScanId,
+				toScanId,
+			});
+		expect((await ask(one, two)).map((d) => d.delta)).toEqual([7]);
+		expect(await ask(one, two, BOX)).toHaveLength(1);
+		await expect(ask(mine, two)).rejects.toMatchObject({
+			message: /one computer/,
+		});
+		await expect(ask(one, two, "local")).rejects.toMatchObject({
+			message: /one computer/,
+		});
+	});
+
+	test("nothing that works on a drive or a data disk takes a box", () => {
+		const procedures = (
+			appRouter as unknown as {
+				_def: {
+					procedures: Record<string, { _def: { inputs: unknown[] } }>;
+				};
+			}
+		)._def.procedures;
+		const names = Object.keys(procedures).filter((name) =>
+			/^disk\.(drive|data|systemMove)\./.test(name),
+		);
+		expect(names.length).toBeGreaterThan(10);
+		// refused, and the field itself is one of the reasons
+		const refusesBox = (schema: z.ZodType) => {
+			const parsed = schema.safeParse({ box: BOX });
+			return (
+				!parsed.success && JSON.stringify(parsed.error.issues).includes('"box"')
+			);
+		};
+		const taking = names.filter((name) =>
+			(procedures[name]?._def.inputs ?? [])
+				// a union says first that its `mode` is missing: each of its forms is asked
+				.flatMap(
+					(input) => (input as { options?: unknown[] }).options ?? [input],
+				)
+				.some((schema) => !refusesBox(schema as z.ZodType)),
+		);
+		expect(taking).toEqual([]);
 	});
 });

@@ -657,7 +657,8 @@ export class BoxService {
 				`An app on ${box.name} is being deployed or changed. Wait for it to finish, or cancel it, then remove ${box.name}`,
 			);
 		const work = this.d.machineWork?.(id);
-		if (work)
+		// a scan of its disks does not hold a removal back: it ends with the box
+		if (work && work !== "scan")
 			throw new NeoError(
 				"CONFLICT",
 				`A machine on ${box.name} ${{ backup: "is being backed up", restore: "is being restored", move: "is being moved" }[work]}. Wait for it to finish, or cancel it, then remove ${box.name}`,

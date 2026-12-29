@@ -7,7 +7,7 @@ import { Card } from "@/components/ui/card";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { Progress } from "@/components/ui/progress";
 import { errorText, timeAgo } from "@/features/settings/format";
-import { formatClock } from "@/lib/format";
+import { formatClock, formatDateTime } from "@/lib/format";
 import { DiskPage } from "./DiskPage";
 import { formatSize, usageKind } from "./format";
 import {
@@ -17,6 +17,15 @@ import {
 	useScanStatus,
 } from "./queries";
 import { ScanEnded, ScanProgress } from "./ScanProgress";
+import {
+	DiskAway,
+	type DiskBox,
+	DiskBoxSwitch,
+	noScanYet,
+	notScannable,
+	OtherScans,
+	useDiskBox,
+} from "./useDiskBox";
 
 /** How a root's last scan ended, in words. */
 export function scanText(last: DiskScanInfo | null | undefined): string {
@@ -42,10 +51,26 @@ export function FilesystemBar({ fs }: { fs: Filesystem }) {
 	);
 }
 
-export function OverviewPage() {
-	const filesystems = useFilesystems();
-	const status = useScanStatus();
-	const { start, stop } = useScanActions();
+/** `box`: the computer the address names. */
+export function OverviewPage({ box }: { box?: string }) {
+	const shown = useDiskBox(box);
+	if (shown.pending)
+		return (
+			<DiskPage current="overview">
+				<Skeleton kind="rows" lines={3} />
+			</DiskPage>
+		);
+	// keyed: nothing the page holds of one computer is there when another is shown
+	return <Overview key={shown.box} shown={shown} />;
+}
+
+function Overview({ shown }: { shown: DiskBox }) {
+	const { box, view } = shown;
+	const filesystems = useFilesystems(box);
+	const status = useScanStatus(box);
+	const { start, stop } = useScanActions(box);
+	const off = notScannable(view);
+	const asOf = status.data?.box?.asOf ?? null;
 	const live = useScanLive(start, status);
 	const running = live.running;
 	const lastOf = (root: string) =>
@@ -55,6 +80,12 @@ export function OverviewPage() {
 	return (
 		<DiskPage
 			current="overview"
+			boxes={
+				<DiskBoxSwitch
+					shown={shown}
+					hrefOf={(next) => diskHref(undefined, undefined, next)}
+				/>
+			}
 			actions={
 				running ? (
 					<Button
@@ -70,11 +101,12 @@ export function OverviewPage() {
 						icon="refresh"
 						onClick={() => start.mutate(undefined)}
 						loading={start.isPending || live.starting}
-						disabled={!hasLocal}
+						disabled={off === undefined && !hasLocal}
 						disabledReason={
-							filesystems.isSuccess && !hasLocal
+							off ??
+							(filesystems.isSuccess && !hasLocal
 								? "There is no local disk to scan."
-								: undefined
+								: undefined)
 						}
 					>
 						Scan now
@@ -83,6 +115,7 @@ export function OverviewPage() {
 			}
 		>
 			<div className="dsk-stack">
+				<DiskAway view={view} />
 				{failure ? (
 					<Banner kind="error" title="Could not change the scan">
 						{errorText(failure)}
@@ -96,6 +129,10 @@ export function OverviewPage() {
 				) : live.ended ? (
 					<ScanEnded job={live.ended} />
 				) : null}
+				<OtherScans others={status.data?.others} shown={shown} />
+				{off && asOf !== null && (filesystems.data?.length ?? 0) > 0 ? (
+					<p className="dim dsk-note">As of {formatDateTime(asOf)}</p>
+				) : null}
 				{filesystems.isPending ? (
 					<Skeleton kind="rows" lines={3} />
 				) : filesystems.isError ? (
@@ -105,8 +142,14 @@ export function OverviewPage() {
 				) : filesystems.data.length === 0 ? (
 					<Empty
 						icon="hard-drive"
-						title="No file system found"
-						text="neod could not list the mounted file systems of this host."
+						title={view ? "No disks known yet" : "No file system found"}
+						text={
+							view
+								? off
+									? `Nothing is known of the disks of ${view.name} yet. They are listed once it is on.`
+									: `${view.name} has not said yet which disks it has. This takes up to a minute.`
+								: "neod could not list the mounted file systems of this host."
+						}
 					/>
 				) : (
 					<ul className="dsk-fs" aria-label="File systems">
@@ -127,20 +170,25 @@ export function OverviewPage() {
 											<span
 												className={last?.state === "failed" ? "bad-t" : "dim"}
 											>
-												{scanText(last)}
+												{!last && view && off
+													? noScanYet(view)
+													: scanText(last)}
 											</span>
 											<span className="dsk-fs-act">
 												{last && last.state !== "failed" ? (
 													<NavLink
 														className="btn-link"
-														href={diskHref(fs.mount)}
+														href={diskHref(fs.mount, undefined, box)}
 													>
 														See what uses the space
 													</NavLink>
 												) : null}
-												{fs.kind === "nas" ? (
+												{fs.kind === "nas" || (view && !off) ? (
 													<Button
 														size="sm"
+														aria-label={
+															fs.kind === "nas" ? undefined : `Scan ${fs.mount}`
+														}
 														onClick={() => start.mutate(fs.mount)}
 														loading={
 															(start.isPending || live.starting) &&
@@ -154,7 +202,9 @@ export function OverviewPage() {
 																: undefined
 														}
 													>
-														Scan this share
+														{fs.kind === "nas"
+															? "Scan this share"
+															: "Scan this disk"}
 													</Button>
 												) : null}
 											</span>
@@ -169,9 +219,10 @@ export function OverviewPage() {
 					</ul>
 				)}
 				<p className="dim dsk-note">
-					Every local disk is scanned at {formatClock("04:00")} and when you
-					press Scan now. NAS shares are scanned only when you ask. The last 30
-					scans of each are kept to show what grew.
+					{view
+						? `Every disk of ${view.name} is scanned at ${formatClock("04:00")} when it is on, and when you press Scan now. neod does not wake it for a scan.`
+						: `Every local disk is scanned at ${formatClock("04:00")} and when you press Scan now. NAS shares are scanned only when you ask.`}{" "}
+					The last 30 scans of each are kept to show what grew.
 				</p>
 			</div>
 		</DiskPage>

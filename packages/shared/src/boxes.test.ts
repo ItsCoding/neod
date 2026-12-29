@@ -136,6 +136,8 @@ describe("AGENT_OPS", () => {
 			"box.info",
 			"box.ping",
 			"disk.counters",
+			// the walk of one file system, by the box's own helper: it reads names and sizes and changes nothing
+			"disk.scan",
 			"helper.call",
 			"job.cancel",
 			"job.forget",
@@ -182,6 +184,7 @@ describe("AGENT_OPS", () => {
 			"docker.volume.sizes",
 			"docker.volumes",
 		]);
+		expect(isCoreOp("disk.scan")).toBe(false);
 		expect(isCoreOp("box.info")).toBe(true);
 		expect(isCoreOp("box.ping")).toBe(true);
 		expect(isCoreOp("helper.call")).toBe(false);

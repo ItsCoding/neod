@@ -144,7 +144,7 @@ export async function startTestBox(
 	});
 	const online = new Promise<void>((resolve) => {
 		const off = connection.onState((state: BoxState) => {
-			if (state.link === "online") {
+			if (state.link === "online" || state.link === "mismatch") {
 				off();
 				resolve();
 			}

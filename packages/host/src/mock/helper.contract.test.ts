@@ -188,6 +188,29 @@ describe("the mock disk.scan", () => {
 		]);
 	});
 
+	test("a second box has file systems and folders of its own, and no network share", async () => {
+		const box = createMockHelper({ secondBox: true });
+		const theirs = await box.call("disk.scan", scan("/"));
+		const mine = await createMockHelper().call("disk.scan", scan("/"));
+		expect(DiskScanResult.safeParse(theirs).success).toBe(true);
+		expect(theirs.total.disk).not.toBe(mine.total.disk);
+		const names = (r: typeof mine) =>
+			r.tree.children
+				?.find((c) => c.name === "opt")
+				?.children?.map((c) => c.name);
+		expect(names(theirs)).toEqual(["box-only"]);
+		expect(names(mine)).toEqual(["neo"]);
+		expect((await box.call("disk.scan", scan("/srv/archive"))).root).toBe(
+			"/srv/archive",
+		);
+		await expect(
+			box.call("disk.scan", scan("/var/lib/libvirt")),
+		).rejects.toMatchObject({ code: "INVALID" });
+		await expect(
+			box.call("disk.scan", scan("/mnt/neo/media", ["/mnt/neo/media"])),
+		).rejects.toMatchObject({ code: "INVALID" });
+	});
+
 	test("the same answer every time (the click dummy and the e2e specs depend on it)", async () => {
 		const helper = createMockHelper();
 		expect(await helper.call("disk.scan", scan("/"))).toEqual(

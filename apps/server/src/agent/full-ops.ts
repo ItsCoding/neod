@@ -162,7 +162,11 @@ function activityDeps(
 	return {
 		activity:
 			mock && docker
-				? createMockActivity({ docker, vm: vm ?? createMockVm() })
+				? createMockActivity({
+						docker,
+						vm: vm ?? createMockVm(),
+						secondBox: true,
+					})
 				: createRealActivity(),
 		metrics: mock ? createMockMetrics() : createRealMetrics(),
 		hardware: mock ? createMockHardware() : createHardwareDriver(),

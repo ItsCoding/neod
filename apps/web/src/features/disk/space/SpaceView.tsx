@@ -26,6 +26,15 @@ import {
 	useScanStatus,
 } from "../queries";
 import { ScanEnded, ScanProgress } from "../ScanProgress";
+import {
+	DiskAway,
+	type DiskBox,
+	DiskBoxSwitch,
+	noScanYet,
+	notScannable,
+	OtherScans,
+	useDiskBox,
+} from "../useDiskBox";
 import { breadcrumbs } from "./layout";
 import { chartSummary, entriesOf } from "./model";
 import { OwnerChips } from "./OwnerChips";
@@ -63,19 +72,54 @@ export function useViewPref(): [SpaceViewKind, (view: SpaceViewKind) => void] {
 
 const when = (at: number) => formatDateTime(at);
 
+/**
+ * The Space view of the computer the address names. A root is a folder of one computer (`/` is there on each), so an address with
+ * a root and no computer is this server's, whichever was chosen last.
+ */
+export function SpacePage({
+	root,
+	path,
+	box,
+}: {
+	root?: string;
+	path?: string;
+	box?: string;
+}) {
+	const shown = useDiskBox(box ?? (root === undefined ? undefined : "local"));
+	if (shown.pending)
+		return (
+			<DiskPage current="space">
+				<Skeleton kind="rows" lines={3} />
+			</DiskPage>
+		);
+	// keyed: nothing the page holds of one root is there when another is shown, of this computer or of another
+	return (
+		<SpaceView
+			key={`${shown.box} ${root ?? ""}`}
+			shown={shown}
+			root={root}
+			path={path}
+		/>
+	);
+}
+
 /** The Space view: what uses the space under one folder of one scan, as a treemap, a sunburst or a list. */
-export function SpaceView({
+function SpaceView({
+	shown,
 	root: rootParam,
 	path: pathParam,
 }: {
+	shown: DiskBox;
 	root?: string;
 	path?: string;
 }) {
 	const go = useGo();
 	const [view, setView] = useViewPref();
-	const filesystems = useFilesystems();
-	const status = useScanStatus();
-	const { start, stop } = useScanActions();
+	const { box, view: far } = shown;
+	const off = notScannable(far);
+	const filesystems = useFilesystems(box);
+	const status = useScanStatus(box);
+	const { start, stop } = useScanActions(box);
 	const live = useScanLive(start, status);
 	const roots = filesystems.data ?? [];
 	const root =
@@ -88,8 +132,8 @@ export function SpaceView({
 	const path = pathParam ?? root;
 	const rootFs = roots.find((r) => r.mount === root);
 	const rootKind = rootFs?.kind ?? "local";
-	const latest = useLatestScan(root);
-	const history = useScanHistory(root);
+	const latest = useLatestScan(box, root);
+	const history = useScanHistory(box, root);
 	const scan = latest.data ?? undefined;
 	// What the file system uses and the scan did not find, said once at the top of the disk (a folder inside has no such figure).
 	// Only for a local disk (a NAS volume holds other shares too), only for a scan that finished and is the last one of the root
@@ -123,7 +167,7 @@ export function SpaceView({
 			: choice !== undefined
 				? Number(choice)
 				: earlier[0]?.id;
-	const compare = useCompare(root, fromId, scan?.id, path);
+	const compare = useCompare(box, root, fromId, scan?.id, path);
 
 	const entries = useMemo(
 		() =>
@@ -151,10 +195,11 @@ export function SpaceView({
 			].slice(0, 100),
 		[path, entries, groups, view],
 	);
-	const owners = useOwners(ownerPaths);
+	const owners = useOwners(box, ownerPaths);
 
 	const running = live.running;
-	const hrefOf = (to: string) => (root ? diskHref(root, to) : "/disk/space");
+	const hrefOf = (to: string) =>
+		root ? diskHref(root, to, box) : "/disk/space";
 	const open = (to: string) => go(hrefOf(to));
 	const scanLabel = rootKind === "nas" ? "Scan this share" : "Scan now";
 	const scanButton = running ? (
@@ -167,7 +212,8 @@ export function SpaceView({
 			icon="refresh"
 			onClick={() => start.mutate(rootKind === "nas" ? root : undefined)}
 			loading={start.isPending || live.starting}
-			disabled={root === undefined}
+			disabled={off === undefined && root === undefined}
+			disabledReason={off}
 		>
 			{scanLabel}
 		</Button>
@@ -177,8 +223,21 @@ export function SpaceView({
 	const nodeMissing = node.isError && neoCode(node.error) === "NOT_FOUND";
 
 	return (
-		<DiskPage current="space" actions={scanButton}>
+		<DiskPage
+			current="space"
+			actions={scanButton}
+			boxes={
+				<DiskBoxSwitch
+					shown={shown}
+					// the roots of the other computer are its own: it starts with its `/`
+					hrefOf={(next) =>
+						next === "local" ? "/disk/space" : `/disk/space?box=${next}`
+					}
+				/>
+			}
+		>
 			<div className="dsk-stack">
+				<DiskAway view={far} />
 				{failure ? (
 					<Banner kind="error" title="Could not change the scan">
 						{errorText(failure)}
@@ -192,6 +251,7 @@ export function SpaceView({
 				) : live.ended ? (
 					<ScanEnded job={live.ended} />
 				) : null}
+				<OtherScans others={status.data?.others} shown={shown} />
 				{filesystems.isPending ? (
 					<Skeleton kind="rows" lines={3} />
 				) : filesystems.isError ? (
@@ -201,8 +261,14 @@ export function SpaceView({
 				) : roots.length === 0 && !rootParam ? (
 					<Empty
 						icon="hard-drive"
-						title="No file system found"
-						text="neod could not list the mounted file systems of this host."
+						title={far ? "No disks known yet" : "No file system found"}
+						text={
+							far
+								? off
+									? `Nothing is known of the disks of ${far.name} yet. They are listed once it is on.`
+									: `${far.name} has not said yet which disks it has. This takes up to a minute.`
+								: "neod could not list the mounted file systems of this host."
+						}
 					/>
 				) : (
 					<>
@@ -211,7 +277,9 @@ export function SpaceView({
 								<Select
 									id="dsk-root"
 									value={root ?? ""}
-									onChange={(event) => go(diskHref(event.target.value))}
+									onChange={(event) =>
+										go(diskHref(event.target.value, undefined, box))
+									}
 									options={[
 										...(root && !roots.some((r) => r.mount === root)
 											? [{ value: root, label: root }]
@@ -268,7 +336,9 @@ export function SpaceView({
 								text={
 									rootKind === "nas"
 										? "A NAS share is scanned only when you ask. It can take a long time on a big share."
-										: `Every local disk is scanned at ${formatClock("04:00")}. You can start a scan now.`
+										: far && off
+											? noScanYet(far)
+											: `Every local disk is scanned at ${formatClock("04:00")}. You can start a scan now.`
 								}
 								actions={scanButton}
 							/>
@@ -297,8 +367,12 @@ export function SpaceView({
 										? `${sizeText(node.data.node.disk, node.data.node.size)} in ${path}. `
 										: ""}
 									Scan of {root}:{" "}
-									{scan.finishedAt ? timeAgo(scan.finishedAt) : "running"},{" "}
-									{sizeText(scan.totalDisk, scan.totalSize)}, {scan.files}{" "}
+									{scan.finishedAt
+										? off
+											? when(scan.finishedAt)
+											: timeAgo(scan.finishedAt)
+										: "running"}
+									, {sizeText(scan.totalDisk, scan.totalSize)}, {scan.files}{" "}
 									files, {scan.dirs} folders.
 								</p>
 								{scan.state === "incomplete" ? (
@@ -330,7 +404,9 @@ export function SpaceView({
 								) : null}
 								{nodeMissing ? (
 									<Banner kind="warn" title="That folder is not in this scan">
-										<NavLink href={diskHref(root)}>Back to {root}</NavLink>
+										<NavLink href={diskHref(root, undefined, box)}>
+											Back to {root}
+										</NavLink>
 									</Banner>
 								) : node.isError ? (
 									<Banner kind="error" title="Could not read the folder">
@@ -343,7 +419,17 @@ export function SpaceView({
 									<Refreshing active={owners.isPlaceholderData}>
 										<div className="dsk-folder">
 											<OwnerChips owners={owners.data?.[path]} limit={6} />
-											{filesCanOpen(path) ? (
+											{far && off ? (
+												<span className="dim">
+													Who uses it is not known while {far.name} is{" "}
+													{far.state === "away"
+														? "offline"
+														: "on another release"}
+													.
+												</span>
+											) : null}
+											{/* Files shows this server's folders */}
+											{!far && filesCanOpen(path) ? (
 												<NavLink
 													className="btn-link"
 													href={filesHref(path, undefined)}
@@ -398,6 +484,7 @@ export function SpaceView({
 												label={`Biggest items in ${path}`}
 												owners={owners.data}
 												comparing={fromId !== undefined}
+												inFiles={far === null}
 												hrefOf={hrefOf}
 												onOpen={open}
 											/>

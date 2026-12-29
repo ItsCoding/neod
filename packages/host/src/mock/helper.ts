@@ -28,7 +28,7 @@ import {
 	mockAptCheckLog,
 } from "./apt.js";
 import { type MockDataDiskTroubles, readMockDataDisks } from "./data-disks.js";
-import { type MockDiskMount, mockDiskScan } from "./disk.js";
+import { type MockDiskMount, mockDiskScan, SECOND_BOX_MOUNTS } from "./disk.js";
 import {
 	type MockDriveScenario,
 	mockDriveReading,
@@ -804,7 +804,7 @@ export function createMockHelperHandle(
 						: {}),
 				})) as never;
 			if (op === "disk.scan") {
-				const mounts: MockDiskMount[] = [
+				const here: MockDiskMount[] = [
 					{
 						mountPoint: "/",
 						fstype: "ext4",
@@ -826,10 +826,19 @@ export function createMockHelperHandle(
 							sizeBytes: 4 * 1000 * GIB,
 						})),
 				];
+				const mounts = opts.secondBox
+					? SECOND_BOX_MOUNTS.map((m) => ({
+							mountPoint: m.mount,
+							fstype: m.fstype,
+							source: m.source,
+							sizeBytes: m.totalBytes,
+						}))
+					: here;
 				const answer = mockDiskScan(
 					checked.data as { root: string; allowedNas: string[] },
 					mounts,
 					false,
+					opts.secondBox,
 				);
 				const ms =
 					opts.diskScanMs ?? Number(process.env.NEO_MOCK_DISK_SCAN_MS ?? 0);

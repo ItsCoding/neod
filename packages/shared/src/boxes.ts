@@ -16,6 +16,7 @@ import {
 	type AgentOpTable,
 } from "./agent-wire.js";
 import { ACTIVITY_OPS } from "./box-activity.js";
+import { BOX_DISK_OPS } from "./box-disk.js";
 import { DOCKER_OPS } from "./box-docker.js";
 import { STACK_OPS } from "./box-stacks.js";
 import { VM_OPS } from "./box-vm.js";
@@ -81,6 +82,7 @@ export const AGENT_HELPER_OPS: readonly string[] = [
 	"hwcheck.status",
 	"hwcheck.cancel",
 	"smart.read",
+	// `disk.scan` is not here: a box is scanned through the agent's stream of that name (box-disk.ts), with arguments of its own
 	// drive health of the box: both only read; no `drive.*` operation that changes a drive is ever on this list
 	"disk.drives",
 	"drive.health",
@@ -261,6 +263,8 @@ export const AGENT_OPS = {
 	},
 	// The live values of the Activity app (box-activity.ts): read only, not core.
 	...ACTIVITY_OPS,
+	// The scan of a file system of the box (box-disk.ts); not core.
+	...BOX_DISK_OPS,
 	// The virtual machine operations of phase 2 (box-vm.ts); none is core: an older box must not be asked to run machines.
 	...VM_OPS,
 	// Docker of the box (box-docker.ts, phase 3); not core either.

@@ -2136,7 +2136,7 @@ export const unlockAttempt = sqliteTable(
 	],
 );
 
-/** One scan of one root of the Disk app (migration 0048). `tree` is the gzip of the pruned size tree. */
+/** One scan of one root of the Disk app (migrations 0048 and 0168). `tree` is the gzip of the pruned size tree. */
 export const diskScan = sqliteTable(
 	"disk_scan",
 	{
@@ -2157,8 +2157,13 @@ export const diskScan = sqliteTable(
 		skipped: text("skipped"),
 		/** `nightly` (the 04:00 schedule) or `manual`. */
 		origin: text("origin").notNull().default("manual"),
+		/** `local` (this server) or the id of a box. */
+		box: text("box").notNull().default("local"),
 	},
-	(table) => [index("disk_scan_root_idx").on(table.root, table.startedAt)],
+	(table) => [
+		index("disk_scan_root_idx").on(table.root, table.startedAt),
+		index("disk_scan_box_root_idx").on(table.box, table.root, table.startedAt),
+	],
 );
 
 /** One entry of the Drop history (migration 0053). `relPath` is under the Drop root; `text` is an inline text. */

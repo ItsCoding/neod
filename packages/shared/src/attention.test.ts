@@ -91,15 +91,19 @@ describe("AttentionItem", () => {
 		expect(AttentionItem.safeParse({ ...ok, ...over }).success).toBe(false);
 	});
 
-	test("takes the box of an Activity tab, and no other query there", () => {
+	test("takes the box of an Activity or a Disk page, and no other query there", () => {
 		const parse = (href: string) =>
 			AttentionItem.safeParse({ ...ok, href }).success;
 		expect(parse("/activity/system?box=box-00000b02")).toBe(true);
+		expect(parse("/disk?box=box-00000b02")).toBe(true);
+		expect(parse("/disk/space/%2F/%2Fsrv?box=box-00000b02")).toBe(true);
 		for (const href of [
 			"/activity/system?box=local",
 			"/activity/system?box=box-00000b02&x=1",
 			"/activity/system?box=../x",
-			"/disk?box=box-00000b02",
+			"/disk?box=local",
+			"/disks?box=box-00000b02",
+			"/files?box=box-00000b02",
 		])
 			expect(parse(href), href).toBe(false);
 	});

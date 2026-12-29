@@ -19,6 +19,7 @@ import {
 	type ActivityOpsDeps,
 	createActivityHandlers,
 } from "./activity-ops.js";
+import { createDiskHandlers } from "./disk-ops.js";
 import {
 	createDockerHandlers,
 	type DockerOpsDeps,
@@ -212,6 +213,7 @@ export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
 				shell: deps.containerShell,
 			}),
 			...createStackHandlers(deps.stacks),
+			...createDiskHandlers(deps.helper),
 			"net.sink": (args, ctx) => net.sink(args, ctx),
 			"net.source": (args, ctx) => net.source(args, ctx),
 			"release.put": async (args, ctx) =>

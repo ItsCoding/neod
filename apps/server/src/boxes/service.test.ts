@@ -910,6 +910,15 @@ describe("remove", () => {
 		},
 	);
 
+	test("a scan of its disks does not hold the removal back", async () => {
+		const r = rig({ machineWork: () => "scan" });
+		const row = seed(r);
+		await r.service.start();
+		await until(() => linkOf(r, row.id) === "online", "online");
+		await r.service.remove(row.id, { forget: false });
+		expect(r.store.get(row.id)).toBeUndefined();
+	});
+
 	test("a box that does not let go keeps the apps too", async () => {
 		const { apps, state } = appsOn(1);
 		const r = rig({ apps });

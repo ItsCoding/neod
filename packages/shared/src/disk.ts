@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BoxId } from "./ids.js";
 import { NormalisedAbsolutePath } from "./terminal.js";
 
 // The Disk app (docs/superpowers/specs/2026-11-26-disk-app-design.md): the pruned size tree the root helper's `disk.scan`
@@ -129,7 +130,15 @@ export type Filesystem = z.infer<typeof Filesystem>;
 
 const ScanId = z.number().int().positive();
 
-export const DiskRootInput = z.strictObject({ root: NormalisedAbsolutePath });
+/** The computer that is meant. Absent: this server, as before there were others. */
+const Box = BoxId.optional();
+export const DiskBoxInput = z.strictObject({ box: Box });
+export type DiskBoxInput = z.infer<typeof DiskBoxInput>;
+
+export const DiskRootInput = z.strictObject({
+	box: Box,
+	root: NormalisedAbsolutePath,
+});
 export const DiskNodeInput = z.strictObject({
 	scanId: ScanId,
 	path: NormalisedAbsolutePath,
@@ -137,16 +146,19 @@ export const DiskNodeInput = z.strictObject({
 	depth: z.number().int().min(1).max(4).optional(),
 });
 export const DiskCompareInput = z.strictObject({
+	box: Box,
 	root: NormalisedAbsolutePath,
 	fromScanId: ScanId,
 	toScanId: ScanId,
 	path: NormalisedAbsolutePath,
 });
 export const DiskOwnersInput = z.strictObject({
+	box: Box,
 	paths: z.array(NormalisedAbsolutePath).min(1).max(100),
 });
-/** No root: every local file system. */
+/** No root: every local file system of that computer. */
 export const DiskScanStartInput = z.strictObject({
+	box: Box,
 	root: NormalisedAbsolutePath.optional(),
 });
 
@@ -211,8 +223,8 @@ export type DiskOwner = z.infer<typeof DiskOwner>;
 
 /**
  * The address of the Disk app: `/disk` is the Overview, `/disk/space/<root>` the Space view of a root and
- * `/disk/space/<root>/<path>` a folder of it, each name one percent-encoded segment. Home's links may not carry a query
- * (`AttentionItem.href`), so a root and a path travel in the address itself.
+ * `/disk/space/<root>/<path>` a folder of it, each name one percent-encoded segment. Home's links may carry no query but
+ * `?box=<id>`, a second box (`AttentionItem.href`), so a root and a path travel in the address itself.
  */
 const segment = (value: string): string =>
 	encodeURIComponent(value).replace(
@@ -220,15 +232,19 @@ const segment = (value: string): string =>
 		(c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
 	);
 
-export function diskHref(root?: string, path?: string): string {
-	if (root === undefined) return "/disk";
+export function diskHref(root?: string, path?: string, box?: BoxId): string {
+	const query = box === undefined || box === "local" ? "" : `?box=${box}`;
+	if (root === undefined) return `/disk${query}`;
 	return path === undefined
-		? `/disk/space/${segment(root)}`
-		: `/disk/space/${segment(root)}/${segment(path)}`;
+		? `/disk/space/${segment(root)}${query}`
+		: `/disk/space/${segment(root)}/${segment(path)}${query}`;
 }
 /** The folder that grew, in the Space view of its root. */
-export const diskGrowthHref = (root: string, path: string): string =>
-	diskHref(root, path);
+export const diskGrowthHref = (
+	root: string,
+	path: string,
+	box?: BoxId,
+): string => diskHref(root, path, box);
 
 /**
  * The characters that must not steer a text shown to the owner (a folder name in a progress line or a job message): the C0
