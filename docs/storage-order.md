@@ -14,6 +14,10 @@ their own pages as they land.)
 
 A new feature says which kind its data is, and puts it there.
 
+Docker's own store (images, layers, build cache) is kind **apps**. It is `/var/lib/containerd`, or `/srv/disks/<disk>/neod/docker` when the owner
+moved it to a data disk (docs/disk.md); the path Docker uses stays the same. It is in no backup: images come from their registries, and
+the containers from the files of their stacks.
+
 Memory (the stored Claude Code sessions) is kind **neod**: `/var/lib/neo/memory/`, or `<neo share>/<box>/memory` when it was
 moved to the NAS, always sealed with one key per project. neod writes the NAS folder only through the bind the root helper
 makes of it onto `/var/lib/neomemorynas` (`memory.bind.start` / `memory.bind.stop`, like the Notes folder), and the files are
