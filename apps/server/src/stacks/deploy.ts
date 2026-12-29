@@ -8,6 +8,7 @@ import {
 import type { StackDeployParams } from "../jobs/kinds/stack-deploy.js";
 import type { JobService } from "../jobs/service.js";
 import { isFinal } from "../jobs/store.js";
+import { busyText } from "./busy.js";
 import { sha256Hex } from "./compose-file.js";
 import type { StackEnv } from "./env.js";
 import { pruneDeployments } from "./history.js";
@@ -97,11 +98,7 @@ export class Deployer {
 
 	private ensureIdle(name: string): void {
 		const busy = this.host.busy(name);
-		if (busy)
-			throw new NeoError(
-				"CONFLICT",
-				`The stack is busy (${busy.op}); wait for it to finish`,
-			);
+		if (busy) throw new NeoError("CONFLICT", busyText(busy.op));
 	}
 
 	/**

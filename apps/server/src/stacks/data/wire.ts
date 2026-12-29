@@ -36,6 +36,7 @@ export function createStackData(o: {
 	statfs?: SpaceDeps["statfs"];
 	dockerRoot?: string;
 	watchMs?: number;
+	mountinfo?: () => Promise<string>;
 	moved?: (stackId: string, items: MovedVolume[]) => void;
 	say: (stack: string, message: string) => void;
 	onError: (what: string, error: unknown) => void;
@@ -79,6 +80,8 @@ export function createStackData(o: {
 		},
 		dockerRoot,
 		...(o.moved ? { moved: o.moved } : {}),
+		waits: (row) => stacks.waitsForStorage(row),
+		...(o.mountinfo ? { mountinfo: o.mountinfo } : {}),
 		say: o.say,
 		onError: o.onError,
 		...(o.watchMs === undefined ? {} : { watchMs: o.watchMs }),
@@ -96,11 +99,7 @@ export function createStackData(o: {
 	});
 	jobs.register(createStackDataMoveJob(() => moves) as JobImpl<unknown>);
 	jobs.register(createStackDataDeleteJob(() => data) as JobImpl<unknown>);
-	stacks.openMoves = () =>
-		moves.notes
-			.list()
-			.filter((n) => n.phase !== "clean")
-			.map((n) => ({ stack: n.stack, since: n.since }));
+	stacks.openMoves = () => moves.open();
 	stacks.dataOfDeleted = (row, asked) => data.appDeleted(row, asked);
 	stacks.dataPlaces = {
 		check: (place) => data.check(place),
