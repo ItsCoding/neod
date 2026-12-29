@@ -312,7 +312,7 @@ function everyday(group, image) {
 				"systemd-run --quiet --unit=proof-drop bash -c 'while :; do echo 3 >/proc/sys/vm/drop_caches; sleep 0.3; done'",
 			);
 			const job = move(vm, "disk1");
-			vm.sh("systemctl stop proof-drop");
+			vm.try("systemctl stop proof-drop");
 			assert.equal(job.state, "succeeded", JSON.stringify(job));
 			samePicture(vm, before);
 			vm.neod("mutate", "disk.docker.removeCopy", { place: "system" });

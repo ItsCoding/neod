@@ -256,7 +256,7 @@ findmnt ${PLACE} || echo 'nothing is mounted'; systemctl is-active proof-writer 
 			);
 			waitState(vm, "missing");
 			vm.sh(
-				"systemctl stop proof-writer 2>/dev/null; systemctl reset-failed proof-writer 2>/dev/null || true",
+				"systemctl stop proof-writer 2>/dev/null || true; systemctl reset-failed proof-writer 2>/dev/null || true",
 			);
 			vm.plug(data);
 			vm.dev("one");
