@@ -275,7 +275,17 @@ upto(); s.sendall(sys.argv[2].encode()+b"\\n"); sys.stdout.write(upto().decode(e
 
 	/** neod's API as the owner in the panel (guest/neod.mjs); its answer, or an error with neod's own sentence. */
 	neod(...args) {
-		const r = this.neodTry(...args);
+		let r = this.neodTry(...args);
+		// neod's own round (a scan of the images, say) may be on: it says to wait, so it is asked again
+		for (
+			let tries = 0;
+			tries < 36 &&
+			/^Another job works with Docker or a disk now/.test(r.error);
+			tries++
+		) {
+			pause(5000);
+			r = this.neodTry(...args);
+		}
 		if (r.error !== undefined)
 			throw new Error(`neod ${args.join(" ").slice(0, 300)}: ${r.error}`);
 		return r.answer;
