@@ -1,5 +1,6 @@
 import type { BoxedDocker } from "@neo/host";
 import { type BoxId, type BoxView, NeoError } from "@neo/shared";
+import { mismatchRefusal } from "../boxes/mismatch.js";
 
 // What the stack code knows of the other boxes (second-box phase 3), and what it says when it refuses something for a stack
 // that is on one.
@@ -12,6 +13,8 @@ export interface StackBox {
 	link: BoxView["link"];
 	/** When the link last changed. */
 	since: number;
+	/** Where its update stands, while it runs another release. */
+	update?: BoxView["update"];
 }
 
 export interface StackBoxes {
@@ -39,7 +42,7 @@ export function boxProblem(box: StackBox | null): string | null {
 	if (!box) return "That computer is not one of your computers any more.";
 	if (box.link === "online") return null;
 	return box.link === "mismatch"
-		? `${box.name} is being updated.`
+		? `${mismatchRefusal(box)}.`
 		: `${box.name} is offline.`;
 }
 
