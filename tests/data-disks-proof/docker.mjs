@@ -86,6 +86,17 @@ function settled(vm, limitS = 300) {
 		pause(2000);
 	}
 }
+/** Right after a move or a start something may still look at the drive, and neod says that it has to wait. */
+function removeCopy(vm, place) {
+	const end = Date.now() + 60_000;
+	for (;;) {
+		const r = vm.neodTry("mutate", "disk.docker.removeCopy", { place });
+		if (!r.error) return;
+		if (!/is running/.test(r.error) || Date.now() > end)
+			throw new Error(`the copy at ${place}: ${r.error}`);
+		pause(3000);
+	}
+}
 const unnamed = (vm, container) =>
 	vm.sh(`docker exec ${container} cat /unnamed/file`);
 const waits = (vm) =>
@@ -294,7 +305,7 @@ function everyday(group, image) {
 			});
 			group.note(`with the old copy still there: ${JSON.stringify(refused)}`);
 			assert(refused.error, "refused while the old copy is there");
-			vm.neod("mutate", "disk.docker.removeCopy", { place: "system" });
+			removeCopy(vm, "system");
 			const job = move(vm, "system");
 			group.note(job.log.join("\n"));
 			assert.equal(job.state, "succeeded", JSON.stringify(job));
@@ -323,7 +334,7 @@ function everyday(group, image) {
 		"D14",
 		"the page cache is dropped all the time while the copy is compared",
 		() => {
-			vm.neod("mutate", "disk.docker.removeCopy", { place: "disk1" });
+			removeCopy(vm, "disk1");
 			vm.sh(
 				"systemd-run --quiet --unit=proof-drop bash -c 'while :; do echo 3 >/proc/sys/vm/drop_caches; sleep 0.3; done'",
 			);
@@ -331,7 +342,7 @@ function everyday(group, image) {
 			vm.try("systemctl stop proof-drop");
 			assert.equal(job.state, "succeeded", JSON.stringify(job));
 			samePicture(vm, before);
-			vm.neod("mutate", "disk.docker.removeCopy", { place: "system" });
+			removeCopy(vm, "system");
 		},
 		{ needs: ["D2b"] },
 	);
@@ -398,7 +409,7 @@ function everyday(group, image) {
 		"D13",
 		"the target turns read-only in the middle of the copy: Docker is back within three minutes",
 		() => {
-			vm.neod("mutate", "disk.docker.removeCopy", { place: "disk1" });
+			removeCopy(vm, "disk1");
 			const now = picture(vm);
 			vm.sh(
 				`systemd-run --quiet --unit=proof-ro bash -c 'until [ -d ${ON_DISK}/containerd.neo-part ] && [ "$(du -sm ${ON_DISK}/containerd.neo-part | cut -f1)" -gt 60 ]; do sleep 0.02; done; echo 1 >/sys/fs/ext4/$(basename $(readlink -f $(findmnt -no SOURCE /srv/disks/disk1)))/trigger_fs_error'`,
@@ -513,7 +524,7 @@ function cuts(group, id, to, points) {
 			if (to === "system") {
 				const job = move(vm, "disk1");
 				assert.equal(job.state, "succeeded", JSON.stringify(job));
-				vm.neod("mutate", "disk.docker.removeCopy", { place: "system" });
+				removeCopy(vm, "system");
 			}
 			before = picture(vm);
 			vm.snap("before");
@@ -550,8 +561,7 @@ function cuts(group, id, to, points) {
 				);
 				// and it can be moved from here
 				if (now.place !== to) {
-					for (const { place: at } of now.copies)
-						vm.neod("mutate", "disk.docker.removeCopy", { place: at });
+					for (const { place: at } of now.copies) removeCopy(vm, at);
 					const job = move(vm, to);
 					assert.equal(job.state, "succeeded", JSON.stringify(job));
 					samePicture(vm, before);
