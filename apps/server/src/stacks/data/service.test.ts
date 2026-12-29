@@ -106,7 +106,6 @@ test("a disk has its owner's name also while nobody has looked at the disks", as
 		driveId: "ata-SPARE",
 		removable: false,
 		origin: "kept",
-		finished: true,
 		createdAt: 1,
 	});
 	rig.moves.deps.disks = () => undefined;
