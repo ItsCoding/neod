@@ -1,5 +1,5 @@
 import type { DockerVolume, MountView, StackDetail } from "@neo/shared";
-import { stackItemId } from "@neo/shared";
+import { DATA_DISKS_ROOT, stackItemId } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
@@ -47,8 +47,8 @@ type MountState = {
 	sub?: string;
 };
 
-/** What the Check column says about a bind or NAS mount. */
-export function mountState(m: MountView): MountState {
+/** What the Check column says about a bind or NAS mount; `diskAway`: the stack waits for its data disk. */
+export function mountState(m: MountView, diskAway = false): MountState {
 	if (m.nas && !m.nas.mounted)
 		return {
 			kind: "bad",
@@ -62,6 +62,13 @@ export function mountState(m: MountView): MountState {
 			kind: "info",
 			label: "Created on deploy",
 			sub: "inside the project folder",
+		};
+	// its folder is on the disk: one made in the empty place would only hide that
+	if (diskAway && m.source?.startsWith(`${DATA_DISKS_ROOT}/`))
+		return {
+			kind: "info",
+			label: "Disk not connected",
+			sub: "the folder is on it",
 		};
 	return {
 		kind: "warn",
@@ -195,8 +202,9 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 		storage.data.mounts.find(
 			(m) => v.data !== undefined && movedTo(m)?.name === v.data.name,
 		);
+	const diskAway = stack.state === "waiting-disk";
 	const bad = binds
-		.map((m) => ({ m, s: mountState(m) }))
+		.map((m) => ({ m, s: mountState(m, diskAway) }))
 		.filter((x) => x.s.kind === "warn" || x.s.kind === "bad");
 	const total = volumes.reduce((n, v) => n + (v.sizeBytes ?? 0), 0);
 	const backupOf = (v: DockerVolume) =>
@@ -277,7 +285,7 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 					</Banner>
 				</div>
 			) : null}
-			{stack.state === "waiting-disk" ? (
+			{diskAway ? (
 				<div className="mb12 dkr-ban">
 					<Banner kind="warn" title="Waiting for a disk">
 						A folder of this stack is on a data disk that is not connected. The
@@ -545,7 +553,7 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 							label: "Check",
 							width: "170px",
 							render: (m) => {
-								const s = mountState(m);
+								const s = mountState(m, diskAway);
 								return (
 									<span className={`dkr-chk is-${s.kind}`}>
 										<Icon name={CHECK_ICON[s.kind]} size="sm" />
@@ -572,7 +580,7 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 				<div className="card tbl-card">
 					<div className="list">
 						{binds.map((m) => {
-							const s = mountState(m);
+							const s = mountState(m, diskAway);
 							return (
 								<div className="lrow" key={rowKey(m)}>
 									<Tile icon={m.kind === "nas" ? "hard-drive" : "folder"} />

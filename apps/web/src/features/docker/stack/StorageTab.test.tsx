@@ -161,6 +161,23 @@ describe("StorageTab", () => {
 		expect(screen.getByText(/Path missing: \/srv\/missing/)).toBeTruthy();
 	});
 
+	it("says that the disk is away, and not to make its folder anew", async () => {
+		mocks.list.mockResolvedValue({
+			...STORAGE,
+			mounts: [
+				mount({
+					source: "/srv/disks/disk1/films",
+					target: "/films",
+					exists: false,
+				}),
+			],
+		});
+		renderTab(["docker"], { ...WEB_DETAIL, state: "waiting-disk" });
+		expect(await screen.findByText("Waiting for a disk")).toBeTruthy();
+		expect(await screen.findByText("Disk not connected")).toBeTruthy();
+		expect(screen.queryByText(/Path missing/)).toBeNull();
+	});
+
 	it("suggests the stack's folder on neod's share and fills it on Use it", async () => {
 		const user = userEvent.setup();
 		renderTab(["docker", "docker.nas"]);
