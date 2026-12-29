@@ -51,8 +51,14 @@ export async function followDocker(opts: {
 	let over = false;
 	let wake: () => void = () => {};
 	const child = opts.open([...ALL, ...JSON_LINES]);
+	let ended = false;
 	const end = () => {
 		over = true;
+		// also when it only stopped talking: nobody else ends it
+		if (!ended) {
+			ended = true;
+			child.kill();
+		}
 		wake();
 	};
 	const split = lineSplitter((line) => {
@@ -69,7 +75,10 @@ export async function followDocker(opts: {
 	child.stdout.on("end", end);
 	// no reader on stderr would let its pipe fill up
 	child.stderr?.on("data", () => {});
-	child.onExit(end);
+	child.onExit(() => {
+		ended = true;
+		end();
+	});
 
 	/** Waits for this, as long as Docker tells things. */
 	const waitFor = (is: () => boolean) =>
@@ -87,13 +96,8 @@ export async function followDocker(opts: {
 			wake = look;
 			look();
 		});
-	const stop = () => {
-		if (over) return;
-		over = true;
-		child.kill();
-	};
 
-	if (!(await waitFor(() => heard))) stop();
+	if (!(await waitFor(() => heard))) end();
 	return {
 		started: (id) => starts.has(id),
 		async toldRemoved(ids) {
@@ -102,6 +106,6 @@ export async function followDocker(opts: {
 				if (!before.has(e.key)) starts.add(e.id);
 			return false;
 		},
-		stop,
+		stop: end,
 	};
 }
