@@ -472,7 +472,7 @@ const HOME = [
 	],
 	[
 		"the copy is in place",
-		`not there('${SYSTEM}.neo-new') and not there('${SYSTEM}.neo-part') and there('${UNITS}/docker.service.d/60-neo-docker-store.conf') and not runs('containerd.neo-')`,
+		`seen(there('${SYSTEM}.neo-new')) and not there('${SYSTEM}.neo-new') and not there('${SYSTEM}.neo-part') and there('${UNITS}/docker.service.d/60-neo-docker-store.conf') and not runs('containerd.neo-')`,
 		null,
 	],
 	[
@@ -482,8 +482,9 @@ const HOME = [
 	],
 	[
 		"containerd's drop-in is gone",
+		// a file that went is not gone on the disk yet: either end is right
 		`not there('${UNITS}/containerd.service.d/60-neo-docker-store.conf')`,
-		"system",
+		null,
 	],
 	[
 		"the unit is gone",

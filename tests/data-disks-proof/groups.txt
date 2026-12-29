@@ -2,3 +2,4 @@
 # tests/integration-real). A # in front leaves one out for now.
 rest
 apps-cut-fine
+docker-cut-home

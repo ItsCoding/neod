@@ -58,6 +58,16 @@ def on(unit):
         return False
 
 
+was = False
+
+
+def seen(now):
+    """It was true once since the watch began."""
+    global was
+    was = was or now
+    return was
+
+
 condition = compile(sys.argv[1], "condition", "eval")
 wait = float(sys.argv[2]) if len(sys.argv) > 2 else 0
 
