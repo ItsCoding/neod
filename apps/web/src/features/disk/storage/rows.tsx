@@ -1,7 +1,9 @@
+import type { DataDiskView } from "@neo/shared";
 import type { ReactNode } from "react";
 import type { IconName } from "@/components/icons";
 import { mayOpen } from "@/features/access/model";
 import { useAccess } from "@/features/access/useAccess";
+import { useDataDisks } from "@/features/disk/data-disks/queries";
 import { useDriveHealth } from "@/features/disk/drives/health-queries";
 import { formatBytes } from "@/features/machines/format";
 import { useFeatures } from "@/lib/features";
@@ -98,10 +100,62 @@ export function useDrivesRow(): ReachabilityRow | null {
 	};
 }
 
+/** What is wrong with a data disk, in the words of the row; a disk that is fine, on its way or stopped by the owner has none. */
+const DATA_DISK_TROUBLE: Partial<Record<DataDiskView["state"], string>> = {
+	missing: "Missing",
+	failed: "Not connected",
+	wrong: "Another disk is there",
+	"not-set-up": "Not set up",
+	unreadable: "Cannot be read",
+	"read-only": "Read only",
+	"not-finished": "Not finished",
+};
+
+/** The data disks: how much is free on them, or the first one with a problem. Null on a server without one. */
+export function useDataDisksRow(): ReachabilityRow | null {
+	const disks = useDataDisks().data?.disks;
+	if (!disks || disks.length === 0) return null;
+	const row = {
+		icon: "archive" as const,
+		title: "Data disks",
+		href: "/disk/drives",
+	};
+	const order = Object.keys(DATA_DISK_TROUBLE);
+	const bad = disks
+		.filter((d) => DATA_DISK_TROUBLE[d.state])
+		.sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state));
+	const worst = bad[0];
+	if (worst)
+		return {
+			...row,
+			sub:
+				bad.length > 1
+					? `${worst.name} and ${bad.length - 1} more`
+					: worst.name,
+			value: DATA_DISK_TROUBLE[worst.state] as string,
+			tone: "warn",
+		};
+	const ready = disks.filter((d) => d.state === "ready");
+	return {
+		...row,
+		sub:
+			disks.length === 1 && disks[0]
+				? disks[0].name
+				: `${ready.length} of ${disks.length} connected`,
+		value:
+			ready.length > 0
+				? `${formatBytes(ready.reduce((sum, d) => sum + (d.freeBytes ?? 0), 0))} free`
+				: disks.some((d) => d.state === "preparing")
+					? "Being set up"
+					: "Stopped",
+	};
+}
+
 /** The hook of the block-storage add-on (R-B3): it appends its own row here; the plan calls it `storageRows`. */
 export const storageRows: StorageRow[] = [
 	{ id: "nas", feature: "settings.storage", useRow: useNasRow },
 	{ id: "drives", useRow: useDrivesRow },
+	{ id: "data-disks", useRow: useDataDisksRow },
 ];
 
 function Slot({
