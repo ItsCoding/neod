@@ -81,7 +81,7 @@ function run(setup: Setup) {
 		"set -euo pipefail",
 		`export PATH='${bin}':$PATH FAKE_ICLOUD_DIR='${state}'`,
 		`NEO_OPT='${root}/opt' VERSION=${NOW}`,
-		"docker_changed=0",
+		"docker_changed=0 docker_away=",
 		'log() { echo "log $*"; }; warn() { echo "warn $*"; }; die() { echo "die $*"; exit 1; }',
 		block,
 		'echo "changed=$docker_changed"',
