@@ -34,6 +34,7 @@ jobs:
       actions: read
     outputs:
       groups: ${{ steps.plan.outputs.groups }}
+      dev_target: ${{ steps.plan.outputs.dev_target }}
       name: ${{ steps.plan.outputs.name }}
       run: ${{ steps.plan.outputs.run }}
       encrypted_name: ${{ steps.plan.outputs.encrypted_name }}
@@ -47,7 +48,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          groups="$(grep -v '^#' tests/data-disks-proof/groups.txt | jq -Rnc '[inputs | select(length > 0)]')"
+          groups="$(grep -v '^#' tests/data-disks-proof/groups.txt | jq -Rnc '[inputs | select(length > 0 and . != "dev-target")]')"
           # what the images are made of
           sources="$(git ls-tree -r HEAD -- apps packages install scripts package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json tests/apparmor-proof/run.sh | grep -v '\.test\.ts')"
           key() { sha256sum | cut -c1-16; }
@@ -56,6 +57,7 @@ jobs:
           encrypted="data-disks-encrypted-$({ echo "$name"; sed -n '/^function encrypted/,/^}/p' tests/data-disks-proof/base.mjs; } | key)"
           {
             echo "groups=$groups"
+            echo "dev_target=$(grep -qx dev-target tests/data-disks-proof/groups.txt && echo yes || true)"
             echo "name=$name"
             echo "run=$(made "$name")"
             echo "encrypted_name=$encrypted"
@@ -126,6 +128,41 @@ jobs:
           path: /home/runner/proof/run/*/console.log
           if-no-files-found: ignore
           retention-days: 7
+
+  # The same feature on the dev target (loop devices, no restarts), as the full run does it (real-host.yml), but only its own files.
+  dev-target:
+    name: Dev target
+    needs: plain
+    if: needs.plain.outputs.dev_target == 'yes'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    env:
+      NEO_PREFLIGHT_WAIT_S: "120"
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.abbrev
+      GIT_CONFIG_VALUE_0: "10"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/free-disk
+      - uses: ./.github/actions/setup
+      - run: bash install/release/build.sh
+        env:
+          NEO_RELEASE_ARCH: arm64
+          NEO_DEV_TARGET_MIN_FREE_GB: "6"
+          NEO_MAC_MIN_FREE_GB: "3"
+      - run: pnpm exec tsc -b
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+      - run: bash install/dev-target/ci-runner-docker.sh
+      - run: bash install/dev-target/up.sh
+        env:
+          NEO_DEV_TARGET_MIN_FREE_GB: "6"
+      - run: bash install/dev-target/ci-prepare.sh
+      - run: NEO_DEV_TARGET=1 pnpm exec vitest run --project integration-real tests/integration-real/data-disks.test.ts tests/integration-real/drives.test.ts
 
   proof:
     name: ${{ matrix.group }}
