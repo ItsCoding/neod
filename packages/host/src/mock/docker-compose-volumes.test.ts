@@ -32,6 +32,16 @@ const up = async (volume: string) => {
 		},
 	);
 };
+const down = () =>
+	docker.compose.down(
+		{
+			name: "app",
+			files: [join(dir, "compose.yaml")],
+			directory: dir,
+			envFiles: [],
+		} as never,
+		{ volumes: true, onLine: () => {} },
+	);
 const volume = async (name: string) =>
 	(await docker.volumes()).find((v) => v.name === name);
 const labels = {
@@ -112,5 +122,20 @@ describe("volumes and Compose", () => {
 			labels: {},
 		});
 		expect((await volume("x"))?.options).toEqual({});
+	});
+
+	it("down with volumes takes only those with the label of the project", async () => {
+		await docker.createVolume({
+			name: "app.disk1",
+			driver: "local",
+			options: {},
+			labels: {},
+		});
+		await up(DISK);
+		await down();
+		expect(await volume("app.disk1")).toBeDefined();
+		await up("    name: app.own\n");
+		await down();
+		expect(await volume("app.own")).toBeUndefined();
 	});
 });

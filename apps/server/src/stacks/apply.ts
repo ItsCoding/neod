@@ -23,7 +23,7 @@ import { type Asking, silentForBuild } from "./answers.js";
 import { commitSet, type KillPoint } from "./apply-journal.js";
 import { buildReads, namedPaths, refusedBuildText } from "./build-reads.js";
 import { writeFileAtomic } from "./compose-file.js";
-import { dataVolumesOf, readyVolumes } from "./data/volumes.js";
+import { dataVolumesOf, readyNamed, readyVolumes } from "./data/volumes.js";
 import { writeEnvFile } from "./envfile.js";
 import type { StackFiles } from "./files-snapshot.js";
 import { runHook } from "./hooks.js";
@@ -242,15 +242,28 @@ export async function applyStack(
 	return applyAction(input, env, redactor, log);
 }
 
-/** The volumes of the data neod has placed for this app are there and right, before Compose or Docker see their names. */
+/**
+ * The volumes of the data neod has placed for this app are there and right, before Compose or Docker see their names. `up`: the project
+ * that goes up, whose other volumes neod makes where Compose would not. Not on a box: no data is placed there, and what an app made there
+ * is recorded around Compose's own work.
+ */
 async function dataReady(
 	docker: DockerDriver,
 	/** The override that is started: a deploy's own one, which is not in place yet. */
 	override: string,
 	stack: string,
 	log: (line: string) => void,
+	up: ComposeProject | null,
 ): Promise<void> {
 	await readyVolumes(docker, dataVolumesOf(override, stack), { log });
+	if (up)
+		await readyNamed(
+			docker,
+			stack,
+			async () =>
+				(await docker.compose.config(up, { interpolate: true })).model,
+			log,
+		);
 }
 
 const emptyResult = (env: ApplyEnv, step: string): StackApplyResult => ({
@@ -403,6 +416,7 @@ async function applyAction(
 					: "",
 				input.name,
 				log,
+				action === "up" && !env.boxed ? project : null,
 			);
 		// a stack that sleeps paused: Compose starts nothing that is frozen, and a frozen process cannot stop cleanly
 		if (action !== "pause" && action !== "unpause")
@@ -772,7 +786,13 @@ async function applyDeploy(
 	const recent: string[] = [];
 	const before = git ? await containerIds(docker, input.name) : null;
 	try {
-		await dataReady(docker, input.override, input.name, log);
+		await dataReady(
+			docker,
+			input.override,
+			input.name,
+			log,
+			env.boxed ? null : project,
+		);
 		await unpausePaused(compose, project, log);
 		markStarting(l);
 		await compose.up(project, {
