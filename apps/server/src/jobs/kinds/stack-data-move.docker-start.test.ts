@@ -90,8 +90,12 @@ async function cutAt(point: string, to: "system" | "disk1" | "disk2") {
 		over();
 		return never;
 	};
+	let compares = 0;
 	const server = rig.again(async (name, next, args) => {
 		if (dead) return never;
+		const run = args[0] as { args?: string[] } | undefined;
+		if (name === "runOnce" && run?.args?.includes("compare"))
+			if (++compares === 3 && point === "third compare") return cut();
 		if (point === (isRemake(args) ? "remake" : name)) return cut();
 		const answer = await next();
 		return dead ? never : answer;
@@ -125,29 +129,45 @@ for (const off of [true, false])
 		describe(`an app that was ${off ? "off" : "running"}, from ${from} to ${to}`, () => {
 			const old = [`${to} unused null`, `${to} unused null`];
 
-			for (const point of [
-				"remake",
-				"create db",
-				"rename db",
-				"create web",
-				"remove web",
-			])
+			for (const point of ["remake", "create db", "rename db", "create web"])
 				test(`cut at "${point}", and Docker starts what is on the old place: it stays there with what it wrote`, async () => {
 					await app(off, onDisk);
 					await cutAt(point, to);
-					const on = await dockerStarts();
-					const wrote = point !== "remove web";
-					expect(on.includes("web")).toBe(wrote);
+					expect(await dockerStarts()).toContain("web");
 					await settle();
-					expect(await contentOf("web", FILES)).toBe(
-						wrote ? "newer web" : "pictures",
-					);
+					expect(await contentOf("web", FILES)).toBe("newer web");
 					expect(rig.both()).toBe(false);
-					// all are replaced, and the old web was looked at last by nobody: its copy may be the newer one
-					expect(olds()).toEqual(
-						wrote ? old : [`${from} tried null`, `${from} tried null`],
-					);
+					expect(olds()).toEqual(old);
 				});
+
+			test("cut when all are replaced and nobody has looked yet: both copies are compared again, and are the same", async () => {
+				await app(off, onDisk);
+				await cutAt("remove web", to);
+				await dockerStarts();
+				await settle();
+				expect(await contentOf("web", FILES)).toBe("pictures");
+				expect(olds()).toEqual([`${from} moved null`, `${from} moved null`]);
+				expect(rig.said.join()).toContain("compares both copies once more");
+				expect((await rig.containers()).map((c) => c.state)).toEqual(
+					Array(3).fill(off ? "created" : "running"),
+				);
+			});
+
+			test("cut when all are replaced, and the old ones had written before: it goes back to what they wrote", async () => {
+				await app(off, onDisk);
+				const source = await at("db", DB);
+				await cutAt("remove web", to);
+				rig.docker.dataTrees.set(source, {
+					files: 2,
+					bytes: 20,
+					content: "newer db",
+				});
+				await settle();
+				expect(await at("db", DB)).toBe(source);
+				expect(await contentOf("db", DB)).toBe("newer db");
+				expect(olds()).toEqual(old);
+				expect(rig.said.join()).not.toContain("as it was");
+			});
 
 			test("somebody starts the database while Compose replaces it: the move is given up, and nothing is lost", async () => {
 				await app(off, onDisk);
@@ -194,11 +214,144 @@ for (const off of [true, false])
 					expect(olds()).toEqual(old);
 				});
 
-			test("Docker does not tell what happened meanwhile: the move is done, and the copy that is left may be the newer one", async () => {
+			/** The database is started by hand and writes, while Compose has made the new one and not yet removed it. */
+			const startedByHand = async () => {
+				const [db] = (await rig.containers()).filter((c) => c.service === "db");
+				const source = await at("db", DB);
+				rig.docker.replacing.at = async (step, service) => {
+					if (`${step} ${service}` !== "create db") return;
+					rig.docker.replacing.at = null;
+					await rig.docker.containerAction(db?.id ?? "", "start");
+					rig.docker.dataTrees.set(source, {
+						files: 2,
+						bytes: 20,
+						content: "newer db",
+					});
+				};
+			};
+			const deaf = () => {
+				rig.docker.follow = async () => {
+					throw new Error("Docker does not tell");
+				};
+			};
+
+			test("Docker does not tell what happened meanwhile, and nothing did: both copies are compared again while the app is off", async () => {
 				await app(off, onDisk);
-				rig.docker.containerEvents = async () => [];
-				expect((await rig.move({ to }))?.state).toBe("succeeded");
-				expect(olds()).toEqual([`${from} tried null`, `${from} tried null`]);
+				deaf();
+				let states: string[] = [];
+				let compares = 0;
+				const server = rig.again(async (name, next, args) => {
+					const run = args[0] as { args?: string[] } | undefined;
+					if (name === "runOnce" && run?.args?.includes("compare")) {
+						compares += 1;
+						states = (await rig.containers()).map((c) => c.state);
+					}
+					return next();
+				});
+				const job = await rig.move({ to }, server);
+				expect(job?.state).toBe("succeeded");
+				expect(job?.message).toContain("The old copy stays");
+				expect(compares).toBe(4);
+				expect(states).not.toContain("running");
+				expect(olds()).toEqual([`${from} moved null`, `${from} moved null`]);
+			});
+
+			test("Docker does not tell that the database was started by hand meanwhile: the comparison does, and the move is given up", async () => {
+				await app(off, onDisk);
+				deaf();
+				await startedByHand();
+				const job = await rig.move({ to });
+				expect(job?.state).toBe("failed");
+				expect(job?.message).toContain("wrote to its old place");
+				expect(rig.moves.notes.list()).toEqual([]);
+				expect(await contentOf("db", DB)).toBe("newer db");
+				expect(olds()).toEqual(old);
+			});
+
+			test("many other things happen while the database is started by hand: neod heard the start, and compares nothing", async () => {
+				await app(off, onDisk);
+				await startedByHand();
+				const start = rig.docker.replacing.at;
+				rig.docker.replacing.at = async (step, service) => {
+					await start?.(step, service);
+					// more than Docker keeps of its past
+					for (let i = 0; i < 300; i += 1)
+						await rig.docker.createVolume({
+							name: `noise-${i}`,
+							driver: "local",
+							options: {},
+							labels: {},
+						});
+					rig.docker.replacing.at = null;
+				};
+				let compares = 0;
+				const server = rig.again(async (name, next, args) => {
+					const run = args[0] as { args?: string[] } | undefined;
+					if (name === "runOnce" && run?.args?.includes("compare")) compares++;
+					return next();
+				});
+				const job = await rig.move({ to }, server);
+				expect(job?.state).toBe("failed");
+				expect(job?.message).toContain("was started while it was switched");
+				expect(compares).toBe(2);
+				expect(await contentOf("db", DB)).toBe("newer db");
+				expect(olds()).toEqual(old);
+			});
+
+			test("Docker stops telling in the middle, and does not remember that the database was started by hand after that: the comparison finds it", async () => {
+				await app(off, onDisk);
+				await startedByHand();
+				const { follow } = rig.docker;
+				const start = rig.docker.replacing.at;
+				rig.docker.follow = async () => {
+					if (!follow) throw new Error("no follow");
+					const live = await follow();
+					rig.docker.replacing.at = async (step, service) => {
+						live.stop();
+						await start?.(step, service);
+					};
+					return live;
+				};
+				const job = await rig.move({ to });
+				rig.docker.replacing.at = null;
+				expect(job?.state).toBe("failed");
+				expect(job?.message).toContain("wrote to its old place");
+				expect(await contentOf("db", DB)).toBe("newer db");
+				expect(olds()).toEqual(old);
+			});
+
+			test("the copies cannot be compared again: the move is given up", async () => {
+				await app(off, onDisk);
+				deaf();
+				let compares = 0;
+				const server = rig.again(async (name, next, args) => {
+					const run = args[0] as { args?: string[] } | undefined;
+					if (name === "runOnce" && run?.args?.includes("compare"))
+						if (++compares > 2) throw new Error("no room for a container");
+					return next();
+				});
+				const job = await rig.move({ to }, server);
+				expect(job?.state).toBe("failed");
+				expect(job?.message).toContain("could not check the copy once more");
+				expect(rig.moves.notes.list()).toEqual([]);
+				expect(await contentOf("db", DB)).toBe("rows");
+				expect(olds()).toEqual(old);
+			});
+
+			test("the server is cut while they are compared again: the next start compares them", async () => {
+				await app(off, onDisk);
+				deaf();
+				const source = await at("db", DB);
+				await cutAt("third compare", to);
+				// it had been started by hand while it was replaced
+				rig.docker.dataTrees.set(source, {
+					files: 2,
+					bytes: 20,
+					content: "newer db",
+				});
+				await settle();
+				expect(await contentOf("db", DB)).toBe("newer db");
+				expect(olds()).toEqual(old);
 			});
 
 			test("nothing happened meanwhile: the copy that is left is the old one", async () => {
@@ -250,6 +403,87 @@ test("settling itself replaces old containers, for their disk is away, and one i
 	rig.disks.disk1.state = "ready" as never;
 	await rig.deploy();
 	expect(await contentOf("web", FILES)).toBe("newer web");
+});
+
+describe("the old disk goes away before the copies can be compared again", () => {
+	const lose = () => {
+		rig.disks.disk1.state = "missing" as never;
+	};
+
+	test("in the job: it goes on, and its last sentence, neod's log and the list say that the left copy may be the newer one", async () => {
+		await app(false, true);
+		rig.docker.follow = async () => {
+			throw new Error("Docker does not tell");
+		};
+		rig.docker.replacing.at = async (step, service) => {
+			if (`${step} ${service}` === "rename web") lose();
+		};
+		const job = await rig.move({ to: "system" });
+		expect(job?.state).toBe("succeeded");
+		expect(job?.message).toContain("may be the newer one");
+		expect(rig.said.join()).toContain("may be the newer one");
+		expect(olds()).toEqual(["disk1 tried null", "disk1 tried null"]);
+	});
+
+	test("after a cut: the same is said", async () => {
+		await app(true, true);
+		await cutAt("remove web", "system");
+		lose();
+		await settle();
+		expect(rig.said.join()).toContain("may be the newer one");
+		expect(olds()).toEqual(["disk1 tried null", "disk1 tried null"]);
+	});
+});
+
+test("neod stops while the copies are compared again: it does not wait for that, and the next start does it", async () => {
+	await app(false, false);
+	rig.docker.follow = async () => {
+		throw new Error("Docker does not tell");
+	};
+	let compares = 0;
+	let reached: () => void = () => {};
+	const isReached = new Promise<void>((r) => {
+		reached = r;
+	});
+	const server = rig.again(async (name, next, args) => {
+		const run = args[0] as
+			| { args?: string[]; signal?: AbortSignal }
+			| undefined;
+		if (name !== "runOnce" || !run?.args?.includes("compare")) return next();
+		if (++compares < 3) return next();
+		reached();
+		return new Promise((_, fail) => {
+			const end = () => fail(new Error("aborted"));
+			if (run.signal?.aborted) end();
+			run.signal?.addEventListener("abort", end);
+		});
+	});
+	void rig.move({ to: "disk1" }, server);
+	await isReached;
+	await server.h.jobs.stop();
+	expect(rig.moves.notes.list()).toHaveLength(1);
+	await settle();
+	expect(olds()).toEqual(["system moved null", "system moved null"]);
+	expect((await rig.containers()).map((c) => c.state)).toEqual(
+		Array(3).fill("running"),
+	);
+});
+
+test("a note of a version that did not write down how the containers were: compared, and not judged by the clock", async () => {
+	await app(true, false);
+	await cutAt("remove web", "disk1");
+	const [note] = rig.moves.notes.list();
+	if (!note) throw new Error("no open move");
+	const { rest: _, unsure: __, chosen: ___, ...older } = note;
+	rig.moves.notes.put(older as never);
+	rig.docker.dataTrees.set(`${APP}_data`, {
+		files: 2,
+		bytes: 20,
+		content: "newer db",
+	});
+	await settle();
+	expect(await contentOf("db", DB)).toBe("newer db");
+	expect(olds()).toEqual(["disk1 unused null", "disk1 unused null"]);
 });
 
 test("ended by the owner after it wrote on its old place: it stays there, and no copy is said to be the older one", async () => {
@@ -337,6 +571,52 @@ test("the other copy is not offered while the data can be reached, nor used whil
 	rig.disks.disk1.state = "readonly" as never;
 	expect((await data.view(APP)).other).toMatchObject({ older: true });
 	await expect(data.useOther(APP)).rejects.toThrow(/Stop it first/);
+});
+
+describe("the other copy is taken on purpose", () => {
+	const away = async () => {
+		await app(true, true);
+		expect((await rig.move({ to: "disk2" }))?.state).toBe("succeeded");
+		rig.disks.disk2.state = "missing" as never;
+		return new StackData({
+			moves: rig.moves,
+			sizes: async () => ({}),
+			system: async () => null,
+		});
+	};
+
+	test("asked for twice at once: one of them does it", async () => {
+		const data = await away();
+		const done = await Promise.allSettled([
+			data.useOther(APP),
+			data.useOther(APP),
+		]);
+		expect(done.map((d) => d.status).sort()).toEqual(["fulfilled", "rejected"]);
+		expect(rig.moves.notes.list()).toEqual([]);
+		expect(olds()).toEqual(["disk2 tried here", "disk2 tried here"]);
+	});
+
+	test("one that may be half made is not offered: of a move of another version, ended by the owner", async () => {
+		const data = await away();
+		expect((await data.view(APP)).other).not.toBeNull();
+		for (const old of rig.moves.store.olds()) {
+			rig.moves.store.dropOld(old.id);
+			rig.moves.store.putOld({ ...old, why: "tried", ran: null });
+		}
+		expect((await data.view(APP)).other).toBeNull();
+		await expect(data.useOther(APP)).rejects.toThrow(/no other copy/);
+	});
+
+	test("its own disk goes away meanwhile: that is what is said", async () => {
+		await away();
+		const [copy] = rig.moves.store.olds();
+		const at = rig.moves.situation(rig.row());
+		if (!copy || !at) throw new Error("no copy");
+		rig.disks.disk1.state = "missing" as never;
+		await expect(
+			rig.moves.useOther(rig.row(), at, rig.moves.store.olds()),
+		).rejects.toThrow(/other copy of shop cannot be reached any more/);
+	});
 });
 
 test("Docker starts the app on the new place while it goes back: it stays there with what it wrote", async () => {

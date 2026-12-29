@@ -75,8 +75,10 @@ itself, five times a minute apart; after that the move is ended (see below), and
 **Docker can start an app that is off.** A container with `restart: always` that was stopped is started by Docker itself when Docker starts:
 after a power cut, a restart of the server or an update of Docker. That also goes for an app you had stopped, or neod for a move. Until the
 switch is done only the old place can be written to that way, and neod looks at Docker's start times: when the app ran there in between, the
-move is given up and the app keeps its old place, also when the disk of that place is away then. Where neod cannot tell, the Storage tab
-says that the copy the app does not use may be the newer one.
+move is given up and the app keeps its old place, also when the disk of that place is away then. When Docker cannot tell, or the power went
+during the switch, neod compares both copies once more. The app is off for that, about as long as the first check took. Are they not the
+same, or can they not be compared, it goes back to the old place. Only when the disk of the old place is away by then does the app stay on
+the new one without that check: the job, neod's log and the Storage tab then say that the copy left there may be the newer one.
 
 **After a power cut** neod looks at the move when it starts, starts what ran before and waits up to five minutes for it. When the cut came
 while Docker was replacing a container of the app, its container may keep a name with 12 characters in front, like `0123456789ab_app-db-1`.

@@ -298,19 +298,17 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 	});
 	let counter = 0;
 
+	/** Who listens with `follow`. The daemon's own start ends what they are told live. */
+	const liveFollowers = new Set<{
+		onEvent(e: DockerEvent): void;
+		end(): void;
+	}>();
 	const emit = (event: DockerEvent) => {
+		for (const f of liveFollowers) f.onEvent(event);
 		for (const listener of [...listeners])
 			queueMicrotask(() => listener(event));
 	};
-	/** What the daemon still knows; it forgets it with its own start. */
-	let past: {
-		action: string;
-		id: string;
-		project: string | null;
-		at: number;
-	}[] = [];
-	const emitContainer = (action: string, c: Ctr) => {
-		past.push({ action, id: c.id, project: c.project, at: clock() });
+	const emitContainer = (action: string, c: Ctr) =>
 		emit({
 			type: "container",
 			action,
@@ -319,7 +317,6 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 			project: c.project,
 			at: clock(),
 		});
-	};
 
 	function addImage(ref: string, megabytes: number, digestSeed = ref): Img {
 		const tag = withTag(ref);
@@ -1833,13 +1830,34 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 		readVolumeCalls,
 		dataTrees,
 		volumeReadKills: killed,
-		async containerEvents(project, since) {
-			return past
-				.filter((e) => e.project === project && e.at >= since)
-				.map(({ action, id }) => ({ action, id }));
+		async follow() {
+			const starts = new Set<string>();
+			const removed = new Set<string>();
+			let over = false;
+			const f = {
+				onEvent(e: DockerEvent) {
+					if (e.type !== "container") return;
+					if (e.action === "start") starts.add(e.id);
+					if (e.action === "destroy") removed.add(e.id);
+				},
+				// it still hears of starts: the real one asks for those again
+				end() {
+					over = true;
+				},
+			};
+			liveFollowers.add(f);
+			return {
+				started: (id: string) => starts.has(id),
+				toldRemoved: async (ids: string[]) =>
+					!over && ids.every((id) => removed.has(id)),
+				stop() {
+					over = true;
+					liveFollowers.delete(f);
+				},
+			};
 		},
 		restartDaemon() {
-			past = [];
+			for (const f of liveFollowers) f.end();
 			for (const c of containers.values())
 				if (["running", "paused", "restarting"].includes(c.state)) {
 					c.state = "exited";

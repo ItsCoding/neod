@@ -76,10 +76,7 @@ async function expectOld(label = ""): Promise<void> {
 	expect(JSON.stringify(rig.override()), label).not.toContain("/srv/disks");
 	await expectWhole(label);
 }
-/** `cut`: while the containers were replaced, perhaps. Then nobody can tell whether the app ran on its old place in between. */
-async function expectNew(label = "", cut = false): Promise<void> {
-	const [left] = rig.moves.store.olds();
-	const why = cut && left?.why === "tried" ? "tried" : "moved";
+async function expectNew(label = ""): Promise<void> {
 	const rows = rig.moves.store.rows(rig.row().id);
 	expect(rows.map((r) => [r.item, r.place]).sort(), label).toEqual(
 		[
@@ -99,8 +96,8 @@ async function expectNew(label = "", cut = false): Promise<void> {
 		label,
 	).toEqual(
 		[
-			[DATA, "system", VOLUME, null, why],
-			[FILES, "system", null, folder(), why],
+			[DATA, "system", VOLUME, null, "moved"],
+			[FILES, "system", null, folder(), "moved"],
 		].sort(),
 	);
 	expect(rig.moves.store.place(rig.row().id), label).toBe("disk1");
@@ -615,7 +612,7 @@ describe("a cut at any point", () => {
 					expect(next.h.service.busyByName().has(APP), label).toBe(false);
 					if (rig.moves.store.rows(rig.row().id).length > 0) {
 						moved += 1;
-						await expectNew(label, true);
+						await expectNew(label);
 					} else {
 						undone += 1;
 						// an app that has run on its new place is never put back by a neod that was not there
@@ -1248,7 +1245,7 @@ describe("the disk the data comes from dies during the switch", () => {
 				await next.h.jobs.startup();
 				await next.moves.recover();
 			} else expect((await moving)?.state).toBe("succeeded");
-			// after a cut nobody can tell whether the app ran on its old place while the containers were replaced
+			// after a cut nobody can tell whether the app ran on its old place while the containers were replaced, and that disk is gone
 			const why = how === "the server is cut" ? "tried" : "moved";
 			expect(places()).toEqual(["disk2", "disk2"]);
 			expect(await states()).toEqual(RUNNING);

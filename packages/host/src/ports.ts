@@ -1800,14 +1800,6 @@ export interface DockerDriver {
 	createNetwork(spec: NetworkSpec): Promise<void>;
 	removeNetwork(name: string): Promise<void>;
 	/**
-	 * What Docker still knows of what happened to the containers of a Compose project since then (UTC epoch ms), those that are gone
-	 * included. It keeps the last few hundred events, and none from before its own start.
-	 */
-	containerEvents?(
-		project: string,
-		since: number,
-	): Promise<{ action: string; id: string }[]>;
-	/**
 	 * Listens to what Docker does with containers from now on. Docker's own list of the past is not enough for that: it holds 256 events of
 	 * any kind, and a few health checks fill it in seconds.
 	 */
