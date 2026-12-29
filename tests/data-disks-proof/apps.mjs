@@ -376,7 +376,7 @@ cd "$m"; mkdir small; cd small; seq 1 20000 | xargs touch; chown -R 1000:1000 .`
 		() => {
 			const { jobId } = vm.neod("mutate", "disk.docker.move", {
 				to: "disk1",
-				stop: true,
+				stopApps: true,
 			});
 			const job = vm.neod("job", jobId);
 			assert.equal(job.state, "succeeded", JSON.stringify(job));

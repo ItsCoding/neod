@@ -172,7 +172,7 @@ systemctl enable --now nfs-server; exportfs -ra`);
 			);
 			const { jobId } = vm.neod("mutate", "disk.docker.move", {
 				to: "disk1",
-				stop: true,
+				stopApps: true,
 			});
 			const job = vm.neod("job", jobId);
 			group.note(job.log.join("\n"));

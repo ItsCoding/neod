@@ -107,7 +107,7 @@ grep -i -A8 'state lock' /root/install2.log | tail -n 40; systemctl get-default`
 			before = picture(vm);
 			const { jobId } = vm.neod("mutate", "disk.docker.move", {
 				to: "disk1",
-				stop: true,
+				stopApps: true,
 			});
 			const job = vm.neod("job", jobId, "1500");
 			group.note(job.log.join("\n"));
@@ -168,9 +168,10 @@ grep -i -A8 'state lock' /root/install2.log | tail -n 40; systemctl get-default`
 		"S5.3",
 		"the images back in the encrypted volume, and a locked start after it",
 		() => {
+			vm.neod("mutate", "disk.docker.removeCopy", { place: "system" });
 			const { jobId } = vm.neod("mutate", "disk.docker.move", {
 				to: "system",
-				stop: true,
+				stopApps: true,
 			});
 			const job = vm.neod("job", jobId, "1500");
 			group.note(job.log.join("\n"));

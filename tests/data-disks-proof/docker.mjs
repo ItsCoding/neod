@@ -65,7 +65,10 @@ docker build -q -t proof/${tag} /root/proof/${tag}`;
 
 const store = (vm) => vm.neod("query", "disk.docker.get");
 function move(vm, to) {
-	const { jobId } = vm.neod("mutate", "disk.docker.move", { to, stop: true });
+	const { jobId } = vm.neod("mutate", "disk.docker.move", {
+		to,
+		stopApps: true,
+	});
 	return vm.neod("job", jobId, "1500");
 }
 const unnamed = (vm, container) =>
@@ -271,7 +274,7 @@ function everyday(group, image) {
 		() => {
 			const refused = vm.neodTry("mutate", "disk.docker.move", {
 				to: "system",
-				stop: true,
+				stopApps: true,
 			});
 			group.note(`with the old copy still there: ${JSON.stringify(refused)}`);
 			assert(refused.error, "refused while the old copy is there");
@@ -504,7 +507,7 @@ function cuts(group, id, to, points) {
 				vm.waitNeod();
 				waitDocker(vm);
 				const begin = () =>
-					vm.neod("mutate", "disk.docker.move", { to, stop: true });
+					vm.neod("mutate", "disk.docker.move", { to, stopApps: true });
 				assert(
 					vm.cutWhen(condition, begin, { delayS }),
 					"the moment did not come",

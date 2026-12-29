@@ -130,6 +130,27 @@ jobs:
           retention-days: 7
 
   # The same feature on the dev target (loop devices, no restarts), as the full run does it (real-host.yml), but only its own files.
+  # what a fix of the product on this branch touches; the full run is not started for this branch
+  unit:
+    name: Unit tests near the fixes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: pnpm exec tsc -b
+      - run: pnpm exec tsc -p apps/server/tsconfig.test.json
+      - run: pnpm exec biome check apps/server/src tests .github
+      - run: >
+          pnpm exec vitest run --project unit apps/server/src/helper apps/server/src/disk
+          apps/server/src/machines apps/server/src/stacks/data apps/server/src/jobs/kinds
+
   dev-target:
     name: Dev target
     needs: plain
