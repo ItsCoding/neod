@@ -163,7 +163,7 @@ const VERBS: [string, (ops: Handlers) => Promise<unknown>, boolean][] = [
 
 describe("what must not be cut", () => {
 	const running = (rule: string): Record<string, StandInUnit> => ({
-		[rule.replace("*", "0123456789-abc-1.service")]: { active: "active" },
+		[rule.replaceAll("*", "0123456789-abc-1.service")]: { active: "active" },
 	});
 	for (const [name, ask, byWork] of VERBS) {
 		test.each(ROOT_RUN_RULES.map((r) => [r.unit, r.scope] as const))(
