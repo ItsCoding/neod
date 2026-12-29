@@ -404,6 +404,8 @@ export type DataDiskOrigin = z.infer<typeof DataDiskOrigin>;
 
 export const DataDiskView = z.strictObject({
 	slot: DataSlot,
+	/** neod's own id of the disk: what is said or kept about this disk names it, as another can get its place. */
+	diskId: DataDiskId,
 	name: DataDiskName,
 	path: z.string(),
 	state: DataDiskState,
@@ -488,6 +490,7 @@ export type DataDiskRenameInput = z.infer<typeof DataDiskRenameInput>;
 /** `disk.data.recoveryKey`: the owner wrote the recovery key down, or takes that back. The key is never part of it. */
 export const DataDiskKeyInput = z.strictObject({
 	slot: DataSlot,
+	diskId: DataDiskId,
 	written: z.boolean(),
 });
 export type DataDiskKeyInput = z.infer<typeof DataDiskKeyInput>;

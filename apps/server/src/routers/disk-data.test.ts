@@ -18,7 +18,7 @@ import { appOfProcedure, kindOfProcedure } from "../access/map.js";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
-import { audit, dataDiskKey } from "../db/schema.js";
+import { audit, dataDisk, dataDiskKey } from "../db/schema.js";
 import { createDataDisks } from "../disk/data-disks/wiring.js";
 import { listDrives } from "../disk/drives.js";
 import { JobService } from "../jobs/service.js";
@@ -150,6 +150,7 @@ describe("who may", () => {
 			() => c.data.list(),
 			() =>
 				c.data.peek({
+		const diskId = "a".repeat(32);
 					driveId: SPARE,
 					expect: "0".repeat(32),
 					partition: null,
@@ -167,8 +168,8 @@ describe("who may", () => {
 			() => c.data.clear({ slot: "disk1" }),
 			() => c.data.adopt({ slot: "disk1" }),
 			() => c.data.uses(),
-			() => c.data.recoveryKey({ slot: "disk1", written: true }),
-			() => c.data.recoveryKey({ slot: "disk1", written: false }),
+			() => c.data.recoveryKey({ slot: "disk1", diskId, written: true }),
+			() => c.data.recoveryKey({ slot: "disk1", diskId, written: false }),
 		];
 		for (const call of calls(s.caller({ session: null })))
 			await expect(call()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
@@ -482,8 +483,8 @@ describe("the recovery key", () => {
 				() => c.data.list(),
 				() => c.data.uses(),
 				() => c.data.peek({ ...at, partition: null }),
-				() => c.data.recoveryKey({ slot: "disk1", written: true }),
-				() => c.data.recoveryKey({ slot: "disk1", written: false }),
+				() => c.data.recoveryKey({ slot: "disk1", diskId, written: true }),
+				() => c.data.recoveryKey({ slot: "disk1", diskId, written: false }),
 				() => c.data.rename({ slot: "disk1", name: "Films" }),
 				() => c.data.stop({ slot: "disk1" }),
 				() => c.data.retry({ slot: "disk1" }),
@@ -516,6 +517,8 @@ describe("the recovery key", () => {
 			for (const form of FORMS) expect(everything).not.toContain(form);
 		},
 	);
+			const { diskId = "a".repeat(32) } =
+				db.select().from(dataDisk).get() ?? {};
 
 	test("saying it is written down is on record: who, and that it was taken back", async () => {
 		const s = rig("nowhere");
@@ -523,7 +526,8 @@ describe("the recovery key", () => {
 		confirmations = 1;
 		const { jobId } = await c.data.attach(await eraseInput(s, "erase sdb"));
 		await finished(s, jobId);
-		await c.data.recoveryKey({ slot: "disk1", written: true });
+		const { diskId = "" } = (await c.data.list()).disks[0] ?? {};
+		await c.data.recoveryKey({ slot: "disk1", diskId, written: true });
 		expect(db.select().from(dataDiskKey).all()).toEqual([
 			{
 				slot: "disk1",
@@ -531,7 +535,7 @@ describe("the recovery key", () => {
 				confirmedBy: "owner-1",
 			},
 		]);
-		await c.data.recoveryKey({ slot: "disk1", written: false });
+		await c.data.recoveryKey({ slot: "disk1", diskId, written: false });
 		expect(db.select().from(dataDiskKey).all()).toEqual([]);
 		expect(audits().slice(1)).toEqual([
 			["disk.data.recoveryKey", "disk1", { written: true }],
@@ -539,3 +543,4 @@ describe("the recovery key", () => {
 		]);
 	});
 });
+				diskId,

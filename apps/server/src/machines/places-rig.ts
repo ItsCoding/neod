@@ -57,6 +57,8 @@ export function rigDataDisks(disks: RigDisks) {
 				recoveryKey: null,
 				jobId: null,
 				connecting: false,
+				diskId: "a".repeat(32),
+				comesBack: true,
 				driveId: null,
 				totalBytes: 1000,
 				freeBytes: 600,

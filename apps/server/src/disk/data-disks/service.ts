@@ -349,7 +349,7 @@ export class DataDisks {
 		return (
 			row.finished &&
 			row.encrypted &&
-			this.deps.store.keyWrittenAt(row.slot) === null
+			this.deps.store.keyWrittenAt(row) === null
 		);
 	}
 
@@ -379,6 +379,7 @@ export class DataDisks {
 			readyAt: this.found.get(slot)?.readyAt ?? null,
 		};
 	}
+			diskId: row.diskId,
 
 	/** How the disk of a place is now; null when neod has none there. */
 	async lookAt(slot: DataSlot): Promise<DiskNow | null> {
@@ -496,6 +497,7 @@ export class DataDisks {
 			headerCopies: row.encrypted
 				? {
 						here: row.headerHere,
+			diskId: row.diskId,
 						// one on a share the backups have left does not count
 						share:
 							row.headerShare !== null &&
@@ -504,7 +506,7 @@ export class DataDisks {
 				: null,
 			recoveryKey:
 				row.encrypted && row.finished
-					? { confirmedAt: this.deps.store.keyWrittenAt(row.slot) }
+					? { confirmedAt: this.deps.store.keyWrittenAt(row) }
 					: null,
 			jobId: under?.jobId ?? null,
 			connecting:
@@ -781,7 +783,7 @@ export class DataDisks {
 	recoveryKey({ slot, written }: DataDiskKeyInput, by: string): void {
 		if (!this.finishedRow(slot).encrypted)
 			throw new NeoError("INVALID", "That disk is not encrypted");
-		if (written) this.deps.store.keyWritten(slot, this.deps.clock(), by);
+		if (written) this.deps.store.keyWritten(row, this.deps.clock(), by);
 		else this.deps.store.keyOpen(slot);
 	}
 
