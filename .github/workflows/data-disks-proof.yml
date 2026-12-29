@@ -258,7 +258,7 @@ jobs:
     strategy:
       fail-fast: false
       # the other pull requests keep their runners
-      max-parallel: 8
+      max-parallel: 13
       matrix:
         group: ${{ fromJSON(needs.plain.outputs.groups) }}
     steps:
