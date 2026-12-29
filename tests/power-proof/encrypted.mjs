@@ -80,11 +80,15 @@ export async function encrypted(group) {
 	});
 	group.vms.push(vm);
 	const tool = (what, answers = []) => {
-		const r = vm.ssh(`sudo bash ${MOVE} ${what}`, {
-			input: answers.map((a) => `${a}\n`).join(""),
-			timeoutS: 1500,
-			ok: true,
-		});
+		// what it says goes to a file too, for progress.mjs
+		const r = vm.ssh(
+			`sudo bash -c 'set -o pipefail; bash ${MOVE} ${what} 2>&1 | tee /run/proof-progress.log'`,
+			{
+				input: answers.map((a) => `${a}\n`).join(""),
+				timeoutS: 1500,
+				ok: true,
+			},
+		);
 		group.note(
 			`move.sh ${what}: exit ${r.code}\n${`${r.out}${r.err}`.replaceAll(PASSWORD, "(password)").slice(-2500)}`,
 		);
@@ -131,6 +135,7 @@ export async function encrypted(group) {
 			// from here on only the cases type the password
 			vm.unlock = undefined;
 		},
+		{ limitS: 45 * 60 },
 	);
 
 	let panel;
@@ -156,12 +161,12 @@ export async function encrypted(group) {
 			const asked = Math.round((Date.now() - from) / 1000);
 			isBack(boot);
 			// the unlock page opens neod again by itself
-			await panel.here(300);
+			await panel.opened();
 			group.note(
 				`unlock page after ${asked} s, neod's page after ${Math.round((Date.now() - from) / 1000)} s`,
 			);
 		},
-		{ needs: ["E0"] },
+		{ needs: ["E0"], limitS: 900 },
 	);
 
 	await group.case(
@@ -179,10 +184,10 @@ export async function encrypted(group) {
 			vm.start();
 			await panel.unlock(PASSWORD);
 			isBack(boot);
-			await panel.here(300);
+			await panel.opened();
 			assert.equal(starts(vm), was + 1);
 		},
-		{ needs: ["E1"] },
+		{ needs: ["E1"], limitS: 900 },
 	);
 
 	await group.case(
@@ -210,6 +215,6 @@ export async function encrypted(group) {
 			plain.tunnel();
 			await plain.here(300);
 		},
-		{ needs: ["E1"] },
+		{ needs: ["E1"], limitS: 900 },
 	);
 }

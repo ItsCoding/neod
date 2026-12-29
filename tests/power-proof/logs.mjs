@@ -9,7 +9,19 @@ import { HERE } from "./vm.mjs";
 const LINES = 300_000;
 const NEEDLE = "power-proof-needle [old] at the far end";
 
-const readers = (vm) => Number(vm.sh("pgrep -xc journalctl || true"));
+/** Stops the next journalctl that reads entries in its middle (the helper looks for the words itself), so that it is still there when it is no longer wanted. */
+const hold = (vm) =>
+	vm.sh(`rm -f /run/proof-held; systemctl reset-failed proof-hold 2>/dev/null || true
+systemd-run --quiet --collect --expand-environment=no --unit=proof-hold bash -c 'until p="$(pgrep -af "^([^ ]*/)?journalctl " | grep -v list-boots | head -n 1 | cut -d" " -f1)"; [ -n "$p" ]; do sleep 0.01; done; kill -STOP "$p"; echo "$p" >/run/proof-held'`);
+const held = (vm) =>
+	Number(vm.until("a reading is held", "cat /run/proof-held", 30, 300));
+/** Sooner than the 25 seconds after which the helper ends a reading by itself. */
+const gone = (vm, pid) =>
+	eventually(
+		`journalctl ${pid} was ended`,
+		() => vm.try(`[ ! -d /proc/${pid} ]`).code === 0,
+		10,
+	);
 
 export async function logs(group) {
 	const vm = plainVm("logs", group);
@@ -53,35 +65,29 @@ chgrp systemd-journal "$dir/week.journal"; chmod 0640 "$dir/week.journal"; ls -l
 		"a line of nearly seven days ago is found, and the page says how far it looked",
 		async () => {
 			await openWeek();
+			let steps = 0;
+			const now = new Set();
+			let most = 0;
+			const isStep = (request) => request.url().includes("ops.journal.read");
+			page.on("request", (request) => {
+				if (!isStep(request)) return;
+				steps += 1;
+				now.add(request);
+				most = Math.max(most, now.size);
+			});
+			for (const over of ["requestfinished", "requestfailed"])
+				page.on(over, (request) => now.delete(request));
 			const from = Date.now();
 			await search(NEEDLE);
-			const found = list.getByText(NEEDLE).first();
-			const more = card.getByRole("button", { name: "Go on looking" });
-			let steps = 1;
-			for (; ; steps++) {
-				// either the line or the way on: never an empty list without a word
-				await found.or(more).first().waitFor({ timeout: 60_000 });
-				if (await found.isVisible()) break;
-				if (steps === 1)
-					group.note(
-						await card
-							.getByText(/Looked back to/)
-							.first()
-							.innerText(),
-					);
-				assert.ok(steps < 200, "not found after 200 steps");
-				await more.click();
-				await page.waitForTimeout(150);
-				await eventually(
-					"the step is over",
-					async () =>
-						(await found.isVisible()) ||
-						(await more.getAttribute("aria-busy").catch(() => null)) !== "true",
-				);
-			}
+			const said = card.getByText(/Looked back to .* Still looking\./).first();
+			await said.waitFor({ timeout: 60_000 });
+			group.note(await said.innerText());
+			// nobody presses anything
+			await list.getByText(NEEDLE).first().waitFor({ timeout: 200_000 });
 			group.note(
-				`found after ${steps} steps in ${Math.round((Date.now() - from) / 1000)} s, among ${LINES} lines`,
+				`found after ${steps} steps in ${Math.round((Date.now() - from) / 1000)} s, among ${LINES} lines, without a click`,
 			);
+			assert.equal(most, 1, "two steps ran at once");
 			assert.equal(
 				await list.getByRole("listitem").count(),
 				1,
@@ -93,25 +99,25 @@ chgrp systemd-journal "$dir/week.journal"; chmod 0640 "$dir/week.journal"; ls -l
 
 	await group.case(
 		"L2",
-		"a search that is replaced, and one whose page is closed, leave no journalctl behind",
+		"a reading nobody waits for is ended: the search is replaced, stopped, or the page is gone",
 		async () => {
 			await openWeek();
-			const old = "power-proof-nowhere";
-			await search(old);
-			const during = readers(vm);
+			hold(vm);
+			await search("power-proof-nowhere");
+			const replaced = held(vm);
 			await search(NEEDLE);
-			await card
-				.getByText(/Looked back to/)
-				.or(list.getByText(NEEDLE))
-				.first()
-				.waitFor({ timeout: 60_000 });
-			await eventually("no journalctl is left", () => readers(vm) === 0, 10);
-			await search(old);
-			const again = readers(vm);
+			await gone(vm, replaced);
+			// that one goes on by itself
+			hold(vm);
+			const stopped = held(vm);
+			await card.getByRole("button", { name: "Stop", exact: true }).click();
+			await gone(vm, stopped);
+			hold(vm);
+			await card.getByRole("button", { name: "Go on looking" }).click();
+			const left = held(vm);
 			await page.goto("about:blank");
-			await eventually("no journalctl is left", () => readers(vm) === 0, 5);
-			// a reading may be over before ssh has looked: said, not hidden
-			group.note(`journalctl seen during the readings: ${during}, ${again}`);
+			await gone(vm, left);
+			group.note(`journalctl ${replaced}, ${stopped} and ${left} were ended`);
 		},
 		{ needs: ["L0"] },
 	);

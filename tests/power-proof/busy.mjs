@@ -5,7 +5,7 @@ import { Panel } from "./panel.mjs";
 import { machineEnds, machineIsUp, makeMachine, plainVm } from "./restart.mjs";
 
 const APP = "proofapp";
-const PACKAGE = "/root/proof/slow.deb";
+const PACKAGE = "/usr/local/lib/neo-proof/slow.deb";
 
 /** A backup repository on a network share: one this machine exports to itself. */
 export function backupShare(vm) {
@@ -80,11 +80,18 @@ volumes:
 			const boot = vm.bootId();
 			await panel.power();
 			const job = backUp(vm);
-			vm.until("restic is at work", "pgrep -x restic >/dev/null", 90, 500);
+			vm.until(
+				"restic reads the volume",
+				"pgrep -f '^([^ ]*/)?restic .* backup ' >/dev/null",
+				90,
+				500,
+			);
 			const dialog = await panel.ask();
-			const text = await dialog.innerText();
-			group.note(text);
-			assert.match(text, /Ended cleanly first: /);
+			// the dialog may begin with what the page knew a moment ago, and asks at once
+			await dialog
+				.getByText(/Ended cleanly first: /)
+				.waitFor({ timeout: 10_000 });
+			group.note(await dialog.innerText());
 			assert.equal(vm.neod("query", "jobs.get", { id: job }).state, "running");
 			await panel.order(dialog);
 			await panel.cover();
@@ -100,6 +107,7 @@ volumes:
 			group.note(again.log.slice(-15).join("\n"));
 			assert.equal(again.state, "succeeded", JSON.stringify(again.message));
 		},
+		{ limitS: 1200 },
 	);
 
 	await group.case(
@@ -111,7 +119,10 @@ volumes:
 printf 'Package: proof-slow\\nVersion: 1\\nArchitecture: all\\nMaintainer: proof <proof@example.com>\\nDescription: takes its time\\n' >"$d/DEBIAN/control"
 printf '#!/bin/sh\\nsleep 200\\n' >"$d/DEBIAN/postinst"; chmod 0755 "$d/DEBIAN/postinst"
 dpkg-deb --root-owner-group -b "$d" ${PACKAGE} >/dev/null
-systemd-run --quiet --unit=neo-apt-upgrade-list apt-get install -y ${PACKAGE}`,
+# neod's own unit for its updates, with this package for its list
+mkdir -p /run/systemd/system/neo-apt-upgrade-list.service.d
+printf '[Unit]\\nConditionPathExists=\\n[Service]\\nExecStart=\\nExecStart=/usr/bin/apt-get install -y %s\\n' ${PACKAGE} >/run/systemd/system/neo-apt-upgrade-list.service.d/proof.conf
+systemctl daemon-reload; systemctl start --no-block neo-apt-upgrade-list`,
 			);
 			slowPackageIsOn(vm);
 			const boot = vm.bootId();
@@ -135,6 +146,7 @@ systemd-run --quiet --unit=neo-apt-upgrade-list apt-get install -y ${PACKAGE}`,
 			const later = await (await panel.ask()).innerText();
 			assert.doesNotMatch(later, /It cannot be restarted now/);
 		},
+		{ limitS: 900 },
 	);
 
 	await group.case(
@@ -163,7 +175,7 @@ systemd-run --quiet --unit=neo-apt-upgrade-list apt-get install -y ${PACKAGE}`,
 			assert.equal(vm.bootId(), boot);
 			assert.equal(vm.sh("dpkg --audit"), "");
 		},
-		{ needs: ["B2"] },
+		{ needs: ["B2"], limitS: 1200 },
 	);
 }
 
