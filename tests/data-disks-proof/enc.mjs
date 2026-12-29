@@ -751,8 +751,8 @@ rm ${KEYS}/disk1.header; sudo -u neo cp '${copy}' /tmp/copy`);
 			vm.sh(
 				`cryptsetup luksHeaderRestore --batch-mode ${part} --header-backup-file /root/disk1.header; systemctl start srv-disks-disk1.mount`,
 			);
-			if (listed(vm).state !== "ready")
-				vm.neod("mutate", "disk.data.retry", { slot: "disk1" });
+			// "Use again": the list says "ready" as soon as it is mounted, but the mark of "Stop using" would keep it off after a restart
+			vm.neod("mutate", "disk.data.retry", { slot: "disk1" });
 			waitState(vm, "ready");
 			assert.equal(vm.sh(`cat ${PLACE}/proof.txt`), "of the owner");
 			const again = vm.ssh("sudo neo disks header-backup disk1", { ok: true });
