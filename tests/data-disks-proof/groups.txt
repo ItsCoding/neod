@@ -26,6 +26,7 @@ apps-cut-idle
 apps-cut-stopped
 apps-cut-twin
 apps-cut-off
+apps-cut-off-unless
 apps-paused
 apps-kill
 drop

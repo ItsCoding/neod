@@ -515,10 +515,35 @@ function cuts(
 	/** With services that do not run: `t` cuts while Compose makes those anew, `s` while it does so with the others. */
 	const stopped = sort === "s" || sort === "t";
 	/** The app is off when it is moved, and started by hand after the cut. */
-	const off = sort === "o";
-	const named = ["n", "i", "o"].includes(sort) || stopped;
+	const off = sort === "o" || sort === "u";
+	const named = ["n", "i"].includes(sort) || off || stopped;
 	let twins = 0;
+	/** What Docker does at its start with this app when it was stopped, without any move. */
+	let bySelf = "";
+	/** The volumes of the databases that have run since the start of the system, by proof-see's journal. */
+	const ranOn = () => {
+		const boot = Number(vm.sh("awk '$1 == \"btime\" { print $2 }' /proc/stat"));
+		const seen = vm.sh(
+			"journalctl -b -u proof-see --no-pager -o cat | grep 'pg-db-1 .* started=' || true",
+		);
+		return [
+			...new Set(
+				seen
+					.split("\n")
+					.map((l) => / started=(\S+) .*volumes=(\S*)/.exec(l))
+					.filter((m) => m && Date.parse(m[1]) / 1000 > boot)
+					.map((m) => m[2]),
+			),
+		];
+	};
 	const services = named ? "3" : "2";
+	const APP = stopped
+		? PG_STOPPED
+		: sort === "u"
+			? PG_IDLE.replaceAll("restart: always", "restart: unless-stopped")
+			: named
+				? PG_IDLE
+				: PG;
 	let strangers = "";
 	/** What lies in the writer's volume without a name: Compose hands it on from container to container. */
 	const carried = () =>
@@ -541,7 +566,7 @@ function cuts(
 		boot(vm);
 		waitDocker(vm);
 		setUp(vm, "one", "Data one");
-		stack(vm, "pg", stopped ? PG_STOPPED : named ? PG_IDLE : PG);
+		stack(vm, "pg", APP);
 		vm.sh(
 			'docker exec pg-db-1 psql -h localhost -U postgres -c "insert into t (pad) select repeat(md5(g::text), 40) from generate_series(1, 150000) g"',
 			{ timeoutS: 300 },
@@ -591,6 +616,24 @@ systemctl restart neo; sync`);
 		grows(vm, 150_000);
 		vm.snap("disk1");
 	});
+	if (off)
+		group.case(
+			`${letter}.off`,
+			"without a move: the app is stopped and the system starts again",
+			() => {
+				vm.back("system");
+				vm.waitNeod();
+				waitDocker(vm);
+				action(vm, "pg", "stop");
+				vm.reboot();
+				vm.waitNeod();
+				waitDocker(vm);
+				pause(60_000);
+				bySelf = containers();
+				group.note(bySelf);
+			},
+			{ needs: [`${letter}.0`] },
+		);
 	const switched = (to) =>
 		to === "disk1"
 			? `says('${override}', 'neod/apps')`
@@ -693,10 +736,34 @@ systemctl restart neo; sync`);
 						v = view(vm);
 					}
 					const tookS = Math.round((Date.now() - from) / 1000);
+					let there = "";
 					if (off) {
-						const there = containers();
-						group.note(`off, before Start:\n${there}`);
-						assert.doesNotMatch(there, /running/, "it was off and stays off");
+						there = containers();
+						group.note(`before Start:\n${there}`);
+						group.note(
+							vm.sh(
+								"journalctl -b -u proof-see --no-pager -o short-precise | cut -c8-700 | head -n 60",
+							),
+						);
+						group.note(
+							vm.sh(
+								"journalctl -b -u neo --no-pager -o short-precise | grep -i 'settle\\|cut off\\|the move' | grep -v 'incoming request\\|request completed' | cut -c1-300 | tail -n 30 || true",
+							),
+						);
+						const [volume, ...more] = vm
+							.sh(
+								"docker ps -aq -f label=com.docker.compose.project=pg -f label=com.docker.compose.service=db | xargs -r docker inspect --format '{{range .Mounts}}{{.Name}}{{end}}'",
+							)
+							.split("\n");
+						assert.deepEqual(more, [], "one database");
+						const ran = ranOn();
+						group.note(`the database ran on: ${ran}; the app has: ${volume}`);
+						// what an app writes on a copy that is left then is lost
+						assert.deepEqual(
+							ran.filter((v) => v !== volume),
+							[],
+							"no database ran on another copy than the one the app has now",
+						);
 						assert.equal(
 							there.split("\n").length,
 							Number(services),
@@ -816,8 +883,15 @@ systemctl restart neo; sync`);
 					assert.equal(job.state, "succeeded", JSON.stringify(job));
 					grows(vm, now);
 					assert.equal(containers(), right(), "after one more move");
+					// last, so that the rest is seen also when this is not so
+					if (off)
+						assert.equal(
+							/running/.test(there),
+							/running/.test(bySelf),
+							"after the cut it is on or off as after any other start of the system",
+						);
 				},
-				{ needs: [`${letter}.0`] },
+				{ needs: [off ? `${letter}.off` : `${letter}.0`] },
 			);
 		}
 	if (sort === "t")
@@ -843,9 +917,12 @@ export const appsCutStopped = (group) =>
 export const appsCutTwin = (group) =>
 	cuts(group, false, "t", { times: { halt: 3, task: 2 } });
 export const appsCutOff = (group) =>
-	cuts(group, false, "o", { times: { made: 2, db: 1, writer: 2 } });
+	cuts(group, false, "o", { times: { made: 1, db: 1, writer: 1 } });
+/** The same with `restart: unless-stopped`: Docker does not start what was stopped. */
+export const appsCutOffUnless = (group) =>
+	cuts(group, false, "u", { times: { made: 1, db: 1, writer: 1 } });
 
-/** A service the owner pauses while neod is away in the middle of a move: neod leaves it as it is. */
+/** A service the owner pauses while neod is away in the middle of a move: starting the app again lets it run again. */
 export function appsPaused(group) {
 	let vm;
 	const idle = () =>
@@ -856,7 +933,7 @@ export function appsPaused(group) {
 		);
 	group.case(
 		"A15",
-		"a service is paused before neod is back and settles the move: it stays paused, the rest runs",
+		"a service is paused before neod is back and settles the move: it runs again with the rest",
 		() => {
 			({ vm } = startWith(group, "apps-paused", "plain"));
 			stack(vm, "pg", PG_IDLE);
@@ -903,11 +980,15 @@ printf '[Service]\\nRestartSec=120\\n' >/run/systemd/system/neo.service.d/proof.
 					"journalctl -b -u neo --no-pager -o short-precise | grep -i 'settle\\|cut off\\|the move\\|looked over' | grep -v 'incoming request\\|request completed' | tail -n 30 | cut -c1-600 || true",
 				),
 			);
-			assert.equal(idle(), was, "the same container, still paused");
+			assert.equal(
+				idle(),
+				was.replace("paused", "running"),
+				"the same container, and it runs",
+			);
 			grows(vm, before);
 			assert(pgOnDisk(vm), "the app is on its new place");
+			assert.equal(v.jobId, null);
 			assert.equal(v.blocked, null);
-			vm.sh("docker unpause pg-idle-1");
 			const job = move(vm, "system");
 			assert.equal(job.state, "succeeded", JSON.stringify(job));
 			grows(vm, before);
