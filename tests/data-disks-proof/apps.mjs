@@ -561,17 +561,33 @@ docker run -d --name other-stopped --label com.docker.compose.project=other --la
 			delayS,
 			null,
 		]);
-	// Compose has removed the old container, and the new one still has the name of the time between (F7)
+	const between = (service) => `container('[0-9a-f]{12}_pg-${service}-1')`;
+	/** The new container is made beside the old one; and the old one is removed, and the new one still has the name of the time between (F7). */
 	const names = (to) =>
-		Object.entries(sort === "i" ? { idle: 5 } : { db: 1, writer: 5 }).flatMap(
-			([service, times]) =>
-				Array.from({ length: times }, (_, i) => i + 1).map((n) => [
-					`the new ${service} has no name of its own yet (${n})`,
-					`${switched(to)} and container('[0-9a-f]{12}_pg-${service}-1') and not container('pg-${service}-1')`,
-					0,
-					null,
-				]),
+		(sort === "i"
+			? [["idle", 5, true]]
+			: [
+					["db", 2, false],
+					["db", 2, true],
+					["writer", 5, true],
+				]
+		).flatMap(([service, times, removed]) =>
+			Array.from({ length: times }, (_, i) => [
+				`${removed ? `the new ${service} has no name of its own yet` : `the new ${service} is made, the old one is there`} (${i + 1})`,
+				`${switched(to)} and ${between(service)} and ${removed ? "not " : ""}container('pg-${service}-1')`,
+				0,
+				null,
+			]),
 		);
+	/** Every container of the app but the one that ran and ended before: each service once, running, under its right name. */
+	const containers = () =>
+		vm.sh(
+			"docker ps -a --filter label=com.docker.compose.project=pg --format '{{.Names}} {{.State}}' | grep -v '^pg-once ' | sort",
+		);
+	const right = () =>
+		["db", ...(named ? ["idle"] : []), "writer"]
+			.map((service) => `pg-${service}-1 running`)
+			.join("\n");
 	const all = { "": points, f: closer, n: names, i: names }[sort];
 	let n = 0;
 	for (const to of sort ? ["system", "disk1"] : ["disk1", "system"])
@@ -686,10 +702,13 @@ docker run -d --name other-stopped --label com.docker.compose.project=other --la
 					assert.equal(v.place, at);
 					if (named) assert.equal(carried(), "carried");
 					if (side) assert.equal(at === to, side === "new");
+					const settled = containers();
 					// it goes on, and can be moved again
 					const job = move(vm, at === "disk1" ? "system" : "disk1");
 					assert.equal(job.state, "succeeded", JSON.stringify(job));
 					grows(vm, now);
+					assert.equal(containers(), right(), "after one more move");
+					assert.equal(settled, right(), "right after it was settled");
 				},
 				{ needs: [`${letter}.0`] },
 			);
