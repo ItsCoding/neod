@@ -495,7 +495,6 @@ describe("the sandbox of the copy", () => {
 		for (const action of ["copy", "compare", "discard", "look"] as const)
 			expect(sandboxOf(action, null)).toEqual(
 				expect.arrayContaining([
-					"RestrictAddressFamilies=none",
 					"RestrictNamespaces=yes",
 					"ProtectKernelTunables=yes",
 					"ProtectKernelModules=yes",
@@ -504,6 +503,16 @@ describe("the sandbox of the copy", () => {
 					"InaccessiblePaths=-/run/dbus -/run/systemd/private",
 				]),
 			);
+	});
+	// "none" is a word of unit files only: systemd refuses a transient unit with it, and then nothing of the store works at all
+	test("no socket can be made, said in a way systemd-run takes", () => {
+		for (const action of ["copy", "compare", "discard", "look"] as const) {
+			const props = sandboxOf(action, null);
+			expect(props.join("\n")).not.toMatch(/RestrictAddressFamilies/);
+			expect(props.join("\n")).toMatch(
+				/^SystemCallFilter=~.* socket socketcall$/m,
+			);
+		}
 	});
 	test("the comparison can write nothing at all", () => {
 		const props = sandboxOf("compare", null);

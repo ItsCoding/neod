@@ -220,7 +220,8 @@ const REFUSALS: Record<
  * CAP_SYS_ADMIN opens far more than that. The sandbox takes the ways it could be used: the calls for mounts, namespaces, swap and modules
  * are filtered, the kernel's settings and the control groups can only be read, the kernel's log and its modules are not there, there is
  * no socket to talk to anybody with, and systemd's and D-Bus's own are not there either. rsync needs none of it: its two halves
- * talk through a socketpair, which RestrictAddressFamilies= leaves alone.
+ * talk through a socketpair, which is another call than socket. (`RestrictAddressFamilies=none` would say the same, but only in a unit
+ * file: systemd refuses a transient unit with it.)
  */
 const CAPABILITIES: Record<StoreChildRequest["action"], string> = {
 	look: "CAP_DAC_READ_SEARCH",
@@ -247,13 +248,12 @@ export const sandboxOf = (
 		? ["DeviceAllow=char-* m", "DeviceAllow=block-* m"]
 		: []),
 	"RestrictNamespaces=yes",
-	"RestrictAddressFamilies=none",
 	"ProtectKernelTunables=yes",
 	"ProtectKernelModules=yes",
 	"ProtectKernelLogs=yes",
 	"ProtectControlGroups=yes",
 	"InaccessiblePaths=-/run/dbus -/run/systemd/private",
-	"SystemCallFilter=~@mount @swap @reboot @module @raw-io @debug @clock",
+	"SystemCallFilter=~@mount @swap @reboot @module @raw-io @debug @clock socket socketcall",
 	"SystemCallErrorNumber=EPERM",
 	"MemoryMax=50%",
 	...(writable === null ? [] : [`ReadWritePaths=${writable}`]),
