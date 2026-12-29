@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { stackDataId } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
+import { DataDiskStore } from "../../disk/data-disks/store.js";
 import { createStackDataDeleteJob } from "../../jobs/kinds/stack-data-delete.js";
 import type { JobImpl } from "../../jobs/service.js";
 import { opId, waitFor } from "../test-support.js";
@@ -163,6 +164,35 @@ describe("the app", () => {
 		rig.putBack("disk1");
 		expect(data.otherDisk(rig.row())).toBeNull();
 		expect((await act("up"))?.state).toBe("succeeded");
+	});
+
+	test("says what to do when the disk with its data is connected at another place", async () => {
+		await replaced();
+		const store = new DataDiskStore(rig.h.db);
+		store.remove("disk2");
+		store.add(
+			{
+				slot: "disk2",
+				diskId: "1".repeat(32),
+				name: "Archive",
+				fsType: "ext4",
+				fsUuid: null,
+				driveId: "x",
+				removable: false,
+				origin: "kept",
+				createdAt: 1,
+			},
+			{ finished: true },
+		);
+		const says = () => data.otherDisk(rig.row());
+		expect(says()).toContain(
+			`${ANOTHER}, not the one the data is on. That one is Archive, and it is at disk2 now. To bring it back to disk1, take both off the list (sudo neo disks forget disk2, then sudo neo disks forget disk1; the files stay on them) and set up Archive first, with its files kept`,
+		);
+		expect((await act("up"))?.message).toContain("To bring it back to disk1");
+		store.remove("disk1");
+		expect(says()).toContain(
+			"neod has no disk at the place disk1 now. The one with the data is Archive, and it is at disk2 now. To bring it back to disk1, take it off the list (sudo neo disks forget disk2; the files stay on it) and set it up again, with its files kept",
+		);
 	});
 
 	test("is not moved, not away from there and not onto the new disk", async () => {

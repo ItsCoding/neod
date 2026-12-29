@@ -322,6 +322,10 @@ A disk that you set up afterwards may get the same place (`/srv/disks/disk1`). I
 choose it, with the tick when it is not encrypted, and a stack that waited for the old one is not started on it by itself. Start the stack
 once its files are there.
 
+When you connect the **same disk** again with its files kept, neod knows it by the mark on it as long as an app's data, an old copy or Drop
+is still to be found there. It gets its place back when that is free, and what neod put there can be used again. When another disk has the
+place by then, it gets a free one, and the app says how to bring it back. Erased, it is a new disk.
+
 ### Take it out
 
 - **Stop using...** disconnects the disk until you press **Use again**, also over a restart of the server. Every file stays on it. While something runs on it the page names
@@ -444,8 +448,8 @@ on a disk anyone can read would protect nothing. A disk you keep with its files 
   end, with the disk connected already, it says so, and `sudo neo disks repair` takes the disk into neod's list.
 - **Forgetting a disk and uninstalling neod** close the disk and leave its keys, also with `--purge-data`: without them only the
   recovery key opens it. Remove them by hand when you do not need the disk. When another disk is set up at the same place, the older
-  keys go to `/etc/neo/disk-keys/old`. `sudo neo disks use-again` connects a forgotten disk again, at any free place, without the
-  recovery key.
+  keys go to `/etc/neo/disk-keys/old`. `sudo neo disks use-again` connects a forgotten disk again without the
+  recovery key, at any free place; when neod still knows what is on it and the place it had is free, only there.
 - A disk that is there and could not be opened shows in `sudo neo disks list`; `systemctl status neo-data-disk-open@disk1.service`
   says why.
 - **At the start of the system** a missing or broken data disk, encrypted or not, never stops it, but it can hold it up. The wait

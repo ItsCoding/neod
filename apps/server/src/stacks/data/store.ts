@@ -85,10 +85,18 @@ export class StackDataStore {
 	notHere({ place, disk }: OnDisk): string | null {
 		if (place === "system") return null;
 		const now = this.diskAt(place);
-		if (now === null) return `neod has no disk at the place ${place} now`;
-		return now === disk
-			? null
-			: `Another disk is at the place ${place} now, not the one the data is on`;
+		if (now === disk && now !== null) return null;
+		const why =
+			now === null
+				? `neod has no disk at the place ${place} now`
+				: `Another disk is at the place ${place} now, not the one the data is on`;
+		// forgotten and connected again while its place was taken: Docker's volumes name the place, so the disk has to go back there
+		const is = this.disks.list().find((r) => r.diskId === disk);
+		if (!is) return why;
+		const forget = (slot: string) => `sudo neo disks forget ${slot}`;
+		return now === null
+			? `${why}. The one with the data is ${is.name}, and it is at ${is.slot} now. To bring it back to ${place}, take it off the list (${forget(is.slot)}; the files stay on it) and set it up again, with its files kept`
+			: `${why}. That one is ${is.name}, and it is at ${is.slot} now. To bring it back to ${place}, take both off the list (${forget(is.slot)}, then ${forget(place)}; the files stay on them) and set up ${is.name} first, with its files kept`;
 	}
 
 	/** The same for one of Docker's volumes; null for one neod has not placed. */

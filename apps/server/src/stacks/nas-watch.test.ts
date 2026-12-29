@@ -354,9 +354,12 @@ describe("NasWatch and a data disk", () => {
 	/** When the disk that is at the place now was set up. */
 	let setUpAt: number;
 	let logged: string[];
+	/** The stack's data is on the very disk that is at the place now. */
+	let same: boolean;
 
 	beforeEach(() => {
 		disk = "ready";
+		same = false;
 		setUpAt = 0;
 		logged = [];
 		stopped = [];
@@ -372,6 +375,7 @@ describe("NasWatch and a data disk", () => {
 				depsOf: async (id) => deps[id] ?? [],
 				containers: async () => running.id1 ?? { total: 0, running: 0 },
 				busy: (name) => busy.has(name),
+				sameDisk: () => same,
 				up: async (name) => {
 					started.push(name);
 				},
@@ -429,6 +433,30 @@ describe("NasWatch and a data disk", () => {
 		disk = "ready";
 		await watching.tick();
 		expect(started).toEqual(["s-id1"]);
+	});
+
+	test("the disk it ran on was forgotten and set up again: it is started", async () => {
+		await watching.tick();
+		disk = "gone";
+		await watching.tick();
+		now += 60_000;
+		setUpAt = now;
+		disk = "ready";
+		same = true;
+		await watching.tick();
+		expect(started).toEqual(["s-id1"]);
+		expect(logged).toEqual([]);
+	});
+
+	test("the owner stopped it: it stays off, also on the disk it ran on", async () => {
+		await watching.tick();
+		wanted.stopped("id1", 1);
+		running.id1 = { total: 1, running: 0 };
+		now += 60_000;
+		setUpAt = now;
+		same = true;
+		await watching.tick();
+		expect(started).toEqual([]);
 	});
 
 	test("one that has long been wanted and was given a folder on a new disk comes back with that disk", async () => {
