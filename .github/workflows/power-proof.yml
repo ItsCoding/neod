@@ -3,17 +3,22 @@
 #
 #   image   builds the release of this commit and installs it in Debian's cloud image. The image is an artifact named after what it is made of; a run
 #           with the same sources takes the one of an earlier run.
-#   proof   one job per group of cases (tests/power-proof/groups.txt), each on its own copy. A commit message with [only: busy logs] runs those.
+#   proof   one job per group of cases (tests/power-proof/groups.txt), each on its own copy.
 #
-# It runs by hand (Actions > Power proof, or gh workflow run power-proof.yml --ref <branch>) and on a push to test/power-real only. No secrets:
-# everything the guests use is a test value (a throwaway ssh key for localhost, made-up passwords). A newer run of a branch ends the older one.
+# It is started by hand only:
+#   gh workflow run power-proof.yml --ref <branch> [-f groups='busy logs']
+# No secrets: everything the guests use is a test value (a throwaway ssh key for localhost, made-up passwords). A newer run of a branch ends the
+# older one.
 
 name: Power proof
 
 on:
   workflow_dispatch:
-  push:
-    branches: ["test/power-real"]
+    inputs:
+      groups:
+        description: "Groups, with a space between them (empty: all of tests/power-proof/groups.txt)"
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -43,11 +48,15 @@ jobs:
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          MESSAGE: ${{ github.event.head_commit.message }}
+          WANTED: ${{ inputs.groups }}
         run: |
           set -euo pipefail
-          only="$(sed -n 's/.*\[only: \([a-z ]*\)\].*/\1/p' <<<"$MESSAGE" | head -n 1)"
-          groups="$(grep -v '^#' tests/power-proof/groups.txt | jq -Rnc --arg only "$only" '($only | split(" ")) as $o | [inputs | select(length > 0) | select($only == "" or IN($o[]))]')"
+          [[ "$WANTED" =~ ^[a-z\ ]*$ ]] || { echo "::error::groups: small letters and spaces only"; exit 1; }
+          known="$(grep -v '^#' tests/power-proof/groups.txt)"
+          list="$(if [ -n "${WANTED// /}" ]; then tr -s ' ' '\n' <<<"$WANTED" | sed '/^$/d'; else echo "$known"; fi)"
+          unknown="$(grep -vxF "$known" <<<"$list" || true)"
+          [ -z "$unknown" ] || { echo "::error::no such group: ${unknown//$'\n'/ }"; exit 1; }
+          groups="$(jq -Rnc '[inputs | select(length > 0)]' <<<"$list")"
           # what the image is made of
           sources="$(git ls-tree -r HEAD -- apps packages install scripts package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json tests/apparmor-proof/run.sh tests/fakes/fake-cloudflare.ts tests/power-proof/base.mjs tests/power-proof/guest/make-machine.sh | grep -v '\.test\.ts')"
           name="power-proof-image-$(sha256sum <<<"$sources" | cut -c1-16)"
