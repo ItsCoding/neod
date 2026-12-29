@@ -357,10 +357,9 @@ describe("remove volumes", () => {
 describe("what counts as made by the app", () => {
 	const NO_RECORD = "web_data (neod has no record that this app made it)";
 	const CUT = "web_data (a deploy that was cut off may have made it)";
-	/** Compose works through the mounts in order: with its folder away, `up` fails before or after it makes the volume. */
+	/** Compose makes the volumes before any container: with its folder away, `up` fails after it made the volume. */
 	const mounts = (...list: string[]) =>
 		`services:\n  web:\n${image}    volumes:\n${list.map((m) => `      - ${m}\n`).join("")}volumes:\n  data:\n`;
-	const FAILS_BEFORE = mounts("./cfg:/cfg", "data:/data");
 	const FAILS_AFTER = mounts("data:/data", "./cfg:/cfg");
 
 	const folderAway = (away: boolean) =>
@@ -368,6 +367,19 @@ describe("what counts as made by the app", () => {
 			join(t.stacks.deps.roots.projects, "web", "cfg"),
 			away,
 		);
+	/** `up` fails before it makes anything, as when the network cannot be made. */
+	const upFails = (() => {
+		let real: MockDocker["compose"]["up"] | null = null;
+		return (fails: boolean) => {
+			const { compose } = docker();
+			if (fails) {
+				real = compose.up;
+				compose.up = async () => {
+					throw new Error("failed to create network web_default");
+				};
+			} else if (real) compose.up = real;
+		};
+	})();
 	const idle = () =>
 		waitFor(async () => !t.h.service.busyByName().has("web"), "idle");
 	async function redeploy(state = "succeeded") {
@@ -402,11 +414,11 @@ describe("what counts as made by the app", () => {
 		expect((await ended(jobId))?.state).toBe("interrupted");
 		await idle();
 	}
-	async function failedDeploy(compose: string) {
-		folderAway(true);
+	async function failedDeploy(compose: string, broken: (now: boolean) => void) {
+		broken(true);
 		await t.h.service.create(boxInput("web", { compose }));
 		await redeploy("failed");
-		folderAway(false);
+		broken(false);
 	}
 	async function stays(reason: string) {
 		const said = await deleted();
@@ -424,7 +436,7 @@ describe("what counts as made by the app", () => {
 	])(
 		"a deploy that failed before the volume, one made by hand, %s: it stays",
 		async (_what, again) => {
-			await failedDeploy(FAILS_BEFORE);
+			await failedDeploy(DATA, upFails);
 			expect(await names()).not.toContain("web_data");
 			await byHand("web_data", "web");
 			if (again) await redeploy();
@@ -434,22 +446,22 @@ describe("what counts as made by the app", () => {
 
 	test("the same for a volume a later revision adds", async () => {
 		await app(NONE);
-		await save(FAILS_BEFORE);
-		folderAway(true);
+		await save(DATA);
+		upFails(true);
 		await redeploy("failed");
-		folderAway(false);
+		upFails(false);
 		await byHand("web_data", "web");
 		await redeploy();
 		await stays(NO_RECORD);
 	});
 
 	test("removed by hand, not made again by a failed deploy, then made by hand: it stays", async () => {
-		await app(FAILS_BEFORE);
+		await app(DATA);
 		await act("down");
 		await docker().removeVolume("web_data");
-		folderAway(true);
+		upFails(true);
 		await redeploy("failed");
-		folderAway(false);
+		upFails(false);
 		await byHand("web_data", "web");
 		await redeploy();
 		await stays(NO_RECORD);
@@ -473,7 +485,7 @@ describe("what counts as made by the app", () => {
 	])(
 		"a deploy that failed after the volume, %s: it goes",
 		async (_what, again) => {
-			await failedDeploy(FAILS_AFTER);
+			await failedDeploy(FAILS_AFTER, folderAway);
 			expect(await names()).toContain("web_data");
 			if (again) await redeploy();
 			await goes();
