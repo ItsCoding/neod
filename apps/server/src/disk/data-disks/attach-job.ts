@@ -180,7 +180,7 @@ export function createDiskAttachJob(
 				const partition = DriveDevicePath.parse(target.partition);
 				const uuid = DataFsUuid.parse(target.uuid);
 				// the unit is about to name this file system
-				deps.store.update(p.slot, {
+				deps.store.updateDurably(p.slot, {
 					fsUuid: uuid,
 					driveId: target.driveId,
 					encrypted,

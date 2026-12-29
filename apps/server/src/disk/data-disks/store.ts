@@ -1,5 +1,6 @@
 import { DataSlot } from "@neo/shared";
 import { asc, eq } from "drizzle-orm";
+import { durably } from "../../db/durably.js";
 import type { Db } from "../../db/open.js";
 import { dataDisk, dataDiskKey } from "../../db/schema.js";
 
@@ -59,12 +60,21 @@ export class DataDiskStore {
 		return row ? rowOf(row) : null;
 	}
 
+	/** On disk before anything is done to the drive: a power cut does not take it back. */
 	add(row: NewDataDisk): void {
-		this.db.insert(dataDisk).values(row).run();
+		durably(this.db, () => this.db.insert(dataDisk).values(row).run());
 	}
 
 	update(slot: DataSlot, patch: DataDiskPatch): void {
 		this.db.update(dataDisk).set(patch).where(eq(dataDisk.slot, slot)).run();
+	}
+
+	/**
+	 * The same, for what a unit on the system is about to say too: on disk before the unit is. Without it a power cut can leave the unit
+	 * and take back the row, and the two then name different file systems.
+	 */
+	updateDurably(slot: DataSlot, patch: DataDiskPatch): void {
+		durably(this.db, () => this.update(slot, patch));
 	}
 
 	remove(slot: DataSlot): void {

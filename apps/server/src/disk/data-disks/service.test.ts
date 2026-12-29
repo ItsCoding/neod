@@ -712,6 +712,32 @@ describe("a set up that was cut off", () => {
 		]);
 	});
 
+	test("a power cut cannot take back the row once the drive is erased or the unit is written", async () => {
+		const events: string[] = [];
+		const s = setup({
+			call: (op) => {
+				if (op === "datadisk.erase" || op === "datadisk.attach")
+					events.push(op);
+				return undefined;
+			},
+		});
+		const input = await erase(s, SPARE, "Archive");
+		const pragma = db.$client.pragma.bind(db.$client);
+		vi.spyOn(db.$client, "pragma").mockImplementation((what, options) => {
+			if (what === "synchronous = FULL") events.push("synced write");
+			return pragma(what, options);
+		});
+		const { job } = await done(s, input);
+		expect(job?.state).toBe("succeeded");
+		expect(events).toEqual([
+			"synced write", // the entry
+			"datadisk.erase",
+			"synced write", // the id of the new file system, which the unit names too
+			"datadisk.attach",
+		]);
+		expect(pragma("synchronous", { simple: true })).toBe(1);
+	});
+
 	test("between the new table and the file system: the drive is not blank any more and is set up again", async () => {
 		const before: Setup = setup({
 			call: (asked, args) => {
