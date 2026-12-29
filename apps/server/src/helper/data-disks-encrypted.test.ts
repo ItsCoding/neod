@@ -138,6 +138,18 @@ describe("erasing on an encrypted system", () => {
 		expect(await erase(lock)).toMatchObject({ encrypted: false });
 	});
 
+	it("a look says beforehand whether an erased disk will be encrypted, or that nobody can tell", async () => {
+		const look = (r: ReturnType<typeof rig>) =>
+			r.drive("datadisk.peek", SDB, { partition: null });
+		const r = encrypted();
+		expect(await look(r)).toMatchObject({ encrypts: true });
+		r.world.noDm = true;
+		expect(await look(r)).toMatchObject({ encrypts: null });
+		expect(await look(rig(system(), photos(), blank()))).toMatchObject({
+			encrypts: false,
+		});
+	});
+
 	it("erases nothing when it cannot be told whether the system is encrypted", async () => {
 		const r = encrypted();
 		r.world.noDm = true;

@@ -4,13 +4,18 @@ import {
 	driveLayoutDigest,
 } from "@neo/shared";
 import { describe, expect, it } from "vitest";
+import type { MockDataDiskTroubles } from "./data-disks.js";
 import { createMockHelper } from "./helper.js";
 
 const DISK_ID = "c".repeat(32);
 const OTHER_FS = "0f0e0d0c-1111-2222-3333-444455556666";
 
-const rig = (encryptedSystem = false) => {
+const rig = (
+	encryptedSystem = false,
+	dataTroubles?: () => MockDataDiskTroubles,
+) => {
 	const helper = createMockHelper({
+		...(dataTroubles ? { dataTroubles } : {}),
 		dataStepMs: 0,
 		usbStick: true,
 		encryptedSystem,
@@ -241,5 +246,26 @@ describe("data disks of the mock host", () => {
 			await expect(unlock("disk1", fits)).rejects.toMatchObject({
 				code: "CONFLICT",
 			});
+	});
+
+	it("a disk can be pulled out, fail and come back", async () => {
+		let troubles: MockDataDiskTroubles = { slots: new Map(), peek: null };
+		const { helper, attach } = rig(false, () => troubles);
+		await attach("/dev/sdb");
+		const now = async () =>
+			(await helper.call("datadisk.status", {})).slots.find(
+				(s) => s.slot === "disk1",
+			);
+		troubles = { slots: new Map([["disk1", "read-only"]]), peek: null };
+		expect(await now()).toMatchObject({ mounted: true, readOnly: true });
+		troubles = { slots: new Map([["disk1", "missing"]]), peek: null };
+		expect(await now()).toMatchObject({ present: false, mounted: false });
+		await expect(
+			helper.call("datadisk.start", { slot: "disk1" }),
+		).rejects.toThrow("did not mount");
+		troubles = { slots: new Map(), peek: null };
+		expect(await now()).toMatchObject({ present: true, mounted: false });
+		await helper.call("datadisk.start", { slot: "disk1" });
+		expect(await now()).toMatchObject({ mounted: true, ours: true });
 	});
 });

@@ -201,9 +201,12 @@ import {
 	registerWallpaperRoutes,
 	WallpaperStore,
 } from "./desktop/wallpaper.js";
-import { dataDiskAttention } from "./disk/data-disks/attention.js";
+import {
+	dataDiskAttention,
+	dataDiskKeyAttention,
+} from "./disk/data-disks/attention.js";
 import { createBlockGate } from "./disk/data-disks/gate.js";
-import type { DataDisks, DiskUse } from "./disk/data-disks/service.js";
+import type { DataDisks, DiskUser } from "./disk/data-disks/service.js";
 import type { DockerStore } from "./disk/docker-store/service.js";
 import { createDockerStore } from "./disk/docker-store/wiring.js";
 import { createDriveHealth } from "./disk/health/wire.js";
@@ -1336,7 +1339,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	let stackMounts = deps.services?.stackMounts;
 	// A message when storage a stack needs is not ready (the same gate deploys and starts use); the backups ask it too.
 	let stackStorageGate: ((row: StackRow) => Promise<string | null>) | undefined;
-	let stackDiskUse: DiskUse | undefined;
+	let stackDiskUse: DiskUser | undefined;
 	let storageWatch: NasWatch | undefined;
 	if (stacks && dockerServices && !stackMounts && !deps.services?.stacks) {
 		const docker = dockerServices;
@@ -1387,6 +1390,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		const wanted = new NasWanted(deps.db, deps.clock);
 		// a data disk is not taken out of use under a stack that runs on it, or waits for it
 		stackDiskUse = {
+			kind: "app",
 			usedBy: async (slot) => [
 				...new Set([
 					...(await mounts.usersOfDisk(slot, (id) => wanted.has(id))),
@@ -3973,7 +3977,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			dataDisks?.seenNow() ?? [],
 			storageWatch?.waitingByDisk() ?? new Map(),
 		);
-	attentionSources.push(dataDiskItems);
+	attentionSources.push(dataDiskItems, () =>
+		dataDiskKeyAttention(dataDisks?.seenNow() ?? []),
+	);
 	const diskNotify = attachDiskNotify({
 		items: () => [...driveHealth.attention(), ...dataDiskItems()],
 		notify,

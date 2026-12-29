@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -12,12 +12,13 @@ import {
 	driveLayoutDigest,
 	NeoError,
 } from "@neo/shared";
+import { TRPCError } from "@trpc/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { appOfProcedure, kindOfProcedure } from "../access/map.js";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
-import { audit } from "../db/schema.js";
+import { audit, dataDiskKey } from "../db/schema.js";
 import { createDataDisks } from "../disk/data-disks/wiring.js";
 import { listDrives } from "../disk/drives.js";
 import { JobService } from "../jobs/service.js";
@@ -47,11 +48,13 @@ afterEach(() => {
 	rmSync(root, { recursive: true, force: true });
 });
 
-const setup = () => {
-	const helper = createMockHelper({
+const setup = (
+	helper = createMockHelper({
 		usbStick: true,
 		dataStepMs: 0,
-	}) as HelperClient;
+	}) as HelperClient,
+	log: (line: string) => void = () => {},
+) => {
 	const jobs = new JobService({
 		db,
 		root,
@@ -65,8 +68,8 @@ const setup = () => {
 		helper,
 		jobs,
 		clock: () => now++,
-		log: () => {},
-		onError: () => {},
+		log,
+		onError: (what, error) => log(`${what}: ${String(error)}`),
 		blocked: () => blocked,
 	});
 	const context = (over: Record<string, unknown> = {}) =>
@@ -163,6 +166,9 @@ describe("who may", () => {
 				}),
 			() => c.data.clear({ slot: "disk1" }),
 			() => c.data.adopt({ slot: "disk1" }),
+			() => c.data.uses(),
+			() => c.data.recoveryKey({ slot: "disk1", written: true }),
+			() => c.data.recoveryKey({ slot: "disk1", written: false }),
 		];
 		for (const call of calls(s.caller({ session: null })))
 			await expect(call()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
@@ -395,5 +401,141 @@ describe("format and partition", () => {
 		await expect(
 			s.caller().drive.format({ driveId: STICK } as never),
 		).rejects.toThrow(DRIVE_PAGE_OLD_MESSAGE);
+	});
+});
+
+// The recovery key opens the disk anywhere. It is made by root's side and shown by `sudo neo disks recovery-key`; the panel has
+// no way to it. Here the host knows one, and puts it wherever a host could let it slip.
+describe("the recovery key", () => {
+	const KEY = "417263-005478-220913-664125-118046-390027-551232-073491";
+	const FORMS = [KEY, KEY.replaceAll("-", ""), KEY.slice(0, 13)];
+	const rig = (slip: "nowhere" | "answers" | "errors") => {
+		const mock = createMockHelper({
+			usbStick: true,
+			dataStepMs: 0,
+			encryptedSystem: true,
+		});
+		const lines: string[] = [];
+		const helper = {
+			...mock,
+			async call(op: string, args: unknown, opts?: { onProgress?: unknown }) {
+				const say = opts?.onProgress as ((p: unknown) => void) | undefined;
+				if (slip === "answers") say?.({ step: "erase", recoveryKey: KEY });
+				if (
+					slip === "errors" &&
+					op !== "disk.drives" &&
+					op !== "datadisk.status"
+				)
+					throw new Error(`cryptsetup: ${KEY}`);
+				const answer = await mock.call(
+					op as never,
+					args as never,
+					opts as never,
+				);
+				return slip === "answers" && op.startsWith("datadisk.")
+					? { ...(answer as object), recoveryKey: KEY }
+					: answer;
+			},
+		} as HelperClient;
+		return { ...setup(helper, (line) => lines.push(line)), lines };
+	};
+
+	/** An error as it leaves the server. The text of one that is not neod's own stays in the server's log. */
+	const asTheBrowserSees = (error: unknown) => {
+		if (!(error instanceof TRPCError)) return null;
+		return appRouter._def._config.errorFormatter({
+			error,
+			type: "mutation",
+			path: undefined,
+			input: undefined,
+			ctx: undefined,
+			shape: {
+				message: error.message,
+				code: -32603,
+				data: { code: error.code, httpStatus: 500 },
+			},
+		});
+	};
+
+	test.each(["nowhere", "answers", "errors"] as const)(
+		"is in no answer, job, log, audit row or error (the host lets it slip: %s)",
+		async (slip) => {
+			const s = rig(slip);
+			const c = s.caller();
+			const said: unknown[] = [];
+			const attempt = async (call: () => Promise<unknown>) => {
+				try {
+					said.push(await call());
+				} catch (error) {
+					said.push(asTheBrowserSees(error));
+				}
+			};
+			confirmations = 1;
+			await attempt(async () => {
+				const started = await c.data.attach(await eraseInput(s, "erase sdb"));
+				await s.jobs.ended(started.jobId);
+				return started;
+			});
+			const drive = await s.drive(SPARE);
+			const at = { driveId: SPARE, expect: drive.expect };
+			for (const call of [
+				() => c.data.list(),
+				() => c.data.uses(),
+				() => c.data.peek({ ...at, partition: null }),
+				() => c.data.recoveryKey({ slot: "disk1", written: true }),
+				() => c.data.recoveryKey({ slot: "disk1", written: false }),
+				() => c.data.rename({ slot: "disk1", name: "Films" }),
+				() => c.data.stop({ slot: "disk1" }),
+				() => c.data.retry({ slot: "disk1" }),
+				() => c.data.eject({ slot: "disk1", ...at }),
+				() => c.data.adopt({ slot: "disk1" }),
+				() => c.data.clear({ slot: "disk1" }),
+				() => s.data.refresh(),
+				() => s.data.repair(),
+				async () => s.data.seenNow(),
+				async () => s.jobs.list(),
+			])
+				await attempt(call);
+			if (slip === "nowhere")
+				expect((await c.data.list()).disks).toMatchObject([
+					{ encrypted: true, name: "Films" },
+				]);
+			const tables = db.$client
+				.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+				.pluck()
+				.all() as string[];
+			const stored = tables.map((t) =>
+				db.$client.prepare(`SELECT * FROM "${t}"`).all(),
+			);
+			const files = readdirSync(root, { recursive: true, withFileTypes: true })
+				.filter((f) => f.isFile())
+				.map((f) => readFileSync(join(f.parentPath, f.name), "utf8"));
+			// what root's side says in an error is its own to keep clean (helper/disk-key-child.test.ts), and all the log can show
+			const log = slip === "errors" ? [] : s.lines;
+			const everything = JSON.stringify([said, stored, files, log]);
+			for (const form of FORMS) expect(everything).not.toContain(form);
+		},
+	);
+
+	test("saying it is written down is on record: who, and that it was taken back", async () => {
+		const s = rig("nowhere");
+		const c = s.caller();
+		confirmations = 1;
+		const { jobId } = await c.data.attach(await eraseInput(s, "erase sdb"));
+		await finished(s, jobId);
+		await c.data.recoveryKey({ slot: "disk1", written: true });
+		expect(db.select().from(dataDiskKey).all()).toEqual([
+			{
+				slot: "disk1",
+				confirmedAt: expect.any(Number),
+				confirmedBy: "owner-1",
+			},
+		]);
+		await c.data.recoveryKey({ slot: "disk1", written: false });
+		expect(db.select().from(dataDiskKey).all()).toEqual([]);
+		expect(audits().slice(1)).toEqual([
+			["disk.data.recoveryKey", "disk1", { written: true }],
+			["disk.data.recoveryKey", "disk1", { written: false }],
+		]);
 	});
 });

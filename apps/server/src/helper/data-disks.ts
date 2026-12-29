@@ -904,6 +904,7 @@ export function createDataDiskOpsModule(
 				marker: null,
 				// A table with no file system neod knows is nothing it can keep.
 				cannotKeep: !blank && withFs.length === 0 ? "type" : null,
+				encrypts: await volumes.rootEncrypted().catch(() => null),
 			};
 			if (partition === null) return nothingRead;
 			const sig = sigs.get(partition);

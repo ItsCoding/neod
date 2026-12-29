@@ -58,3 +58,19 @@ export function dataDiskAttention(
 		];
 	});
 }
+
+/** Home's reminder for each encrypted disk whose recovery key nobody has said to have written down. Never the key. */
+export function dataDiskKeyAttention(
+	disks: readonly DiskNow[],
+): AttentionItem[] {
+	return disks
+		.filter((disk) => disk.keyOpen)
+		.map((disk) => ({
+			id: `recovery-key:${disk.slot}`,
+			level: "warn",
+			title: `Write down the recovery key of the disk ${disk.name}`,
+			detail:
+				"Without it nobody can open the disk when this server breaks. The disk's card says how.",
+			href: "/disk/drives",
+		}));
+}

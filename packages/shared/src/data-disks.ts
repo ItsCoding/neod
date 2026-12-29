@@ -175,6 +175,8 @@ export const DataDiskPeekResult = z.strictObject({
 	marker: z.strictObject({ diskId: DataDiskId, slot: DataSlot }).nullable(),
 	/** Null when the files can be kept. */
 	cannotKeep: DataDiskKeepProblem.nullable(),
+	/** Whether a disk that is erased here is encrypted, which goes by the system alone; null when that could not be told. */
+	encrypts: z.boolean().nullable(),
 });
 export type DataDiskPeekResult = z.infer<typeof DataDiskPeekResult>;
 
@@ -415,6 +417,17 @@ export const DataDiskView = z.strictObject({
 	headerCopies: z
 		.strictObject({ here: z.boolean(), share: z.boolean() })
 		.nullable(),
+	/**
+	 * Whether the owner said that the recovery key is written down. The key itself is only ever shown in the terminal
+	 * (`recoveryKeyCommand`). Null for a disk that is not encrypted.
+	 */
+	recoveryKey: z
+		.strictObject({ confirmedAt: z.number().int().nonnegative().nullable() })
+		.nullable(),
+	/** The set up that runs for it now (`disk.attach`). */
+	jobId: z.string().nullable(),
+	/** It is there and being connected now; its file system may be looked through first, which can take minutes. */
+	connecting: z.boolean(),
 	removable: z.boolean(),
 	/** The drive it is on now; null when it is not there. */
 	driveId: DriveId.nullable(),
@@ -467,3 +480,32 @@ export const DataDiskRenameInput = z.strictObject({
 	name: DataDiskName,
 });
 export type DataDiskRenameInput = z.infer<typeof DataDiskRenameInput>;
+
+/** `disk.data.recoveryKey`: the owner wrote the recovery key down, or takes that back. The key is never part of it. */
+export const DataDiskKeyInput = z.strictObject({
+	slot: DataSlot,
+	written: z.boolean(),
+});
+export type DataDiskKeyInput = z.infer<typeof DataDiskKeyInput>;
+
+/** Something of neod that keeps things on a data disk, for a line with a link. */
+export const DataDiskUser = z.strictObject({
+	kind: z.enum(["machine", "app", "docker", "drop"]),
+	/** As the owner knows it; an app that is a stack is `stack <name>`. */
+	name: z.string(),
+	/** It uses the disk now, so the disk cannot be stopped; false for one that is off and still has its things there. */
+	now: z.boolean(),
+});
+export type DataDiskUser = z.infer<typeof DataDiskUser>;
+export const DataDiskUses = z
+	.array(z.strictObject({ slot: DataSlot, users: z.array(DataDiskUser) }))
+	.max(DATA_SLOTS.length);
+export type DataDiskUses = z.infer<typeof DataDiskUses>;
+
+// What the owner types on the server itself: keys never pass the panel.
+export const recoveryKeyCommand = (slot: DataSlot): string =>
+	`sudo neo disks recovery-key ${slot}`;
+export const headerBackupCommand = (slot: DataSlot): string =>
+	`sudo neo disks header-backup ${slot}`;
+export const diskAgainCommand = (slot: DataSlot, partition: string): string =>
+	`sudo neo disks use-again ${slot} ${partition}`;

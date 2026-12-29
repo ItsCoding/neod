@@ -192,18 +192,19 @@ export async function disksCommand(
 		onError: () => {},
 	});
 	disks.registerUser({
+		kind: "machine",
 		// where libvirt does not answer, nothing runs that neod could name: `--yes` still gets the disk off
 		usedBy: async (slot) =>
 			(await places.usedBy(slot)).filter((name) => name !== UNSEEN_MACHINES),
 		keptOn: (slot) => places.keptOn(slot),
 	});
-	disks.registerUser(appsOnDisk(db, deps.docker));
+	disks.registerUser({ kind: "app", ...appsOnDisk(db, deps.docker) });
 	let store: DockerPlace | undefined;
 	const dockerOn = async (slot: DataSlot) => {
 		store ??= (await deps.helper.call("docker.store.status", {})).place;
 		return store === slot ? ["Docker's images"] : [];
 	};
-	disks.registerUser({ usedBy: dockerOn, keptOn: dockerOn });
+	disks.registerUser({ kind: "docker", usedBy: dockerOn, keptOn: dockerOn });
 	const row = new DataDiskStore(db).get(command.slot);
 	if (row) {
 		await disks.forget(command.slot, { leave: command.yes });

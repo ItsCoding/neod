@@ -32,6 +32,7 @@ export function rigDataDisks(disks: RigDisks) {
 		state: disks[slot].state,
 		removable: false,
 		used: false,
+		keyOpen: false,
 		readyAt: 0,
 	});
 	return {
@@ -53,6 +54,9 @@ export function rigDataDisks(disks: RigDisks) {
 				encrypted: false,
 				locked: false,
 				headerCopies: null,
+				recoveryKey: null,
+				jobId: null,
+				connecting: false,
 				driveId: null,
 				totalBytes: 1000,
 				freeBytes: 600,

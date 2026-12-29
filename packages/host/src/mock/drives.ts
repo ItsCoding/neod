@@ -18,7 +18,11 @@ import {
 // stick that is plugged in (and with `data` a blank USB disk, to try the data disk flow). `changeable` and `lockedReason` are what the real helper's rule (`eligibility`) gives for these drives;
 // a test in apps/server checks that the two agree.
 
-import { createMockDataDisks, type MockDataDisks } from "./data-disks.js";
+import {
+	createMockDataDisks,
+	type MockDataDisks,
+	type MockDataDiskTroubles,
+} from "./data-disks.js";
 
 const GIB = 1000 ** 3;
 const MIB = 2 ** 20;
@@ -446,6 +450,8 @@ export interface MockDriveHostOptions {
 	blankDisk?: boolean;
 	/** How long each step of a mock data disk job takes (default 300 ms). */
 	dataStepMs?: number;
+	/** What is wrong with the data disks now (`NEO_MOCK_DATA_DISKS`). */
+	dataTroubles?: () => MockDataDiskTroubles;
 	/** The system is encrypted (`NEO_MOCK_DRIVES=encrypted`). */
 	encrypted?: boolean;
 	/** A system move in the mock host (`NEO_MOCK_SYSTEM_MOVE`): a second internal disk and a record. Default: none. */
@@ -701,7 +707,11 @@ export function createMockDriveHost(opts: MockDriveHostOptions): MockDriveHost {
 				} else baseLock[driveId] = reason;
 			},
 		},
-		{ stepMs: opts.dataStepMs ?? 300, encrypted: opts.encrypted === true },
+		{
+			stepMs: opts.dataStepMs ?? 300,
+			encrypted: opts.encrypted === true,
+			...(opts.dataTroubles ? { troubles: opts.dataTroubles } : {}),
+		},
 	);
 
 	return {

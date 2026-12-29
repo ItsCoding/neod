@@ -194,6 +194,7 @@ export const LOOKING: ReadonlySet<string> = new Set([
 	"devices.list",
 	"disk.compare",
 	"disk.data.list",
+	"disk.data.uses",
 	"disk.docker.get",
 	"disk.drives",
 	"disk.filesystems",

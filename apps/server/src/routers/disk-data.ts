@@ -1,17 +1,20 @@
 import {
 	DataDiskAttachInput,
 	DataDiskEjectArgs,
+	DataDiskKeyInput,
 	DataDiskList,
 	DataDiskPeekArgs,
 	DataDiskPeekResult,
 	DataDiskRenameInput,
 	DataDiskSlotArgs,
+	DataDiskUses,
 	DataSlot,
 	DriveEjectResult,
 	JobId,
 	NeoError,
 } from "@neo/shared";
 import { z } from "zod";
+import { actorName } from "../auth/audit.js";
 import type { Context } from "../context.js";
 import { checkTypedName } from "../disk/drive-actions.js";
 import {
@@ -44,6 +47,31 @@ export const dataDiskRouter = router({
 	list: panelProcedure
 		.output(DataDiskList)
 		.query(({ ctx }) => dataOf(ctx).list()),
+
+	/** What keeps things on each disk: asked beside the list, as it asks Docker and the machines. */
+	uses: panelProcedure
+		.output(DataDiskUses)
+		.query(({ ctx }) => dataOf(ctx).uses()),
+
+	/**
+	 * The owner wrote the recovery key of a disk down, or takes that back. The key is shown in the terminal only: nothing here
+	 * asks for it, carries it or says where it is.
+	 */
+	recoveryKey: panelProcedure
+		.input(DataDiskKeyInput)
+		.output(Ok)
+		.mutation(({ ctx, input }) =>
+			audited(
+				ctx,
+				"disk.data.recoveryKey",
+				input.slot,
+				{ written: input.written },
+				() => {
+					dataOf(ctx).recoveryKey(input, actorName(ctx));
+					return { ok: true as const };
+				},
+			),
+		),
 
 	/** Looks at a drive before the owner decides: read only, where nothing else sees it. */
 	peek: panelProcedure
