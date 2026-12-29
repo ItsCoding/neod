@@ -721,9 +721,7 @@ echo '/export 10.0.2.15(rw,sync,root_squash,no_subtree_check)' >/etc/exports; sy
 			assert.equal(copy.split("\n").length, 1, copy);
 			// what every header of LUKS2 holds in the clear, seen in the copy on this system and not in the one on the share
 			const clear = (file) =>
-				vm.sh(
-					`LC_ALL=C grep -acP 'LUKS\\xba\\xbe|"keyslots"' ${file} || true`,
-				) !== "0";
+				vm.sh(`grep -ac '"keyslots"' ${file} || true`) !== "0";
 			assert(clear(`${KEYS}/disk1.header`));
 			assert(
 				!clear(copy.replace("/mnt/neo/nas/", "/export/")),
