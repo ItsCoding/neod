@@ -97,7 +97,7 @@ step("packages of the proof", () =>
 	vm.sh(
 		`export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq jq sqlite3 psmisc nfs-kernel-server systemd-journal-remote >/dev/null
+apt-get install -y -qq attr acl jq sqlite3 psmisc nfs-kernel-server systemd-journal-remote >/dev/null
 systemctl disable --now nfs-server systemd-journal-remote.socket >/dev/null 2>&1 || true
 # Debian's own daily package runs are not to come between the cases: a restart is refused while one is on
 systemctl disable --now apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1

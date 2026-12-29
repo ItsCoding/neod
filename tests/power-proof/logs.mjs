@@ -9,7 +9,19 @@ import { HERE } from "./vm.mjs";
 const LINES = 300_000;
 const NEEDLE = "power-proof-needle [old] at the far end";
 
-const readers = (vm) => Number(vm.sh("pgrep -xc journalctl || true"));
+/** Stops the next journalctl that reads entries in its middle (the helper looks for the words itself), so that it is still there when it is no longer wanted. */
+const hold = (vm) =>
+	vm.sh(`rm -f /run/proof-held; systemctl reset-failed proof-hold 2>/dev/null || true
+systemd-run --quiet --collect --expand-environment=no --unit=proof-hold bash -c 'until p="$(pgrep -af "^([^ ]*/)?journalctl " | grep -v list-boots | head -n 1 | cut -d" " -f1)"; [ -n "$p" ]; do sleep 0.01; done; kill -STOP "$p"; echo "$p" >/run/proof-held'`);
+const held = (vm) =>
+	Number(vm.until("a reading is held", "cat /run/proof-held", 30, 300));
+/** Sooner than the 25 seconds after which the helper ends a reading by itself. */
+const gone = (vm, pid) =>
+	eventually(
+		`journalctl ${pid} was ended`,
+		() => vm.try(`[ ! -d /proc/${pid} ]`).code === 0,
+		10,
+	);
 
 export async function logs(group) {
 	const vm = plainVm("logs", group);
@@ -93,25 +105,25 @@ chgrp systemd-journal "$dir/week.journal"; chmod 0640 "$dir/week.journal"; ls -l
 
 	await group.case(
 		"L2",
-		"a search that is replaced, and one whose page is closed, leave no journalctl behind",
+		"a reading nobody waits for is ended: the search is replaced, or the page is gone",
 		async () => {
 			await openWeek();
-			const old = "power-proof-nowhere";
-			await search(old);
-			const during = readers(vm);
+			hold(vm);
+			await search("power-proof-nowhere");
+			const first = held(vm);
 			await search(NEEDLE);
+			await gone(vm, first);
 			await card
 				.getByText(/Looked back to/)
 				.or(list.getByText(NEEDLE))
 				.first()
 				.waitFor({ timeout: 60_000 });
-			await eventually("no journalctl is left", () => readers(vm) === 0, 10);
-			await search(old);
-			const again = readers(vm);
+			hold(vm);
+			await search("power-proof-nowhere");
+			const second = held(vm);
 			await page.goto("about:blank");
-			await eventually("no journalctl is left", () => readers(vm) === 0, 5);
-			// a reading may be over before ssh has looked: said, not hidden
-			group.note(`journalctl seen during the readings: ${during}, ${again}`);
+			await gone(vm, second);
+			group.note(`journalctl ${first} and ${second} were ended`);
 		},
 		{ needs: ["L0"] },
 	);

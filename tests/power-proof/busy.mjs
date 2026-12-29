@@ -80,11 +80,18 @@ volumes:
 			const boot = vm.bootId();
 			await panel.power();
 			const job = backUp(vm);
-			vm.until("restic is at work", "pgrep -x restic >/dev/null", 90, 500);
+			vm.until(
+				"restic reads the volume",
+				"pgrep -f '^([^ ]*/)?restic .* backup ' >/dev/null",
+				90,
+				500,
+			);
 			const dialog = await panel.ask();
-			const text = await dialog.innerText();
-			group.note(text);
-			assert.match(text, /Ended cleanly first: /);
+			// the dialog may begin with what the page knew a moment ago, and asks at once
+			await dialog
+				.getByText(/Ended cleanly first: /)
+				.waitFor({ timeout: 10_000 });
+			group.note(await dialog.innerText());
 			assert.equal(vm.neod("query", "jobs.get", { id: job }).state, "running");
 			await panel.order(dialog);
 			await panel.cover();
@@ -111,7 +118,7 @@ volumes:
 printf 'Package: proof-slow\\nVersion: 1\\nArchitecture: all\\nMaintainer: proof <proof@example.com>\\nDescription: takes its time\\n' >"$d/DEBIAN/control"
 printf '#!/bin/sh\\nsleep 200\\n' >"$d/DEBIAN/postinst"; chmod 0755 "$d/DEBIAN/postinst"
 dpkg-deb --root-owner-group -b "$d" ${PACKAGE} >/dev/null
-systemd-run --quiet --unit=neo-apt-upgrade-list apt-get install -y ${PACKAGE}`,
+systemd-run --quiet --unit=neo-apt-restart-services apt-get install -y ${PACKAGE}`,
 			);
 			slowPackageIsOn(vm);
 			const boot = vm.bootId();
