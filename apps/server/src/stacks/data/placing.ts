@@ -25,6 +25,7 @@ import {
 } from "./items.js";
 import type { PlacedData } from "./override.js";
 import type { OldRow, PlacedRow, StackDataStore } from "./store.js";
+import { usedVolumes } from "./volumes.js";
 
 // What a deploy does about the places of an app's data: what neod has placed stays there, whatever the compose file of the revision says,
 // and data that is new goes where the app's data goes. Data that is there already is never replaced by an empty place.
@@ -187,15 +188,6 @@ export async function placeForDeploy(
 	let volumes: Set<string> | null = null;
 	for (const piece of found.pieces) {
 		const row = rows.find((r) => r.item === piece.id);
-		// an app made again starts from the volume the one before it left: that is its data now, in its backups, and no old copy
-		if (piece.volume !== null && (row?.volume ?? null) === null)
-			for (const old of d.store.olds())
-				if (old.stackId !== stack.id && old.volume === piece.volume) {
-					d.store.dropOld(old.id);
-					log(
-						`${pieceName(piece)} starts from the volume ${piece.volume}, which was on the list of old copies`,
-					);
-				}
 		if (row) {
 			const placed = asPlaced(piece, row);
 			if (placed) out.push(placed);
@@ -246,4 +238,42 @@ export function dataPathsFor(
 	if (place !== "system" && /\bvolumes\b/.test(composeText))
 		paths.push(stackDataRoot(place));
 	return paths;
+}
+
+/**
+ * After `up`: an app that was made again runs on the volumes the one before it left. Those are its data now, in its backups, and no old
+ * copies. One of an app that is still there stays on the list, whoever else names it.
+ */
+export function takeOver(
+	store: StackDataStore,
+	stack: { id: string; name: string },
+	model: {
+		services: Record<string, unknown>;
+		volumes?: Record<string, unknown> | undefined;
+	},
+	/** Whether neod still has the app of this id. */
+	there: (stackId: string) => boolean,
+	log: (line: string) => void,
+): void {
+	const placed = new Set(
+		store.rows(stack.id).flatMap((r) => (r.volume === null ? [] : [r.item])),
+	);
+	const used = usedVolumes(model);
+	for (const [key, value] of Object.entries(model.volumes ?? {})) {
+		const def = (value ?? {}) as { name?: string; external?: unknown };
+		if (
+			def.external ||
+			!used.has(key) ||
+			placed.has(stackDataId("volume", key))
+		)
+			continue;
+		const name = def.name || `${stack.name}_${key}`;
+		for (const old of store.olds())
+			if (old.volume === name && !there(old.stackId)) {
+				store.dropOld(old.id);
+				log(
+					`${pieceName(old)} is in the volume ${name}, which was on the list of old copies`,
+				);
+			}
+	}
 }

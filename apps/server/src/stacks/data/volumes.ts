@@ -158,6 +158,22 @@ const texts = (of: unknown): Record<string, string> =>
 			)
 		: {};
 
+/** The volumes a service mounts, by their key in the file: Compose makes no others. */
+export const usedVolumes = (model: {
+	services: Record<string, unknown>;
+}): Set<string> =>
+	new Set(
+		Object.values(model.services).flatMap((service) => {
+			const mounts = (service as { volumes?: unknown } | null)?.volumes;
+			return (Array.isArray(mounts) ? mounts : []).flatMap(
+				(m: { type?: unknown; source?: unknown }) =>
+					m?.type === "volume" && typeof m.source === "string"
+						? [m.source]
+						: [],
+			);
+		}),
+	);
+
 /**
  * Before `up`: the volumes of the compose file Compose would not make. A volume with its labels for project and key and no hash (a kept copy
  * neod made, or one of an older Compose) stands for the key whatever its name is, and Docker then makes a plain one with the container: with
@@ -180,18 +196,9 @@ export async function readyNamed(
 		),
 	);
 	if (taken.size === 0) return;
-	const { services, volumes } = await merged();
-	const used = new Set(
-		Object.values(services).flatMap((service) => {
-			const mounts = (service as { volumes?: unknown }).volumes;
-			return (Array.isArray(mounts) ? mounts : []).flatMap(
-				(m: { type?: unknown; source?: unknown }) =>
-					m?.type === "volume" && typeof m.source === "string"
-						? [m.source]
-						: [],
-			);
-		}),
-	);
+	const model = await merged();
+	const { volumes } = model;
+	const used = usedVolumes(model);
 	for (const [key, value] of Object.entries(volumes ?? {})) {
 		const def = (value ?? {}) as {
 			name?: string;

@@ -20,6 +20,8 @@ import {
 import { recoverApplyState } from "../../stacks/apply-journal.js";
 import { boxOf } from "../../stacks/boxes.js";
 import { readTextOrNull, writeFileAtomic } from "../../stacks/compose-file.js";
+import { takeOver } from "../../stacks/data/placing.js";
+import { StackDataStore } from "../../stacks/data/store.js";
 import { type EnvHost, StackEnv } from "../../stacks/env.js";
 import { StackFiles } from "../../stacks/files-snapshot.js";
 import { HandOverOpen, handOver, thisMachine } from "../../stacks/hand-over.js";
@@ -336,6 +338,13 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 						},
 					},
 				});
+				takeOver(
+					new StackDataStore(deps.db),
+					row,
+					planned.input.frozen,
+					(id) => store.byId(id) !== null,
+					log,
+				);
 				settleDeploy(
 					deps.db,
 					ref,
