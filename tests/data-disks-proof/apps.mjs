@@ -701,14 +701,20 @@ systemctl restart neo; sync`);
 						);
 						assert.equal(theirs(), strangers, "no other container is touched");
 						if (stopped) {
-							// the switch itself makes every container anew; what counts is what the cut left
-							const left = vm.sh("cat /run/proof-first");
-							group.note(`${left}\n->\n${resting()}`);
-							assert.equal(
-								resting(),
-								left,
-								"what does not run is neither started nor made anew by the settling",
-							);
+							// finishing the switch may make them anew (move.ts, `forward`); started they must not be, and none may be missing
+							const left = vm.sh("cat /run/proof-first").split("\n");
+							const now = resting().split("\n");
+							group.note(`${left.join("\n")}\n->\n${now.join("\n")}`);
+							for (const service of ["halt", "task"])
+								assert(
+									now.some((c) => c.startsWith(`${service} `)),
+									`${service} has a container`,
+								);
+							for (const c of now)
+								assert(
+									left.includes(c) || c.split(" ")[2].startsWith("0001-"),
+									`what does not run is not started by the settling: ${c}`,
+								);
 						}
 						const neod = vm.sh(
 							"journalctl -b -u neo --no-pager -o short-precise | grep -i 'settle\\|never ran\\|cut off\\|the move' | grep -v 'incoming request\\|request completed' | cut -c8-420 | head -n 60 || true",

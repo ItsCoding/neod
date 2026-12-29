@@ -387,14 +387,16 @@ sed "s#<source file='[^']*'/>#<source file='$f'/>#" /root/proof/machine.xml >/ro
 					const end = Date.now() + 90_000;
 					while (!state(vm).startsWith("running") && Date.now() < end)
 						pause(2000);
-					const files = vm
-						.sh(
-							`ls ${HOME}/${NAME}* ${ON_DISK}/* /mnt/old/* 2>/dev/null || true`,
-						)
-						.split("\n")
-						.filter(Boolean);
+					const there = () =>
+						vm
+							.sh(
+								`ls ${HOME}/${NAME}* ${ON_DISK}/* /mnt/old/* 2>/dev/null || true`,
+							)
+							.split("\n")
+							.filter(Boolean);
 					const by = state(vm).startsWith("running") ? "by itself" : "by hand";
 					if (by === "by hand") {
+						const files = there();
 						group.note(
 							`off after the start, defined with ${fileOf(vm)}: ${files.map((f) => `${f} started ${starts(vm, f)} times`).join(", ")}`,
 						);
@@ -419,7 +421,8 @@ sed "s#<source file='[^']*'/>#<source file='$f'/>#" /root/proof/machine.xml >/ro
 						`${by}: ${file}, started ${starts(vm, file)} times; ${vm.sh(`ls ${HOME} ${ON_DISK}`).replaceAll("\n", " ")}`,
 					);
 					if (moved !== null) assert.equal(file !== old, moved);
-					for (const f of files)
+					// listed only now: neod removes an unfinished copy in the first seconds after the start
+					for (const f of there())
 						assert(
 							f === file || starts(vm, f) < starts(vm, file),
 							`it runs on the newest of its files, not on ${file} while ${f} is newer`,
