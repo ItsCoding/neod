@@ -116,6 +116,7 @@ const look = (over: Partial<DataDiskPeekResult> = {}): DataDiskPeekResult => ({
 	more: 4,
 	empty: false,
 	marker: null,
+	neod: null,
 	cannotKeep: null,
 	encrypts: false,
 	...over,

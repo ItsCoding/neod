@@ -82,6 +82,7 @@ describe("datadisk.peek", () => {
 			more: 3,
 			empty: false,
 			marker: null,
+			neod: null,
 			cannotKeep: null,
 			encrypts: false,
 		});
@@ -168,10 +169,31 @@ describe("datadisk.peek", () => {
 			empty: true,
 			marker,
 			neodTaken: false,
+			neod: null,
 			totalBytes: 1,
 			freeBytes: 1,
 		});
 		expect(await peek(r)).toMatchObject({ uuid: U_PHOTOS, marker });
+	});
+
+	it("says by kind what neod kept on it, also without a marker", async () => {
+		const r = rig();
+		r.world.child.set("peek", {
+			ok: true,
+			entries: [],
+			more: 0,
+			empty: true,
+			marker: null,
+			neodTaken: false,
+			neod: ["apps", "drop"],
+			totalBytes: 1,
+			freeBytes: 1,
+		});
+		expect(await peek(r)).toMatchObject({
+			empty: true,
+			neod: ["apps", "drop"],
+			cannotKeep: null,
+		});
 	});
 
 	it("says when something called neod is already on the disk", async () => {
@@ -183,6 +205,7 @@ describe("datadisk.peek", () => {
 			empty: true,
 			marker: null,
 			neodTaken: true,
+			neod: null,
 			totalBytes: 1,
 			freeBytes: 1,
 		});
@@ -732,6 +755,7 @@ describe("datadisk.attach", () => {
 			empty: true,
 			marker: null,
 			neodTaken: true,
+			neod: null,
 			totalBytes: 1,
 			freeBytes: 1,
 		});
@@ -748,6 +772,7 @@ describe("datadisk.attach", () => {
 			empty: true,
 			marker: { diskId: "d".repeat(32), slot: "disk1", fsUuid: U_PHOTOS },
 			neodTaken: false,
+			neod: null,
 			totalBytes: 1,
 			freeBytes: 1,
 		});
@@ -977,6 +1002,7 @@ describe("the check of a disk whose files are kept", () => {
 			empty: true,
 			marker: null,
 			neodTaken: true,
+			neod: null,
 			totalBytes: 1,
 			freeBytes: 1,
 		});

@@ -10,7 +10,7 @@ import {
 	type DataDiskFolderArgs,
 	DataDiskFs,
 	DataDiskId,
-	type DataDiskPeekResult,
+	DataDiskPeekResult,
 	type DataDiskSlotStatus,
 	DataFsUuid,
 	DataSlot,
@@ -227,6 +227,7 @@ const Look = z.strictObject({
 		.strictObject({ diskId: DataDiskId, slot: DataSlot, fsUuid: DataFsUuid })
 		.nullable(),
 	neodTaken: z.boolean(),
+	neod: DataDiskPeekResult.shape.neod,
 	totalBytes: z.number().nonnegative(),
 	freeBytes: z.number().nonnegative(),
 });
@@ -902,6 +903,7 @@ export function createDataDiskOpsModule(
 				more: 0,
 				empty: false,
 				marker: null,
+				neod: null,
 				// A table with no file system neod knows is nothing it can keep.
 				cannotKeep: !blank && withFs.length === 0 ? "type" : null,
 				encrypts: await volumes.rootEncrypted().catch(() => null),
@@ -944,6 +946,7 @@ export function createDataDiskOpsModule(
 				more: look.more,
 				empty: look.empty,
 				marker: look.marker,
+				neod: look.neod,
 				cannotKeep: look.neodTaken ? "folder" : null,
 			};
 		});

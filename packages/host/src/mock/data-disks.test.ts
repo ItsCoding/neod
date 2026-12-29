@@ -101,7 +101,7 @@ describe("data disks of the mock host", () => {
 				...forgotten.pin,
 				partition: null,
 			}),
-		).toMatchObject({ marker: { diskId: DISK_ID, slot: "disk1" } });
+		).toMatchObject({ marker: { diskId: DISK_ID, slot: "disk1" }, neod: null });
 		await expect(
 			attach("/dev/sdb", { diskId: "d".repeat(32) }),
 		).rejects.toMatchObject({ code: "CONFLICT" });

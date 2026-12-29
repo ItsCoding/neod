@@ -21,9 +21,11 @@ import {
 	DATA_DISK_MARKER,
 	DATA_DISK_PEEK_NAMES,
 	DATA_DISK_SUBFOLDERS,
+	DATA_DISK_THINGS,
 	DataDiskFolderArgs,
 	DataDiskFs,
 	DataDiskMarker,
+	DataDiskThing,
 	DataSlot,
 } from "@neo/shared";
 import { z } from "zod";
@@ -37,6 +39,8 @@ import { cleanText } from "./drives.js";
 const MAX_MARKER_BYTES = 4096;
 /** Names of a top folder that are counted; a disk with more has "this many or more". */
 const MAX_NAMES = 10_000;
+/** Names of neod's own folder on a disk that are looked at; it makes a handful there. */
+const MAX_NEOD_NAMES = 100;
 const MOUNT = "/usr/bin/mount";
 const UMOUNT = "/usr/bin/umount";
 /** What is in a top folder without being the owner's. */
@@ -107,6 +111,8 @@ export interface DiskLook {
 	empty: boolean;
 	marker: { diskId: string; slot: DataSlot; fsUuid: string } | null;
 	neodTaken: boolean;
+	/** Which kinds of things are in neod's own folder; null when it is not there, not neod's or has nothing in it. */
+	neod: DataDiskThing[] | null;
 	totalBytes: number;
 	freeBytes: number;
 }
@@ -201,14 +207,56 @@ async function folderTaken(root: string, rootUid: number): Promise<boolean> {
 	return info !== null && !(info.isDirectory() && info.uid === rootUid);
 }
 
-/** The names of a folder, at most `MAX_NAMES` of them. */
-async function names(root: string): Promise<string[]> {
+/** The names of a folder, at most `max` of them. */
+async function names(root: string, max = MAX_NAMES): Promise<string[]> {
 	const out: string[] = [];
 	for await (const entry of await opendir(root)) {
 		out.push(entry.name);
-		if (out.length >= MAX_NAMES) break;
+		if (out.length >= max) break;
 	}
 	return out;
+}
+
+/**
+ * What neod kept in its folder on the disk, by kind and without a name. It reads the names in that folder and one name of each folder below,
+ * and follows no link. What cannot be read counts as something: the owner may be about to erase it.
+ */
+async function neodThings(
+	root: string,
+	rootUid: number,
+): Promise<DataDiskThing[] | null> {
+	const neod = join(root, DATA_DISK_FOLDER);
+	if ((await lstatOrNull(neod)) === null || (await folderTaken(root, rootUid)))
+		return null;
+	const holds = async (path: string): Promise<boolean> => {
+		if (!(await lstat(path)).isDirectory()) return true;
+		const folder = await openFolder(path);
+		try {
+			return (await names(`/proc/self/fd/${folder.fd}`, 1)).length > 0;
+		} finally {
+			await folder.close();
+		}
+	};
+	const held = await openFolder(neod);
+	try {
+		const inside = `/proc/self/fd/${held.fd}`;
+		const there = await names(inside, MAX_NEOD_NAMES);
+		if (there.length === 0) return null;
+		const found = new Set<DataDiskThing>();
+		for (const name of there) {
+			const kind = DataDiskThing.safeParse(name).data ?? "other";
+			if (
+				!found.has(kind) &&
+				(await holds(join(inside, name)).catch(() => true))
+			)
+				found.add(kind);
+		}
+		// what was not looked at any more may hold something too
+		if (there.length >= MAX_NEOD_NAMES) found.add("other");
+		return DATA_DISK_THINGS.filter((kind) => found.has(kind));
+	} finally {
+		await held.close();
+	}
 }
 
 async function look(root: string, deps: DiskChildDeps): Promise<DiskLook> {
@@ -235,6 +283,7 @@ async function look(root: string, deps: DiskChildDeps): Promise<DiskLook> {
 				: null,
 		neodTaken:
 			marker.kind === "not-a-file" || (await folderTaken(root, deps.rootUid)),
+		neod: await neodThings(root, deps.rootUid),
 		totalBytes: space.total,
 		freeBytes: space.free,
 	};

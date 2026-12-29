@@ -164,6 +164,20 @@ export const DataDiskKeepProblem = z.enum([
 ]);
 export type DataDiskKeepProblem = z.infer<typeof DataDiskKeepProblem>;
 
+/**
+ * What neod keeps in its own folder on a data disk, by the folder's name there; `other` is what it has no word for. A look says only
+ * which kinds have something in them, never a name of an app, a machine or a file.
+ */
+export const DATA_DISK_THINGS = [
+	"apps",
+	"machines",
+	"docker",
+	"drop",
+	"other",
+] as const;
+export const DataDiskThing = z.enum(DATA_DISK_THINGS);
+export type DataDiskThing = z.infer<typeof DataDiskThing>;
+
 export const DataDiskPeekResult = z.strictObject({
 	/** No partition table and no file system anywhere on the drive: there is nothing to lose. */
 	blank: z.boolean(),
@@ -179,10 +193,12 @@ export const DataDiskPeekResult = z.strictObject({
 	entries: z.array(z.string().max(255)).max(DATA_DISK_PEEK_NAMES),
 	/** How many names there are besides those. */
 	more: z.number().int().nonnegative(),
-	/** Nothing in the top folder (`lost+found` does not count). */
+	/** Nothing of the owner's in the top folder: `lost+found` and neod's own things (`neod`) do not count. */
 	empty: z.boolean(),
 	/** The disk says it was a data disk of neod. */
 	marker: FoundMarker.nullable(),
+	/** What is in neod's own folder on it; null when that is not there or has nothing in it, not even an empty folder. */
+	neod: z.array(DataDiskThing).max(DATA_DISK_THINGS.length).nullable(),
 	/** Null when the files can be kept. */
 	cannotKeep: DataDiskKeepProblem.nullable(),
 	/** Whether a disk that is erased here is encrypted, which goes by the system alone; null when that could not be told. */
