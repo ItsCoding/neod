@@ -280,6 +280,7 @@ describe("neo disks", () => {
 					place: "disk1",
 					volume: "shop_db.disk1.1",
 					path: "/srv/disks/disk1/neod/apps/shop/db.1",
+					disk: f.db.select().from(dataDisk).get()?.diskId ?? null,
 					at: 1,
 				})
 				.run();
