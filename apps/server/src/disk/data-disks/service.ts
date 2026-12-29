@@ -57,6 +57,8 @@ export interface DiskUse {
 export interface DiskUser extends DiskUse {
 	/** What it is, for the line on the disk's card. */
 	readonly kind: DataDiskUser["kind"];
+	/** Old copies that lie there and that nothing uses: they are named before the disk is forgotten, for one may be the last. */
+	copiesOn?(slot: DataSlot): Promise<string[]>;
 	/** The disk at `slot` left, or is about to be taken out of use: what still has it open closes it. */
 	letGo?(slot: DataSlot): Promise<void>;
 }
@@ -1070,6 +1072,9 @@ export class DataDisks {
 			await Promise.all([...this.users].map((u) => u.keptOn?.(slot) ?? []))
 		).flat();
 		const known = names.filter((n) => n !== UNSEEN_MACHINES);
+		const copies = (
+			await Promise.all([...this.users].map((u) => u.copiesOn?.(slot) ?? []))
+		).flat();
 		const why = [
 			...(known.length < names.length
 				? [`neod cannot see now which machines have a disk on ${name}`]
@@ -1079,8 +1084,13 @@ export class DataDisks {
 						`${name} holds data of ${known.join(", ")}, which will not start without it`,
 					]
 				: []),
+			...(copies.length > 0
+				? [
+						`${name} has ${copies.join(", ")}. Look first whether you still need ${copies.length === 1 ? "it" : "them"}`,
+					]
+				: []),
 		].join(". ");
-		if (names.length > 0)
+		if (why !== "")
 			throw new NeoError(
 				"CONFLICT",
 				`${why}. To take it off all the same: sudo neo disks forget ${slot} --yes`,

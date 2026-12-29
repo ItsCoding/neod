@@ -1,5 +1,6 @@
 import { type DockerPlace, NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { DiskRooms } from "../../machines/rooms.js";
 import { Cut, GB, JOB, type Rig, storeRig } from "./rig.js";
 
 // The move of Docker's images, there and back, and every place it can be cut at.
@@ -327,6 +328,42 @@ describe("a move", () => {
 		expect(rig.host.calls).not.toContain("docker.store.stop");
 		settled("system");
 	});
+});
+
+describe("the room other work was promised on the same disk", () => {
+	test("counts, before anything is stopped, and the sentence says to wait", async () => {
+		rig.rooms = new DiskRooms((path) => path);
+		const { bytes } = rig.host;
+		rig.host.free = 100 * GB + bytes + GB;
+		const release = rig.rooms.hold("/srv/disks/disk1", 2 * GB);
+		await expect(rig.run(rig.neod())).rejects.toThrow(
+			/not enough room.*still going on: try again when it is done/,
+		);
+		expect(rig.host.calls).not.toContain("docker.store.stop");
+		release();
+		await rig.run(rig.neod());
+		settled("disk1");
+	});
+
+	test.each([false, true])(
+		"its own is held while it copies and given back in the end (it fails: %s)",
+		async (fails) => {
+			const rooms = new DiskRooms((path) => path);
+			rig.rooms = rooms;
+			let during = 0;
+			const copy = rig.host.ops["docker.store.copy"];
+			rig.host.ops["docker.store.copy"] = (args, opts) => {
+				during = rooms.promisedAt("/srv/disks/disk1");
+				if (fails) throw new Error("no room");
+				return copy?.(args, opts);
+			};
+			const done = rig.run(rig.neod());
+			if (fails) await expect(done).rejects.toThrow(/no room/);
+			else await done;
+			expect(during).toBe(rig.host.bytes);
+			expect(rooms.promisedAt("/srv/disks/disk1")).toBe(0);
+		},
+	);
 });
 
 describe("neod is killed in the middle", () => {

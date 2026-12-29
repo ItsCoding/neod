@@ -1193,6 +1193,7 @@ export async function runNeo(
 				helper,
 				vm,
 				docker,
+				stacksState: env.NEO_STACKS_STATE ?? "/var/lib/neo/stacks",
 				out: io.out,
 				err: io.err,
 				now,

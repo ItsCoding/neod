@@ -8,6 +8,7 @@ import {
 import { runMigrations } from "../../db/migrate.js";
 import { type Db, openDb } from "../../db/open.js";
 import type { JobContext } from "../../jobs/service.js";
+import type { DiskRooms } from "../../machines/rooms.js";
 import type { DiskNow } from "../data-disks/service.js";
 import type { DockerStoreMoveParams } from "./move-job.js";
 import { DockerStore, type DockerStoreDeps } from "./service.js";
@@ -321,6 +322,8 @@ export interface Rig {
 	/** Called while the disk of a move is connected. */
 	mounting: () => void;
 	jobs: { active: { id: string; kind: string; params: unknown }[] };
+	/** What other work was promised on the disks; nothing when absent. */
+	rooms?: DiskRooms;
 	/** neod, started (again) on this host and this database. `cut`: dies at that call to the host, before or after it took effect. */
 	neod(cut?: {
 		at: number;
@@ -416,6 +419,7 @@ export function storeRig(): Rig {
 					}),
 					systemRoom: async () => ({ total: 500 * GB, free: 300 * GB }),
 					reservePercent: () => 10,
+					...(rig.rooms ? { rooms: rig.rooms } : {}),
 					clock: () => (now.value += 1),
 					log: (line) => lines.push(line),
 					onError: (what, error) => lines.push(`${what}: ${String(error)}`),

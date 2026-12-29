@@ -456,8 +456,12 @@ export const NeoUpdateState = z.object({
 			/** The older release has fewer migrations than the running one: only with the database copy. */
 			needsDatabaseCopy: z.boolean(),
 			dbCopy: z.string().max(120).nullable(),
+			/** Why neod does not go back to it now: things on data disks its database would not know. Absent when it may. */
+			refused: z.string().max(4000).optional(),
 		})
 		.nullable(),
+	/** After an update that was undone: what the owner is not to do until neod is up to date again. Absent when there is nothing. */
+	careful: z.string().max(500).optional(),
 	/** A finished download or upload that waits for the owner's go. */
 	pending: NeoUpdateSummary.nullable(),
 	/** An upload in progress. */
