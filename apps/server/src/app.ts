@@ -140,6 +140,7 @@ import { wireBackupItems } from "./backups/items/wiring.js";
 import { attachNeoSelfBackup } from "./backups/neo-self/index.js";
 import { BackupScheduler, dueSoonUser } from "./backups/scheduler.js";
 import { wireBackupServers } from "./backups/servers/wiring.js";
+import { promisedSpace } from "./backups/space.js";
 import { takeoutAttention } from "./backups/takeout/attention.js";
 import { registerTakeoutCsvRoute } from "./backups/takeout/csv-route.js";
 import { wireTakeout } from "./backups/takeout/wiring.js";
@@ -208,6 +209,7 @@ import {
 import { dropAway, dropDiskUse, dropOnDisks } from "./disk/data-disks/drop.js";
 import { createBlockGate } from "./disk/data-disks/gate.js";
 import type { DataDisks, DiskUser } from "./disk/data-disks/service.js";
+import { promisedByDataMoves } from "./disk/data-move-rooms.js";
 import type { DockerStore } from "./disk/docker-store/service.js";
 import { createDockerStore } from "./disk/docker-store/wiring.js";
 import { createDriveHealth } from "./disk/health/wire.js";
@@ -289,6 +291,7 @@ import { createDiskGuard, permissiveGuard } from "./machines/guard.js";
 import { imagesAfterJob } from "./machines/image-copies.js";
 import { createMoves, type Moves } from "./machines/move-wiring.js";
 import { diskWorkOf, MachinePlaces } from "./machines/places.js";
+import { DiskRooms } from "./machines/rooms.js";
 import { MachineRuntime } from "./machines/runtime.js";
 import { MachineService } from "./machines/service.js";
 import { readStorageSettings } from "./machines/storage-settings.js";
@@ -689,6 +692,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const reservePercent = () => readStorageSettings(deps.db).reservePercent;
 	const uploadsDir =
 		deps.uploads?.dir ?? join(tmpdir(), `neo-uploads-${process.pid}`);
+	// what work in flight still writes on a disk: machines, apps' data and Docker's images know of each other
+	const rooms = new DiskRooms();
 	const guard =
 		deps.services?.guard ??
 		(machinesOn
@@ -696,6 +701,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					driver: deps.host.vm,
 					reservePercent,
 					stagingDir: uploadsDir,
+					rooms,
 				})
 			: permissiveGuard);
 	const failed = (what: string) => (error: unknown) =>
@@ -1291,6 +1297,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			jobs,
 			disks: () => dataDisks,
 			sizes: () => docker.volumes.sizesNow(),
+			statfs: promisedSpace(rooms),
 			...(process.env.NEO_HOST === "mock"
 				? { mockImage: "neo-mock-data-copy", watchMs: 0 }
 				: {}),
@@ -1304,6 +1311,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			onError: (what, error) => failed(what)(error),
 		});
 		const { moves: dataMoves } = stackData;
+		rooms.from(() =>
+			promisedByDataMoves(dataMoves.notes.list(), (id) => jobs.get(id)),
+		);
 		app.addHook("onReady", async () => dataMoves.start());
 		app.addHook("onClose", async () => dataMoves.stopLooking());
 		app.addHook("onReady", async () => docker.start());
@@ -3888,6 +3898,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				},
 			filesystems: () => disk.parts.service.filesystems(),
 			reservePercent,
+			rooms,
 			blocked: diskBlocked,
 			clock: deps.clock,
 			log: (line) => app.log.info(line),

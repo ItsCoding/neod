@@ -9,6 +9,7 @@ import {
 	DockerStoreMeasured,
 	DockerStoreStatus,
 	type DockerStoreView,
+	dataDiskPath,
 	dockerStorePath,
 	formatSize,
 	isDataPlace,
@@ -18,6 +19,8 @@ import {
 } from "@neo/shared";
 import type { Db } from "../../db/open.js";
 import type { JobContext, JobService } from "../../jobs/service.js";
+import type { Release } from "../../machines/guard.js";
+import type { DiskRooms } from "../../machines/rooms.js";
 import { messageOf } from "../../message-of.js";
 import type { DataDisks, DiskNow, DiskUser } from "../data-disks/service.js";
 import { unusable } from "../data-disks/service.js";
@@ -75,6 +78,8 @@ export interface DockerStoreDeps {
 	systemRoom: () => Promise<{ total: number; free: number } | null>;
 	/** Percent of a disk neod keeps free. */
 	reservePercent: () => number;
+	/** The room promised to work in flight, also of machines and apps. */
+	rooms?: Pick<DiskRooms, "promisedAt" | "hold">;
 	/** Why no work on a disk may begin now (neod is being updated), or null. */
 	blocked?: () => string | null;
 	clock: () => number;
@@ -92,6 +97,10 @@ const copyPath = (place: DockerPlace): string =>
 	place === "system"
 		? `${dockerStorePath(place)}.neo-old`
 		: dockerStorePath(place);
+
+/** A folder on the file system of a place, to tell whose room it takes. */
+const roomDir = (place: DockerPlace): string =>
+	isDataPlace(place) ? dataDiskPath(place) : "/var/lib";
 
 /** How long `neo disks docker` waits for an answer. */
 export const SHELL_WAITS_MS = 75_000;
@@ -228,6 +237,10 @@ export class DockerStore implements DiskUser {
 		return DockerStoreStatus.parse(
 			await this.deps.helper.call("docker.store.status", {}),
 		);
+	}
+	/** Where Docker's images are now, asked of the host. */
+	async place(): Promise<DockerPlace> {
+		return (await this.status()).place;
 	}
 	private async look(): Promise<DockerStoreStatus> {
 		const status = await this.status();
@@ -521,7 +534,7 @@ export class DockerStore implements DiskUser {
 							? COPY_THERE
 							: bytes === null
 								? null
-								: this.noRoom(p, bytes)),
+								: this.noRoom(p.place, p, bytes)),
 				})),
 			copies: status.copies.map((place) => ({
 				place,
@@ -541,15 +554,21 @@ export class DockerStore implements DiskUser {
 	}
 
 	private noRoom(
+		place: DockerPlace,
 		at: { free: number | null; total: number | null },
 		bytes: number,
 	): string | null {
 		if (at.free === null || at.total === null)
 			return "neod cannot tell how much room there is";
 		const keep = (at.total * this.deps.reservePercent()) / 100;
-		return at.free - keep >= bytes
-			? null
-			: `There is not enough room: Docker's images take ${formatSize(bytes)}, and ${formatSize(Math.max(0, at.free - keep))} can be used`;
+		const promised = this.deps.rooms?.promisedAt(roomDir(place)) ?? 0;
+		const free = at.free - keep;
+		if (free - promised >= bytes) return null;
+		const wait =
+			free >= bytes
+				? `. Another ${formatSize(promised)} there are for work that is still going on: try again when it is done`
+				: "";
+		return `There is not enough room: Docker's images take ${formatSize(bytes)}, and ${formatSize(Math.max(0, free - promised))} can be used${wait}`;
 	}
 
 	private otherWork(): string | null {
@@ -660,6 +679,18 @@ export class DockerStore implements DiskUser {
 	// ---- the move ------------------------------------------------------------------------------------------------------------
 
 	async run(ctx: JobContext<DockerStoreMoveParams>): Promise<void> {
+		const held: { room?: Release | undefined } = {};
+		try {
+			await this.runMove(ctx, held);
+		} finally {
+			held.room?.();
+		}
+	}
+
+	private async runMove(
+		ctx: JobContext<DockerStoreMoveParams>,
+		held: { room?: Release | undefined },
+	): Promise<void> {
 		const { from, to, toName, fromName } = ctx.params;
 		const { helper } = this.deps;
 		let current = 0;
@@ -691,8 +722,10 @@ export class DockerStore implements DiskUser {
 						total: d?.totalBytes ?? null,
 					}))
 			: await this.deps.systemRoom();
-		const full = this.noRoom(room ?? { free: null, total: null }, bytes);
+		const full = this.noRoom(to, room ?? { free: null, total: null }, bytes);
 		if (full) throw new NeoError("CONFLICT", full);
+		// nothing was waited for since: from here on nobody else counts on this room
+		held.room = this.deps.rooms?.hold(roomDir(to), bytes);
 		const other = this.otherWork();
 		if (other) throw new NeoError("CONFLICT", other);
 		const [containers, images] = await Promise.all([
@@ -737,6 +770,7 @@ export class DockerStore implements DiskUser {
 				{
 					signal: ctx.signal,
 					onProgress: (p) => {
+						held.room?.progress?.(p.writtenBytes);
 						if (p.step === "compare") {
 							if (current < 2) step(2);
 							ctx.progress(null, "Comparing the copy with the original");

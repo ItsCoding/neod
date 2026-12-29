@@ -3,6 +3,7 @@ import { statfs } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isUnder } from "@neo/shared";
 import { type Space, spaceProblem } from "../machines/guard.js";
+import type { DiskRooms } from "../machines/rooms.js";
 import { readStorageSettings } from "../machines/storage-settings.js";
 import { parseLsNodes } from "./browse/restic-json.js";
 import type { BackupJobDeps } from "./docker/job-deps.js";
@@ -49,7 +50,7 @@ export async function roomProblem(
 	bytes: number,
 ): Promise<string | null> {
 	const space = await (deps.statfs ?? diskSpace)(dir);
-	return spaceProblem(space, bytes, deps.reservePercent());
+	return spaceProblem(space, bytes, deps.reservePercent(), space.promisedBytes);
 }
 
 /** How many bytes may still be written in `dir`'s file system before the reserve is reached (zero when it is reached already). */
@@ -61,8 +62,20 @@ export async function freeBudget(
 	const reserve = Math.floor(
 		(space.capacityBytes * deps.reservePercent()) / 100,
 	);
-	return Math.max(0, space.availableBytes - reserve);
+	return Math.max(
+		0,
+		space.availableBytes - (space.promisedBytes ?? 0) - reserve,
+	);
 }
+
+/** `diskSpace` that also says what work in flight was promised on that file system. */
+export const promisedSpace =
+	(rooms: Pick<DiskRooms, "promisedAt">, space: StatFs = diskSpace): StatFs =>
+	async (path) => {
+		const found = await space(path);
+		// asked last: from here to the answer of the caller nothing is waited for
+		return { ...found, promisedBytes: rooms.promisedAt(path) };
+	};
 
 /**
  * How many bytes of files the given snapshot paths hold (`restic ls --recursive`, a folder with all that is below it). Overlapping
