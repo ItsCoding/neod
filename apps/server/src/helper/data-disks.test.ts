@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import {
 	existsSync,
+	mkdirSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
@@ -8,7 +9,7 @@ import {
 	truncateSync,
 	writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DATA_SLOTS, DOCKER_STORE_UNIT, NeoError } from "@neo/shared";
 import { describe, expect, it } from "vitest";
 import { dropInName, readDataDiskUuids } from "./data-disk-units.js";
@@ -2042,6 +2043,36 @@ describe("the disk with Docker's images", () => {
 		expect(existsSync(unitFile())).toBe(true);
 		rmSync(join(unitDir, CONTAINERD_DROP_IN));
 		await r.call("datadisk.stop", { slot: "disk1" });
+	});
+
+	it("nor when a move of them ends right after it was asked for", async () => {
+		const r = rig();
+		await r.attach();
+		const units = createDockerStoreUnits({ dir: unitDir, run: r.world.ctl });
+		await units.writeOwnedUnit(
+			DOCKER_STORE_UNIT,
+			renderStoreUnit(
+				"disk1",
+				deviceOf("disk1", { uuid: U_PHOTOS, volume: null }),
+			),
+		);
+		for (const call of [
+			() => r.call("datadisk.stop", { slot: "disk1" }),
+			() => r.drive("datadisk.eject", SDB, { slot: "disk1" }),
+			() => r.call("datadisk.detach", { slot: "disk1" }),
+		]) {
+			rmSync(join(unitDir, CONTAINERD_DROP_IN), { force: true });
+			r.world.asked = () => {
+				mkdirSync(join(unitDir, dirname(CONTAINERD_DROP_IN)), {
+					recursive: true,
+				});
+				writeFileSync(
+					join(unitDir, CONTAINERD_DROP_IN),
+					renderDropIn(CONTAINERD_DROP_IN),
+				);
+			};
+			await refused(call(), "CONFLICT", /Docker's images are on this disk/);
+		}
 	});
 
 	it("is only what is mounted there and is neod's own", async () => {

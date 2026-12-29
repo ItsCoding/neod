@@ -281,6 +281,8 @@ export class World {
 	/** How many devices each btrfs file system says it spans. */
 	btrfsDevices = "1";
 	machineDisks: string[] | null = [];
+	/** Called after it was looked up which disk Docker's images are on. */
+	asked: (() => void) | null = null;
 	/** The installer names no login user. */
 	noLoginUser = false;
 	/** How long each `systemctl` call may take, by verb. */
@@ -917,7 +919,11 @@ export function rigAs(rootUid: number, ...devices: N[]) {
 			if (world.busy)
 				throw new NeoError("CONFLICT", "An update is running on the host");
 		},
-		dockerStoreAt: () => readDockerStoreSlot(units),
+		dockerStoreAt: async () => {
+			const slot = await readDockerStoreSlot(units);
+			world.asked?.();
+			return slot;
+		},
 		canPowerOff: async () => world.powerOff,
 		sleep: async () => {},
 		now: () => 1_800_000_000_000,

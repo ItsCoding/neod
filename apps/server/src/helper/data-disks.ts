@@ -1589,10 +1589,24 @@ export function createDataDiskOpsModule(
 		};
 	}
 
+	/** Asked before anything waits, and again once nothing can begin to use the disk any more: a move of Docker's images could have just ended. */
+	async function outOfUse<T>(
+		slot: DataSlot,
+		run: () => Promise<T>,
+	): Promise<T> {
+		const free = async () => {
+			kit.requireFree(copyKey(slot));
+			await requireNoDockerStore(slot);
+		};
+		await free();
+		return kit.exclusive(slotKey(slot), async () => {
+			await free();
+			return run();
+		});
+	}
+
 	async function stop(args: { slot: DataSlot }) {
-		kit.requireFree(copyKey(args.slot));
-		await requireNoDockerStore(args.slot);
-		return kit.exclusive(slotKey(args.slot), async () => {
+		return outOfUse(args.slot, async () => {
 			const unit = await requireUnit(args.slot);
 			await letGo(args.slot, unit);
 			return { ok: true as const };
@@ -1604,9 +1618,7 @@ export function createDataDiskOpsModule(
 		driveId: string;
 		expect: string;
 	}) {
-		kit.requireFree(copyKey(args.slot));
-		await requireNoDockerStore(args.slot);
-		return kit.exclusive(slotKey(args.slot), () =>
+		return outOfUse(args.slot, () =>
 			kit.exclusive(args.driveId, async () => {
 				const unit = await requireUnit(args.slot);
 				const { drive, facts } = await kit.findPinned(
@@ -1668,9 +1680,7 @@ export function createDataDiskOpsModule(
 	}
 
 	async function detach(args: { slot: DataSlot }) {
-		kit.requireFree(copyKey(args.slot));
-		await requireNoDockerStore(args.slot);
-		return kit.exclusive(slotKey(args.slot), async () => {
+		return outOfUse(args.slot, async () => {
 			await release(args.slot, await requireUnit(args.slot));
 			return { ok: true as const };
 		});
