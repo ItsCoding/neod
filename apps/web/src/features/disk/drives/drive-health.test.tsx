@@ -635,6 +635,21 @@ describe("Disk > Drives, health", () => {
 		expect(within(second).getByText("the box is being updated")).toBeTruthy();
 	});
 
+	it("a box whose update failed is not said to be updated", async () => {
+		answer(
+			[view({ box: BOX })],
+			boxes(true, { away: { why: "old", lastAt: null } }),
+		);
+		const { frame } = await open();
+		const second = await cardOf(frame, "Drives on box-2");
+		expect(
+			within(second).getByText("box-2 is on another release"),
+		).toBeTruthy();
+		expect(
+			within(second).getByText("the box is on another release"),
+		).toBeTruthy();
+	});
+
 	it("a box without the tool says how to get it, and counts on", async () => {
 		answer(
 			[

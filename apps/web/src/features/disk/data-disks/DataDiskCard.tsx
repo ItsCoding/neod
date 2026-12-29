@@ -273,7 +273,10 @@ export function DataDiskCard({
 							Use again
 						</Button>
 					) : null}
-					{words.bad && state !== "not-set-up" && state !== "unreadable" ? (
+					{words.bad &&
+					state !== "not-set-up" &&
+					state !== "unreadable" &&
+					state !== "errors" ? (
 						<Button
 							variant="primary"
 							icon="refresh"
@@ -322,7 +325,7 @@ export function DataDiskCard({
 							Eject
 						</Button>
 					) : null}
-					{connected ? (
+					{connected || state === "errors" ? (
 						<Button {...again} onClick={() => setDialog("stop")}>
 							Stop using…
 						</Button>

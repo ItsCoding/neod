@@ -7,6 +7,7 @@ import {
 } from "@neo/shared";
 import type { SecretStore } from "../secrets/store.js";
 import { terminalKeyName } from "./keys.js";
+import { mismatchRefusal } from "./mismatch.js";
 import type { BoxService } from "./service.js";
 
 // A box as a terminal target. The terminal driver turns a target into an address with a resolver; this one knows the boxes. The target
@@ -46,7 +47,7 @@ export class BoxTerminalTargets implements TerminalTargetResolver {
 				`The terminal of ${box.name} is switched off (Settings > Boxes)`,
 			);
 		if (box.link === "mismatch")
-			throw new NeoError("CONFLICT", `${box.name} is being updated`);
+			throw new NeoError("CONFLICT", mismatchRefusal(box));
 		if (box.link !== "online")
 			throw new NeoError(
 				"UNAVAILABLE",

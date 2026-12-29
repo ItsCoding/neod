@@ -105,6 +105,13 @@ export interface DiskNow {
 	readyAt: number | null;
 }
 
+/**
+ * What helps with a disk that had errors: it is still mounted, so only a new mount does, and asking the system to connect it (`retry`)
+ * finds it connected and changes nothing.
+ */
+export const ERRORS_TODO =
+	"Restart the server. When nothing uses the disk, you can stop using it and use it again instead. If that happens again, look at its Health details: the drive may be broken";
+
 /** What somebody is told who wants to use a disk that is not ready. */
 export function unusable(
 	name: string,
@@ -115,6 +122,7 @@ export function unusable(
 	const why: Partial<Record<DataDiskState, string>> = {
 		"read-only": `The disk ${name} can only be read now`,
 		wrong: `Something else is at the place of the disk ${name}`,
+		errors: `The disk ${name} had errors and can neither be read nor written now. ${ERRORS_TODO}`,
 		preparing: `The disk ${name} is being set up`,
 		"not-finished": `The disk ${name} was not set up to the end`,
 		"not-set-up": `The disk ${name} is not set up in this system (sudo neo disks repair)`,
@@ -483,7 +491,9 @@ export class DataDisks {
 		if (!at) return "not-set-up";
 		if (at.uuid !== row.fsUuid) return "wrong";
 		if (at.mounted && at.present) {
-			if (!at.ours || at.markerDiskId !== row.diskId) return "wrong";
+			if (!at.ours) return "wrong";
+			if (at.markerDiskId !== row.diskId)
+				return at.markerDiskId === null && at.markerUnread ? "errors" : "wrong";
 			return at.readOnly ? "read-only" : "ready";
 		}
 		// also when neod's own note of it is lost: the system does not connect a disk that was stopped

@@ -116,6 +116,7 @@ const look = (over: Partial<DataDiskPeekResult> = {}): DataDiskPeekResult => ({
 	more: 4,
 	empty: false,
 	marker: null,
+	neod: null,
 	cannotKeep: null,
 	encrypts: false,
 	...over,
@@ -183,6 +184,7 @@ describe("the card", () => {
 		["failed", { locked: true, encrypted: true }, "Locked", ["Look again"]],
 		["read-only", {}, "Read only", ["Open in Files", "Look again"]],
 		["wrong", { driveId: null }, "Wrong disk", ["Look again"]],
+		["errors", {}, "Errors", ["Rename", "Stop using…"]],
 		["stopped", { comesBack: false }, "Stopped", ["Use again", "Rename"]],
 		[
 			"stopped",
@@ -219,6 +221,29 @@ describe("the card", () => {
 			);
 		},
 	);
+
+	it("a disk with errors is not called another disk, names what works, and promises nothing about the files", async () => {
+		disks(disk({ state: "errors" }));
+		await open();
+		const it = await card();
+		expect(it.textContent).toContain(
+			"The disk had errors, and it can neither be read nor written now.",
+		);
+		expect(it.textContent).toContain("Restart the server");
+		expect(it.textContent).toContain("Stop using, then Use again");
+		expect(it.textContent).toContain("look at Health details");
+		expect(it.textContent).not.toMatch(/another disk|nothing to it/i);
+		// it would find the disk connected and change nothing
+		expect(within(it).queryByRole("button", { name: "Look again" })).toBeNull();
+		expect(
+			within(it).queryByRole("link", { name: "Open in Files" }),
+		).toBeNull();
+		await userEvent.click(
+			within(it).getByRole("button", { name: "Stop using…" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).not.toContain("Every file stays on the disk");
+	});
 
 	it("an ejected disk connects by itself when it is plugged in; a stopped one waits for Use again", async () => {
 		disks(
@@ -754,6 +779,100 @@ describe("setting up a disk", () => {
 			await screen.findByText(/were copied from a data disk of neod/),
 		).toBeTruthy();
 		expect(screen.queryByText(/It was a data disk of neod before/)).toBeNull();
+	});
+
+	describe("a disk with neod's own things on it and no other files", () => {
+		const marker = {
+			diskId: "a".repeat(32),
+			slot: "disk1" as const,
+			fsUuid: "u1",
+		};
+		const only = (over: Partial<DataDiskPeekResult>) =>
+			look({ entries: [], more: 0, empty: true, usedBytes: 9 * GB, ...over });
+
+		it.each([
+			["with its marker", marker],
+			["without a marker", null],
+		])("%s: says so, and the erase names it", async (_what, mark) => {
+			drives(drive());
+			api.disk.data.peek.mutate.mockResolvedValue(
+				only({ marker: mark, neod: ["apps", "machines", "docker", "drop"] }),
+			);
+			await start();
+			expect(
+				await screen.findByText(
+					"This was a data disk of neod, and its things are still on it",
+				),
+			).toBeTruthy();
+			const things =
+				"the data of apps, disks of machines, Docker's images and files of Drop";
+			const text = () => screen.getByRole("dialog").textContent;
+			expect(text()).toContain(`neod kept on it: ${things}.`);
+			expect(text()).not.toMatch(/no files/i);
+			expect(text()).toContain(`That takes ${things} too.`);
+			await userEvent.click(screen.getByRole("radio", { name: /^Erase/ }));
+			await next();
+			await next();
+			expect(
+				within(screen.getByRole("list", { name: "What is lost" }))
+					.getAllByRole("listitem")
+					.map((li) => li.textContent),
+			).toContain(`What neod kept on it: ${things}`);
+			expect(text()).toContain("Type erase sdb to confirm");
+			expect(text()).toContain("This drive is not empty");
+			expect(text()).not.toMatch(JARGON);
+		});
+
+		it("beside files of the owner both are named", async () => {
+			api.disk.data.peek.mutate.mockResolvedValue(
+				look({ marker, neod: ["apps"] }),
+			);
+			await start();
+			await screen.findByText(
+				"This was a data disk of neod, and its things are still on it",
+			);
+			expect(screen.getByRole("dialog").textContent).toContain(
+				"On it: documents, photos and 4 more.",
+			);
+		});
+
+		it.each([
+			["only the marker", { marker }],
+			["neod's folders with nothing in them", { marker: null, neod: [] }],
+		])("%s: a data disk of neod, not one with no files", async (_w, over) => {
+			api.disk.data.peek.mutate.mockResolvedValue(only(over));
+			await start();
+			expect(
+				await screen.findByText("This was a data disk of neod"),
+			).toBeTruthy();
+			const text = screen.getByRole("dialog").textContent;
+			expect(text).toContain("neod found nothing it kept there.");
+			expect(text).not.toMatch(/no files/i);
+			expect(text).not.toContain("That takes");
+		});
+
+		it("only the marker, and files of the owner", async () => {
+			api.disk.data.peek.mutate.mockResolvedValue(look({ marker }));
+			await start();
+			expect(
+				await screen.findByText(
+					"This was a data disk of neod, and there are files on it",
+				),
+			).toBeTruthy();
+		});
+
+		it("a copy is not called the disk itself", async () => {
+			api.disk.data.peek.mutate.mockResolvedValue(
+				only({ marker: { ...marker, fsUuid: "u2" }, neod: ["other"] }),
+			);
+			await start();
+			expect(
+				await screen.findByText("This disk holds a copy of neod's things"),
+			).toBeTruthy();
+			expect(screen.getByRole("dialog").textContent).toContain(
+				"neod kept on it: other things of neod.",
+			);
+		});
 	});
 
 	it("a drive that changed since the look can be looked at again", async () => {

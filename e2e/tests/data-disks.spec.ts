@@ -122,6 +122,76 @@ test.describe("a server that is not encrypted", () => {
 		await expect(card(page, "Films")).toBeVisible();
 	});
 
+	test("a disk with errors says so, and is connected again by a stop and a new start", async ({
+		page,
+		server,
+	}) => {
+		test.setTimeout(120_000);
+		await firstRunSetup(page, server);
+		const dialog = await openSetUp(page);
+		await dialog.getByRole("button", { name: "Next" }).click();
+		await dialog.getByLabel("Name").fill("Archive");
+		await dialog.getByRole("button", { name: "Next" }).click();
+		await dialog.getByRole("button", { name: "Use this disk" }).click();
+		await page
+			.getByRole("dialog", { name: "Archive is ready" })
+			.getByRole("button", { name: "Done" })
+			.click({ timeout: 30_000 });
+
+		trouble("disk1 errors");
+		const disk = card(page, "Archive");
+		await expect(disk.getByText("Errors", { exact: true })).toBeVisible({
+			timeout: 20_000,
+		});
+		await expect(
+			disk.getByText(/it can neither be read nor written now/),
+		).toBeVisible();
+		await expect(disk.getByText(/Another disk/)).toHaveCount(0);
+		await expect(disk.getByRole("button", { name: "Look again" })).toHaveCount(
+			0,
+		);
+		await homeSays(page, "data-disk-errors:disk1", true);
+		await disk.getByRole("button", { name: "Stop using…" }).click();
+		const stop = page.getByRole("dialog", { name: "Stop using Archive?" });
+		noTrouble();
+		await stop.getByRole("button", { name: "Stop using it" }).click();
+		await disk.getByRole("button", { name: "Use again" }).click();
+		await expect(disk.getByText("Connected", { exact: true })).toBeVisible();
+	});
+
+	test("a disk with only neod's own things on it is not called one without files", async ({
+		page,
+		server,
+	}) => {
+		await firstRunSetup(page, server);
+		trouble("peek things");
+		const dialog = await openSetUp(page);
+		await expect(
+			dialog.getByText(
+				"This was a data disk of neod, and its things are still on it",
+			),
+		).toBeVisible();
+		await expect(dialog.getByText(/no files/i)).toHaveCount(0);
+		const erase = dialog.getByRole("radio", { name: /^Erase and start empty/ });
+		await expect(
+			dialog.getByText(/That takes the data of apps and disks of machines too/),
+		).toBeVisible();
+		await erase.check();
+		await dialog.getByRole("button", { name: "Next" }).click();
+		await dialog.getByRole("button", { name: "Next" }).click();
+		await expect(
+			dialog.getByText(
+				"What neod kept on it: the data of apps and disks of machines",
+			),
+		).toBeVisible();
+		const act = dialog.getByRole("button", { name: "Erase and use" });
+		await dialog.getByRole("checkbox", { name: /I have a copy/ }).check();
+		await dialog.getByLabel(/^Type erase sdb/).fill("sdb");
+		await expect(act).toBeDisabled();
+		await dialog.getByLabel(/^Type erase sdb/).fill("erase sdb");
+		await expect(act).toBeEnabled();
+	});
+
 	test("files that cannot be kept say why, and the disk is left alone", async ({
 		page,
 		server,

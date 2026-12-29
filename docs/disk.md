@@ -46,7 +46,7 @@ uses, and **locked** with a sentence otherwise:
 A drive the helper cannot place is locked, never offered. The rule is one pure function (`apps/server/src/helper/drive-eligibility.ts`)
 so the operations that change a drive can run it again at the time of the operation. On the mock host `NEO_MOCK_DRIVES=usb` plugs
 in a USB stick (add `ext4only` for a host without the exFAT and FAT32 tools, `data` for an empty USB disk, `encrypted` for one whose system is encrypted).
-`NEO_MOCK_DATA_DISKS` names a file that is read at every look: a line `disk1 missing` (or `failed`, `read-only`, `wrong`, `connecting`,
+`NEO_MOCK_DATA_DISKS` names a file that is read at every look: a line `disk1 missing` (or `failed`, `read-only`, `wrong`, `errors`, `connecting`,
 `unreadable`) puts a data disk into that state, `peek errors` (or `foreign` and the other answers) sets what a look at a drive finds.
 
 ### Changing a drive
@@ -258,6 +258,8 @@ box has no data disks.
 Open **Disk > Drives** and press **Set up as data disk...** on the card of a drive that nothing uses.
 
 1. neod looks at the disk, read only, and says what is on it: the size, and the names in its top folder. They are stored nowhere.
+   Of a disk that was a data disk of neod it says that too, and which things of neod are still on it (the data of apps, disks of machines,
+   Docker's images, files of Drop), without their names.
 2. You choose what happens to it:
    - **Keep the files**: for a disk that was made for Linux (ext4 or XFS) and has no errors. Your folders stay as they are. If the disk was not
      shut down cleanly, neod first finishes writing what was still waiting. Files that belong to another user can be read only for neod.
@@ -326,7 +328,8 @@ to do. neod looks every half a minute and connects the disk when it is back; **L
 | Being checked | It is there and is being connected. That can take minutes on a large disk |
 | Not connected | It is there and could not be connected. It may have errors; neod does not repair disks |
 | Locked | It is encrypted, and this server's key does not open it. See "An encrypted data disk" |
-| Read only | It had errors and can only be read now. Copy what you need, and look at **Health details** |
+| Read only | It had errors, and nothing new is saved on it. Copy what can still be read, and look at **Health details** |
+| Errors | It had errors and can neither be read nor written now. Restart the server: that connects it anew. When nothing uses the disk, **Stop using...** and then **Use again** does the same. If it happens again, look at **Health details**: the drive may be broken |
 | Wrong disk | Another disk is in its place. neod does not touch it |
 | Not set up here | neod remembers it, but this system does not connect it, for example after the system was installed again: `sudo neo disks repair` |
 | Cannot be read | The file that connects it was changed by hand. The card says which one to remove |

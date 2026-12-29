@@ -90,8 +90,8 @@ export function diskWords(disk: DataDiskView, seen: string | null): DiskWords {
 		case "read-only":
 			return {
 				chip: { kind: "error", text: "Read only" },
-				lead: "The disk had errors. You can still read your files, but nothing new is saved on it.",
-				todo: "Copy what you need to another place, then look at Health details. If this happens again, replace the drive.",
+				lead: "The disk had errors, and nothing new is saved on it. Some or all of your files can still be read.",
+				todo: "Copy what you need to another place while that works, then look at Health details. If this happens again, replace the drive.",
 				bad: true,
 			};
 		case "wrong":
@@ -99,6 +99,14 @@ export function diskWords(disk: DataDiskView, seen: string | null): DiskWords {
 				chip: { kind: "error", text: "Wrong disk" },
 				lead: `Another disk is in the place of ${disk.name}. neod does not use it and has written nothing to it.`,
 				todo: `Connect ${disk.name} again, then press Look again.`,
+				bad: true,
+			};
+		case "errors":
+			return {
+				chip: { kind: "error", text: "Errors" },
+				lead: "The disk had errors, and it can neither be read nor written now.",
+				// "Look again" would find it connected and change nothing
+				todo: "Restart the server: that connects the disk anew. When nothing uses the disk, you can press Stop using, then Use again instead. If it happens again, look at Health details: the drive may be broken.",
 				bad: true,
 			};
 		case "not-set-up":

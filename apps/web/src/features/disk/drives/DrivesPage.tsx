@@ -1,4 +1,5 @@
 import {
+	BOX_AWAY_WORDS,
 	type DataDiskView,
 	type Drive,
 	type DriveHealthView,
@@ -140,7 +141,7 @@ function BoxSection({
 			{away ? (
 				<Banner
 					kind="warn"
-					title={`${box.name} is ${away.why === "offline" ? "offline" : "being updated"}`}
+					title={`${box.name} is ${BOX_AWAY_WORDS[away.why]}`}
 				>
 					{away.lastAt === null
 						? "neod has not heard from it yet."

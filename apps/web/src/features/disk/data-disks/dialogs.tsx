@@ -143,7 +143,11 @@ export function StopDialog({
 						{eject
 							? "neod writes out what is left and switches the drive off. Then you can unplug it. neod connects it again when you plug it in."
 							: "neod disconnects the disk and does not connect it again by itself."}{" "}
-						<b>Every file stays on the disk.</b>
+						{disk.state === "errors" ? (
+							"Press Use again afterwards to connect it anew."
+						) : (
+							<b>Every file stays on the disk.</b>
+						)}
 					</p>
 					{later.length > 0 ? (
 						<div>

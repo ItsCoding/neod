@@ -703,6 +703,7 @@ export class World {
 				empty: false,
 				marker: null,
 				neodTaken: false,
+				neod: null,
 				totalBytes: 3000,
 				freeBytes: 1000,
 			};

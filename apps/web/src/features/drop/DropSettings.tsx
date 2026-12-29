@@ -434,7 +434,9 @@ function DiskAway({ settings }: { settings: DropSettingsValue }) {
 					? "Drop is off: neod does not know its disk any more"
 					: disk.state === "read-only"
 						? `Drop is off: ${disk.name} can only be read now`
-						: `Drop is off: ${disk.name} is not connected`
+						: disk.state === "errors"
+							? `Drop is off: ${disk.name} had errors`
+							: `Drop is off: ${disk.name} is not connected`
 			}
 			action={
 				<NavLink className="btn btn-secondary btn-sm" href="/disk/drives">

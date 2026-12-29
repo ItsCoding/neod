@@ -3,7 +3,7 @@ import {
 	type DataDiskState,
 	dataDiskByHand,
 } from "@neo/shared";
-import type { DiskNow } from "./service.js";
+import { type DiskNow, ERRORS_TODO } from "./service.js";
 
 // Home's items for data disks: one per disk, saying what is wrong and what waits for it. A disk that is ready, being set
 // up or taken out by the owner has none, and neither has a removable one that nothing uses.
@@ -14,6 +14,7 @@ const TITLE: Record<Trouble, (name: string) => string> = {
 	missing: (name) => `The disk ${name} is missing`,
 	failed: (name) => `The disk ${name} could not be connected`,
 	wrong: (name) => `Something else is at the place of the disk ${name}`,
+	errors: (name) => `The disk ${name} had errors and cannot be used now`,
 	"read-only": (name) => `The disk ${name} had errors and can only be read now`,
 	"not-set-up": (name) => `The disk ${name} is not set up in this system`,
 	unreadable: (name) => `The disk ${name} cannot be looked at`,
@@ -32,6 +33,8 @@ const todo = (disk: DiskNow, waiting: number): string => {
 			: waiting === 1
 				? "1 app waits for it. "
 				: `${waiting} apps wait for it. `;
+	if (disk.state === "errors")
+		return `${apps}It can neither be read nor written. ${ERRORS_TODO}.`;
 	if (disk.state === "read-only")
 		return `${apps}Check the drive, then connect it again.`;
 	return `${apps}Nothing is written elsewhere.`;
