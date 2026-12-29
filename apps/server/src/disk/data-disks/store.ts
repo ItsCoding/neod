@@ -2,7 +2,14 @@ import { DataSlot } from "@neo/shared";
 import { and, asc, eq } from "drizzle-orm";
 import { durably } from "../../db/durably.js";
 import type { Db } from "../../db/open.js";
-import { dataDisk, dataDiskKey } from "../../db/schema.js";
+import {
+	dataDisk,
+	dataDiskKey,
+	stackData,
+	stackDataOld,
+	stackDataPlace,
+} from "../../db/schema.js";
+import { readDropSettings } from "../../settings/drop.js";
 
 // The data disks neod remembers: one row for each place under /srv/disks (table `data_disk`, 0166).
 
@@ -20,6 +27,7 @@ export type DataDiskPatch = Partial<
 	Pick<
 		DataDiskRow,
 		| "name"
+		| "diskId"
 		| "origin"
 		| "ejected"
 		| "driveId"
@@ -86,6 +94,34 @@ export class DataDiskStore {
 	 */
 	updateDurably(slot: DataSlot, patch: DataDiskPatch): void {
 		durably(this.db, () => this.update(slot, patch));
+	}
+
+	/**
+	 * The places neod's own rows have something of this disk at, whether it is on the list or not: apps' data first, for that is what waits
+	 * for it. Empty when nothing names it.
+	 */
+	placesOf(diskId: string): DataSlot[] {
+		const { target } = readDropSettings(this.db);
+		const named = [
+			...[stackData, stackDataPlace, stackDataOld].flatMap((t) =>
+				this.db
+					.select({ place: t.place })
+					.from(t)
+					.where(eq(t.disk, diskId))
+					.all()
+					.map((r) => r.place),
+			),
+			...(target.kind === "disk" && target.diskId === diskId
+				? [target.disk]
+				: []),
+			...this.db
+				.select({ place: dataDiskKey.slot })
+				.from(dataDiskKey)
+				.where(eq(dataDiskKey.diskId, diskId))
+				.all()
+				.map((r) => r.place),
+		];
+		return [...new Set(named.flatMap((p) => DataSlot.safeParse(p).data ?? []))];
 	}
 
 	remove(slot: DataSlot): void {

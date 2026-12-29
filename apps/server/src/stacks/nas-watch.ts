@@ -1,4 +1,4 @@
-import type { AttentionItem } from "@neo/shared";
+import type { AttentionItem, DataSlot } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { stackNasWanted } from "../db/schema.js";
@@ -115,6 +115,8 @@ export interface WatchHost {
 	busy(name: string): boolean;
 	/** `stack.action up`. */
 	up(name: string): Promise<unknown>;
+	/** The data neod placed for the stack is on the very disk that is at `slot` now, also when that was forgotten and set up again. */
+	sameDisk?(stackId: string, slot: DataSlot): boolean;
 	/** neod's own stop, when the storage under a running stack is gone: it leaves the owner's wish as it is. */
 	stop?(name: string): Promise<unknown>;
 }
@@ -293,7 +295,14 @@ export class NasWatch {
 		deps: StackStorageDep[],
 	): Promise<StackStorageDep | null> {
 		const since = this.d.wanted.since(stackId);
-		return since === null ? null : this.d.gates.firstNewer(deps, since);
+		if (since === null) return null;
+		const unsure = deps.filter(
+			(d) =>
+				d.kind !== "block" ||
+				!d.slot ||
+				!this.d.host.sameDisk?.(stackId, d.slot),
+		);
+		return this.d.gates.firstNewer(unsure, since);
 	}
 
 	private async bringUp(name: string, id: string): Promise<void> {
