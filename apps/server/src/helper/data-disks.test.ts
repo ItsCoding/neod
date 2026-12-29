@@ -1526,6 +1526,20 @@ describe("datadisk.start, stop and eject", () => {
 			expect(await unit(r)).toMatchObject({ mounted: true, ours: true });
 		});
 
+		it("does not promise that when it could not be switched on for it", async () => {
+			const r = await stopped();
+			r.world.systemctlExit.set("enable", 1);
+			const said = await start(r).then(
+				() => "",
+				(e: Error) => e.message,
+			);
+			expect(said).toContain("did not mount, although it is there");
+			expect(said).not.toMatch(/next start|restart/i);
+			expect(await unit(r)).toMatchObject({ comesBack: false });
+			r.world.systemctlExit.delete("enable");
+			await refused(start(r), "UNAVAILABLE", /next start of the server/);
+		});
+
 		it("also when its first part cannot be read any more and only its name is left", async () => {
 			const r = await stopped();
 			r.world.byUuid = [];

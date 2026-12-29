@@ -257,6 +257,8 @@ const SlotLooks = z.strictObject({
  */
 const NOT_MOUNTED =
 	"neod could not check this disk. neod did not delete any of its files.";
+const NOT_MOUNTED_HERE =
+	"The disk did not mount, although it is there. It may have errors.";
 /** A failure of neod's own says nothing about the files, so these offer no erase. */
 const UNCHECKED = "neod could not check this disk. Nothing was changed.";
 const UNCHECKED_FINISHED =
@@ -1569,7 +1571,7 @@ export function createDataDiskOpsModule(
 			throw new NeoError(
 				"UNAVAILABLE",
 				there
-					? "The disk did not mount, although it is there. It may have errors. The next start of the server tries it again."
+					? NOT_MOUNTED_HERE
 					: "The disk did not mount. Check that it is connected.",
 			);
 		}
@@ -1588,8 +1590,18 @@ export function createDataDiskOpsModule(
 			await connect(slot, unit, there).catch(async (error) => {
 				// Asked for and there: the next start of the host tries it again. After the try and not before it, or a disk that takes the
 				// host down with it would do so at every start.
-				if (there)
-					await deps.units.setEnabled(dataDiskUnit(slot), true).catch(() => {});
+				const wanted =
+					there &&
+					(await deps.units.setEnabled(dataDiskUnit(slot), true).then(
+						() => true,
+						() => false,
+					));
+				// promised only when it is so
+				if (wanted && (error as Error).message === NOT_MOUNTED_HERE)
+					throw new NeoError(
+						"UNAVAILABLE",
+						`${NOT_MOUNTED_HERE} The next start of the server tries it again.`,
+					);
 				throw error;
 			});
 			// A disk that was stopped is connected by the system again from now on.
