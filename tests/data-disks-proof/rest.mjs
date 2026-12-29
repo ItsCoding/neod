@@ -225,7 +225,7 @@ volumes: { many: {} }
 			);
 			const picture = () =>
 				vm.sh(
-					"docker exec box-box-1 sh -c 'cd /; find files many | sort | xargs stat -c \"%n %u:%g %a %F\"; md5sum files/big many/big files/a many/a'",
+					'docker exec box-box-1 sh -c \'cd /; find files many -name ".neo-before-restore*" -prune -o -print | sort | xargs stat -c "%n %u:%g %a %F"; md5sum files/big many/big files/a many/a\'',
 				);
 			const want = picture();
 			const at = () =>
@@ -283,6 +283,13 @@ volumes: { many: {} }
 			);
 			assert.equal(picture(), want);
 			onDisk(at());
+			// what was there before is not thrown away
+			assert.equal(
+				vm.sh(
+					"docker exec box-box-1 sh -c 'cat /files/.neo-before-restore*/a /many/.neo-before-restore*/a | sort -u'",
+				),
+				"two",
+			);
 		},
 		{ needs: ["R0"] },
 	);
