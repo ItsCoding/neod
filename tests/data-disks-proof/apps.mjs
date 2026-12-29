@@ -1,6 +1,7 @@
 // The data of apps on a data disk, with the real Docker, Compose and PostgreSQL (m6 cases A1 to A10, A13, S4).
 
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import {
 	action,
 	boot,
@@ -11,7 +12,7 @@ import {
 	waitDocker,
 	waitState,
 } from "./apps-kit.mjs";
-import { pause } from "./vm.mjs";
+import { HERE, pause } from "./vm.mjs";
 
 const APPS = "/srv/disks/disk1/neod/apps";
 // a row five times a second, so that a database that came back older than it was shows
@@ -480,7 +481,16 @@ export const apps = (group) => everyday(group, "plain");
 export const appsEnc = (group) => everyday(group, "encrypted");
 
 /** A3 and A4: the power, or neod, goes at each step of the move, both ways. */
-function cuts(group, kill, sort = "") {
+/**
+ * `dirs`: which ways. `times`: how often each cut of the sorts n and i. `old`: with neod's step that removes the containers that never ran switched
+ * off in the installed file, to compare.
+ */
+function cuts(
+	group,
+	kill,
+	sort = "",
+	{ dirs, times = { made: 2, db: 2, writer: 5, idle: 5 }, old = false } = {},
+) {
 	const letter = `${kill ? "A4" : "A3"}${sort}`;
 	const { vm } = machine(group, group.name, "plain", {
 		gib: 4,
@@ -494,6 +504,11 @@ function cuts(group, kill, sort = "") {
 	const carried = () =>
 		vm.sh(
 			"docker exec $(docker ps -q -f label=com.docker.compose.project=pg -f label=com.docker.compose.service=writer) cat /var/lib/postgresql/data/word",
+		);
+	/** The name of that volume, whatever state the containers of the writer are in (one line for each). */
+	const volumeOf = () =>
+		vm.sh(
+			"docker ps -aq -f label=com.docker.compose.project=pg -f label=com.docker.compose.service=writer | xargs -r docker inspect --format '{{range .Mounts}}{{.Name}}{{end}}'",
 		);
 	const theirs = () =>
 		vm.sh(
@@ -523,6 +538,18 @@ docker create --name other-never --label com.docker.compose.project=other --labe
 docker run -d --name other-stopped --label com.docker.compose.project=other --label com.docker.compose.service=stopped busybox:1.37 sleep 86400; docker stop -t 0 other-stopped; sync`);
 			strangers = theirs();
 			group.note(strangers);
+			vm.put(
+				join(HERE, "guest/see-containers.sh"),
+				"/root/proof/see-containers.sh",
+				"0755",
+			);
+			// what neod gives Compose and hears from it while it settles a move goes to its journal
+			vm.sh(`/root/proof/see-containers.sh install pg
+f="$(ls /opt/neo/releases/*/app/dist/stacks/data/move.js)"
+sed -i 's/const log = opts.log ?? (() => { });/const log = opts.log ?? ((line) => console.error("settle:", line));/' "$f"; grep -q '"settle:"' "$f"
+${old ? `sed -i 's/^\\( *async dropUnstarted(note, log) {\\)$/\\1 return { note, anew: false };/' "$f"; grep -q 'dropUnstarted(note, log) { return' "$f"` : ""}
+systemctl restart neo; sync`);
+			vm.waitNeod();
 		}
 		vm.snap("system");
 		const job = move(vm, "disk1");
@@ -565,14 +592,14 @@ docker run -d --name other-stopped --label com.docker.compose.project=other --la
 	/** The new container is made beside the old one; and the old one is removed, and the new one still has the name of the time between (F7). */
 	const names = (to) =>
 		(sort === "i"
-			? [["idle", 5, true]]
+			? [["idle", times.idle, true]]
 			: [
-					["db", 2, false],
-					["db", 2, true],
-					["writer", 5, true],
+					["db", times.made, false],
+					["db", times.db, true],
+					["writer", times.writer, true],
 				]
-		).flatMap(([service, times, removed]) =>
-			Array.from({ length: times }, (_, i) => [
+		).flatMap(([service, count, removed]) =>
+			Array.from({ length: count }, (_, i) => [
 				`${removed ? `the new ${service} has no name of its own yet` : `the new ${service} is made, the old one is there`} (${i + 1})`,
 				`${switched(to)} and ${between(service)} and ${removed ? "not " : ""}container('pg-${service}-1')`,
 				0,
@@ -590,7 +617,7 @@ docker run -d --name other-stopped --label com.docker.compose.project=other --la
 			.join("\n");
 	const all = { "": points, f: closer, n: names, i: names }[sort];
 	let n = 0;
-	for (const to of sort ? ["system", "disk1"] : ["disk1", "system"])
+	for (const to of dirs ?? (sort ? ["system", "disk1"] : ["disk1", "system"]))
 		for (const i of all(to).keys()) {
 			n++;
 			const what = all(to)[i][0];
@@ -603,6 +630,7 @@ docker run -d --name other-stopped --label com.docker.compose.project=other --la
 					vm.waitNeod();
 					waitDocker(vm);
 					const before = grows(vm, 150_000);
+					const volumeBefore = named ? volumeOf() : "";
 					const begin = () =>
 						vm.neod("mutate", "stacks.data.move", {
 							opId: "auto",
@@ -619,7 +647,8 @@ docker run -d --name other-stopped --label com.docker.compose.project=other --la
 					const now = grows(vm, before, 240);
 					// neod waits up to five minutes for an app to come up
 					const from = Date.now();
-					const end = from + 420_000;
+					// five tries of five minutes and one between them at the most
+					const end = from + (named ? 2_100_000 : 420_000);
 					let v = view(vm);
 					while ((v.jobId || v.blocked) && Date.now() < end) {
 						pause(3000);
@@ -637,35 +666,24 @@ docker run -d --name other-stopped --label com.docker.compose.project=other --la
 					group.note(
 						`settled after ${Math.round((Date.now() - from) / 1000)} s`,
 					);
-					if (v.blocked) {
-						group.note(
-							vm.sh(
-								"ps -eo etimes,args | grep '[d]ocker.*compose' || echo 'no Compose runs'; docker ps -a --format '{{.Names}} {{.Labels}}'; docker inspect $(docker ps -aq) --format '{{.Name}} {{.State.Status}} {{.State.Error}} {{json .HostConfig.Binds}} {{range .Mounts}}{{.Name}} {{end}}'",
-							),
-						);
-						const start = vm.neodTry("mutate", "stacks.action", {
-							name: "pg",
-							action: "up",
-							opId: "auto",
-						});
-						group.note(
-							`Start while it is blocked: ${JSON.stringify(start.answer?.jobId ? vm.neod("job", start.answer.jobId) : start).slice(0, 2500)}`,
-						);
-						const late = Date.now() + 480_000;
-						while (view(vm).blocked && Date.now() < late) pause(5000);
-						group.note(
-							`${Math.round((Date.now() - from) / 1000)} s after the start: blocked ${view(vm).blocked}; ${vm.sh("docker ps -a --format '{{.Names}} {{.Status}}'").replaceAll("\n", "; ")}`,
-						);
-					}
 					if (named) {
 						group.note(
 							`what Docker lost: ${vm.sh("journalctl -b -u docker --no-pager | grep -o 'RW layer for container [0-9a-f]*\\|RWLayer of container [0-9a-f]*' | sort -u || true") || "nothing"}`,
 						);
 						assert.equal(theirs(), strangers, "no other container is touched");
 						const neod = vm.sh(
-							"journalctl -b -u neo --no-pager | grep -i 'settle\\|never ran\\|cut off\\|cut' | grep -v 'incoming request\\|request completed' | tail -n 8 | cut -c1-500 || true",
+							"journalctl -b -u neo --no-pager -o short-precise | grep -i 'settle\\|never ran\\|cut off\\|the move' | grep -v 'incoming request\\|request completed' | cut -c8-420 | head -n 60 || true",
 						);
 						group.note(`neod: ${neod}`);
+						group.note(
+							`Docker since its start:\n${vm.sh("journalctl -b -u proof-see --no-pager -o short-precise | cut -c8-900 | head -n 90")}`,
+						);
+						group.note(
+							`dockerd: ${vm.sh("journalctl -b -u docker --no-pager -o short-precise | grep 'level=\\(error\\|warning\\)' | cut -c8-420 | head -n 25 || true")}`,
+						);
+						group.note(
+							`the writer's volume: ${volumeBefore} before, ${volumeOf()} now, it has: ${vm.try("cat /var/lib/docker/volumes/" + volumeBefore + "/_data/word").out || "nothing"}`,
+						);
 					}
 					const up = () =>
 						vm.sh(
@@ -694,13 +712,18 @@ docker run -d --name other-stopped --label com.docker.compose.project=other --la
 						group.note("the containers that never ran are removed by hand");
 						start();
 						grows(vm, now);
+						if (named)
+							group.note(`the writer has: ${carried()} (${volumeOf()})`);
 						assert.fail(
 							`a part of the app did not come up by itself; by hand ${up()} of ${services} run`,
 						);
 					}
 					assert.equal(v.blocked, null);
 					assert.equal(v.place, at);
-					if (named) assert.equal(carried(), "carried");
+					if (named) {
+						assert.equal(volumeOf(), volumeBefore, "the writer's own volume");
+						assert.equal(carried(), "carried");
+					}
 					if (side) assert.equal(at === to, side === "new");
 					const settled = containers();
 					// it goes on, and can be moved again
@@ -717,5 +740,14 @@ docker run -d --name other-stopped --label com.docker.compose.project=other --la
 export const appsCut = (group) => cuts(group, false);
 export const appsKill = (group) => cuts(group, true);
 export const appsCutFine = (group) => cuts(group, false, "f");
-export const appsCutName = (group) => cuts(group, false, "n");
+export const appsCutName = (group) =>
+	cuts(group, false, "n", { dirs: ["system"] });
+export const appsCutNameBack = (group) =>
+	cuts(group, false, "n", { dirs: ["disk1"] });
 export const appsCutIdle = (group) => cuts(group, false, "i");
+const OLD = { times: { made: 1, db: 1, writer: 3, idle: 2 }, old: true };
+export const appsOldName = (group) =>
+	cuts(group, false, "n", { ...OLD, dirs: ["system"] });
+export const appsOldNameBack = (group) =>
+	cuts(group, false, "n", { ...OLD, dirs: ["disk1"] });
+export const appsOldIdle = (group) => cuts(group, false, "i", OLD);
