@@ -752,6 +752,78 @@ describe("staging space", () => {
 		);
 	});
 
+	describe("with the Drop folder on a data disk", () => {
+		/** 100 GiB free on the system disk, `onDisk` on the data disk. */
+		const withDisk = (onDisk: { free: number }) => {
+			const mount = join(dir, "disk1");
+			const folder = join(mount, "neod", "drop");
+			mkdirSync(folder, { recursive: true });
+			settings = {
+				...settings,
+				target: { kind: "disk", disk: "disk1", diskId: "a".repeat(32) },
+			};
+			const storage = new DropStorage({
+				db,
+				settings: () => settings,
+				storage: nas as never,
+				disks: {
+					ready: async () => ({
+						name: "Photos",
+						mount,
+						folder,
+						encrypted: true,
+						since: "1",
+					}),
+				},
+				localRoot: join(dir, "local"),
+				stagingRoot: join(dir, "staging"),
+				stateRoot: dir,
+				freeBytes: async (path) => (path === folder ? onDisk.free : 100 * GIB),
+				clock: () => 1000,
+			});
+			made.push(storage);
+			return storage;
+		};
+
+		test("an upload needs its size plus 2 GiB there too, and the sentence names no disk", async () => {
+			const storage = withDisk({ free: 5 * GIB });
+			await storage.assertStagingSpace(3 * GIB);
+			await expect(
+				storage.assertStagingSpace(3 * GIB + 1),
+			).rejects.toMatchObject({
+				reason: "quota",
+				message: "There is not enough room left in Drop",
+			});
+		});
+
+		test("all of the other open uploads is still to be copied there, also what has arrived", async () => {
+			const storage = withDisk({ free: 10 * GIB });
+			addUpload("other", 6 * GIB);
+			db.update(dropUpload)
+				.set({ received: 6 * GIB })
+				.run();
+			await storage.assertStagingSpace(2 * GIB);
+			await expect(
+				storage.assertStagingSpace(2 * GIB + 1),
+			).rejects.toMatchObject({ reason: "quota" });
+		});
+
+		test("asked again before the copy, when something else has filled the disk", async () => {
+			const disk = { free: 10 * GIB };
+			const storage = withDisk(disk);
+			addUpload("mine", 6 * GIB);
+			await storage.assertDiskSpace();
+			disk.free = 7 * GIB;
+			await expect(storage.assertDiskSpace()).rejects.toMatchObject({
+				reason: "quota",
+			});
+		});
+	});
+
+	test("a folder on the system disk or a share is asked for nothing more", async () => {
+		await withFree(0).assertDiskSpace(5 * GIB);
+	});
+
 	test("the default looks at the real disk", async () => {
 		await make().assertStagingSpace(1);
 		await expect(make().assertStagingSpace(2 ** 60)).rejects.toMatchObject({

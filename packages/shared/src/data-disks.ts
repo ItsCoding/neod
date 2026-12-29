@@ -347,6 +347,8 @@ export const DataDiskSlotStatus = z.strictObject({
 	/** systemd's `ActiveState` and `Result` of the mount unit. */
 	unit: Text,
 	result: Text,
+	/** The system connects it by itself: when it starts, and a removable disk also when it is plugged in. Not one that was stopped. */
+	comesBack: z.boolean(),
 	/** A block device with that file system id is there, for an encrypted disk the device it is in. */
 	present: z.boolean(),
 	encrypted: z.boolean(),
@@ -402,6 +404,8 @@ export type DataDiskOrigin = z.infer<typeof DataDiskOrigin>;
 
 export const DataDiskView = z.strictObject({
 	slot: DataSlot,
+	/** neod's own id of the disk: what is said or kept about this disk names it, as another can get its place. */
+	diskId: DataDiskId,
 	name: DataDiskName,
 	path: z.string(),
 	state: DataDiskState,
@@ -429,6 +433,8 @@ export const DataDiskView = z.strictObject({
 	/** It is there and being connected now; its file system may be looked through first, which can take minutes. */
 	connecting: z.boolean(),
 	removable: z.boolean(),
+	/** The system connects it by itself when it is there; false for one the owner stopped. */
+	comesBack: z.boolean(),
 	/** The drive it is on now; null when it is not there. */
 	driveId: DriveId.nullable(),
 	totalBytes: Bytes.nullable(),
@@ -484,6 +490,7 @@ export type DataDiskRenameInput = z.infer<typeof DataDiskRenameInput>;
 /** `disk.data.recoveryKey`: the owner wrote the recovery key down, or takes that back. The key is never part of it. */
 export const DataDiskKeyInput = z.strictObject({
 	slot: DataSlot,
+	diskId: DataDiskId,
 	written: z.boolean(),
 });
 export type DataDiskKeyInput = z.infer<typeof DataDiskKeyInput>;
@@ -502,10 +509,18 @@ export const DataDiskUses = z
 	.max(DATA_SLOTS.length);
 export type DataDiskUses = z.infer<typeof DataDiskUses>;
 
+const RECOVERY_KEY = /(?:[A-Z2-7]{7}[\s-]?){7}[A-Z2-7]{7}/gi;
+/** `text` without a recovery key (8 groups of 7 characters, also written without the dashes) that slipped into it. */
+export const withoutRecoveryKey = (text: string): string =>
+	text.replace(RECOVERY_KEY, "(a recovery key)");
+
 // What the owner types on the server itself: keys never pass the panel.
 export const recoveryKeyCommand = (slot: DataSlot): string =>
 	`sudo neo disks recovery-key ${slot}`;
 export const headerBackupCommand = (slot: DataSlot): string =>
 	`sudo neo disks header-backup ${slot}`;
+/** Without `--yes`: it names what still has its things there, and takes the disk off the list when that is nothing. */
+export const forgetDiskCommand = (slot: DataSlot): string =>
+	`sudo neo disks forget ${slot}`;
 export const diskAgainCommand = (slot: DataSlot, partition: string): string =>
 	`sudo neo disks use-again ${slot} ${partition}`;

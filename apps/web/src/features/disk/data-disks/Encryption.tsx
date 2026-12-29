@@ -39,6 +39,7 @@ export function RecoveryKey({
 		try {
 			await trpcClient.disk.data.recoveryKey.mutate({
 				slot: disk.slot,
+				diskId: disk.diskId,
 				written,
 			});
 			await refresh();

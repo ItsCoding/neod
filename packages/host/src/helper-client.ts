@@ -16,6 +16,7 @@ import {
 	helperProgressSchema,
 	helperRequestMaxBytes,
 	NeoError,
+	withoutRecoveryKey,
 } from "@neo/shared";
 import type {
 	HelperCallOptions,
@@ -189,7 +190,11 @@ export function createRealHelper(opts: RealHelperOptions = {}): HelperClient {
 		)
 			throw new NeoError("UNAVAILABLE", "neo-helper gave an unreadable answer");
 		if (!response.data.ok)
-			throw new NeoError(response.data.error.code, response.data.error.message);
+			// root's side never says a key; a program it ran might, and this text goes to the server's log
+			throw new NeoError(
+				response.data.error.code,
+				withoutRecoveryKey(response.data.error.message),
+			);
 		const result = schemas.result.safeParse(response.data.result);
 		if (!result.success)
 			throw new NeoError("UNAVAILABLE", "neo-helper gave an unreadable answer");

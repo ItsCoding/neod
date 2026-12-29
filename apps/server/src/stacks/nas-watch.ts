@@ -47,7 +47,17 @@ export class NasWanted {
 	 * late (it waits for Docker, or for the deletes of a start).
 	 */
 	deployed(stackId: string, rev: number): void {
-		if (rev > (this.stoppedAt.get(stackId) ?? 0)) this.mark(stackId);
+		if (rev > (this.stoppedAt.get(stackId) ?? 0)) this.renew(stackId);
+	}
+
+	/** Wanted, and as of now: on the storage that is there now. */
+	renew(stackId: string): void {
+		const since = this.clock();
+		this.db
+			.insert(stackNasWanted)
+			.values({ stackId, since })
+			.onConflictDoUpdate({ target: stackNasWanted.stackId, set: { since } })
+			.run();
 	}
 
 	mark(stackId: string): void {
@@ -67,12 +77,17 @@ export class NasWanted {
 	}
 
 	has(stackId: string): boolean {
+		return this.since(stackId) !== null;
+	}
+
+	/** Since when it is wanted; null when it is not. */
+	since(stackId: string): number | null {
 		return (
 			this.db
 				.select()
 				.from(stackNasWanted)
 				.where(eq(stackNasWanted.stackId, stackId))
-				.get() !== undefined
+				.get()?.since ?? null
 		);
 	}
 }
@@ -113,6 +128,7 @@ export interface NasWatchDeps {
 	intervalMs?: number;
 	/** The pause between two tries to start the same stack; default 2 minutes. */
 	retryMs?: number;
+	log?: (line: string) => void;
 	onError?: (error: unknown) => void;
 }
 
@@ -168,7 +184,7 @@ export class NasWatch {
 
 	/** A deploy or start was refused because storage is not there: remember that the owner wants it running. */
 	refused(stackId: string, bad: NotReady): void {
-		this.d.wanted.mark(stackId);
+		this.d.wanted.renew(stackId);
 		this.waiting.set(stackId, bad);
 	}
 
@@ -230,6 +246,8 @@ export class NasWatch {
 						continue;
 					}
 					this.waiting.delete(stack.id);
+					// it runs on a disk that is newer than its mark: the owner put it there, and it may come back to it
+					if (await this.newer(stack.id, deps)) this.d.wanted.renew(stack.id);
 					if (bad?.dep.kind === "nas")
 						stalled.push({
 							id: `stack-nas-stalled:${stack.name}`,
@@ -251,6 +269,15 @@ export class NasWatch {
 					continue;
 				}
 				this.waiting.delete(stack.id);
+				const other = await this.newer(stack.id, deps);
+				if (!untouched()) continue;
+				if (other) {
+					this.d.wanted.clear(stack.id);
+					this.d.log?.(
+						`${stack.name} was not started: another disk is at the place of the one it ran on (${depKey(other)}). Start it by hand when that is right.`,
+					);
+					continue;
+				}
 				await this.bringUp(stack.name, stack.id);
 			} catch (error) {
 				this.d.onError?.(error);
@@ -259,6 +286,14 @@ export class NasWatch {
 		for (const id of this.waiting.keys())
 			if (!live.has(id)) this.waiting.delete(id);
 		this.stalled = stalled;
+	}
+
+	private async newer(
+		stackId: string,
+		deps: StackStorageDep[],
+	): Promise<StackStorageDep | null> {
+		const since = this.d.wanted.since(stackId);
+		return since === null ? null : this.d.gates.firstNewer(deps, since);
 	}
 
 	private async bringUp(name: string, id: string): Promise<void> {

@@ -294,9 +294,13 @@ describe("drop router", () => {
 
 		test("a data disk: it has to be there, and one that is not encrypted has to be accepted", async () => {
 			const ctx = await signIn(MAC);
-			const disks: Record<string, { name: string; encrypted: boolean }> = {
-				disk1: { name: "Photos", encrypted: false },
-				disk2: { name: "Films", encrypted: true },
+			const idOf = (slot: string) => slot.slice(4).repeat(32);
+			const disks: Record<
+				string,
+				{ diskId: string; name: string; encrypted: boolean }
+			> = {
+				disk1: { diskId: idOf("disk1"), name: "Photos", encrypted: false },
+				disk2: { diskId: idOf("disk2"), name: "Films", encrypted: true },
 			};
 			let away = false;
 			const data = {
@@ -316,7 +320,11 @@ describe("drop router", () => {
 			} as unknown as Context;
 			const choose = (disk: string, acceptPlain?: true) =>
 				call(with_).drop.settings.set({
-					target: { kind: "disk", disk: disk as "disk1" },
+					target: {
+						kind: "disk",
+						disk: disk as "disk1",
+						diskId: idOf(disk),
+					},
 					...(acceptPlain ? { acceptPlain } : {}),
 				});
 			await expect(choose("disk3", true)).rejects.toThrow(/does not exist/);
@@ -328,7 +336,7 @@ describe("drop router", () => {
 			});
 			away = false;
 			const stored = await choose("disk1", true);
-			expect(stored.target).toEqual({ kind: "disk", disk: "disk1" });
+			expect(stored.target).toMatchObject({ kind: "disk", disk: "disk1" });
 			expect(stored).not.toHaveProperty("acceptPlain");
 			expect(h.db.select().from(audit).all().at(-1)).toMatchObject({
 				action: "drop.settings",
@@ -342,6 +350,29 @@ describe("drop router", () => {
 			await expect(call(with_).drop.settings.set(home)).rejects.toThrow(
 				/Delete the items in Drop first/,
 			);
+			// a page that shows the disk before, or a new disk at the place Drop was put on
+			disks.disk2 = {
+				diskId: "c".repeat(32),
+				name: "New",
+				encrypted: false,
+			};
+			await expect(choose("disk2", true)).rejects.toThrow(/does not exist/);
+			const anew = {
+				kind: "disk" as const,
+				disk: "disk2" as const,
+				diskId: "c".repeat(32),
+			};
+			await expect(
+				call(with_).drop.settings.set({ target: anew }),
+			).rejects.toThrow(/New is not encrypted/);
+			expect(
+				(
+					await call(with_).drop.settings.set({
+						target: anew,
+						acceptPlain: true,
+					})
+				).target,
+			).toEqual(anew);
 			delete disks.disk2;
 			expect((await call(with_).drop.settings.set(home)).target).toEqual(
 				home.target,

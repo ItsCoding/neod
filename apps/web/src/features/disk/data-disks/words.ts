@@ -5,6 +5,7 @@ import {
 	type DataDiskView,
 	type DataSlot,
 	dataDiskByHand,
+	forgetDiskCommand,
 } from "@neo/shared";
 import type { BadgeKind } from "@/components/ui/badge";
 import { stackHref } from "@/features/docker/format";
@@ -17,12 +18,18 @@ export interface DiskWords {
 	lead?: string;
 	/** What the owner can do. */
 	todo?: string;
+	/** The way out when that does not help, with the command for the terminal of the server. */
+	last?: { text: string; command: string };
 	/** Something is wrong, and what keeps things on the disk waits for it. */
 	bad?: boolean;
 }
 
 export function diskWords(disk: DataDiskView, seen: string | null): DiskWords {
-	const last = seen ? ` neod last saw it ${seen}.` : "";
+	const lastSeen = seen ? ` neod last saw it ${seen}.` : "";
+	const last = {
+		text: "If the disk is broken for good or does not come back, take it off the list. Run this in the terminal of the server: it says first what still has its things on the disk.",
+		command: forgetDiskCommand(disk.slot),
+	};
 	if (disk.connecting)
 		return {
 			chip: { kind: "info", text: "Being checked" },
@@ -37,6 +44,12 @@ export function diskWords(disk: DataDiskView, seen: string | null): DiskWords {
 				lead: "Do not unplug the disk. You can leave this page.",
 			};
 		case "stopped":
+			if (disk.driveId === null && disk.comesBack)
+				return {
+					chip: { kind: "neutral", text: "Not plugged in" },
+					lead: "It was ejected, and it is not connected to this server now.",
+					todo: "Plug it in: neod connects it by itself.",
+				};
 			return disk.driveId === null
 				? {
 						chip: { kind: "neutral", text: "Not plugged in" },
@@ -50,8 +63,9 @@ export function diskWords(disk: DataDiskView, seen: string | null): DiskWords {
 		case "missing":
 			return {
 				chip: { kind: "error", text: "Missing" },
-				lead: `The disk is not there.${last}`,
+				lead: `The disk is not there.${lastSeen}`,
 				todo: "Check its cable and power, then press Look again. neod also notices by itself when it is back, and starts what waits for it.",
+				last,
 				bad: true,
 			};
 		case "failed":
@@ -60,12 +74,17 @@ export function diskWords(disk: DataDiskView, seen: string | null): DiskWords {
 						chip: { kind: "error", text: "Locked" },
 						lead: "The disk is there, but neod could not open it: it is encrypted, and this server's key for it does not work or is gone.",
 						todo: "Press Look again. If it stays locked, take it off in the terminal of the server and use it again with its recovery key. The page about disks in neod's docs says how.",
+						last: {
+							text: "This takes it off. The files on it are not changed:",
+							command: last.command,
+						},
 						bad: true,
 					}
 				: {
 						chip: { kind: "error", text: "Not connected" },
 						lead: "The disk is there, but neod could not connect it. It may have errors.",
 						todo: "Press Look again. If it fails again, look at Health details: the drive may be broken. neod does not repair disks.",
+						last,
 						bad: true,
 					};
 		case "read-only":
@@ -159,15 +178,18 @@ export function waitingText(users: readonly DataDiskUser[]): string | null {
 	return parts.length > 0 ? `${parts.join(". ")}.` : null;
 }
 
-/** Where the next disk goes: the place of an encrypted one that waits to be set up here again, else the first free one. */
-export function placeFor(list: DataDiskList | undefined): DataSlot {
-	const waiting = list?.disks.find(
+/**
+ * Where the next disk goes: the place of an encrypted one that waits to be set up here again, else the first free one. Null when
+ * every place is taken.
+ */
+export function placeFor(list: DataDiskList): DataSlot | null {
+	const waiting = list.disks.find(
 		(d) => d.encrypted && d.state === "not-set-up",
 	);
 	const taken = new Set([
-		...(list?.disks.map((d) => d.slot) ?? []),
-		...(list?.leftovers.map((l) => l.slot) ?? []),
-		...(list?.unreadable ?? []),
+		...list.disks.map((d) => d.slot),
+		...list.leftovers.map((l) => l.slot),
+		...list.unreadable,
 	]);
-	return waiting?.slot ?? DATA_SLOTS.find((s) => !taken.has(s)) ?? "disk1";
+	return waiting?.slot ?? DATA_SLOTS.find((s) => !taken.has(s)) ?? null;
 }

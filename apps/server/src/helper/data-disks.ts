@@ -1571,6 +1571,13 @@ export function createDataDiskOpsModule(
 					"The disk did not mount. Check that it is connected.",
 				);
 			}
+			// A disk that was stopped is connected by the system again from now on.
+			await deps.units.setEnabled(dataDiskUnit(slot), true).catch(() => {
+				throw new NeoError(
+					"UNAVAILABLE",
+					"The disk is connected, but it would not be after a restart of the server. Try again.",
+				);
+			});
 			return { ok: true as const };
 		});
 	}
@@ -1609,10 +1616,17 @@ export function createDataDiskOpsModule(
 		});
 	}
 
+	/** Until `start`: neither a start of the host nor plugging it in connects the disk. An ejected one comes back by itself. */
 	async function stop(args: { slot: DataSlot }) {
 		return outOfUse(args.slot, async () => {
 			const unit = await requireUnit(args.slot);
 			await letGo(args.slot, unit);
+			await deps.units.setEnabled(dataDiskUnit(args.slot), false).catch(() => {
+				throw new NeoError(
+					"UNAVAILABLE",
+					"The disk is disconnected, but a restart of the server would connect it again. Try again.",
+				);
+			});
 			return { ok: true as const };
 		});
 	}
@@ -1866,6 +1880,7 @@ export function createDataDiskOpsModule(
 			const shown = await deps.units.show(dataDiskUnit(slot), [
 				"ActiveState",
 				"Result",
+				"UnitFileState",
 			]);
 			const shownAs = shownId(unit);
 			const drive = list.drives.find((d) =>
@@ -1885,6 +1900,7 @@ export function createDataDiskOpsModule(
 				removable: unit.removable,
 				unit: (shown.ActiveState ?? "").slice(0, 32),
 				result: (shown.Result ?? "").slice(0, 32),
+				comesBack: shown.UnitFileState !== "disabled",
 				present: drive !== undefined && !left,
 				encrypted: unit.volume !== null,
 				locked: unit.volume !== null && drive !== undefined && !left && !opened,

@@ -1,10 +1,11 @@
-import type {
-	DataDiskList,
-	DataDiskPeekResult,
-	DataDiskUser,
-	DataDiskView,
-	Drive,
-	DrivePartition,
+import {
+	DATA_SLOTS,
+	type DataDiskList,
+	type DataDiskPeekResult,
+	type DataDiskUser,
+	type DataDiskView,
+	type Drive,
+	type DrivePartition,
 } from "@neo/shared";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -46,6 +47,7 @@ const api = vi.hoisted(() => ({
 vi.mock("@/lib/trpc", () => ({ trpcClient: api }));
 
 const GB = 1e9;
+const ID = "a".repeat(32);
 const FEATURES = ["home", "settings", "settings.storage", "machines"] as const;
 /** Words of the system that the owner is not to need. */
 const JARGON = /LUKS|\bmount|\bslot\b|\bheader\b|systemd|\buuid\b/i;
@@ -82,6 +84,7 @@ const drive = (over: Partial<Drive> = {}): Drive => ({
 });
 const disk = (over: Partial<DataDiskView> = {}): DataDiskView => ({
 	slot: "disk1",
+	diskId: ID,
 	name: "Photos",
 	path: "/srv/disks/disk1",
 	state: "ready",
@@ -93,6 +96,7 @@ const disk = (over: Partial<DataDiskView> = {}): DataDiskView => ({
 	jobId: null,
 	connecting: false,
 	removable: false,
+	comesBack: true,
 	driveId: "st4000",
 	totalBytes: 4000 * GB,
 	freeBytes: 2600 * GB,
@@ -179,8 +183,13 @@ describe("the card", () => {
 		["failed", { locked: true, encrypted: true }, "Locked", ["Look again"]],
 		["read-only", {}, "Read only", ["Open in Files", "Look again"]],
 		["wrong", { driveId: null }, "Wrong disk", ["Look again"]],
-		["stopped", {}, "Stopped", ["Use again", "Rename"]],
-		["stopped", { driveId: null }, "Not plugged in", ["Use again"]],
+		["stopped", { comesBack: false }, "Stopped", ["Use again", "Rename"]],
+		[
+			"stopped",
+			{ driveId: null, comesBack: false },
+			"Not plugged in",
+			["Use again"],
+		],
 		["failed", { connecting: true }, "Being checked", []],
 		["not-finished", {}, "Not finished", ["Set up again…", "Take it off"]],
 		["not-set-up", { driveId: null }, "Not set up here", ["Rename"]],
@@ -199,9 +208,69 @@ describe("the card", () => {
 				).toBeTruthy();
 			expect(it.textContent).not.toMatch(JARGON);
 			// forgetting a disk is a command on the server, never a button
-			expect(within(it).queryByText(/forget/i)).toBeNull();
+			expect(within(it).queryByRole("button", { name: /forget/i })).toBeNull();
+			const wayOut = within(it).queryByLabelText(
+				"the command that takes it off",
+			);
+			expect(wayOut?.textContent ?? null).toBe(
+				["Missing", "Not connected", "Locked"].includes(chip)
+					? "sudo neo disks forget disk1"
+					: null,
+			);
 		},
 	);
+
+	it("an ejected disk connects by itself when it is plugged in; a stopped one waits for Use again", async () => {
+		disks(
+			disk({ state: "stopped", driveId: null, removable: true }),
+			disk({
+				slot: "disk2",
+				name: "Films",
+				state: "stopped",
+				driveId: null,
+				removable: true,
+				comesBack: false,
+			}),
+		);
+		await open();
+		const ejected = await card();
+		expect(ejected.textContent).toContain(
+			"Plug it in: neod connects it by itself.",
+		);
+		expect(
+			within(ejected).queryByRole("button", { name: "Use again" }),
+		).toBeNull();
+		expect((await card("Films")).textContent).toContain(
+			"Plug it in, then press Use again.",
+		);
+	});
+
+	it("a list that cannot be read is said", async () => {
+		api.disk.data.list.query.mockRejectedValue(
+			trpcError("The helper does not answer", "INTERNAL_SERVER_ERROR"),
+		);
+		await open();
+		expect(
+			await screen.findByText("Could not read the data disks"),
+		).toBeTruthy();
+	});
+
+	it("a command says that it is copied only when it is", async () => {
+		disks(disk({ state: "not-set-up", driveId: null }));
+		const user = userEvent.setup();
+		await open();
+		const copy = within(await card()).getByRole("button", {
+			name: "Copy the command",
+		});
+		const write = vi
+			.spyOn(navigator.clipboard, "writeText")
+			.mockRejectedValueOnce(new Error("no"));
+		await user.click(copy);
+		await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+		expect(copy.className).not.toContain("is-done");
+		await user.click(copy);
+		await waitFor(() => expect(copy.className).toContain("is-done"));
+	});
 
 	it("a disk has one card: its drive is not listed again below", async () => {
 		disks(disk());
@@ -336,6 +405,7 @@ describe("the recovery key", () => {
 		);
 		expect(api.disk.data.recoveryKey.mutate).toHaveBeenCalledWith({
 			slot: "disk1",
+			diskId: ID,
 			written: true,
 		});
 		await waitFor(() =>
@@ -353,6 +423,7 @@ describe("the recovery key", () => {
 		);
 		expect(api.disk.data.recoveryKey.mutate).toHaveBeenCalledWith({
 			slot: "disk1",
+			diskId: ID,
 			written: false,
 		});
 	});
@@ -526,7 +597,14 @@ describe("setting up a disk", () => {
 		);
 		await next();
 		const lost = screen.getByRole("list", { name: "What is lost" });
-		expect(lost.textContent).toContain("1.2 TB in documents, photos");
+		expect(
+			within(lost)
+				.getAllByRole("listitem")
+				.map((li) => li.textContent),
+		).toEqual([
+			"The whole disk: 4 TB",
+			"sdb1 (old), 4 TB: ext4, 1.2 TB used in documents, photos and 4 more",
+		]);
 		const erase = button("Erase and use") as HTMLButtonElement;
 		await userEvent.type(
 			screen.getByLabelText("Type erase sdb to confirm"),
@@ -556,6 +634,144 @@ describe("setting up a disk", () => {
 		watch.emit("j1", { state: "succeeded" });
 		const done = await screen.findByRole("dialog", { name: "Photos is ready" });
 		expect(within(done).getByTestId("recovery-key")).toBeTruthy();
+	});
+
+	it.each([
+		[
+			"the second of two was looked at",
+			[
+				part({ sizeBytes: 3000 * GB }),
+				part({
+					path: "/dev/sdb2",
+					number: 2,
+					label: null,
+					sizeBytes: 12 * GB,
+				}),
+			],
+			look({
+				partitions: ["/dev/sdb1", "/dev/sdb2"],
+				partition: "/dev/sdb2",
+				usedBytes: 5 * GB,
+				entries: ["photos"],
+				more: 0,
+			}),
+			"The whole disk is erased, for good: 4 TB, with all 2 parts: sdb1 (old) and sdb2.",
+			[
+				"The whole disk: 4 TB, all 2 parts",
+				"sdb1 (old), 3 TB: ext4, not looked into; it is erased too",
+				"sdb2, 12 GB: ext4, 5 GB used in photos",
+			],
+		],
+		[
+			"only one has files that neod knows",
+			[
+				part({ fsType: null, label: null, sizeBytes: 3000 * GB }),
+				part({
+					path: "/dev/sdb2",
+					number: 2,
+					label: "photos",
+					sizeBytes: 12 * GB,
+				}),
+				part({
+					path: "/dev/sdb3",
+					number: 3,
+					label: null,
+					fsType: "crypto_LUKS",
+					sizeBytes: 900 * GB,
+				}),
+			],
+			look({
+				partitions: ["/dev/sdb2"],
+				partition: "/dev/sdb2",
+				usedBytes: 0,
+				entries: [],
+				more: 0,
+				empty: true,
+			}),
+			"The whole disk is erased, for good: 4 TB, with all 3 parts: sdb1, sdb2 (photos) and sdb3.",
+			[
+				"The whole disk: 4 TB, all 3 parts",
+				"sdb1, 3 TB: cannot be read; it is erased too",
+				"sdb2 (photos), 12 GB: ext4, 0 B used",
+				"sdb3, 900 GB: encrypted, so neod cannot see what is in it; it is erased too",
+			],
+		],
+		[
+			"none was looked at",
+			[part(), part({ path: "/dev/sdb2", number: 2, label: "b" })],
+			look({
+				partitions: ["/dev/sdb1", "/dev/sdb2"],
+				partition: null,
+				fsType: null,
+				label: null,
+				usedBytes: null,
+				sizeBytes: null,
+				entries: [],
+				more: 0,
+			}),
+			"The whole disk is erased, for good: 4 TB, with all 2 parts: sdb1 (old) and sdb2 (b).",
+			[
+				"The whole disk: 4 TB, all 2 parts",
+				"sdb1 (old), 4 TB: ext4, not looked into; it is erased too",
+				"sdb2 (b), 4 TB: ext4, not looked into; it is erased too",
+			],
+		],
+	])(
+		"an erase names every part of the drive: %s",
+		async (_what, partitions, found, choice, lines) => {
+			drives(drive({ partitions }));
+			api.disk.data.peek.mutate.mockResolvedValue(found);
+			await start();
+			const erase = await screen.findByRole("radio", { name: /^Erase/ });
+			expect(screen.getByRole("dialog").textContent).toContain(choice);
+			await userEvent.click(erase);
+			await next();
+			await next();
+			expect(
+				within(screen.getByRole("list", { name: "What is lost" }))
+					.getAllByRole("listitem")
+					.map((li) => li.textContent),
+			).toEqual(lines);
+			expect(screen.getByRole("dialog").textContent).not.toMatch(JARGON);
+		},
+	);
+
+	it("a drive that changed since the look can be looked at again", async () => {
+		api.disk.data.peek.mutate.mockResolvedValue(look());
+		await start();
+		await screen.findByText("This disk holds files");
+		await next();
+		await next();
+		api.disk.data.attach.mutate.mockRejectedValueOnce(
+			trpcError("The drive has changed. Look at the list again.", "CONFLICT"),
+		);
+		await userEvent.click(button("Use this disk"));
+		await screen.findByText("Not started");
+		api.disk.data.peek.mutate.mockResolvedValue(
+			look({ entries: ["music"], more: 0 }),
+		);
+		await userEvent.click(button("Look again"));
+		expect(await screen.findByText("On it: music.")).toBeTruthy();
+		expect(screen.queryByText("Not started")).toBeNull();
+		expect(api.disk.data.peek.mutate).toHaveBeenCalledTimes(2);
+	});
+
+	it("with every place taken it says so, and shows no command that cannot work", async () => {
+		disks(
+			...DATA_SLOTS.map((slot) =>
+				disk({ slot, name: slot, driveId: `other-${slot}` }),
+			),
+		);
+		api.disk.data.peek.mutate.mockResolvedValue(
+			look({ cannotKeep: "type", fsType: "crypto_LUKS", entries: [], more: 0 }),
+		);
+		const dialog = await start();
+		expect(
+			await within(dialog).findByText(/All 8 places for data disks are taken/),
+		).toBeTruthy();
+		expect(
+			within(dialog).queryByLabelText("the command to use it again"),
+		).toBeNull();
 	});
 
 	it("files that are kept on an encrypted server are not encrypted: that is said and ticked", async () => {
@@ -633,9 +849,13 @@ describe("setting up a disk", () => {
 				name: /^Erase/,
 			});
 			expect(erase.checked).toBe(false);
-			expect((button("Next") as HTMLButtonElement).disabled).toBe(true);
+			expect(button("Next").getAttribute("aria-disabled")).toBe("true");
+			expect(button("Next").textContent).toBeTruthy();
+			expect(
+				screen.getByText("Choose what to do with the files first."),
+			).toBeTruthy();
 			await userEvent.click(erase);
-			expect((button("Next") as HTMLButtonElement).disabled).toBe(false);
+			expect(button("Next").getAttribute("aria-disabled")).toBeNull();
 		},
 	);
 

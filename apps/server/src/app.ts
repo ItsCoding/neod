@@ -205,7 +205,7 @@ import {
 	dataDiskAttention,
 	dataDiskKeyAttention,
 } from "./disk/data-disks/attention.js";
-import { dropDiskUse, dropOnDisks } from "./disk/data-disks/drop.js";
+import { dropAway, dropDiskUse, dropOnDisks } from "./disk/data-disks/drop.js";
 import { createBlockGate } from "./disk/data-disks/gate.js";
 import type { DataDisks, DiskUser } from "./disk/data-disks/service.js";
 import type { DockerStore } from "./disk/docker-store/service.js";
@@ -1406,6 +1406,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			clock: deps.clock,
 			// `NEO_NAS_WATCH_MS` shortens the poll in tests; the default is 30 s
 			intervalMs: Number(process.env.NEO_NAS_WATCH_MS) || undefined,
+			log: (line) => app.log.warn(line),
 			host: {
 				stacks: () =>
 					stacks.store
@@ -4023,6 +4024,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	dataDisks?.registerUser(
 		dropDiskUse({
 			target: () => readDropSettings(deps.db).target,
+			disks: () => dataDisks,
 			letGo: () => drop.storage.letGo(),
 		}),
 	);
@@ -4047,12 +4049,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			uploads: drop.uploads,
 			storage: drop.storage,
 			settings: () => readDropSettings(deps.db),
-			away: () => {
-				const { target } = readDropSettings(deps.db);
-				if (target.kind !== "disk") return false;
-				const state = dataDisks?.about(target.disk)?.state;
-				return state !== "ready" && state !== null;
-			},
+			away: () => dropAway(readDropSettings(deps.db).target, dataDisks),
 			clock: deps.clock,
 		});
 		// A socket that cannot be made (the runtime folder is missing and /run is read-only) costs the public side of Drop

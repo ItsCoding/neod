@@ -1,8 +1,11 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { duplexPair } from "node:stream";
+import { inspect } from "node:util";
 import {
 	createMockHelper,
+	createRealHelper,
 	type HelperClient,
 	type HostDrivers,
 } from "@neo/host";
@@ -18,10 +21,11 @@ import { appOfProcedure, kindOfProcedure } from "../access/map.js";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
-import { audit, dataDiskKey } from "../db/schema.js";
+import { audit, dataDisk, dataDiskKey } from "../db/schema.js";
 import { createDataDisks } from "../disk/data-disks/wiring.js";
 import { listDrives } from "../disk/drives.js";
 import { JobService } from "../jobs/service.js";
+import { formatRecoveryKey } from "../statelock/recovery.js";
 import { appRouter } from "./index.js";
 
 // disk.data.*: the panel only. Erasing takes the typed phrase and then the password; keeping the files takes neither. Every
@@ -146,6 +150,7 @@ const finished = async (s: Setup, jobId: string) => {
 describe("who may", () => {
 	test("every call needs the panel: no visitor, no API token, no Assistant", async () => {
 		const s = setup();
+		const diskId = "a".repeat(32);
 		const calls = (c: ReturnType<Setup["caller"]>) => [
 			() => c.data.list(),
 			() =>
@@ -167,8 +172,8 @@ describe("who may", () => {
 			() => c.data.clear({ slot: "disk1" }),
 			() => c.data.adopt({ slot: "disk1" }),
 			() => c.data.uses(),
-			() => c.data.recoveryKey({ slot: "disk1", written: true }),
-			() => c.data.recoveryKey({ slot: "disk1", written: false }),
+			() => c.data.recoveryKey({ slot: "disk1", diskId, written: true }),
+			() => c.data.recoveryKey({ slot: "disk1", diskId, written: false }),
 		];
 		for (const call of calls(s.caller({ session: null })))
 			await expect(call()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
@@ -407,8 +412,38 @@ describe("format and partition", () => {
 // The recovery key opens the disk anywhere. It is made by root's side and shown by `sudo neo disks recovery-key`; the panel has
 // no way to it. Here the host knows one, and puts it wherever a host could let it slip.
 describe("the recovery key", () => {
-	const KEY = "417263-005478-220913-664125-118046-390027-551232-073491";
-	const FORMS = [KEY, KEY.replaceAll("-", ""), KEY.slice(0, 13)];
+	const KEY = formatRecoveryKey(Buffer.alloc(32, 0xa7));
+	const FORMS = [KEY, KEY.replaceAll("-", ""), KEY.slice(0, 15)];
+
+	/** neod's own client of the helper, and at the other end of its socket one that puts the key into every refusal. */
+	const refusing = (mock: HelperClient): HelperClient =>
+		createRealHelper({
+			connect: () => {
+				const [ours, theirs] = duplexPair();
+				theirs.once("data", (line: Buffer) => {
+					const { id, op, args } = JSON.parse(line.toString("utf8"));
+					const reads = op === "disk.drives" || op === "datadisk.status";
+					const answer = reads
+						? mock.call(op as never, args as never)
+						: Promise.reject(
+								new Error(`cryptsetup: ${KEY} (${KEY.replaceAll("-", "")})`),
+							);
+					void answer
+						.then(
+							(result) => ({ v: 1, id, ok: true, result }),
+							(error: Error) => ({
+								v: 1,
+								id,
+								ok: false,
+								error: { code: "UNAVAILABLE", message: error.message },
+							}),
+						)
+						.then((said) => theirs.write(`${JSON.stringify(said)}\n`));
+				});
+				return ours;
+			},
+		});
+
 	const rig = (slip: "nowhere" | "answers" | "errors") => {
 		const mock = createMockHelper({
 			usbStick: true,
@@ -421,12 +456,6 @@ describe("the recovery key", () => {
 			async call(op: string, args: unknown, opts?: { onProgress?: unknown }) {
 				const say = opts?.onProgress as ((p: unknown) => void) | undefined;
 				if (slip === "answers") say?.({ step: "erase", recoveryKey: KEY });
-				if (
-					slip === "errors" &&
-					op !== "disk.drives" &&
-					op !== "datadisk.status"
-				)
-					throw new Error(`cryptsetup: ${KEY}`);
 				const answer = await mock.call(
 					op as never,
 					args as never,
@@ -437,8 +466,17 @@ describe("the recovery key", () => {
 					: answer;
 			},
 		} as HelperClient;
-		return { ...setup(helper, (line) => lines.push(line)), lines };
+		return {
+			...setup(slip === "errors" ? refusing(mock) : helper, (line) =>
+				lines.push(line),
+			),
+			lines,
+		};
 	};
+
+	/** An error as the server's log has it: with everything it was made of. */
+	const asTheLogHasIt = (error: unknown): string =>
+		inspect(error, { depth: 10, showHidden: true });
 
 	/** An error as it leaves the server. The text of one that is not neod's own stays in the server's log. */
 	const asTheBrowserSees = (error: unknown) => {
@@ -468,6 +506,7 @@ describe("the recovery key", () => {
 					said.push(await call());
 				} catch (error) {
 					said.push(asTheBrowserSees(error));
+					s.lines.push(asTheLogHasIt(error));
 				}
 			};
 			confirmations = 1;
@@ -478,12 +517,14 @@ describe("the recovery key", () => {
 			});
 			const drive = await s.drive(SPARE);
 			const at = { driveId: SPARE, expect: drive.expect };
+			const { diskId = "a".repeat(32) } =
+				db.select().from(dataDisk).get() ?? {};
 			for (const call of [
 				() => c.data.list(),
 				() => c.data.uses(),
 				() => c.data.peek({ ...at, partition: null }),
-				() => c.data.recoveryKey({ slot: "disk1", written: true }),
-				() => c.data.recoveryKey({ slot: "disk1", written: false }),
+				() => c.data.recoveryKey({ slot: "disk1", diskId, written: true }),
+				() => c.data.recoveryKey({ slot: "disk1", diskId, written: false }),
 				() => c.data.rename({ slot: "disk1", name: "Films" }),
 				() => c.data.stop({ slot: "disk1" }),
 				() => c.data.retry({ slot: "disk1" }),
@@ -510,9 +551,9 @@ describe("the recovery key", () => {
 			const files = readdirSync(root, { recursive: true, withFileTypes: true })
 				.filter((f) => f.isFile())
 				.map((f) => readFileSync(join(f.parentPath, f.name), "utf8"));
-			// what root's side says in an error is its own to keep clean (helper/disk-key-child.test.ts), and all the log can show
-			const log = slip === "errors" ? [] : s.lines;
-			const everything = JSON.stringify([said, stored, files, log]);
+			if (slip === "errors")
+				expect(s.lines.join("\n")).toContain("cryptsetup: (a recovery key)");
+			const everything = JSON.stringify([said, stored, files, s.lines]);
 			for (const form of FORMS) expect(everything).not.toContain(form);
 		},
 	);
@@ -523,15 +564,17 @@ describe("the recovery key", () => {
 		confirmations = 1;
 		const { jobId } = await c.data.attach(await eraseInput(s, "erase sdb"));
 		await finished(s, jobId);
-		await c.data.recoveryKey({ slot: "disk1", written: true });
+		const { diskId = "" } = (await c.data.list()).disks[0] ?? {};
+		await c.data.recoveryKey({ slot: "disk1", diskId, written: true });
 		expect(db.select().from(dataDiskKey).all()).toEqual([
 			{
 				slot: "disk1",
+				diskId,
 				confirmedAt: expect.any(Number),
 				confirmedBy: "owner-1",
 			},
 		]);
-		await c.data.recoveryKey({ slot: "disk1", written: false });
+		await c.data.recoveryKey({ slot: "disk1", diskId, written: false });
 		expect(db.select().from(dataDiskKey).all()).toEqual([]);
 		expect(audits().slice(1)).toEqual([
 			["disk.data.recoveryKey", "disk1", { written: true }],

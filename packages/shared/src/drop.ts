@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DataSlot } from "./data-disks.js";
+import { DataDiskId, DataSlot } from "./data-disks.js";
 import { FilePath, FilesWhere } from "./files.js";
 import { MountName } from "./storage.js";
 
@@ -88,8 +88,15 @@ const NasSubdir = z
 export const DropTarget = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("local") }),
 	z.object({ kind: z.literal("nas"), share: MountName, subdir: NasSubdir }),
-	/** A data disk (Disk > Drives), by its place: Drop has a folder of its own there. */
-	z.object({ kind: z.literal("disk"), disk: DataSlot }),
+	/**
+	 * A data disk (Disk > Drives), by its place and its own id: Drop has a folder of its own there. Another disk that gets the place
+	 * later is not Drop's until the owner chooses it.
+	 */
+	z.object({
+		kind: z.literal("disk"),
+		disk: DataSlot,
+		diskId: DataDiskId,
+	}),
 ]);
 export type DropTarget = z.infer<typeof DropTarget>;
 

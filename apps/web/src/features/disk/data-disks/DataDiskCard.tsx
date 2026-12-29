@@ -203,6 +203,15 @@ export function DataDiskCard({
 				{state === "not-set-up" ? (
 					<Command line="sudo neo disks repair" label="the command" />
 				) : null}
+				{words.last ? (
+					<div className="ddk-block">
+						<p>{words.last.text}</p>
+						<Command
+							line={words.last.command}
+							label="the command that takes it off"
+						/>
+					</div>
+				) : null}
 				{known.length > 0
 					? block("Used by", <UserChips users={known} />)
 					: users && state === "ready"
@@ -216,7 +225,8 @@ export function DataDiskCard({
 				{state === "preparing" ? null : (
 					<>
 						<RecoveryKey disk={disk} blocked={blocked} />
-						<HeaderCopies disk={disk} />
+						{/* a copy is made from the disk itself: nothing to do while it is away */}
+						{disk.driveId ? <HeaderCopies disk={disk} /> : null}
 					</>
 				)}
 				{state === "ready" ? (
@@ -253,7 +263,7 @@ export function DataDiskCard({
 							Open in Files
 						</NavLink>
 					) : null}
-					{state === "stopped" ? (
+					{state === "stopped" && !(disk.comesBack && !disk.driveId) ? (
 						<Button
 							variant="primary"
 							{...again}

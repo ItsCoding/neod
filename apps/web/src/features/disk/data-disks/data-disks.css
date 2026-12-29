@@ -165,6 +165,9 @@ button.ddk-use:hover {
 	margin: 0;
 	padding: 0;
 }
+.stack-16 > * + .ddk-steps {
+	margin-top: 16px;
+}
 .ddk-steps > li {
 	display: flex;
 	align-items: center;

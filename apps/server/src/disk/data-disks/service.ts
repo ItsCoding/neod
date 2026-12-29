@@ -226,8 +226,11 @@ export class DataDisks {
 					status.slots.find((s) => s.slot === row.slot),
 					status.unreadable.includes(row.slot),
 				);
-				if (state !== "ready" && state !== "read-only")
+				if (state !== "ready" && state !== "read-only") {
+					// said before anybody closes it, so that nobody opens it again meanwhile
+					this.latest.set(row.slot, state);
 					await this.closedBy(row.slot);
+				}
 			}
 			if (await this.reconnect(rows, status, before))
 				status = await this.status();
@@ -349,7 +352,7 @@ export class DataDisks {
 		return (
 			row.finished &&
 			row.encrypted &&
-			this.deps.store.keyWrittenAt(row.slot) === null
+			this.deps.store.keyWrittenAt(row) === null
 		);
 	}
 
@@ -365,18 +368,25 @@ export class DataDisks {
 
 	/** What neod knows of the disk of a place without asking anybody; null when it has none there. */
 	about(slot: DataSlot): {
+		diskId: string;
 		name: string;
 		encrypted: boolean;
 		state: DataDiskState | null;
 		readyAt: number | null;
+		/** When it got its place; 0 for one neod took back into its list, which was there before. */
+		setUpAt: number;
 	} | null {
 		const row = this.deps.store.get(slot);
 		if (!row?.finished) return null;
 		return {
+			diskId: row.diskId,
 			name: row.name,
 			encrypted: row.encrypted,
-			state: this.latest.get(slot) ?? null,
+			state: this.stopping.has(slot)
+				? "stopped"
+				: (this.latest.get(slot) ?? null),
 			readyAt: this.found.get(slot)?.readyAt ?? null,
+			setUpAt: row.createdAt,
 		};
 	}
 
@@ -471,7 +481,8 @@ export class DataDisks {
 			if (!at.ours || at.markerDiskId !== row.diskId) return "wrong";
 			return at.readOnly ? "read-only" : "ready";
 		}
-		if (row.ejected) return "stopped";
+		// also when neod's own note of it is lost: the system does not connect a disk that was stopped
+		if (row.ejected || !at.comesBack) return "stopped";
 		return at.present ? "failed" : "missing";
 	}
 
@@ -486,6 +497,7 @@ export class DataDisks {
 		const under = this.preparing().find((p) => p.slot === row.slot);
 		return {
 			slot: row.slot,
+			diskId: row.diskId,
 			name: under?.name ?? row.name,
 			path: dataDiskPath(row.slot),
 			state,
@@ -503,7 +515,7 @@ export class DataDisks {
 				: null,
 			recoveryKey:
 				row.encrypted && row.finished
-					? { confirmedAt: this.deps.store.keyWrittenAt(row.slot) }
+					? { confirmedAt: this.deps.store.keyWrittenAt(row) }
 					: null,
 			jobId: under?.jobId ?? null,
 			connecting:
@@ -512,6 +524,7 @@ export class DataDisks {
 				at.uuid === row.fsUuid &&
 				(at.unit === "activating" || (this.connecting.get(row.slot) ?? 0) > 0),
 			removable: row.removable,
+			comesBack: at?.comesBack ?? false,
 			driveId: !row.finished
 				? unreadable
 					? null
@@ -776,10 +789,16 @@ export class DataDisks {
 	}
 
 	/** The owner's word that the recovery key is written down, or that it is not. The key itself is never asked for here. */
-	recoveryKey({ slot, written }: DataDiskKeyInput, by: string): void {
-		if (!this.finishedRow(slot).encrypted)
+	recoveryKey({ slot, diskId, written }: DataDiskKeyInput, by: string): void {
+		const row = this.finishedRow(slot);
+		if (row.diskId !== diskId)
+			throw new NeoError(
+				"CONFLICT",
+				"Another disk is at that place now. Look at the list again.",
+			);
+		if (!row.encrypted)
 			throw new NeoError("INVALID", "That disk is not encrypted");
-		if (written) this.deps.store.keyWritten(slot, this.deps.clock(), by);
+		if (written) this.deps.store.keyWritten(row, this.deps.clock(), by);
 		else this.deps.store.keyOpen(slot);
 	}
 
@@ -918,7 +937,8 @@ export class DataDisks {
 				driveId: at.driveId ?? "",
 				removable: at.removable,
 				origin: "kept",
-				createdAt: now,
+				// it was here before neod lost it: what waits for it may go on
+				createdAt: 0,
 			},
 			{ encrypted: at.encrypted, finished: true, lastMountedAt: now },
 		);

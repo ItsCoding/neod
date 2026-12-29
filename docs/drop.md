@@ -207,7 +207,10 @@ If Drop keeps its files on a NAS share, neod does not encrypt them; Drop > Setti
 that is not encrypted has to be accepted with a tick in Drop > Settings. While the disk is away Drop is off: Drop says to you which disk is
 missing, and a guest gets the same page as for a link that does not exist, with no word of a disk. A disk that Drop uses cannot be
 stopped or ejected; choose another place first. When the disk is broken for good, `sudo neo disks forget disk1 --yes` takes it off the list, and Drop
-can get another place.
+asks for another place. A new disk at the place of the old one is not used by itself: choose it in Drop > Settings.
+
+An upload needs room for itself on the data disk, and 2 GB more, because machines and apps may live there too. neod looks at that when the upload
+starts and again before the file is written to the disk. A guest only reads that there is not enough room left in Drop.
 
 ## What verify.sh checks
 
