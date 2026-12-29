@@ -22,6 +22,16 @@ const PG = `services:
     healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres"], interval: 2s, retries: 30 }
 volumes: { db: {} }
 `;
+/** An app whose old copy is deleted after its move: its data is on the disk only. */
+const ONLY = `services:
+  only:
+    image: busybox:1.37
+    restart: always
+    command: sleep 86400
+    stop_grace_period: 1s
+    volumes: ["data:/data"]
+volumes: { data: {} }
+`;
 /** Two machines whose disks lie outside neod's folders, as somebody made them who never used neod. */
 const MACHINES = [
 	["alpha", "/srv/old-machines/alpha.qcow2"],
@@ -248,6 +258,21 @@ virsh pool-list --all --name | sort | tr '\\n' ' '; echo; virsh net-list --all -
 			assert.equal(rows(), held);
 			add(5000, "on the disk");
 			held = rows();
+			stack(vm, "only", ONLY);
+			vm.sh("docker exec only-only-1 sh -c 'echo mine >/data/mine; sync'");
+			done("stacks.data.move", {
+				opId: "auto",
+				name: "only",
+				to: "disk1",
+				stop: true,
+			});
+			for (const { id } of vm.neod("query", "stacks.data.get", {
+				name: "only",
+			}).old) {
+				const r = vm.neod("mutate", "stacks.data.deleteCopy", { id });
+				if (r?.jobId) vm.neod("job", r.jobId);
+			}
+			assert.equal(vm.sh("docker exec only-only-1 cat /data/mine"), "mine");
 			group.note(`${held}\n${picture(vm)}`);
 		},
 		{ needs: ["U3"] },
@@ -272,7 +297,7 @@ virsh pool-list --all --name | sort | tr '\\n' ' '; echo; virsh net-list --all -
 			assert.equal(state().runningVersion, OLD);
 			const seen = () =>
 				vm.sh(
-					"docker inspect pg-db-1 --format '{{.State.Status}} since {{.State.StartedAt}}, {{range .Mounts}}{{.Name}}{{end}}'",
+					"docker inspect pg-db-1 only-only-1 --format '{{.Name}} {{.State.Status}} since {{.State.StartedAt}}, {{range .Mounts}}{{.Name}}{{end}}'; echo \"only has: $(docker exec only-only-1 cat /data/mine 2>&1)\"",
 				);
 			const count = () =>
 				vm.try(
@@ -284,17 +309,23 @@ virsh pool-list --all --name | sort | tr '\\n' ' '; echo; virsh net-list --all -
 			group.note(
 				`the machines: ${vm.sh("virsh list --all | tail -n +3")}\n${JSON.stringify(vm.neod("query", "machines.list")).slice(0, 1500)}`,
 			);
-			const deploy = vm.neodTry("mutate", "stacks.deploy", {
-				name: "pg",
-				opId: "auto",
-				acknowledge: [],
-			});
-			const job = deploy.answer
-				? vm.neod("job", deploy.answer.jobId)
-				: { state: "refused", message: deploy.error };
-			pause(20_000);
+			const deploy = () => {
+				for (const name of ["pg", "only"]) {
+					const r = vm.neodTry("mutate", "stacks.deploy", {
+						name,
+						opId: "auto",
+						acknowledge: [],
+					});
+					const job = r.answer
+						? vm.neod("job", r.answer.jobId)
+						: { state: "refused", message: r.error };
+					group.note(`deploy of ${name}: ${job.state}: ${job.message}`);
+				}
+				pause(20_000);
+			};
+			deploy();
 			group.note(
-				`after a deploy (${job.state}: ${job.message}): ${seen()}; rows, of them written on the disk: ${count()}`,
+				`after a deploy: ${seen()}; rows, of them written on the disk: ${count()}`,
 			);
 			const drives = JSON.stringify(vm.neodTry("query", "disk.drives"));
 			group.note(`the drives as ${OLD} shows them: ${drives.slice(0, 3000)}`);
@@ -305,18 +336,29 @@ virsh pool-list --all --name | sort | tr '\\n' ' '; echo; virsh net-list --all -
 			group.note(
 				`after a restart: ${seen()}; rows: ${count()}; ${vm.sh("findmnt /srv/disks/disk1 || echo 'disk1 is not mounted'")}`,
 			);
-			// forward again: is the app's newer data found
-			run(() => {
-				vm.sh(
-					"/opt/neo/node/bin/node /root/proof/send.mjs /root/proof/neo-*.tar.gz 2>&1",
-					{ timeoutS: 400 },
-				);
-				return vm.neod("mutate", "neoUpdate.install", { confirm: version });
-			});
-			vm.waitNeod();
+			// forward again: are the apps' newer data found
+			const forward = state().rollback;
+			group.note(`forward the page offers: ${JSON.stringify(forward)}`);
+			assert.equal(forward?.version, version);
 			group.note(
-				`updated again: ${seen()}; rows: ${count()}; disks: ${JSON.stringify(vm.neod("query", "disk.data.list"))}\n${vm.sh("docker volume ls; ls -la /srv/disks/disk1/neod/apps/pg 2>&1 || true")}`,
+				`the run: ${JSON.stringify(
+					run(() =>
+						vm.neod("mutate", "neoUpdate.rollback", {
+							confirm: version,
+							restoreDatabase: forward.needsDatabaseCopy,
+						}),
+					),
+				)}`,
 			);
+			vm.waitNeod(300);
+			if (vm.neodTry("query", "neoUpdate.get").error) signIn();
+			assert.equal(state().runningVersion, version);
+			pause(60_000);
+			const all = () =>
+				`${seen()}; rows: ${count()}\ndisks: ${JSON.stringify(vm.neod("query", "disk.data.list"))}\npg: ${JSON.stringify(vm.neod("query", "stacks.data.get", { name: "pg" }))}\nonly: ${JSON.stringify(vm.neod("query", "stacks.data.get", { name: "only" }))}\n${vm.sh("docker volume ls; ls -la /srv/disks/disk1/neod/apps/* 2>&1 || true")}`;
+			group.note(`forward again: ${all()}`);
+			deploy();
+			group.note(`and deployed there: ${all()}`);
 		},
 		{ needs: ["U4"] },
 	);
