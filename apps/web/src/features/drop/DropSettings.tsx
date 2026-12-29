@@ -61,12 +61,20 @@ const HALF_MADE = new Set(["preparing", "not-finished"]);
 interface FormState {
 	target: "local" | "nas" | "disk";
 	share: string;
+	/** Its place and its own id (`diskValue`), or "": another disk at the same place is another choice. */
 	disk: string;
 	subdir: string;
 	quotaGB: string;
 	capGB: string;
 	expiryDays: string;
 }
+
+const diskValue = (disk: { slot: string; diskId: string }) =>
+	`${disk.slot} ${disk.diskId}`;
+const storedDisk = ({ target }: Pick<DropSettingsInput, "target">) =>
+	target.kind === "disk"
+		? diskValue({ slot: target.disk, diskId: target.diskId })
+		: null;
 
 /** Down to a MB, the smallest limit there is. */
 const round = (n: number) => String(Math.round(n * 1000) / 1000);
@@ -76,7 +84,7 @@ function formOf(settings: DropSettingsInput): FormState {
 		target: settings.target.kind,
 		share: settings.target.kind === "nas" ? settings.target.share : "",
 		subdir: settings.target.kind === "nas" ? settings.target.subdir : "",
-		disk: settings.target.kind === "disk" ? settings.target.disk : "",
+		disk: storedDisk(settings) ?? "",
 		quotaGB: round(settings.quotaBytes / GB),
 		capGB: round(settings.defaultCapBytes / GB),
 		expiryDays: String(settings.defaultExpiryDays),
@@ -110,12 +118,13 @@ export function parseForm(form: FormState): {
 	)
 		errors.subdir = "Use a folder below the share, such as drop/files.";
 	if (Object.keys(errors).length > 0) return { errors };
+	const [disk, diskId] = form.disk.split(" ");
 	const parsed = DropSettingsInput.safeParse({
 		target:
 			form.target === "nas"
 				? { kind: "nas", share: form.share, subdir: form.subdir.trim() }
 				: form.target === "disk"
-					? { kind: "disk", disk: form.disk }
+					? { kind: "disk", disk, diskId }
 					: { kind: "local" },
 		quotaBytes: Math.round(quota * GB),
 		defaultCapBytes: Math.round(cap * GB),
@@ -189,13 +198,13 @@ export function SettingsForm({
 	);
 
 	const disks = useDataDisks(part === "storage").data?.disks ?? [];
-	const stored = settings.target.kind === "disk" ? settings.target.disk : null;
+	const stored = storedDisk(settings);
 	const usable = disks.filter(
-		(d) => d.slot === stored || !HALF_MADE.has(d.state),
+		(d) => diskValue(d) === stored || !HALF_MADE.has(d.state),
 	);
 	const chosen =
 		form.target === "disk"
-			? disks.find((d) => d.slot === form.disk)
+			? disks.find((d) => diskValue(d) === form.disk)
 			: undefined;
 	const [plainOk, setPlainOk] = useState("");
 
@@ -204,9 +213,9 @@ export function SettingsForm({
 	const { change, errors } = changeOf(part, form, settings);
 	/** The chosen disk is not the stored one and is not encrypted: the owner says that this is all right first. */
 	const asksPlain =
-		chosen !== undefined && !chosen.encrypted && chosen.slot !== stored;
+		chosen !== undefined && !chosen.encrypted && diskValue(chosen) !== stored;
 	const missing =
-		asksPlain && plainOk !== chosen.slot
+		asksPlain && plainOk !== diskValue(chosen)
 			? "Tick the box first: this disk is not encrypted."
 			: undefined;
 	const shown = attempted ? errors : {};
@@ -281,7 +290,7 @@ export function SettingsForm({
 									options={[
 										...(chosen ? [] : [{ value: form.disk, label: "Choose…" }]),
 										...usable.map((d) => ({
-											value: d.slot,
+											value: diskValue(d),
 											label: `${d.name} (${
 												d.state !== "ready"
 													? "not connected"
@@ -289,7 +298,7 @@ export function SettingsForm({
 														? "connected"
 														: `${formatBytes(d.freeBytes)} free`
 											})`,
-											disabled: d.state !== "ready" && d.slot !== stored,
+											disabled: d.state !== "ready" && diskValue(d) !== stored,
 										})),
 									]}
 								/>
@@ -302,9 +311,9 @@ export function SettingsForm({
 							{asksPlain ? (
 								<Checkbox
 									label="I understand that Drop's files are not encrypted there"
-									checked={plainOk === chosen.slot}
+									checked={plainOk === diskValue(chosen)}
 									onChange={(event) =>
-										setPlainOk(event.target.checked ? chosen.slot : "")
+										setPlainOk(event.target.checked ? diskValue(chosen) : "")
 									}
 								/>
 							) : null}
@@ -414,7 +423,8 @@ function DiskAway({ settings }: { settings: DropSettingsValue }) {
 	const { target } = settings;
 	const disks = useDataDisks(target.kind === "disk").data?.disks;
 	if (target.kind !== "disk" || !disks) return null;
-	const disk = disks.find((d) => d.slot === target.disk);
+	// another disk that got its place is not Drop's
+	const disk = disks.find((d) => diskValue(d) === storedDisk(settings));
 	if (disk?.state === "ready") return null;
 	return (
 		<Banner
