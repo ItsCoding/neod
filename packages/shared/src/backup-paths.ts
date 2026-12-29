@@ -29,6 +29,7 @@ export const DENIED_HOST_PATHS: readonly string[] = [
 	"/var/lib/containerd",
 	// what a move of it left, and where it is on a data disk
 	"/var/lib/containerd.neo-old",
+	"/var/lib/containerd.neo-older",
 	...DATA_SLOTS.map(dockerStorePath),
 	"/var/lib/libvirt",
 	// the encrypted state volume (STATE_MOUNT_POINT: neo.db, secret.key, Docker's data, root's home live there once the state lock

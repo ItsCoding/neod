@@ -60,6 +60,7 @@ const refused: [string, string][] = [
 	["/var/lib/libvirt", "libvirt's data"],
 	["/var/lib/containerd", "containerd's data"],
 	["/var/lib/containerd.neo-old", "containerd's data"],
+	["/var/lib/containerd.neo-older", "containerd's data"],
 	[
 		"/srv/disks/disk1/neod/docker/containerd",
 		"containerd's data on a data disk",
