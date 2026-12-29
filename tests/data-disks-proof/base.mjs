@@ -228,7 +228,9 @@ chroot $t grub-install --target=i386-pc "$d" 2>&1 | tail -n 2
 chroot $t update-grub 2>&1 | tail -n 2
 for m in run sys proc dev; do umount -R -l $t/$m; done
 umount $t/boot $t
-cryptsetup close neo-root`,
+sync
+# a service with a view of its own of the mounts may still hold it: the shutdown that follows lets go of it
+cryptsetup close neo-root || true`,
 				{ timeoutS: 900 },
 			),
 		);
