@@ -751,13 +751,15 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 			if (seen && (has === "" || has === hash)) continue;
 			// the same name with another definition: Compose asks whether to delete it, and nobody says yes
 			if (seen?.name === name) continue;
+			// by a name it knows Docker answers with the volume that is there, as it is
+			const taken = volumes.has(name);
 			const made = addVolume(name, {
 				...texts(def.labels),
 				"com.docker.compose.project": project,
 				"com.docker.compose.volume": key,
 				[VOLUME_HASH]: hash,
 			});
-			made.options = options;
+			if (!taken) made.options = options;
 		}
 	}
 
