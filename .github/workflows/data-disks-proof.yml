@@ -1,9 +1,10 @@
 # The data disks proof: encrypted disks, Docker's images, app data and machine disks on whole Debian 13 machines (KVM on the runner), with
 # restarts, power cuts and disks that are pulled out. See tests/data-disks-proof/run.mjs.
 #
-#   base    builds the release of this commit, installs it in Debian's cloud image and keeps two images: plain, and with an encrypted root.
-#           They are an artifact named after what they are made of; a run with the same sources takes the one of an earlier run.
-#   proof   one job per group of cases (tests/data-disks-proof/groups.txt), each on its own copy.
+#   plain       builds the release of this commit and installs it in Debian's cloud image.
+#   encrypted   the same system with an encrypted root.
+#               Both images are artifacts named after what they are made of; a run with the same sources takes those of an earlier run.
+#   proof       one job per group of cases (tests/data-disks-proof/groups.txt), each on its own copy.
 #
 # It runs on a push to test/data-disks-real only. No secrets: everything the guests use is a test value (a throwaway ssh key for localhost, a
 # made-up owner password). A newer push ends an older run.
@@ -24,10 +25,10 @@ env:
   DATA_DISKS_PROOF_WORK: /home/runner/proof
 
 jobs:
-  base:
-    name: Base images
+  plain:
+    name: Plain image
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 40
     permissions:
       contents: read
       actions: read
@@ -35,6 +36,8 @@ jobs:
       groups: ${{ steps.plan.outputs.groups }}
       name: ${{ steps.plan.outputs.name }}
       run: ${{ steps.plan.outputs.run }}
+      encrypted_name: ${{ steps.plan.outputs.encrypted_name }}
+      encrypted_run: ${{ steps.plan.outputs.encrypted_run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,42 +49,89 @@ jobs:
           set -euo pipefail
           groups="$(grep -v '^#' tests/data-disks-proof/groups.txt | jq -Rnc '[inputs | select(length > 0)]')"
           # what the images are made of
-          key="$(git ls-tree -r HEAD -- apps packages install scripts package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json tests/apparmor-proof/run.sh tests/data-disks-proof/base.mjs | grep -v '\.test\.ts' | sha256sum | cut -c1-16)"
-          name="data-disks-base-$key"
-          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name" --jq '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty')"
-          { echo "groups=$groups"; echo "name=$name"; echo "run=${run:-$GITHUB_RUN_ID}"; echo "have=${run:+yes}"; } | tee -a "$GITHUB_OUTPUT"
+          sources="$(git ls-tree -r HEAD -- apps packages install scripts package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json tests/apparmor-proof/run.sh | grep -v '\.test\.ts')"
+          key() { sha256sum | cut -c1-16; }
+          made() { gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$1" --jq '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty'; }
+          name="data-disks-plain-$({ echo "$sources"; sed -n '/^function plain/,/^}/p' tests/data-disks-proof/base.mjs; } | key)"
+          encrypted="data-disks-encrypted-$({ echo "$name"; sed -n '/^function encrypted/,/^}/p' tests/data-disks-proof/base.mjs; } | key)"
+          {
+            echo "groups=$groups"
+            echo "name=$name"
+            echo "run=$(made "$name")"
+            echo "encrypted_name=$encrypted"
+            echo "encrypted_run=$(made "$encrypted")"
+          } | tee -a "$GITHUB_OUTPUT"
       - name: Prepare the runner
-        if: steps.plan.outputs.have != 'yes'
+        if: steps.plan.outputs.run == ''
         run: bash tests/data-disks-proof/prepare-runner.sh
       - uses: ./.github/actions/setup
-        if: steps.plan.outputs.have != 'yes'
+        if: steps.plan.outputs.run == ''
       - name: Build the release
-        if: steps.plan.outputs.have != 'yes'
+        if: steps.plan.outputs.run == ''
         env:
           NEO_DEV_TARGET_MIN_FREE_GB: "15"
         run: bash install/release/build.sh
-      - name: Build the images
-        if: steps.plan.outputs.have != 'yes'
-        run: node tests/data-disks-proof/base.mjs "$(ls "$PWD"/dist-release/neo-*-linux-amd64.tar.gz | head -n 1)"
+      - name: Build the image
+        if: steps.plan.outputs.run == ''
+        run: node tests/data-disks-proof/base.mjs plain "$(ls "$PWD"/dist-release/neo-*-linux-amd64.tar.gz | head -n 1)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.plan.outputs.have != 'yes'
+        if: steps.plan.outputs.run == ''
         with:
           name: ${{ steps.plan.outputs.name }}
           path: /home/runner/proof/images
           compression-level: 0
           retention-days: 2
           if-no-files-found: error
+
+  encrypted:
+    name: Encrypted image
+    needs: plain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - if: needs.plain.outputs.encrypted_run == ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the runner
+        if: needs.plain.outputs.encrypted_run == ''
+        run: bash tests/data-disks-proof/prepare-runner.sh
+      - if: needs.plain.outputs.encrypted_run == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.plain.outputs.name }}
+          run-id: ${{ needs.plain.outputs.run || github.run_id }}
+          github-token: ${{ github.token }}
+          path: /home/runner/proof/images
+      - name: Build the image
+        if: needs.plain.outputs.encrypted_run == ''
+        run: |
+          chmod 0600 "$DATA_DISKS_PROOF_WORK/images/ssh_key"
+          node tests/data-disks-proof/base.mjs encrypted
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.plain.outputs.encrypted_run == ''
+        with:
+          name: ${{ needs.plain.outputs.encrypted_name }}
+          path: /home/runner/proof/images/encrypted.qcow2
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: data-disks-proof-base-console
+          name: data-disks-proof-encrypted-console
           path: /home/runner/proof/run/*/console.log
           if-no-files-found: ignore
           retention-days: 7
 
   proof:
     name: ${{ matrix.group }}
-    needs: base
+    needs: [plain, encrypted]
+    # the groups on the plain image say something also when there is no encrypted one
+    if: ${{ !cancelled() && needs.plain.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -92,7 +142,7 @@ jobs:
       # the other pull requests keep their runners
       max-parallel: 4
       matrix:
-        group: ${{ fromJSON(needs.base.outputs.groups) }}
+        group: ${{ fromJSON(needs.plain.outputs.groups) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -101,8 +151,15 @@ jobs:
         run: bash tests/data-disks-proof/prepare-runner.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ needs.base.outputs.name }}
-          run-id: ${{ needs.base.outputs.run }}
+          name: ${{ needs.plain.outputs.name }}
+          run-id: ${{ needs.plain.outputs.run || github.run_id }}
+          github-token: ${{ github.token }}
+          path: /home/runner/proof/images
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.encrypted.result == 'success'
+        with:
+          name: ${{ needs.plain.outputs.encrypted_name }}
+          run-id: ${{ needs.plain.outputs.encrypted_run || github.run_id }}
           github-token: ${{ github.token }}
           path: /home/runner/proof/images
       - name: Cases
