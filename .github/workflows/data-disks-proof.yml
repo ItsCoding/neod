@@ -73,6 +73,7 @@ jobs:
         if: steps.plan.outputs.run == ''
         env:
           NEO_DEV_TARGET_MIN_FREE_GB: "15"
+          NEO_PREFLIGHT_WAIT_S: "120"
         run: bash install/release/build.sh
       - name: Build the image
         if: steps.plan.outputs.run == ''
@@ -175,6 +176,7 @@ jobs:
       - run: bash install/release/build.sh
         env:
           NEO_RELEASE_ARCH: arm64
+          NEO_PREFLIGHT_WAIT_S: "120"
           NEO_DEV_TARGET_MIN_FREE_GB: "6"
           NEO_MAC_MIN_FREE_GB: "3"
       - run: pnpm exec tsc -b
