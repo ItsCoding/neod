@@ -295,12 +295,20 @@ findmnt ${PLACE} || echo 'nothing is mounted'; systemctl is-active proof-writer 
 				`with the damaged header: ${JSON.stringify(r)} ${JSON.stringify(listed(vm))}`,
 			);
 			emptyPlace(vm);
+			// "Stop using" of a disk that does not open: neod leaves it alone while its header is put back
+			vm.neod("mutate", "disk.data.stop", { slot: "disk1" });
+			waitState(vm, "stopped");
 			assert.equal(vm.sh(`cryptsetup luksUUID ${KEYS}/disk1.header`), id);
 			vm.sh(`systemctl stop srv-disks-disk1.mount neo-data-disk-open@disk1.service
 cryptsetup luksHeaderRestore --batch-mode ${part} --header-backup-file ${KEYS}/disk1.header`);
-			// "Look again" and "Use again" are this call
 			vm.neod("mutate", "disk.data.retry", { slot: "disk1" });
 			waitState(vm, "ready");
+			whole(vm, part, { file: "of the owner" });
+			// and it stays: the mark of "Stop using" is gone
+			vm.reboot();
+			vm.waitNeod();
+			waitState(vm, "ready");
+			part = `/dev/${vm.dev("one")}1`;
 			whole(vm, part, { file: "of the owner" });
 		},
 		{ needs: ["E1"] },
