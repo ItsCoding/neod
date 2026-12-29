@@ -71,13 +71,20 @@ while read -r kind path _; do
 	dir) mkdir -p "/srv/neo-state/binds$path" "$path"; rsync -aAXHx --numeric-ids "$path/" "/srv/neo-state/binds$path/" ;;
 	file) mkdir -p "/srv/neo-state/binds$(dirname "$path")"; cp -a "$path" "/srv/neo-state/binds$path" ;;
 	esac
-	echo "$path" >>/root/proof/bound
 done < <(grep -E '^(dir|file) ' /root/release/neo/install/state-lock/binds.list)
 printf '{"version":1,"partUuid":"%s","mapper":"neo-state","mountPoint":"/srv/neo-state"}\\n' "$(blkid -s PARTUUID -o value "\${d}1")" >/etc/neo/state-lock.conf
 chmod 0644 /etc/neo/state-lock.conf
 mkdir -p /usr/local/lib/neo/state-lock
 cp /root/release/neo/install/state-lock/{binds.sh,binds.list,units.list,dropin.conf,rewire.sh} /usr/local/lib/neo/state-lock/
 chmod 0755 /usr/local/lib/neo/state-lock/*.sh
+# as the conversion does it: the root keeps the folders and nothing in them
+sync
+while read -r kind path _; do
+	case "$kind" in
+	dir) find "$path" -xdev -mindepth 1 -delete ;;
+	file) : >"$path" ;;
+	esac
+done < <(grep -E '^(dir|file) ' /usr/local/lib/neo/state-lock/binds.list)
 /usr/local/lib/neo/state-lock/binds.sh up
 /usr/local/lib/neo/state-lock/binds.sh check`,
 				{ timeoutS: 900 },
