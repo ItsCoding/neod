@@ -716,7 +716,7 @@ echo '/export 10.0.2.15(rw,sync,root_squash,no_subtree_check)' >/etc/exports; sy
 			vm.sh(OWNERS);
 			const recovery = vm.sh(`cat ${KEYS}/recovery/disk1`);
 			const copy = vm.sh(
-				"sudo -u neo find /mnt/neo/nas -path '*neo-disk-headers/*' -type f",
+				"cd /; sudo -u neo find /mnt/neo/nas -path '*neo-disk-headers/*' -type f",
 			);
 			assert.equal(copy.split("\n").length, 1, copy);
 			assert(
