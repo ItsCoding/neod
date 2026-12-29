@@ -21,6 +21,7 @@ import { z } from "zod";
 import { roomProblem, type SpaceDeps } from "../../backups/space.js";
 import type { Db } from "../../db/open.js";
 import type { DataDisks } from "../../disk/data-disks/service.js";
+import { DataDiskStore } from "../../disk/data-disks/store.js";
 import type { StackDataMoveParams } from "../../jobs/kinds/stack-data-move.js";
 import { MoveNotes } from "../../jobs/move-notes.js";
 import type { JobService } from "../../jobs/service.js";
@@ -184,6 +185,7 @@ export class DataMoves {
 	readonly working = new Set<string>();
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private settling = false;
+	private readonly diskRows: DataDiskStore;
 
 	constructor(readonly deps: DataMovesDeps) {
 		this.notes = new MoveNotes(
@@ -193,10 +195,13 @@ export class DataMoves {
 			DataMoveNote,
 		);
 		this.store = new StackDataStore(deps.db);
+		this.diskRows = new DataDiskStore(deps.db);
 	}
 
 	nameOf(place: StackDataPlace): string {
-		return placeNameOf(place, this.deps.disks());
+		// the owner's name is in the database: right after a start nobody has looked at the disks yet
+		const row = place === "system" ? null : this.diskRows.get(place);
+		return row?.name ?? placeNameOf(place, this.deps.disks());
 	}
 
 	/** A move of this app that is not settled: nothing else may start, stop or change it. */

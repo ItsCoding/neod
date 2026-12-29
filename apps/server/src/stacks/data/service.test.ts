@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { stackDataId } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
+import { DataDiskStore } from "../../disk/data-disks/store.js";
 import { createStackDataDeleteJob } from "../../jobs/kinds/stack-data-delete.js";
 import type { JobImpl } from "../../jobs/service.js";
 import { opId, waitFor } from "../test-support.js";
@@ -92,6 +93,25 @@ test("the view: where each piece lies, what stays and why, and the old copies", 
 		["data", "System disk", 4000, "moved"],
 		["./files", "System disk", 8000, "moved"],
 	]);
+});
+
+test("a disk has its owner's name also while nobody has looked at the disks", async () => {
+	await moved();
+	new DataDiskStore(rig.h.db).add({
+		slot: "disk1",
+		name: "Archive",
+		diskId: "a".repeat(32),
+		fsType: "ext4",
+		fsUuid: "0f0f0f0f-0000-4000-8000-000000000001",
+		driveId: "ata-SPARE",
+		removable: false,
+		origin: "kept",
+		finished: true,
+		createdAt: 1,
+	});
+	rig.moves.deps.disks = () => undefined;
+	const [volume] = rig.moves.store.rows(rig.row().id);
+	expect(data.volumeOf(volume?.volume ?? "")?.placeName).toBe("Archive");
 });
 
 describe("deleting an old copy", () => {
