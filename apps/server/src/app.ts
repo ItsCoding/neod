@@ -1443,6 +1443,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					...((await data?.keptOn(slot)) ?? []),
 				]),
 			],
+			// a move that was cut names the disk it goes to in its note
+			names: (diskId) =>
+				(data?.moves.notes.list() ?? []).flatMap((n) =>
+					n.toDisk === diskId && n.to !== "system" ? [n.to] : [],
+				),
 		};
 		const watch = new NasWatch({
 			gates,
@@ -1476,6 +1481,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						"automation",
 					),
 				stop: (name) => stacks.stopForStorage(name),
+				sameDisk: (id, slot) =>
+					data?.store
+						.rows(id)
+						.some((r) => r.place === slot && data.moves.knows(r)) ?? false,
 			},
 			onError: failed("nas watch failed"),
 		});

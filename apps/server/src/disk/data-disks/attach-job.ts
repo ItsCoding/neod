@@ -111,6 +111,7 @@ export function createDiskAttachJob(
 					// from here the drive is not what the row says: it is this set up's now
 					deps.store.update(p.slot, {
 						name: p.name,
+						diskId: p.diskId,
 						origin: "erased",
 						driveId: p.driveId,
 						fsType: null,
@@ -181,6 +182,7 @@ export function createDiskAttachJob(
 				const uuid = DataFsUuid.parse(target.uuid);
 				// the unit is about to name this file system
 				deps.store.updateDurably(p.slot, {
+					diskId: p.diskId,
 					fsUuid: uuid,
 					driveId: target.driveId,
 					encrypted,

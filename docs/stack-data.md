@@ -73,10 +73,12 @@ the app and keeps both copies; the job or neod's log names the volume. Remove th
 
 **After a power cut** neod looks at the move when it starts, starts what ran before and waits up to five minutes for it. When the cut came
 while Docker was replacing a container of the app, its container may keep a name with 12 characters in front, like `0123456789ab_app-db-1`.
-There is nothing to do: the app runs with its data, and the next deploy that makes the container again gives it its usual name. Should a
+The app runs with its data, and the next deploy that makes the container again gives it its usual name. Should a
 service stay down, press Start when neod is done with the move. A move neod cannot finish does not hold the app for ever: after five tries,
 a minute apart, it is ended. Nothing is deleted. The app keeps the place its containers have, the other copy is on the Storage tab, neod's
 log says so, and the app can be started, stopped, deployed, restored and deleted.
+Two things may need you: for an Immich that the photo import uses, choose it there again; and an app that was off when the power went, and
+does not start afterwards, needs a deploy.
 
 If the disk the app is on goes away meanwhile, the move ends, and the app waits for the disk like any other app. It can be stopped, and
 deleted.
