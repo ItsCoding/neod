@@ -1,5 +1,5 @@
 import type { DockerDriver } from "@neo/host";
-import { type DataSlot, dataDiskPath } from "@neo/shared";
+import { dataDiskPath } from "@neo/shared";
 import type { Db } from "../../db/open.js";
 import type { DiskUse } from "../../disk/data-disks/service.js";
 import { StackDataStore } from "./store.js";
