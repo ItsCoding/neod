@@ -27,6 +27,7 @@ const GROUPS = {
 	"apps-cut": ["./apps.mjs", "appsCut"],
 	"apps-cut-fine": ["./apps.mjs", "appsCutFine"],
 	"apps-cut-name": ["./apps.mjs", "appsCutName"],
+	"apps-cut-idle": ["./apps.mjs", "appsCutIdle"],
 	"apps-kill": ["./apps.mjs", "appsKill"],
 	drop: ["./drop.mjs", "drop"],
 	"drop-enc": ["./drop.mjs", "dropEnc"],
