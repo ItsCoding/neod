@@ -1,0 +1,4 @@
+# The groups a push runs, one per line (tests/data-disks-proof/run.mjs knows them). A # in front leaves one out for now.
+enc
+enc-again
+enc-setup

@@ -1,0 +1,120 @@
+# The data disks proof: encrypted disks, Docker's images, app data and machine disks on whole Debian 13 machines (KVM on the runner), with
+# restarts, power cuts and disks that are pulled out. See tests/data-disks-proof/run.mjs.
+#
+#   base    builds the release of this commit, installs it in Debian's cloud image and keeps two images: plain, and with an encrypted root.
+#           They are an artifact named after what they are made of; a run with the same sources takes the one of an earlier run.
+#   proof   one job per group of cases (tests/data-disks-proof/groups.txt), each on its own copy.
+#
+# It runs on a push to test/data-disks-real only. No secrets: everything the guests use is a test value (a throwaway ssh key for localhost, a
+# made-up owner password). A newer push ends an older run.
+
+name: Data disks proof
+
+on:
+  push:
+    branches: ["test/data-disks-real"]
+
+permissions: {}
+
+concurrency:
+  group: data-disks-proof-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DATA_DISKS_PROOF_WORK: /home/runner/proof
+
+jobs:
+  base:
+    name: Base images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      groups: ${{ steps.plan.outputs.groups }}
+      name: ${{ steps.plan.outputs.name }}
+      run: ${{ steps.plan.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          groups="$(grep -v '^#' tests/data-disks-proof/groups.txt | jq -Rnc '[inputs | select(length > 0)]')"
+          # what the images are made of
+          key="$(git ls-tree -r HEAD -- apps packages install scripts package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json tests/apparmor-proof/run.sh tests/data-disks-proof/base.mjs tests/data-disks-proof/vm.mjs tests/data-disks-proof/guest/neod.mjs | grep -v '\.test\.ts' | sha256sum | cut -c1-16)"
+          name="data-disks-base-$key"
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name" --jq '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty')"
+          { echo "groups=$groups"; echo "name=$name"; echo "run=${run:-$GITHUB_RUN_ID}"; echo "have=${run:+yes}"; } | tee -a "$GITHUB_OUTPUT"
+      - name: Prepare the runner
+        if: steps.plan.outputs.have != 'yes'
+        run: bash tests/data-disks-proof/prepare-runner.sh
+      - uses: ./.github/actions/setup
+        if: steps.plan.outputs.have != 'yes'
+      - name: Build the release
+        if: steps.plan.outputs.have != 'yes'
+        env:
+          NEO_DEV_TARGET_MIN_FREE_GB: "15"
+        run: bash install/release/build.sh
+      - name: Build the images
+        if: steps.plan.outputs.have != 'yes'
+        run: node tests/data-disks-proof/base.mjs "$(ls "$PWD"/dist-release/neo-*-linux-amd64.tar.gz | head -n 1)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.plan.outputs.have != 'yes'
+        with:
+          name: ${{ steps.plan.outputs.name }}
+          path: /home/runner/proof/images
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: data-disks-proof-base-console
+          path: /home/runner/proof/run/*/console.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  proof:
+    name: ${{ matrix.group }}
+    needs: base
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      # the other pull requests keep their runners
+      max-parallel: 4
+      matrix:
+        group: ${{ fromJSON(needs.base.outputs.groups) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the runner
+        run: bash tests/data-disks-proof/prepare-runner.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.base.outputs.name }}
+          run-id: ${{ needs.base.outputs.run }}
+          github-token: ${{ github.token }}
+          path: /home/runner/proof/images
+      - name: Cases
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          chmod 0600 "$DATA_DISKS_PROOF_WORK/images/ssh_key"
+          node tests/data-disks-proof/run.mjs "$GROUP"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: data-disks-proof-${{ matrix.group }}
+          path: /home/runner/proof/logs
+          if-no-files-found: ignore
+          retention-days: 7
