@@ -1,4 +1,4 @@
-// What lies next to the moves (m6 cases R0 to R5, M6 and A12): backups, snapshots and exports of what is on a data disk, Files on a disk that is pulled, a
+// What lies next to the moves (m6 cases R0 to R5, M6, A12 and A14): backups, snapshots and exports of what is on a data disk, Files on a disk that is pulled, a
 // disk somebody else closed, and what neod's other tools say of a data disk.
 
 import assert from "node:assert/strict";
@@ -285,6 +285,119 @@ volumes: { many: {} }
 			onDisk(at());
 		},
 		{ needs: ["R0"] },
+	);
+
+	group.case(
+		"A14",
+		"an app deleted with its data kept on the disk, and made again under its name on the system disk",
+		() => {
+			const compose = (more) => `services:
+  shop:
+    image: busybox:1.37
+    restart: always
+    command: sleep 86400
+    stop_grace_period: 1s
+    volumes: ["data:/data", "opt:/opt"]
+volumes:
+  data: {}
+  opt: ${more}
+`;
+			const write = (word) =>
+				vm.sh(
+					`docker exec shop-shop-1 sh -c 'echo ${word} >/data/word; echo ${word} >/opt/word'`,
+				);
+			const volumes = () =>
+				vm.sh(
+					"docker volume ls -q | grep '^shop_' | while read -r v; do docker volume inspect $v --format '{{.Name}} {{json .Options}} {{json .Labels}}'; done",
+				);
+			const remove = (removeVolumes) => {
+				const { id } = vm.neod("query", "stacks.get", { name: "shop" });
+				done("stacks.delete", {
+					name: "shop",
+					id,
+					confirm: "shop",
+					removeVolumes,
+					removeProjectDir: true,
+					opId: "auto",
+				});
+			};
+			stack(vm, "shop", compose("{}"), { place: "disk1" });
+			write("first");
+			group.note(`on the disk:\n${volumes()}`);
+			remove(false);
+			const kept = volumes().split("\n");
+			group.note(`deleted, its data kept:\n${kept.join("\n")}`);
+
+			vm.sh("mkdir -p /srv/proof-opt");
+			stack(
+				vm,
+				"shop",
+				compose(
+					"{ driver_opts: { type: none, o: bind, device: /srv/proof-opt } }",
+				),
+			);
+			write("second");
+			group.note(`made again on the system disk:\n${volumes()}`);
+			const bad = [];
+			const want = (what, is) => {
+				if (!is) bad.push(what);
+			};
+			const labels = (name) =>
+				JSON.parse(
+					vm.sh(`docker volume inspect ${name} --format '{{json .Labels}}'`),
+				) ?? {};
+			for (const key of ["data", "opt"]) {
+				const of = labels(`shop_${key}`);
+				want(
+					`shop_${key} has the labels of its app`,
+					of["com.docker.compose.project"] === "shop" &&
+						of["com.docker.compose.volume"] === key,
+				);
+			}
+			want(
+				"driver_opts of the owner's file count",
+				vm.sh("cat /srv/proof-opt/word 2>/dev/null || true") === "second",
+			);
+			const seen = vm.neod("query", "docker.volumes.list");
+			for (const name of ["shop_data", "shop_opt"])
+				want(
+					`neod counts ${name} to the app`,
+					seen.find((v) => v.name === name)?.stack === "shop",
+				);
+			const items = vm.neod("query", "backups.items.list");
+			const item = items.find((o) => o.kind === "stack" && o.name === "shop");
+			want("the app is in the list of backups", item);
+			if (item) {
+				done("backups.items.runNow", { id: item.id });
+				const points = vm.neod("query", "backups.items.points", {
+					id: item.id,
+				});
+				const point = (points.points ?? points)[0];
+				group.note(`in the backup: ${JSON.stringify(point?.volumes)}`);
+				want(
+					"shop_data is in the backup",
+					point?.volumes?.some((v) => v.endsWith("shop_data") || v === "data"),
+				);
+			}
+			for (const line of kept) {
+				const name = line.split(" ")[0];
+				want(`${name} is still there`, volumes().includes(`${name} `));
+			}
+			remove(true);
+			const after = volumes();
+			group.note(`deleted with its volumes:\n${after}`);
+			for (const name of ["shop_data", "shop_opt"])
+				want(
+					`${name} went with the app`,
+					!after.split("\n").some((l) => l.startsWith(`${name} `)),
+				);
+			want(
+				"the kept data of the first app is whole",
+				vm.sh(`cat ${PLACE}/neod/apps/shop*/*/word | sort -u`) === "first",
+			);
+			assert.deepEqual(bad, [], `not so: ${bad.join("; ")}`);
+		},
+		{ needs: ["A12"] },
 	);
 
 	group.case(
