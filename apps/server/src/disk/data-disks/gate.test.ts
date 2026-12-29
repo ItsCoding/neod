@@ -22,7 +22,17 @@ const gateOf = (
 	mounted: () => Promise<string> = async () => "/srv/disks/disk1",
 ) =>
 	createBlockGate(
-		() => ({ lookAt: async () => now, ensureMounted: mounted }),
+		() => ({
+			lookAt: async () => now,
+			ensureMounted: mounted,
+			about: () =>
+				now && {
+					diskId: "a".repeat(32),
+					encrypted: false,
+					setUpAt: 1000,
+					...now,
+				},
+		}),
 		() => at,
 	);
 
@@ -91,6 +101,12 @@ describe("the gate of data disks", () => {
 			expect(await gateOf(disk({ state })).lost?.(dep)).toBe(why);
 		},
 	);
+
+	test("a disk that was set up after the stack last ran is another one", async () => {
+		expect(await gateOf(disk()).newer?.(dep, 999)).toBe(true);
+		expect(await gateOf(disk()).newer?.(dep, 1000)).toBe(false);
+		expect(await gateOf(null).newer?.(dep, 0)).toBe(false);
+	});
 
 	test("a place without a disk stops what runs there; before the disks are known nothing is stopped", async () => {
 		expect(await gateOf(null).lost?.(dep)).toBe(

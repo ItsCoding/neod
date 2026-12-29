@@ -26,7 +26,12 @@ describe("migration data_disk_keys", () => {
 	test("makes the table the schema reads, with no place for a key; its statement runs again without a change", () => {
 		const db = openDb(":memory:");
 		runMigrations(db);
-		const row = { slot: "disk1", confirmedAt: 5, confirmedBy: "owner" };
+		const row = {
+			slot: "disk1",
+			diskId: "ab".repeat(16),
+			confirmedAt: 5,
+			confirmedBy: "owner",
+		};
 		db.insert(dataDiskKey).values(row).run();
 		db.$client.exec(
 			readFileSync(join(drizzleDir, `${entries[at]?.tag}.sql`), "utf8"),
@@ -37,6 +42,6 @@ describe("migration data_disk_keys", () => {
 				.prepare("SELECT name FROM pragma_table_info('data_disk_key')")
 				.pluck()
 				.all(),
-		).toEqual(["slot", "confirmed_at", "confirmed_by"]);
+		).toEqual(["slot", "disk_id", "confirmed_at", "confirmed_by"]);
 	});
 });

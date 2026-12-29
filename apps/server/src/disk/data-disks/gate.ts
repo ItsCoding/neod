@@ -17,7 +17,9 @@ const SLACK_MS = 1000;
 const ON_DISK = new RegExp(`^${DATA_DISKS_ROOT}/(disk[1-8])(?:/|$)`);
 
 export function createBlockGate(
-	disks: () => Pick<DataDisks, "ensureMounted" | "lookAt"> | undefined,
+	disks: () =>
+		| Pick<DataDisks, "ensureMounted" | "lookAt" | "about">
+		| undefined,
 	clock: () => number,
 ): StorageGate {
 	const none = (slot: DataSlot): string =>
@@ -69,6 +71,11 @@ export function createBlockGate(
 			return now.state === "ready" || now.state === "preparing"
 				? null
 				: unusable(now.name, slot, now.state);
+		},
+		async newer(dep, since) {
+			const slot = slotOf(dep);
+			const about = slot ? disks()?.about(slot) : null;
+			return about != null && about.setUpAt > since;
 		},
 		// the watch looks every half minute, which is as soon as a disk that came back counts
 		onReady: () => () => {},

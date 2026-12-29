@@ -13,6 +13,7 @@ import {
 } from "@neo/shared";
 import { writeAudit } from "../auth/audit.js";
 import type { Db } from "../db/open.js";
+import { dropDisk } from "../disk/data-disks/drop.js";
 import { headerShare } from "../disk/data-disks/header-copy.js";
 import { DataDisks } from "../disk/data-disks/service.js";
 import { DataDiskStore } from "../disk/data-disks/store.js";
@@ -212,7 +213,11 @@ export async function disksCommand(
 		// `--yes` gets a broken disk off: Drop then waits for another place
 		usedBy: async () => [],
 		keptOn: async (slot) =>
-			target.kind === "disk" && target.disk === slot ? ["Drop"] : [],
+			target.kind === "disk" &&
+			target.disk === slot &&
+			dropDisk(target, disks) !== null
+				? ["Drop"]
+				: [],
 	});
 	const row = new DataDiskStore(db).get(command.slot);
 	if (row) {

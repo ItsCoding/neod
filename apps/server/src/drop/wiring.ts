@@ -70,6 +70,7 @@ export function createDrop(deps: DropWiringDeps): DropParts {
 			settings,
 			storage: nas,
 			disks: deps.disks,
+			log: deps.log,
 			localRoot: deps.root,
 			stateLockConf: deps.stateLockConf,
 			files: deps.files
@@ -78,6 +79,7 @@ export function createDrop(deps: DropWiringDeps): DropParts {
 							settings,
 							storage: nas,
 							disks: deps.disks,
+							log: deps.log,
 							localRoot: deps.root,
 							stateLockConf: deps.stateLockConf,
 						}),

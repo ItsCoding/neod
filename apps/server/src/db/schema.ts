@@ -4551,6 +4551,8 @@ export const dataDisk = sqliteTable(
 /** The owner said that the recovery key of the encrypted disk at this place is written down. Never the key. */
 export const dataDiskKey = sqliteTable("data_disk_key", {
 	slot: text("slot").primaryKey(),
+	/** The disk that was meant (`data_disk.disk_id`). */
+	diskId: text("disk_id").notNull(),
 	confirmedAt: integer("confirmed_at").notNull(),
 	confirmedBy: text("confirmed_by").notNull(),
 });

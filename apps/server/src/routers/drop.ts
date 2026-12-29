@@ -39,6 +39,7 @@ import { checkAccess } from "../access/enforce.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context, DropParts } from "../context.js";
 import { dropItem, dropUpload } from "../db/schema.js";
+import { dropDisk } from "../disk/data-disks/drop.js";
 import { auditPath } from "../files/routes.js";
 import { readDropSettings, writeDropSettings } from "../settings/drop.js";
 import {
@@ -326,9 +327,12 @@ export const dropRouter = router({
 				const disks = ctx.services.disk?.data;
 				if (input.target?.kind === "disk") {
 					const { disk } = input.target;
-					const about = disks?.about(disk);
+					const about = dropDisk(input.target, disks);
 					if (!disks || !about)
-						throw new NeoError("INVALID", "That data disk does not exist");
+						throw new NeoError(
+							"INVALID",
+							"That data disk does not exist any more. Choose again.",
+						);
 					if (!about.encrypted && !acceptPlain)
 						throw new NeoError(
 							"INVALID",
@@ -354,7 +358,7 @@ export const dropRouter = router({
 					JSON.stringify(current.target) !== JSON.stringify(next.target);
 				// a disk neod has forgotten has none of them any more
 				const forgotten =
-					current.target.kind === "disk" && !disks?.about(current.target.disk);
+					current.target.kind === "disk" && !dropDisk(current.target, disks);
 				if (moved && !forgotten) {
 					// Items are stored relative to the Drop folder: moving it would leave every one of them behind.
 					const anyItem = db

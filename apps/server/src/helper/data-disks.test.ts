@@ -2012,6 +2012,7 @@ describe("datadisk.status", () => {
 					removable: false,
 					unit: "active",
 					result: "success",
+					comesBack: true,
 					present: true,
 					encrypted: false,
 					locked: false,

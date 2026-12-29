@@ -55,6 +55,8 @@ export interface UnitStore {
 	listUnits(): Promise<string[]>;
 	enableNow(name: string): Promise<void>;
 	disableNow(name: string): Promise<void>;
+	/** Whether systemd starts it by itself (at a start of the host, or with its device); what runs now goes on as it is. */
+	setEnabled(name: string, on: boolean): Promise<void>;
 	start(name: string): Promise<void>;
 	/** Stops units in one `systemctl` call, so systemd orders them. */
 	stop(names: string[]): Promise<void>;
@@ -247,6 +249,15 @@ export function createUnitStore(opts: UnitStoreOptions): UnitStore {
 					? ["stop", "--", checked(name)]
 					: ["disable", "--now", "--quiet", "--", checked(name)],
 				"The unit could not be disabled",
+			);
+		},
+
+		async setEnabled(name, on) {
+			// see `enableNow`
+			if (opts.persistDir) return;
+			await mustSucceed(
+				[on ? "enable" : "disable", "--quiet", "--", checked(name)],
+				`The unit could not be ${on ? "enabled" : "disabled"}`,
 			);
 		},
 

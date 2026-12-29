@@ -43,6 +43,7 @@ const watchOf = () => {
 			() => ({
 				ensureMounted: async () => "/srv/disks/disk1",
 				lookAt: async () => host.now(),
+				about: () => null,
 			}),
 			clock,
 		),

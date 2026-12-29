@@ -263,6 +263,8 @@ export class RigHost {
 			recoveryKey: null,
 			jobId: null,
 			connecting: false,
+			diskId: "a".repeat(32),
+			comesBack: true,
 			removable: false,
 			driveId: null,
 			totalBytes: 1000 * GB,

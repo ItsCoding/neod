@@ -1,4 +1,11 @@
-import { mkdtempSync, rmSync, statSync, truncateSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	truncateSync,
+} from "node:fs";
 import { request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -8,6 +15,7 @@ import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { dropItem, dropLink } from "../db/schema.js";
+import { TargetResolver } from "./files/target.js";
 import {
 	createInternalApi,
 	listenDropSocket,
@@ -1177,6 +1185,68 @@ describe("the disk with Drop's files is away", () => {
 		},
 		{ method: "GET" as const, url: "/nothing-of-this-name", grant },
 	];
+
+	test("a guest reads nothing of it either when something on the disk is in the way, or root's side refuses", async () => {
+		const { grant, item } = await downloadLink("a.txt", "abc");
+		const upload = await uploadLink();
+		const unknown = await app.inject({
+			method: "POST",
+			url: "/resolve",
+			headers: { [IP_HEADER]: IP },
+			payload: { token: "x".repeat(43) },
+		});
+		const mount = mkdtempSync(join(tmpdir(), "neo-drop-guest-"));
+		mkdirSync(join(mount, "elsewhere"));
+		mkdirSync(join(mount, "neod"));
+		symlinkSync(join(mount, "elsewhere"), join(mount, "neod", "drop"));
+		const disk = {
+			name: NAME,
+			mount,
+			folder: join(mount, "neod", "drop"),
+			encrypted: false,
+			since: "1",
+		};
+		for (const ready of [
+			async () => disk,
+			async () => {
+				throw new NeoError("CONFLICT", `Something is in ${NAME}/neod`);
+			},
+			async () => {
+				throw new Error(`EACCES: ${NAME}`);
+			},
+		]) {
+			const logged: unknown[] = [];
+			const target = new TargetResolver({
+				settings: () => ({
+					...h.settings,
+					target: { kind: "disk", disk: "disk1", diskId: "a".repeat(32) },
+				}),
+				storage: { ensureMounted: async () => {}, pathOf: () => mount },
+				disks: { ready },
+				localRoot: join(mount, "local"),
+				stagingRoot: join(mount, "staging"),
+				log: (message, detail) => logged.push([message, detail]),
+			});
+			const spies = (["files", "root"] as const).map((method) =>
+				vi
+					.spyOn(h.storage, method)
+					.mockImplementation(() => target.resolve() as never),
+			);
+			for (const { grant: with_, ...call } of calls(
+				grant,
+				item.id,
+				upload.grant,
+			)) {
+				const res = await app.inject({ ...call, headers: withGrant(with_) });
+				expect(res.statusCode, call.url).toBe(404);
+				expect(res.body, call.url).toBe(unknown.body);
+			}
+			// the reason is kept for the owner
+			expect(logged.length).toBeGreaterThan(0);
+			for (const spy of spies) spy.mockRestore();
+		}
+		rmSync(mount, { recursive: true, force: true });
+	});
 
 	test("a guest gets the same answer as for an unknown link, with no word of the disk", async () => {
 		const { grant, item, url } = await downloadLink("a.txt", "abc");

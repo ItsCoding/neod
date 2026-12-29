@@ -21,8 +21,8 @@ export function Command({ line, label }: { line: string; label: string }) {
 				className={done ? "is-done" : undefined}
 				aria-label={`Copy ${label}`}
 				onClick={async () => {
-					await copyText(line);
-					setDone(true);
+					// over plain http the browser has no clipboard: no check mark then, the line can be selected
+					setDone(await copyText(line));
 				}}
 			>
 				<Icon name={done ? "check" : "copy"} size="sm" />

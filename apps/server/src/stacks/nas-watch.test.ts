@@ -348,11 +348,17 @@ describe("NasWatch and a data disk", () => {
 				: { ok: false, message: "The disk Films is not connected" },
 		lost: async () =>
 			disk === "gone" ? "The disk Films is not connected" : null,
+		newer: async (_dep, since) => setUpAt > since,
 		onReady: () => () => {},
 	};
+	/** When the disk that is at the place now was set up. */
+	let setUpAt: number;
+	let logged: string[];
 
 	beforeEach(() => {
 		disk = "ready";
+		setUpAt = 0;
+		logged = [];
 		stopped = [];
 		gates.register("block", block);
 		deps.id1 = [{ kind: "block", slot: "disk1" }];
@@ -360,6 +366,7 @@ describe("NasWatch and a data disk", () => {
 			gates,
 			wanted,
 			clock: () => now,
+			log: (line) => logged.push(line),
 			host: {
 				stacks: () => [{ id: "id1", name: "s-id1" }],
 				depsOf: async (id) => deps[id] ?? [],
@@ -396,6 +403,46 @@ describe("NasWatch and a data disk", () => {
 		expect(started).toEqual(["s-id1"]);
 		expect(watching.waitingFor("id1")).toBeNull();
 		expect(watching.attention()).toEqual([]);
+	});
+
+	test("another disk at the place of the one it ran on: it is not started there unasked", async () => {
+		await watching.tick();
+		disk = "gone";
+		await watching.tick();
+		// the broken disk was taken off the list and a new one got its place
+		now += 60_000;
+		setUpAt = now;
+		disk = "ready";
+		await watching.tick();
+		await watching.tick();
+		expect(started).toEqual([]);
+		expect(wanted.has("id1")).toBe(false);
+		expect(watching.waitingFor("id1")).toBeNull();
+		expect(logged).toHaveLength(1);
+		expect(logged[0]).toContain("s-id1 was not started");
+		// the owner starts it there: from then on it comes back with that disk
+		now += 1000;
+		running.id1 = { total: 1, running: 1 };
+		await watching.tick();
+		disk = "gone";
+		await watching.tick();
+		disk = "ready";
+		await watching.tick();
+		expect(started).toEqual(["s-id1"]);
+	});
+
+	test("one that has long been wanted and was given a folder on a new disk comes back with that disk", async () => {
+		await watching.tick();
+		now += 60_000;
+		setUpAt = now;
+		now += 1000;
+		await watching.tick();
+		disk = "gone";
+		await watching.tick();
+		disk = "ready";
+		await watching.tick();
+		expect(started).toEqual(["s-id1"]);
+		expect(logged).toEqual([]);
 	});
 
 	test("a disk that only just came back stops nothing", async () => {

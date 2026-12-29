@@ -7,6 +7,7 @@ import {
 	type ListedDrive,
 } from "@neo/shared";
 import { useState } from "react";
+import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { SectionHead } from "@/components/ui/page-header";
@@ -109,9 +110,14 @@ export function DataDisksSection({
 	/** Carries on the set up of a disk that was cut off. */
 	onSetUp: (drive: Drive, unfinished: DataDiskView) => void;
 }) {
-	const { data } = useDataDisks();
+	const { data, error } = useDataDisks();
 	const uses = useDataDiskUses((data?.disks.length ?? 0) > 0).data;
-	if (!data) return null;
+	if (!data)
+		return error ? (
+			<Banner kind="error" title="Could not read the data disks">
+				{errorText(error)}
+			</Banner>
+		) : null;
 	const unknown = [
 		...data.leftovers.map((l) => ({ ...l, readable: true })),
 		...data.unreadable.map((slot) => ({

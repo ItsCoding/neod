@@ -62,6 +62,8 @@ interface Slot {
 	removable: boolean;
 	diskId: string | null;
 	mounted: boolean;
+	/** The owner stopped it: a real host does not connect it by itself. */
+	stopped: boolean;
 }
 
 /** What can be wrong with a data disk of the mock host. */
@@ -391,6 +393,7 @@ export function createMockDataDisks(
 				removable: drive.removable,
 				diskId: args.diskId,
 				mounted: true,
+				stopped: false,
 			};
 			slots.set(args.slot, state);
 			markers.set(args.uuid, { diskId: args.diskId, slot: args.slot });
@@ -437,6 +440,7 @@ export function createMockDataDisks(
 					"The disk did not mount. Check that it is connected.",
 				);
 			state.mounted = true;
+			state.stopped = false;
 			apply(slot, state);
 			return { ok: true };
 		},
@@ -444,6 +448,7 @@ export function createMockDataDisks(
 		stop({ slot }) {
 			const state = slotAt(slot);
 			state.mounted = false;
+			state.stopped = true;
 			apply(slot, state);
 			return { ok: true };
 		},
@@ -483,6 +488,7 @@ export function createMockDataDisks(
 				removable,
 				diskId: markers.get(uuid)?.diskId ?? null,
 				mounted: false,
+				stopped: false,
 			};
 			state.mounted = whereIs(state) !== null;
 			slots.set(slot, state);
@@ -538,6 +544,7 @@ export function createMockDataDisks(
 										? "failed"
 										: "inactive",
 							result: trouble === "failed" ? "exit-code" : "success",
+							comesBack: !state.stopped,
 							present: at !== null,
 							encrypted: state.volume !== null,
 							locked: state.volume !== null && at !== null && !mounted,

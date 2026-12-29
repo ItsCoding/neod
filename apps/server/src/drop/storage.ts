@@ -64,6 +64,8 @@ export interface DropStorageDeps {
 	/** Where the file process is (see `files/target.ts`). Default: the same server in this process (dev and tests). */
 	files?: FilesPlacement;
 	clock: () => number;
+	/** Where it is said what is wrong on a data disk with the Drop folder. */
+	log?: (message: string, detail?: Record<string, unknown>) => void;
 }
 
 export interface ZipResult {
@@ -152,6 +154,7 @@ export class DropStorage {
 					settings: deps.settings,
 					storage: deps.storage,
 					disks: deps.disks,
+					log: deps.log,
 					localRoot: deps.localRoot,
 					stagingRoot: deps.stagingRoot,
 					stateRoot: deps.stateRoot,
@@ -444,6 +447,30 @@ export class DropStorage {
 				"The neod host does not have enough free disk space to take this upload",
 			);
 		}
+		await this.assertDiskSpace(bytes);
+	}
+
+	/**
+	 * The same for a data disk with the Drop folder, which machines, apps and Docker's images can be on too: with the margin, and all
+	 * that the open uploads will still copy to it (`bytes`: one that is not among them yet). Asked when an upload begins and again
+	 * right before its copy, as something else may have filled the disk. The sentence is also a guest's: it names no disk.
+	 */
+	async assertDiskSpace(bytes = 0): Promise<void> {
+		if (this.deps.settings().target.kind !== "disk") return;
+		const { client, root } = await this.files();
+		const free = this.deps.freeBytes
+			? await this.deps.freeBytes(root.path)
+			: (await client.statfs("root")).freeBytes;
+		const open =
+			this.deps.db
+				.select({
+					n: sql<number>`coalesce(sum(${dropUpload.declaredSize}), 0)`,
+				})
+				.from(dropUpload)
+				.where(isNull(dropUpload.committedAt))
+				.get()?.n ?? 0;
+		if (free - open < bytes + STAGING_MARGIN_BYTES)
+			throw new DropError("quota", "There is not enough room left in Drop");
 	}
 
 	// ---------------------------------------------------------------------------------------------------------------------

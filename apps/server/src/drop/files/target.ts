@@ -3,6 +3,7 @@ import {
 	lstat,
 	mkdir,
 	mkdtemp,
+	readlink,
 	realpath,
 	rename,
 	rm,
@@ -12,8 +13,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
-import type { DataSlot, DropSettings } from "@neo/shared";
-import { NeoError } from "@neo/shared";
+import { DATA_DISKS_ROOT, type DropSettings, NeoError } from "@neo/shared";
 import { PB_CONF } from "../../preboot/paths.js";
 import { readPrebootConfig } from "../../preboot-host/config.js";
 import type { StorageService } from "../../storage/service.js";
@@ -44,13 +44,19 @@ export interface DropRoot {
 	kind: "local" | "nas" | "disk";
 }
 
+/** The data disk the owner chose for Drop. */
+export type DropDiskTarget = Omit<
+	Extract<DropSettings["target"], { kind: "disk" }>,
+	"kind"
+>;
+
 /** The data disks, as Drop needs them. */
 export interface DropDisks {
 	/**
-	 * The disk at a place, with Drop's folder made on it. UNAVAILABLE, with a sentence that names the disk, when it is away or
-	 * cannot be written to.
+	 * The chosen disk, with Drop's folder made on it. UNAVAILABLE, with a sentence that names the disk, when it is away, cannot be
+	 * written to, or is not the one at its place any more.
 	 */
-	ready(slot: DataSlot): Promise<{
+	ready(target: DropDiskTarget): Promise<{
 		name: string;
 		/** Where the disk is mounted, and Drop's folder there. */
 		mount: string;
@@ -89,6 +95,8 @@ export interface TargetResolverDeps {
 	stateLockConf?: string;
 	/** Preboot encryption: /etc/neo/preboot.conf. The whole root file system is encrypted then, not only /var/lib/neo. */
 	prebootConf?: string;
+	/** Where it is said what is wrong on a data disk. */
+	log?: (message: string, detail?: Record<string, unknown>) => void;
 	/** The device of a path (`stat().dev`); tests replace it. */
 	deviceOf?: (path: string) => Promise<number>;
 }
@@ -149,25 +157,45 @@ export class TargetResolver {
 			};
 		}
 		if (target.kind === "disk") {
-			if (!this.deps.disks)
-				throw new NeoError("UNAVAILABLE", "Data disks are not available");
-			const { name, mount, folder, encrypted, since } =
-				await this.deps.disks.ready(target.disk);
-			const real = await ownFolderOn(mount, folder).catch((error: unknown) => {
-				if (error instanceof DropError) throw error;
-				throw new NeoError(
-					"UNAVAILABLE",
-					`Drop cannot get into its folder on the disk ${name}`,
-				);
-			});
-			return {
-				root: { path: real, encrypted, kind: "disk" },
-				realRoot: real,
-				staging,
-				since,
-			};
+			return { ...(await this.onDisk(target)), staging };
 		}
 		return { ...(await this.local()), staging };
+	}
+
+	/**
+	 * Drop's folder on a data disk. Whatever is wrong there is UNAVAILABLE: the owner reads why, and a guest gets the answer of a link
+	 * that does not exist, never one that comes from the disk.
+	 */
+	private async onDisk(
+		target: DropDiskTarget,
+	): Promise<Omit<ResolvedTarget, "staging">> {
+		let name = "";
+		try {
+			if (!this.deps.disks)
+				throw new NeoError("UNAVAILABLE", "Data disks are not available");
+			const found = await this.deps.disks.ready(target);
+			name = found.name;
+			const real = await ownFolderOn(found.mount, found.folder);
+			return {
+				root: { path: real, encrypted: found.encrypted, kind: "disk" },
+				realRoot: real,
+				since: found.since,
+			};
+		} catch (error) {
+			if (error instanceof NeoError && error.code === "UNAVAILABLE")
+				throw error;
+			this.deps.log?.("Drop's folder on its data disk cannot be used", {
+				error,
+			});
+			throw new NeoError(
+				"UNAVAILABLE",
+				error instanceof DropError || error instanceof NeoError
+					? error.message
+					: name === ""
+						? "Drop cannot get into its folder on its disk"
+						: `Drop cannot get into its folder on the disk ${name}`,
+			);
+		}
 	}
 
 	/** Drop's own folder on the system disk. */
@@ -319,6 +347,8 @@ export interface SystemdPlacementDeps {
 	waitMs?: number;
 	/** Where `restart` is not asked again within this time. Default 3 s. */
 	restartGapMs?: number;
+	/** Where the data disks are. Default `/srv/disks`. */
+	disksRoot?: string;
 	clock?: () => number;
 	sleep?: (ms: number) => Promise<void>;
 }
@@ -344,6 +374,8 @@ export class SystemdPlacement implements FilesPlacement {
 	private ready: string | undefined;
 	/** The `since` of the data disk the process was pointed at last; undefined for any other folder. */
 	private held: string | undefined;
+	/** How often a disk was let go of: what was found out about it before that is old. */
+	private lets = 0;
 	private lastRestart = Number.NEGATIVE_INFINITY;
 	private chain: Promise<unknown> = Promise.resolve();
 
@@ -358,7 +390,19 @@ export class SystemdPlacement implements FilesPlacement {
 	}
 
 	async ensure(): Promise<Placed> {
-		const target = await this.deps.resolver.resolve();
+		for (;;) {
+			const lets = this.lets;
+			const target = await this.deps.resolver.resolve();
+			const placed = await this.place(target, () => this.lets === lets);
+			if (placed) return placed;
+		}
+	}
+
+	/** Null when a disk was let go of since `target` was looked up (`still`): it can be the one that left. */
+	private async place(
+		target: ResolvedTarget,
+		still: () => boolean,
+	): Promise<Placed | null> {
 		const rootId = idOf(await lstat(target.realRoot));
 		const stagingId = idOf(await lstat(target.staging));
 		const key = [
@@ -376,7 +420,8 @@ export class SystemdPlacement implements FilesPlacement {
 		if (this.ready === key) return placed;
 		// One provisioning at a time: a second caller waits for the first and then finds the key ready.
 		const run = this.chain.then(async () => {
-			if (this.ready === key) return;
+			if (!still()) return false;
+			if (this.ready === key) return true;
 			// The folder may look the same as before, and the process would still see the disk that went away.
 			const again =
 				this.held !== undefined &&
@@ -385,10 +430,10 @@ export class SystemdPlacement implements FilesPlacement {
 			this.held = target.since;
 			await this.provision(target, rootId, stagingId, again);
 			this.ready = key;
+			return true;
 		});
 		this.chain = run.catch(() => {});
-		await run;
-		return placed;
+		return (await run) ? placed : null;
 	}
 
 	/**
@@ -396,9 +441,9 @@ export class SystemdPlacement implements FilesPlacement {
 	 * process is pointed at the local folder instead; nothing is asked of it there, as every call goes through `ensure`.
 	 */
 	async letGo(): Promise<void> {
-		if (this.held === undefined) return;
+		this.lets += 1;
 		const run = this.chain.then(async () => {
-			if (this.held === undefined) return;
+			if (this.held === undefined && !(await this.leftOnDisk())) return;
 			this.ready = undefined;
 			const { resolver } = this.deps;
 			const target = {
@@ -418,6 +463,15 @@ export class SystemdPlacement implements FilesPlacement {
 	}
 
 	async close(): Promise<void> {}
+
+	/**
+	 * An earlier neod pointed the process at a data disk. It starts again together with neod, so it can have the disk open before this
+	 * one has asked for anything.
+	 */
+	private async leftOnDisk(): Promise<boolean> {
+		const at = await readlink(this.paths.rootLink).catch(() => "");
+		return at.startsWith(`${this.deps.disksRoot ?? DATA_DISKS_ROOT}/`);
+	}
 
 	private async provision(
 		target: ResolvedTarget,

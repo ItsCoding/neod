@@ -1,5 +1,6 @@
 import {
 	DATA_DISK_NAME_MAX,
+	DATA_SLOTS,
 	DataDiskName,
 	type DataDiskPeekResult,
 	type DataDiskView,
@@ -168,26 +169,64 @@ function foundWords(look: DataDiskPeekResult): {
 	};
 }
 
-/** What an erase takes, by size and by what lies in the top folder. */
+/** Every partition of the drive, also one that neod cannot read: an erase takes them all. */
+const partsOf = (drive: Drive, look: DataDiskPeekResult) => [
+	...drive.partitions,
+	...look.partitions
+		.filter((path) => !drive.partitions.some((p) => p.path === path))
+		.map((path) => ({ path, label: null, fsType: null, sizeBytes: null })),
+];
+const partName = (part: { path: string; label: string | null }) =>
+	`${deviceName(part.path)}${part.label ? ` (${part.label})` : ""}`;
+
+/** What the choice to erase takes: the whole drive, with every part by its name. */
+function eraseText(drive: Drive, look: DataDiskPeekResult): string {
+	const parts = partsOf(drive, look);
+	const names = parts.map(partName);
+	const on =
+		parts.length > 1
+			? `, with all ${parts.length} parts: ${names.slice(0, -1).join(", ")} and ${names.at(-1)}`
+			: look.usedBytes
+				? `, with ${formatSize(look.usedBytes)} of files`
+				: "";
+	return `The whole disk is erased, for good: ${formatSize(drive.sizeBytes)}${on}.`;
+}
+
+/**
+ * What an erase takes: the size of the whole drive, and every partition with what is known of it. Only the one that was looked at
+ * has its used room and its folders; one that cannot be read is named as well.
+ */
 function lossText(drive: Drive, look: DataDiskPeekResult): string[] {
-	const names =
-		look.entries.length > 0
-			? ` in ${look.entries.slice(0, 5).join(", ")}${
-					look.entries.length + look.more > 5
-						? ` and ${look.entries.length + look.more - 5} more`
-						: ""
-				}`
-			: "";
-	if (look.usedBytes !== null && look.usedBytes > 0)
-		return [`${formatSize(look.usedBytes)}${names}`];
-	return drive.partitions.length === 0
-		? ["The whole disk, without partitions"]
-		: drive.partitions.map(
-				(p) =>
-					`${deviceName(p.path)}${p.label ? ` ${p.label}` : ""}: ${
-						p.fsType === ENCRYPTED_FS ? "encrypted" : (p.fsType ?? "unknown")
-					}, ${formatSize(p.sizeBytes)}`,
-			);
+	const parts = partsOf(drive, look);
+	const line = (part: (typeof parts)[number]): string => {
+		const name = partName(part);
+		const size =
+			part.sizeBytes === null ? "" : `, ${formatSize(part.sizeBytes)}`;
+		const looked = part.path === look.partition;
+		const fsType = part.fsType ?? (looked ? look.fsType : null);
+		if (fsType === null)
+			return `${name}${size}: cannot be read; it is erased too`;
+		if (fsType === ENCRYPTED_FS)
+			return `${name}${size}: encrypted, so neod cannot see what is in it; it is erased too`;
+		const known = `${name}${size}: ${fsType}`;
+		if (!looked)
+			return parts.length > 1
+				? `${known}, not looked into; it is erased too`
+				: known;
+		if (look.usedBytes === null)
+			return `${known}, and neod could not see what is in it`;
+		const names = look.entries.slice(0, 5).join(", ");
+		const more = Math.max(0, look.entries.length - 5) + look.more;
+		return `${known}, ${formatSize(look.usedBytes)} used${
+			names ? ` in ${names}${more > 0 ? ` and ${more} more` : ""}` : ""
+		}`;
+	};
+	return [
+		`The whole disk: ${formatSize(drive.sizeBytes)}${
+			parts.length > 1 ? `, all ${parts.length} parts` : ""
+		}`,
+		...parts.map(line),
+	];
 }
 
 const STEP_ICON: Record<JobView["steps"][number]["state"], IconName> = {
@@ -254,6 +293,7 @@ export function SetUpDialog({
 	const retryAfterConfirm = useRetryAfterConfirm();
 	const blocked = useDriveBlocked();
 	const list = useDataDisks().data;
+	const place = list ? placeFor(list) : null;
 	const [drive, setDrive] = useState(opened);
 	const [look, setLook] = useState<DataDiskPeekResult | null>(null);
 	const [lookError, setLookError] = useState<string>();
@@ -373,6 +413,7 @@ export function SetUpDialog({
 
 	const restart = () => {
 		setWork(null);
+		setError(undefined);
 		setStep("look");
 		setTyped("");
 		setSure(false);
@@ -514,7 +555,16 @@ export function SetUpDialog({
 	}
 
 	const failed = error ? (
-		<Banner kind="error" title="Not started">
+		<Banner
+			kind="error"
+			title="Not started"
+			action={
+				// the drive may be another one than the one that was looked at, or hold something else by now
+				<Button size="sm" disabled={busy} onClick={restart}>
+					Look again
+				</Button>
+			}
+		>
 			{error}
 		</Banner>
 	) : null;
@@ -528,7 +578,12 @@ export function SetUpDialog({
 				<Button onClick={onClose}>Cancel</Button>
 				<Button
 					variant="primary"
-					disabled={look === null || mode === null}
+					disabled={look === null}
+					disabledReason={
+						look !== null && mode === null
+							? "Choose what to do with the files first."
+							: undefined
+					}
 					onClick={() => setStep("name")}
 				>
 					Next
@@ -561,16 +616,24 @@ export function SetUpDialog({
 							<p key={line}>{line}</p>
 						))}
 						{again && look.partition ? (
-							<>
+							place ? (
+								<>
+									<p>
+										In the terminal of the server, run this. It asks for what it
+										needs:
+									</p>
+									<Command
+										line={diskAgainCommand(place, look.partition)}
+										label="the command to use it again"
+									/>
+								</>
+							) : list ? (
 								<p>
-									In the terminal of the server, run this. It asks for what it
-									needs:
+									All {DATA_SLOTS.length} places for data disks are taken. Take
+									a disk you do not use any more off the list first, then neod
+									shows the command to use this one again.
 								</p>
-								<Command
-									line={diskAgainCommand(placeFor(list), look.partition)}
-									label="the command to use it again"
-								/>
-							</>
+							) : null
 						) : null}
 					</div>
 					{look.partitions.length > 1 ? (
@@ -618,9 +681,7 @@ export function SetUpDialog({
 								{
 									value: "erase",
 									title: "Erase and start empty",
-									desc: `Everything on it goes, for good${
-										look.usedBytes ? `: ${formatSize(look.usedBytes)}` : ""
-									}.`,
+									desc: eraseText(drive, look),
 								},
 							]}
 						/>
