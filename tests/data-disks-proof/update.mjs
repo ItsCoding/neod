@@ -108,6 +108,8 @@ for d in $(lsblk -dno NAME | grep -v loop); do sfdisk -d /dev/$d 2>/dev/null | s
 virsh pool-list --all --name | sort | tr '\\n' ' '; echo; virsh net-list --all --name | sort | tr '\\n' ' '`);
 	let before = "";
 	let held = "";
+	/** The same before the update, for the case that begins there again. */
+	let heldFirst = "";
 	const has = {};
 	let version = "";
 
@@ -145,6 +147,7 @@ virsh pool-list --all --name | sort | tr '\\n' ' '; echo; virsh net-list --all -
 		});
 		assert.match(refused.error ?? "", /outside neod's machine storage/);
 		held = rows();
+		heldFirst = held;
 		before = untouched();
 		group.note(before);
 		group.note(
@@ -364,6 +367,8 @@ virsh pool-list --all --name | sort | tr '\\n' ' '; echo; virsh net-list --all -
 				vm.waitNeod();
 				waitDocker(vm);
 				dbAnswers();
+				held = heldFirst;
+				assert.equal(rows(), held);
 				vm.plug({ id: "two", file: disk("update-two", { gib: 4 }) });
 				setUp(vm, "two", "Data two");
 				const { diskId } = waitState(vm, "ready");
