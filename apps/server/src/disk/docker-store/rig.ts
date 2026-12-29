@@ -64,6 +64,10 @@ export class RigHost {
 	version = "29.4.0";
 	/** The disk can only be read: nothing on it can be deleted. */
 	stuck = false;
+	/** An unfinished copy on another disk, disk2, that can only be read. */
+	deadDisk2 = false;
+	/** How often a container that Docker started ends again right after it was seen running. */
+	falls: { id: string; times: number } | null = null;
 	readonly calls: string[] = [];
 	/** What the host saw that must never be. */
 	readonly wrong: string[] = [];
@@ -105,6 +109,10 @@ export class RigHost {
 				.map(([place]) => place)
 				.concat(this.place === "system" && this.oldCopy ? ["system"] : [])
 				.sort((a) => (a === "system" ? -1 : 1)),
+			rests: [
+				...[...this.stores].filter(([, c]) => !c.whole).map(([place]) => place),
+				...(this.deadDisk2 ? ["disk2" as const] : []),
+			],
 			oldFits: this.place !== "system" && this.oldFits,
 			problem: this.problem,
 		};
@@ -181,6 +189,8 @@ export class RigHost {
 		"docker.store.discard": () => {
 			// a whole store that is written to or removed only while every app runs
 			if (this.held) this.wrong.push("deleted while Docker was kept stopped");
+			if (this.deadDisk2)
+				throw new NeoError("CONFLICT", "The disk can only be read now");
 			if (this.stuck && [...this.stores.values()].some((c) => !c.whole))
 				throw new NeoError("CONFLICT", "The disk can only be read now");
 			for (const [place, copy] of this.stores)
@@ -202,7 +212,14 @@ export class RigHost {
 		}),
 		containers: async () => {
 			this.requireUp();
-			return this.containers.map((c) => ({ ...c, stack: c.project }));
+			const seen = this.containers.map((c) => ({ ...c, stack: c.project }));
+			const falling = this.containers.find(
+				(c) => c.id === this.falls?.id && c.state === "running",
+			);
+			if (this.falls && falling && this.place !== "system" && !this.held)
+				if (this.falls.times-- > 0)
+					Object.assign(falling, { state: "exited", exitCode: 1 });
+			return seen;
 		},
 		images: async () => {
 			this.requireUp();
@@ -398,6 +415,7 @@ export function storeRig(): Rig {
 					onError: (what, error) => lines.push(`${what}: ${String(error)}`),
 					backWaitMs: 20,
 					pollMs: 1,
+					steadyMs: 1,
 				}),
 				{ reached: false },
 			);

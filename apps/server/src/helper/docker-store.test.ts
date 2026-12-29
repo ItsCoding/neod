@@ -546,6 +546,7 @@ describe.skipIf(!hasRsync)("the move", () => {
 			inPlace: true,
 			held: false,
 			copies: ["system"],
+			rests: [],
 			oldFits: true,
 			problem: null,
 		});
@@ -920,7 +921,10 @@ describe.skipIf(!hasRsync)("Docker comes back first", () => {
 		r.host.before = (what) => {
 			if (what === "look disk1") throw new Error("I/O error");
 		};
-		expect((await r.call("status")).place).toBe("system");
+		expect(await r.call("status")).toMatchObject({
+			place: "system",
+			rests: ["disk2"],
+		});
 		await r.call("discard");
 		expect(readdirSync(at("srv/disks/disk2/neod/docker"))).toEqual([]);
 		r.host.before = () => {};

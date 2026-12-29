@@ -1499,9 +1499,9 @@ fi
 restic_image_is_pinned() {
 	[[ "$(env_get "$NEO_ENV_FILE" NEO_RESTIC_IMAGE)" =~ ^[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]
 }
-# Its images are on a data disk that is not connected: Docker cannot run, which is no fault of this version, so nothing is rolled back for it.
-if [ "$(env_get "$NEO_ENV_FILE" NEO_DOCKER)" = 1 ] && ! systemctl is-active --quiet docker.service && docker_away="$(docker_store_away)"; then
-	warn_check "Docker does not run: its images are on the data disk at /srv/disks/$docker_away, which is not connected. Nothing about Docker was checked. Connect the disk, or use the system disk again (neod: Disk > Drives, or: sudo neo disks docker system)"
+# Its images are on a data disk that is not connected or does not work: Docker cannot run, which is no fault of this version, so nothing is rolled back for it.
+if [ "$(env_get "$NEO_ENV_FILE" NEO_DOCKER)" = 1 ] && ! docker info >/dev/null 2>&1 && docker_away="$(docker_store_away)"; then
+	warn_check "Docker does not run: its images are on the data disk at /srv/disks/$docker_away, which is not connected or does not work. Nothing about Docker was checked. Connect the disk, or use the system disk again (neod: Disk > Drives, or: sudo neo disks docker system)"
 elif [ "$(env_get "$NEO_ENV_FILE" NEO_DOCKER)" = 1 ]; then
 	docker_engine_verify
 	icloud_dir_verify

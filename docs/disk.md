@@ -289,10 +289,10 @@ What it costs, before you do it:
 
 If something fails before the switch, or you stop the move, or neod or the server stops in the middle, Docker starts again on the old
 place first; the unfinished copy is deleted after that, in the background. When the disk does not let go of it (it can only be read, say), neod tries again every
-ten minutes, and the next move waits for it.
+ten minutes, and no move to that disk is possible until it is gone; other moves are.
 
 After the switch it goes back when Docker does not have the same images and containers there, or when a container that ran before does
-not start, also not at a second try; the job names it and says why. A container that restarted or was unhealthy shortly before
+not start or falls over in its first seconds, also at a second try; the job names it and says why. A container that restarted or was unhealthy shortly before
 the move is started again and does not count, nor does one that Docker removes when it stops (`--rm`). A container that you had stopped
 and that has `restart: always` can run for some seconds when Docker starts, until neod stops it again.
 
@@ -320,7 +320,7 @@ containers, and with them which unnamed volume belongs to which app. Back to the
 How it is done: `neo-docker-store.service` puts the folder of the disk over `/var/lib/containerd` (a bind mount) before containerd starts,
 and small additions to the units of containerd and Docker (`/etc/systemd/system/{containerd.service,docker.service,docker.socket}.d/60-neo-docker-store.conf`)
 make them wait for it and refuse to start without it. No file of Docker's packages is changed, so updates of Docker, containerd and
-neod keep the place. neod can be updated while the disk is away: the update leaves out what has to ask Docker and says so. **Uninstalling neod** stops Docker, takes these units away and says where the images lie; to go on with them, move them back first.
+neod keep the place. neod can be updated while the disk is away or broken: the update leaves out what has to ask Docker and says so. **Uninstalling neod** stops Docker, takes these units away and says where the images lie; to go on with them, move them back first.
 
 ### An encrypted data disk
 

@@ -358,11 +358,20 @@ describe("two whole stores on the system disk", () => {
 			expect(r.stdout).toMatch(/older copy.*is now.*containerd\.neo-older/);
 		},
 	);
-	test("a cut between the two names is finished by the next run", () => {
-		writeFileSync(at("exchange-fails"), "");
+	test.each([
+		// right after the first name was given: `sync` is what comes next
+		["between the two names", () => stub("sync", "exit 1"), undefined],
+		["at the exchange", () => writeFileSync(at("exchange-fails"), ""), ""],
+	])("a cut %s is finished by the next run", (_, cut, old) => {
+		cut();
 		expect(run("aside").status).toBe(1);
-		rmSync(at("exchange-fails"));
-		expect(names()["in use"]).toBe("from-before");
+		expect(names()).toEqual({
+			"in use": "from-before",
+			".neo-older": "older",
+			...(old === undefined ? {} : { ".neo-old": old }),
+		});
+		stub("sync", "exit 0");
+		rmSync(at("exchange-fails"), { force: true });
 		expect(run("aside").status).toBe(0);
 		expect(names()).toEqual({
 			"in use": "",

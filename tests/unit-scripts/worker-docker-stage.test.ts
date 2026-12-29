@@ -102,6 +102,8 @@ function run(s: ReturnType<typeof setup>) {
 		"chown() { :; }",
 		"chgrp() { :; }",
 		'mountpoint() { [ -e "$FAKE/mounted" ]; }',
+		'findmnt() { cat "$FAKE/mounted"; }',
+		`NEO_DATA_DISKS_ROOT='${p("disks")}'`,
 		'command() { if [ "$1" = -v ] && [ "$2" = docker ]; then [ -e "$FAKE/installed" ]; return; fi; builtin command "$@"; }',
 		'systemctl() { echo "systemctl $*" >>"$CALLS"; local unit="${!#}"; case "$1" in is-active) case "$unit" in docker.service) [ -e "$FAKE/running" ] ;; neo-docker-firewall.service) [ -e "$FAKE/fw" ] ;; esac; return ;; start | restart) case "$unit" in docker.service) : >"$FAKE/running" ;; neo-docker-firewall.service) : >"$FAKE/fw" ;; esac ;; esac; return 0; }',
 		'apt-get() { echo "apt-get $*" >>"$CALLS"; case " $* " in *" docker-ce "*) : >"$FAKE/installed"; : >"$FAKE/running" ;; esac; }',
@@ -280,6 +282,7 @@ describe("stage 72 on a worker that had Docker before neod set it up", () => {
 });
 
 describe("stage 72 while the data disk with Docker's images is away", () => {
+	const STORE = "disks/disk2/neod/docker/containerd/something";
 	const away = (dropIn = true) => {
 		const s = setup({
 			role: "panel",
@@ -310,7 +313,7 @@ describe("stage 72 while the data disk with Docker's images is away", () => {
 		expect(r.status, r.stdout + r.stderr).toBe(0);
 		expect(r.stdout).toContain("STAGE_DONE");
 		expect(r.stdout).toMatch(
-			/warn: Docker does not run: its images are on the data disk at \/srv\/disks\/disk2, which is not connected/,
+			/warn: Docker does not run: its images are on the data disk at \/srv\/disks\/disk2, which is not connected or does not work/,
 		);
 		expect(r.calls.join("\n")).not.toMatch(
 			/systemctl (re)?start docker|docker (network create|pull|build)/,
@@ -324,10 +327,30 @@ describe("stage 72 while the data disk with Docker's images is away", () => {
 		expect(text(s, "lib/firewall.env")).toContain('POOLS="172.18.0.0/16 ');
 	});
 
+	test.each([
+		["can only be read", "ro,nosuid,nodev,noatime", true],
+		["was shut down after errors", "rw,nosuid,nodev,shutdown", true],
+		["cannot be read any more", "rw,nosuid,nodev", false],
+	])(
+		"a disk that is still mounted and %s is the same",
+		(_, options, readable) => {
+			const s = away();
+			write(s.p("fake/mounted"), `${options}\n`);
+			if (readable) write(s.p(STORE), "");
+			const r = run(s);
+			expect(r.status, r.stdout + r.stderr).toBe(0);
+			expect(r.stdout).toMatch(
+				/disk2, which is not connected or does not work/,
+			);
+			expect(r.calls.join("\n")).not.toContain("systemctl start docker");
+		},
+	);
+
 	test("only then: Docker that answers is used as always, a stopped one is started when its disk is there or it has none", () => {
 		const [running, connected, without] = [away(), away(), away(false)];
 		write(running.p("fake/running"), "");
-		write(connected.p("fake/mounted"), "");
+		write(connected.p("fake/mounted"), "rw,nosuid,nodev,noatime\n");
+		write(connected.p(STORE), "");
 		for (const s of [running, connected, without]) {
 			const r = run(s);
 			expect(r.status, r.stdout + r.stderr).toBe(0);
