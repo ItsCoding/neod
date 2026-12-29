@@ -433,10 +433,10 @@ export const DataDiskView = z.strictObject({
 	/** It is there and being connected now; its file system may be looked through first, which can take minutes. */
 	connecting: z.boolean(),
 	removable: z.boolean(),
-	/** The drive it is on now; null when it is not there. */
-	driveId: DriveId.nullable(),
 	/** The system connects it by itself when it is there; false for one the owner stopped. */
 	comesBack: z.boolean(),
+	/** The drive it is on now; null when it is not there. */
+	driveId: DriveId.nullable(),
 	totalBytes: Bytes.nullable(),
 	freeBytes: Bytes.nullable(),
 	/** Epoch milliseconds neod last saw it connected. */
@@ -509,10 +509,18 @@ export const DataDiskUses = z
 	.max(DATA_SLOTS.length);
 export type DataDiskUses = z.infer<typeof DataDiskUses>;
 
+const RECOVERY_KEY = /(?:[A-Z2-7]{7}[\s-]?){7}[A-Z2-7]{7}/gi;
+/** `text` without a recovery key (8 groups of 7 characters, also written without the dashes) that slipped into it. */
+export const withoutRecoveryKey = (text: string): string =>
+	text.replace(RECOVERY_KEY, "(a recovery key)");
+
 // What the owner types on the server itself: keys never pass the panel.
 export const recoveryKeyCommand = (slot: DataSlot): string =>
 	`sudo neo disks recovery-key ${slot}`;
 export const headerBackupCommand = (slot: DataSlot): string =>
 	`sudo neo disks header-backup ${slot}`;
+/** Without `--yes`: it names what still has its things there, and takes the disk off the list when that is nothing. */
+export const forgetDiskCommand = (slot: DataSlot): string =>
+	`sudo neo disks forget ${slot}`;
 export const diskAgainCommand = (slot: DataSlot, partition: string): string =>
 	`sudo neo disks use-again ${slot} ${partition}`;
