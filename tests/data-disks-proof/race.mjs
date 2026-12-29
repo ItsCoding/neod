@@ -95,21 +95,81 @@ function up(vm, group) {
 	}
 }
 
+/**
+ * "Go on with it…" while the disk with the newest data is away: the app runs on the other copy, the one on the disk is kept, and nothing brings the
+ * two together when the disk is back.
+ */
+function goesOn(vm, group, { data, volume, row }) {
+	const before = view(vm);
+	group.note(
+		`the page: ${JSON.stringify({ away: before.away, other: before.other, old: before.old })}`,
+	);
+	assert.equal(before.other?.placeName, "System disk");
+	// both are true sentences here; after a cut in the exchange neod may not know
+	group.note(
+		`it says of the other one: ${before.other.older ? "older than the data the app waits for" : "which may be older"}`,
+	);
+	if (before.running) action(vm, "pg", "stop");
+	group.note(
+		`the answer: ${JSON.stringify(vm.neod("mutate", "stacks.data.useOther", { name: "pg" }))}`,
+	);
+	up(vm, group);
+	const after = view(vm);
+	const has = () => volumeNow(vm);
+	const missing = () =>
+		query(
+			vm,
+			`select count(*) from t where id = ${row.id} and extract(epoch from at) = ${row.rowAt}`,
+		).out.trim();
+	group.note(
+		`the app has ${has()}; the list: ${JSON.stringify(after.old)}; the row of the disk is there: ${missing()}`,
+	);
+	assert.equal(after.place, "system");
+	assert.notEqual(has(), volume);
+	assert.equal(missing(), "0", "that copy is the older one");
+	const kept = after.old.find((o) => o.place === "disk1");
+	assert(kept, "the copy on the disk is on the list");
+	const used = has();
+	vm.plug(data);
+	vm.dev("one");
+	pause(15_000);
+	if (listed(vm).state !== "ready")
+		vm.neodTry("mutate", "disk.data.retry", { slot: "disk1" });
+	waitState(vm, "ready", 180);
+	pause(30_000);
+	const back = view(vm);
+	group.note(
+		`with the disk: ${JSON.stringify({ place: back.place, away: back.away, other: back.other, old: back.old })}; the app has ${has()}`,
+	);
+	assert.equal(has(), used, "it stays on the copy that was chosen");
+	assert(
+		back.old.some((o) => o.id === kept.id && !o.gone),
+		"the copy on the disk is still kept",
+	);
+	const path = vm.sh(
+		`docker volume inspect ${volume} --format '{{index .Options "device"}}'`,
+	);
+	const files = vm.try(`ls ${path}/PG_VERSION && du -sm ${path}`);
+	group.note(`on the disk: ${files.out}${files.err}`);
+	assert.equal(files.code, 0, "its files are there");
+}
+
 /** The disk the app leaves is gone, or read-only, once Docker has started the app there and it has written. */
 export function away(group) {
 	const ctx = base(group, "A16", "apps-away", PG);
 	let n = 0;
-	for (const [off, how, half] of [
+	for (const [off, how, half, other] of [
 		[true, "pulled", false],
 		[true, "shut by an error", false],
 		[true, "pulled", true],
 		[true, "shut by an error", true],
 		[false, "pulled", false],
 		[false, "shut by an error", false],
+		[true, "pulled", false, "goes on with the other copy"],
 	])
 		group.case(
 			`A16.${++n}`,
-			`power cut on the way to system (${half ? "the new db is made, the old one is there" : "every container is the old one"}), the app was ${off ? "off" : "on"}; Docker starts it on the disk, then that is ${how}`,
+			`power cut on the way to system (${half ? "the new db is made, the old one is there" : "every container is the old one"}), the app was ${off ? "off" : "on"}; Docker starts it on the disk, then that is ${how}${other ? `; the owner ${other}` : ""}`,
 			() => {
 				const { vm, data } = ctx;
 				// from the start, for the disk may have been plugged in anew
@@ -166,6 +226,7 @@ export function away(group) {
 					`the database started ${JSON.stringify(now.starts)}; the app has ${volumeNow(vm)}`,
 				);
 				const elsewhere = now.starts.filter((s) => s.volume !== volume);
+				if (other) return goesOn(vm, group, { data, volume, row });
 				// neod goes back to the copy that was written and waits for its disk
 				const without = view(vm);
 				const start = vm.neodTry("mutate", "stacks.action", {
@@ -275,6 +336,7 @@ PROOF`);
 					waitDocker(vm);
 					action(vm, "pg", "stop");
 					const old = volumeNow(vm);
+					const oldId = vm.sh("docker inspect pg-db-1 --format '{{.Id}}'");
 					const watch = () =>
 						vm.sh(
 							"rm -f /run/proof-old.log; systemctl reset-failed proof-old 2>/dev/null || true; systemd-run --quiet --unit=proof-old -p StandardOutput=file:/run/proof-old.log bash /root/proof/start-old.sh",
@@ -303,6 +365,20 @@ PROOF`);
 					group.note(`by hand: ${log}`);
 					group.note(said(vm));
 					assert.match(log, /wrote row \d+/, "the moment was hit");
+					// the question neod asks (packages/host/src/real/docker.ts, containerEvents): it has to know the start by hand, also when the
+					// container is gone
+					const [startedAt] = log.split(" ");
+					const events = vm.sh(
+						`docker events --since ${Number(startedAt) - 1} --until $(date +%s) --filter type=container --filter label=com.docker.compose.project=pg --format '{{.TimeNano}} {{.Action}} {{.Actor.ID}} {{index .Actor.Attributes "name"}}' | grep -v ' exec_| health_status'`,
+					);
+					group.note(`Docker's events since then:\n${events}`);
+					assert(
+						events.split("\n").some((l) => l.includes(` start ${oldId} `)),
+						"Docker's events name the start by hand",
+					);
+					group.note(
+						`the old container now: ${vm.try(`docker inspect ${oldId} --format '{{.Name}} {{.State.Status}}'`).out || "gone"}`,
+					);
 					up(vm, group);
 					const has = query(
 						vm,
@@ -317,7 +393,7 @@ PROOF`);
 						assert.equal(job.state, "failed", "the move is given up");
 						assert.match(
 							`${job.message} ${JSON.stringify(job.log)}`,
-							/pg was started meanwhile/,
+							/pg was started (meanwhile|while it was switched to its new place)/,
 						);
 					}
 				},
