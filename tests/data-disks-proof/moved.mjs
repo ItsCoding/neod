@@ -40,8 +40,10 @@ export function moved(group) {
 		file: disk("moved-sys", { on: join(IMAGES, "plain.qcow2") }),
 		fast: true,
 	};
+	// E17. A plain one: the move starts from a system that is not encrypted, and there no data disk is
+	const plain = { id: "two", file: disk("moved-two", { gib: 2 }) };
 	const vm = new Vm("moved", {
-		disks: [old, target],
+		disks: [old, target, plain],
 		efi: true,
 		page: 8443,
 		memory: 6144,
@@ -113,6 +115,10 @@ systemctl enable --now nfs-server; exportfs -ra`);
 				target: { mount: "proofshare", folder: "neo-backups/docker" },
 			});
 			vm.neod("mutate", "backups.docker.initRepository", {});
+			setUp(vm, "two", "Data two");
+			vm.sh(`echo theirs >${PLACE}/theirs.txt; sync`);
+			vm.neod("mutate", "disk.data.stop", { slot: "disk1" });
+			waitState(vm, "stopped");
 			const from = `/dev/${vm.dev("sys")}`;
 			const to = `/dev/${vm.dev("new")}`;
 			tool(`check --from ${from} --to ${to} --encrypted`);
@@ -135,6 +141,16 @@ systemctl enable --now nfs-server; exportfs -ra`);
 			vm.waitNeod();
 			assert.equal(vm.sh("findmnt -no SOURCE /"), "/dev/mapper/neo-root");
 			tool("finish", ["finish the move"]);
+			group.note(
+				`the data disk of the old system: ${JSON.stringify(listed(vm))}; ${vm.sh("lsattr -d /srv/disks/disk1")}`,
+			);
+			if (listed(vm).state !== "ready")
+				vm.neod("mutate", "disk.data.retry", { slot: "disk1" });
+			waitState(vm, "ready");
+			assert.equal(vm.sh(`cat ${PLACE}/theirs.txt`), "theirs");
+			vm.neod("mutate", "disk.data.stop", { slot: "disk1" });
+			waitState(vm, "stopped");
+			group.note(vm.ssh("sudo neo disks forget disk1 --yes", { ok: true }).out);
 			vm.off();
 			vm.disks = [target, data];
 		},
