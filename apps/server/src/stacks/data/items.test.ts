@@ -1,4 +1,5 @@
 import {
+	chmodSync,
 	mkdirSync,
 	mkdtempSync,
 	rmSync,
@@ -8,9 +9,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ComposeModel } from "@neo/host";
+import { stackDataId } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { NeoMount } from "../override.js";
-import { type DataSource, dataOf, WHY } from "./items.js";
+import { type DataSource, dataOf, lookAtFolder, WHY } from "./items.js";
 
 // What of an app counts as its data. The model is as Compose resolves it: whole paths, long mounts.
 
@@ -206,6 +208,38 @@ describe("folders", () => {
 			"./data/in": WHY.nested,
 		});
 	});
+
+	it("a folder of an app that also has its whole folder stays: that would still show the old copy", () => {
+		const found = dataOf(
+			model([bind(dir, "/app"), bind(join(dir, "data"), "/data")]),
+			from(),
+		);
+		expect(names(found)).toEqual([]);
+		expect(why(found)["./data"]).toBe(WHY.nested);
+	});
+
+	it.skipIf(process.getuid?.() === 0)(
+		"a folder neod may not look at is not taken for one that is missing",
+		() => {
+			const inner = join(dir, "data", "in");
+			mkdirSync(inner);
+			chmodSync(join(dir, "data"), 0o000);
+			try {
+				expect(lookAtFolder(inner)).toBe("closed");
+				expect(why(dataOf(model([bind(inner)]), from()))).toEqual({
+					"./data/in": WHY.closed,
+				});
+				// where neod has put it already, how the old place looks does not matter
+				const placed = new Set([stackDataId("folder", "data/in")]);
+				expect(names(dataOf(model([bind(inner)]), from({ placed })))).toEqual([
+					"folder:data/in",
+				]);
+			} finally {
+				chmodSync(join(dir, "data"), 0o755);
+			}
+			expect(lookAtFolder(join(dir, "nothing"))).toBe("missing");
+		},
+	);
 
 	it("a folder the compose file reads itself stays (a build, a secret)", () => {
 		const m = model(
