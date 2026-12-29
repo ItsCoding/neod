@@ -496,21 +496,15 @@ du -s --block-size=1M sparse; [ a/one -ef a/b/hard ] && echo hard; } >/root/proo
 export const apps = (group) => everyday(group, "plain");
 export const appsEnc = (group) => everyday(group, "encrypted");
 
-/** A3 and A4: the power, or neod, goes at each step of the move, both ways. */
 /**
- * `dirs`: which ways. `times`: how often each cut of the sorts n and i. `old`: with neod's step that removes the containers that never ran switched
- * off in the installed file, to compare; `twice`: and Compose makes the containers once more, without starting any, before it is asked to start them.
+ * A3 and A4: the power, or neod, goes at each step of the move, both ways. `dirs`: one way only. `times`: how often each cut of the sorts with
+ * Compose's name of the time between.
  */
 function cuts(
 	group,
 	kill,
 	sort = "",
-	{
-		dirs,
-		times = { made: 2, db: 2, writer: 5, idle: 5 },
-		old = false,
-		twice = false,
-	} = {},
+	{ dirs, times = { made: 2, db: 2, writer: 5, idle: 5 } } = {},
 ) {
 	const letter = `${kill ? "A4" : "A3"}${sort}`;
 	const { vm } = machine(group, group.name, "plain", {
@@ -572,12 +566,10 @@ docker run -d --name other-stopped --label com.docker.compose.project=other --la
 				"/root/proof/see-containers.sh",
 				"0755",
 			);
-			// what neod gives Compose and hears from it while it settles a move goes to its journal
+			// what neod hears from Compose while it settles a move goes to its journal
 			vm.sh(`/root/proof/see-containers.sh install pg
 f="$(ls /opt/neo/releases/*/app/dist/stacks/data/move.js)"
 sed -i 's/const log = opts.log ?? (() => { });/const log = opts.log ?? ((line) => console.error("settle:", line));/' "$f"; grep -q '"settle:"' "$f"
-${old ? `sed -i 's/^\\( *async dropUnstarted(note, log) {\\)$/\\1 return { note, anew: false };/' "$f"; grep -q 'dropUnstarted(note, log) { return' "$f"` : ""}
-${twice ? `sed -i 's/^\\( *const signal = AbortSignal.timeout(forMs);\\)$/\\1 await this.remake(row, log).catch((e) => log(String(e)));/' "$f"; grep -q 'forMs); await this.remake' "$f"` : ""}
 ${
 	// neod's watch starts a whole app on a data disk again when a part of it is down, on purpose or not; here only the settling is looked at
 	stopped
@@ -643,15 +635,19 @@ systemctl restart neo; sync`);
 				null,
 			]),
 		);
-	/** Every container of the app but the one that ran and ended before: each service once, running, under its right name. */
+	/** The app's containers by their labels: each service once, running. After such a cut one may keep Compose's name of the time between. */
 	const containers = () =>
 		vm.sh(
-			"docker ps -a --filter label=com.docker.compose.project=pg --format '{{.Names}} {{.State}}' | grep -v '^pg-once \\|^pg-task-1 \\|^pg-halt-1 ' | sort",
+			`docker ps -a --filter label=com.docker.compose.project=pg --format '{{.Label "com.docker.compose.service"}} {{.State}}' | grep -v '^once \\|^task \\|^halt ' | sort`,
 		);
 	const right = () =>
 		["db", ...(named ? ["idle"] : []), "writer"]
-			.map((service) => `pg-${service}-1 running`)
+			.map((service) => `${service} running`)
 			.join("\n");
+	const oddNames = () =>
+		vm.sh(
+			"docker ps -a --filter label=com.docker.compose.project=pg --format '{{.Names}}' | grep '^[0-9a-f]\\{12\\}_' || true",
+		);
 	const all = { "": points, f: closer, n: names, i: names, s: names }[sort];
 	let n = 0;
 	for (const to of dirs ?? (sort ? ["system", "disk1"] : ["disk1", "system"]))
@@ -769,13 +765,28 @@ systemctl restart neo; sync`);
 						assert.equal(carried(), "carried");
 					}
 					if (side) assert.equal(at === to, side === "new");
-					const settled = containers();
+					assert.equal(containers(), right(), "right after it was settled");
+					if (named) {
+						const odd = oddNames();
+						const deploy = vm.neod("mutate", "stacks.deploy", {
+							name: "pg",
+							opId: "auto",
+							acknowledge: [],
+						});
+						const deployed = vm.neod("job", deploy.jobId);
+						group.note(
+							`odd names: ${odd || "none"}; a deploy: ${deployed.state}: ${deployed.message}; then: ${oddNames() || "none"}`,
+						);
+						assert.equal(deployed.state, "succeeded", JSON.stringify(deployed));
+						assert.equal(containers(), right(), "after a deploy");
+						assert.equal(carried(), "carried", "after a deploy");
+						grows(vm, now);
+					}
 					// it goes on, and can be moved again
 					const job = move(vm, at === "disk1" ? "system" : "disk1");
 					assert.equal(job.state, "succeeded", JSON.stringify(job));
 					grows(vm, now);
 					assert.equal(containers(), right(), "after one more move");
-					assert.equal(settled, right(), "right after it was settled");
 				},
 				{ needs: [`${letter}.0`] },
 			);
@@ -791,20 +802,3 @@ export const appsCutNameBack = (group) =>
 export const appsCutIdle = (group) => cuts(group, false, "i");
 export const appsCutStopped = (group) =>
 	cuts(group, false, "s", { times: { made: 1, db: 1, writer: 4 } });
-const OLD = { times: { made: 1, db: 1, writer: 3, idle: 2 }, old: true };
-export const appsOldName = (group) =>
-	cuts(group, false, "n", { ...OLD, dirs: ["system"] });
-export const appsOldNameBack = (group) =>
-	cuts(group, false, "n", { ...OLD, dirs: ["disk1"] });
-export const appsOldIdle = (group) => cuts(group, false, "i", OLD);
-const TWICE = { old: true, twice: true };
-export const appsTwiceName = (group) =>
-	cuts(group, false, "n", { ...TWICE, dirs: ["system"] });
-export const appsTwiceNameBack = (group) =>
-	cuts(group, false, "n", { ...TWICE, dirs: ["disk1"] });
-export const appsTwiceStopped = (group) =>
-	cuts(group, false, "s", {
-		...TWICE,
-		times: { made: 1, db: 1, writer: 4 },
-	});
-export const appsTwiceIdle = (group) => cuts(group, false, "i", TWICE);
