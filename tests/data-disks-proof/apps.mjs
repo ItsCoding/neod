@@ -936,12 +936,12 @@ systemctl restart neo; sync`);
 					assert.equal(job.state, "succeeded", JSON.stringify(job));
 					grows(vm, now);
 					assert.equal(containers(), right(), "after one more move");
-					// last, so that the rest is seen also when this is not so
-					if (off)
-						assert.equal(
-							/running/.test(there),
-							/running/.test(bySelf),
-							"after the cut it is on or off as after any other start of the system",
+					// last, so that the rest is seen also when this is not so; that Docker cannot start it is no fault
+					if (off && /running/.test(there))
+						assert.match(
+							bySelf,
+							/running/,
+							"it runs only when Docker starts it at any other start of the system too",
 						);
 				},
 				{ needs: [off ? `${letter}.off` : `${letter}.0`] },

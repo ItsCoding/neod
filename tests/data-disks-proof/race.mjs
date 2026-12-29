@@ -287,3 +287,54 @@ PROOF`);
 				{ needs: ["A17.0"] },
 			);
 }
+
+/**
+ * What Debian's kernel and neod say of a data disk after an error of its file system (it is mounted with errors=remount-ro). Newer kernels stop
+ * the writes without the flag that says so. The kernel is the guest's, Debian 13's own.
+ */
+export function readOnly(group) {
+	group.case(
+		"A18",
+		"an error of the file system: nothing can be written any more, and neod says so",
+		() => {
+			const { vm } = startWith(group, "read-only", "plain");
+			vm.sh(
+				`echo 'of the owner' >${PLACE}/old; head -c 8M /dev/urandom >${PLACE}/big; sync; echo 3 >/proc/sys/vm/drop_caches`,
+			);
+			const dev = vm.sh(
+				`basename "$(readlink -f "$(findmnt -no SOURCE ${PLACE})")"`,
+			);
+			const look = (when) => {
+				group.note(
+					vm.sh(`echo '--- ${when}'; uname -r; grep PRETTY /etc/os-release
+echo "mountinfo: $(grep ' ${PLACE} ' /proc/self/mountinfo)"
+echo "mounts: $(grep ' ${PLACE} ' /proc/mounts)"
+echo "findmnt: $(findmnt -no OPTIONS ${PLACE})"
+echo "errors_count: $(cat /sys/fs/ext4/${dev}/errors_count)"
+python3 -c 'import os; print("statvfs says read-only:", bool(os.statvfs("${PLACE}").f_flag & os.ST_RDONLY))'
+echo "a new file: $(touch ${PLACE}/new 2>&1 && echo written)"
+echo "an old file: $(cat ${PLACE}/old 2>&1), $(sha256sum ${PLACE}/big 2>&1 | cut -c1-12)"
+dmesg | grep -i '${dev}|ext4' | tail -n 8`),
+				);
+				const disk = listed(vm);
+				group.note(
+					`neod: ${disk.state}; ${JSON.stringify(disk).slice(0, 500)}`,
+				);
+				return disk.state;
+			};
+			look("before");
+			vm.sh(`echo 1 >/sys/fs/ext4/${dev}/trigger_fs_error`);
+			look("right after the error");
+			pause(90_000);
+			const state = look("90 s later");
+			const refused =
+				vm.try(`touch ${PLACE}/new-2`).code !== 0 ? "refused" : "taken";
+			vm.reboot();
+			vm.waitNeod();
+			waitState(vm, "ready");
+			look("after a restart");
+			assert.equal(refused, "refused", "the error stopped the writes");
+			assert.equal(state, "read-only", "neod says that it can only be read");
+		},
+	);
+}

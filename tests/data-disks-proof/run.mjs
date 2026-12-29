@@ -36,6 +36,7 @@ const GROUPS = {
 	"apps-cut-ran": ["./apps.mjs", "appsCutRan"],
 	"apps-away": ["./race.mjs", "away"],
 	"apps-race": ["./race.mjs", "race"],
+	"read-only": ["./race.mjs", "readOnly"],
 	"apps-paused": ["./apps.mjs", "appsPaused"],
 	"apps-kill": ["./apps.mjs", "appsKill"],
 	drop: ["./drop.mjs", "drop"],

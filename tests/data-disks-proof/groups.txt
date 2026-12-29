@@ -30,6 +30,7 @@ apps-cut-off-unless
 apps-cut-ran
 apps-away
 apps-race
+read-only
 apps-paused
 apps-kill
 drop
