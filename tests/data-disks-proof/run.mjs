@@ -33,6 +33,7 @@ const GROUPS = {
 	"apps-cut-twin": ["./apps.mjs", "appsCutTwin"],
 	"apps-cut-off": ["./apps.mjs", "appsCutOff"],
 	"apps-cut-off-unless": ["./apps.mjs", "appsCutOffUnless"],
+	"apps-cut-ran": ["./apps.mjs", "appsCutRan"],
 	"apps-paused": ["./apps.mjs", "appsPaused"],
 	"apps-kill": ["./apps.mjs", "appsKill"],
 	drop: ["./drop.mjs", "drop"],

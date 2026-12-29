@@ -1,7 +1,7 @@
 """Resets the guest of the data disks proof the moment something is true, without a flush: what was not on its disks is lost.
 
-    cut-when.py CONDITION [SECONDS [kill]]     looks every millisecond; SECONDS: how long after that the power goes;
-                                               kill: only neod is killed, the guest goes on
+    cut-when.py CONDITION [SECONDS [kill|docker]]     looks every millisecond; SECONDS: how long after that the power goes;
+                                               kill: only neod is killed, the guest goes on; docker: Docker restarts
 
 A condition is an expression over: there(path), says(path, text), bytes_in(path), runs(text of a command line), on(unit),
 container(pattern of a name) and running(pattern of a name).
@@ -99,5 +99,8 @@ time.sleep(wait)
 if sys.argv[3:] == ["kill"]:
     subprocess.run(["systemctl", "kill", "-s", "KILL", "neo.service"], check=True)
     print("killed", flush=True)
+elif sys.argv[3:] == ["docker"]:
+    subprocess.run(["systemctl", "restart", "docker.service"], check=True)
+    print("restarted", flush=True)
 else:
     os.write(trigger, b"b")
