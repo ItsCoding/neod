@@ -25,6 +25,11 @@ const Bytes = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const DockerStoreNoArgs = z.strictObject({});
 export const DockerStorePlaceArgs = z.strictObject({ place: DockerPlace });
 export type DockerStorePlaceArgs = z.infer<typeof DockerStorePlaceArgs>;
+export const DockerStoreSwitchArgs = z.strictObject({
+	place: DockerPlace,
+	/** The move that was just made is taken back. */
+	undo: z.boolean().optional(),
+});
 
 /** Why Docker's store cannot be moved on this host, as root sees it. */
 export const DockerStoreProblem = z.enum([
@@ -55,6 +60,10 @@ export const DOCKER_STORE_PROBLEMS: Record<DockerStoreProblem, string> = {
 	unit: `The unit ${DOCKER_STORE_UNIT} was changed by hand, so neod does not touch it`,
 };
 
+/** Why nothing goes away from the system disk while an old copy lies there. */
+export const DOCKER_OLD_COPY_FIRST =
+	"There is still an old copy of Docker's images on the system disk. Delete it first (Disk > Drives, Delete the old copy).";
+
 export const DockerStoreStatus = z.strictObject({
 	/** Where Docker's store is by the units of this host: what the next start uses. */
 	place: DockerPlace,
@@ -66,7 +75,7 @@ export const DockerStoreStatus = z.strictObject({
 	held: z.boolean(),
 	/** Whole stores nothing uses: what a move left behind. */
 	copies: z.array(DockerPlace).max(DOCKER_PLACES.length),
-	/** The one on the system disk has every container there is now, and no other: it can be used again as it is. */
+	/** The one on the system disk has every container there is now: it can be used again as it is. */
 	oldFits: z.boolean(),
 	problem: DockerStoreProblem.nullable(),
 });

@@ -23,13 +23,15 @@ import { deviceNumber, mountStateAt } from "./disk-child.js";
 // by strangers: nothing in it is ever opened by name here, executed or followed. rsync copies and compares it (links as links, one
 // file system only), rm removes it, du measures it. Their output can hold names out of the store, so none of it is passed on.
 //
-// The names in a place's folder. A store is whole exactly when it has one of the first three: it gets it by a rename, after it was
+// The names in a place's folder. A store is whole exactly when it has one of the first four: it gets it by a rename, after it was
 // compared and written to the disk.
 export const STORE_NAMES = {
 	/** In use, or on a data disk what a move back left. */
 	store: "containerd",
 	/** On the system disk: from before the move (docker/neo-docker-store.sh gives it that name). */
 	old: "containerd.neo-old",
+	/** On the system disk: older than that one, only there to be deleted. */
+	older: "containerd.neo-older",
 	/** On the system disk: copied back, not in use yet. */
 	fresh: "containerd.neo-new",
 	/** Not finished. */
@@ -37,8 +39,14 @@ export const STORE_NAMES = {
 	/** Being removed. */
 	gone: "containerd.neo-gone",
 } as const;
-/** Which containers there were when a place was left (a hash of their ids). */
+/** Which containers there were when a place was left, or copied to: the start of each id. */
 const NOTE = "containerd.neo-note";
+/** Of 64: enough to tell the containers of one host apart, and a list of thousands still fits into one argument. */
+export const NOTE_ID_LENGTH = 16;
+export const NOTE_IDS_MAX = 5000;
+const Containers = z
+	.array(z.string().regex(/^[0-9a-f]{16}$/))
+	.max(NOTE_IDS_MAX);
 /** What every store of containerd has. */
 const METADATA = "io.containerd.metadata.v1.bolt";
 const HOST_MOUNTS = "/proc/1/mountinfo";
@@ -63,7 +71,7 @@ export const Spot = z.strictObject({
 });
 export type Spot = z.infer<typeof Spot>;
 
-const Whole = z.enum(["store", "old", "fresh"]);
+const Whole = z.enum(["store", "old", "older", "fresh"]);
 const Side = z.strictObject({ spot: Spot, name: Whole });
 
 export const StoreChildRequest = z.discriminatedUnion("action", [
@@ -75,16 +83,21 @@ export const StoreChildRequest = z.discriminatedUnion("action", [
 	z.strictObject({ action: z.literal("make"), spot: Spot, becomes: Whole }),
 	z.strictObject({ action: z.literal("copy"), from: Side, to: Spot }),
 	z.strictObject({ action: z.literal("compare"), from: Side, to: Spot }),
-	z.strictObject({ action: z.literal("seal"), spot: Spot, becomes: Whole }),
+	z.strictObject({
+		action: z.literal("seal"),
+		spot: Spot,
+		becomes: Whole,
+		containers: Containers,
+	}),
 	z.strictObject({
 		action: z.literal("note"),
 		spot: Spot,
-		containers: z.string().regex(/^[0-9a-f]{64}$/),
+		containers: Containers,
 	}),
 	z.strictObject({ action: z.literal("discard"), spot: Spot }),
 	z.strictObject({ action: z.literal("remove"), spot: Spot, name: Whole }),
 	z.strictObject({ action: z.literal("measure"), side: Side }),
-	/** Sets aside BuildKit's index: it names layers an empty store does not have. */
+	/** Takes BuildKit's index away: it names layers an empty store does not have. */
 	z.strictObject({ action: z.literal("cache-aside"), dir: Path }),
 ]);
 export type StoreChildRequest = z.infer<typeof StoreChildRequest>;
@@ -102,13 +115,12 @@ export const StoreLook = z.strictObject({
 	place: DockerPlace,
 	store: z.boolean(),
 	old: z.boolean(),
+	older: z.boolean(),
 	fresh: z.boolean(),
 	/** Something unfinished, or half removed. */
 	rest: z.boolean(),
-	note: z
-		.string()
-		.regex(/^[0-9a-f]{64}$/)
-		.nullable(),
+	/** Null: there is none, or not one of neod's. */
+	note: Containers.nullable(),
 });
 export type StoreLook = z.infer<typeof StoreLook>;
 export const StoreChildAnswer = z.union([
@@ -128,6 +140,8 @@ export interface StoreChildDeps {
 	deviceAt: (
 		path: string,
 	) => Promise<{ device: string; readOnly: boolean } | null>;
+	/** Whether something is mounted over this folder: what is seen there is then not what lies on this disk. */
+	covered: (path: string) => Promise<boolean>;
 	bins: { rsync: string; rm: string; du: string; sync: string };
 	/** Tests: what rsync cannot do without root is left out. */
 	rsyncArgs: readonly string[];
@@ -280,6 +294,7 @@ export async function runStoreChild(
 			place,
 			store: false,
 			old: false,
+			older: false,
 			fresh: false,
 			rest: false,
 			note: null,
@@ -298,16 +313,21 @@ export async function runStoreChild(
 		const note = await readFile(join(spot.dir, NOTE), {
 			encoding: "utf8",
 			flag: constants.O_RDONLY | constants.O_NOFOLLOW,
-		}).catch(() => "");
+		}).catch(() => null);
+		const ids = Containers.safeParse(note?.split("\n").filter(Boolean));
 		return {
 			place,
-			store: await has(STORE_NAMES.store),
+			// with a data disk's store over it, Docker's path shows that one
+			store:
+				!(await deps.covered(join(spot.dir, STORE_NAMES.store))) &&
+				(await has(STORE_NAMES.store)),
 			old: await has(STORE_NAMES.old),
+			older: await has(STORE_NAMES.older),
 			fresh: await has(STORE_NAMES.fresh),
 			rest:
 				(await lstatOrNull(join(spot.dir, STORE_NAMES.part))) !== null ||
 				(await lstatOrNull(join(spot.dir, STORE_NAMES.gone))) !== null,
-			note: /^[0-9a-f]{64}$/.test(note.trim()) ? note.trim() : null,
+			note: ids.success ? ids.data : null,
 		};
 	}
 
@@ -321,6 +341,19 @@ export async function runStoreChild(
 			throw new Refused("missing");
 		if ((await folder(target)) === null) throw new Refused("missing");
 		return { source, target };
+	}
+
+	async function writeNote(spot: Spot, containers: string[]): Promise<void> {
+		const path = join(spot.dir, NOTE);
+		const temp = `${path}.new`;
+		await rm(temp, { force: true });
+		await writeFile(temp, containers.map((id) => `${id}\n`).join(""), {
+			mode: 0o600,
+			flag: "wx",
+			flush: true,
+		});
+		await rename(temp, path);
+		await flush(spot.dir);
 	}
 
 	async function act(): Promise<StoreChildAnswer> {
@@ -401,22 +434,15 @@ export async function runStoreChild(
 				await requireFree(to);
 				if ((await program(deps.bins.sync, ["-f", part])).code !== 0)
 					throw new Refused("failed");
+				// before the name: a whole store always says whose it is
+				await writeNote(spot, request.containers);
 				await rename(part, to);
 				await flush(spot.dir);
 				return { ok: true };
 			}
 			case "note": {
 				await ready(request.spot);
-				const path = join(request.spot.dir, NOTE);
-				const temp = `${path}.new`;
-				await rm(temp, { force: true });
-				await writeFile(temp, `${request.containers}\n`, {
-					mode: 0o600,
-					flag: "wx",
-					flush: true,
-				});
-				await rename(temp, path);
-				await flush(request.spot.dir);
+				await writeNote(request.spot, request.containers);
 				return { ok: true };
 			}
 			case "discard": {
@@ -460,19 +486,24 @@ export async function runStoreChild(
 				if ((await folder(cache)) === null || !(await readdir(cache)).length)
 					return { ok: true };
 				const aside = `${cache}.neo-old`;
-				// one from an earlier time names layers that are gone as well
-				if ((await folder(aside)) !== null) {
-					const { code } = await program(deps.bins.rm, [
-						"--recursive",
-						"--force",
-						"--one-file-system",
-						"--",
-						aside,
-					]);
-					if (code !== 0) throw new Refused("failed");
-				}
+				const remove = async () => {
+					if ((await folder(aside)) === null) return 0;
+					return (
+						await program(deps.bins.rm, [
+							"--recursive",
+							"--force",
+							"--one-file-system",
+							"--",
+							aside,
+						])
+					).code;
+				};
+				// one that a cut left
+				if ((await remove()) !== 0) throw new Refused("failed");
 				await rename(cache, aside);
 				await flush(request.dir);
+				// an index of layers that are gone is of no use to anybody; what cannot be removed is in nobody's way
+				await remove().catch(() => {});
 				return { ok: true };
 			}
 		}
@@ -498,6 +529,8 @@ export const realStoreChildDeps = (): StoreChildDeps => ({
 			? { device: state.device, readOnly: state.readOnly }
 			: null;
 	},
+	covered: async (path) =>
+		mountStateAt(await readFile(HOST_MOUNTS, "utf8"), path).mounted,
 	bins: {
 		rsync: "/usr/bin/rsync",
 		rm: "/usr/bin/rm",

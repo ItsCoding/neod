@@ -35,6 +35,7 @@ import {
 	DockerStoreNoArgs,
 	DockerStorePlaceArgs,
 	DockerStoreStatus,
+	DockerStoreSwitchArgs,
 } from "./docker-store.js";
 import { DriveHealthArgs, DriveReading } from "./drive-health.js";
 import {
@@ -882,7 +883,7 @@ export const HELPER_OPS = {
 		progress: DockerStoreCopyProgress,
 	},
 	"docker.store.switch": {
-		args: DockerStorePlaceArgs,
+		args: DockerStoreSwitchArgs,
 		result: HelperOk,
 		timeoutMs: 10 * 60_000,
 	},

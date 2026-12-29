@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import {
 	chmodSync,
+	cpSync,
 	existsSync,
 	linkSync,
 	lstatSync,
@@ -31,7 +32,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	createDockerStoreModule,
 	type DockerStoreDeps,
-	STORE_WORK,
+	STORE_UNITS,
 	type StoreDisk,
 	sandboxOf,
 } from "./docker-store.js";
@@ -111,7 +112,12 @@ class Host {
 		["disk1", {}],
 		["disk2", {}],
 	]);
-	leftWork = false;
+	/** Units of a helper that was killed, by how their names begin. */
+	left = new Set<string>();
+	/** A copy that hangs on a dead disk: its unit does not end when it is told to. */
+	hangs = false;
+	/** With the state lock: what the mount table says of the volume and of Docker's path. */
+	state: string | null = null;
 	/** Containers go on running when Docker is stopped. */
 	shimsStay = false;
 	features = "Filesystem features:      has_journal ext_attr filetype extent";
@@ -121,6 +127,8 @@ class Host {
 	jobs: { request: StoreChildRequest; properties: string[] }[] = [];
 	/** Called before each unit and each systemctl; what it throws is a cut there. */
 	before: (what: string) => void = () => {};
+	/** The same, and it can take its time. */
+	slow: (what: string) => Promise<void> = async () => {};
 	files: Record<string, string> = {};
 	starts = true;
 
@@ -140,12 +148,17 @@ class Host {
 			return `ActiveState=${this.units[unit] ?? "inactive"}\nUnitFileState=${this.masked ? "masked-runtime" : "enabled"}\n`;
 		}
 		if (verb === "list-units")
-			return this.leftWork ? `${STORE_WORK}-x.service loaded active\n` : "";
+			return [...this.left]
+				.filter((unit) => names.includes(`${unit}-*`))
+				.map((unit) => `${unit}-x.service loaded active\n`)
+				.join("");
 		if (verb === "stop") {
 			for (const name of names) {
 				if (name === DOCKER_STORE_UNIT) this.shown = null;
-				else if (name.startsWith(STORE_WORK)) this.leftWork = false;
-				else this.units[name] = "inactive";
+				else if (name.endsWith("-*")) {
+					if (this.hangs) return "fail";
+					this.left.delete(name.slice(0, -2));
+				} else this.units[name] = "inactive";
 			}
 			if (names.includes("containerd.service"))
 				this.processes = this.shimsStay
@@ -225,8 +238,22 @@ class Host {
 		const request = StoreChildRequest.parse(JSON.parse(args[1] ?? ""));
 		this.jobs.push({ request, properties });
 		this.before(request.action);
+		if (request.action === "look")
+			this.before(`look ${request.spots[0]?.place}`);
+		await this.slow(request.action);
+		// what the bind shows in the place of the system disk's own folder
+		const own = at("var/lib/containerd");
+		const covered =
+			this.shown !== null &&
+			request.action === "look" &&
+			request.spots[0]?.place === "system";
+		if (covered) {
+			renameSync(own, `${own}.below`);
+			cpSync(at(`srv/disks/${this.shown}${INSIDE}`), own, { recursive: true });
+		}
 		const done = await runStoreChild(inRoot(request), {
 			rootUid: UID,
+			covered: async (path) => this.shown !== null && path === own,
 			deviceAt: async (path) => {
 				const slot = path.split("/").at(-1) ?? "";
 				const disk = this.connected.get(slot);
@@ -242,6 +269,10 @@ class Host {
 			sameDevice: false,
 			base: root,
 			...this.child,
+		}).finally(() => {
+			if (!covered) return;
+			rmSync(own, { recursive: true });
+			renameSync(`${own}.below`, own);
 		});
 		return answer(JSON.stringify(done));
 	};
@@ -282,9 +313,11 @@ function rig() {
 		run: host.run,
 		readText: async (path) => {
 			if (path === "/proc/1/mountinfo")
-				return host.shown === null
-					? ""
-					: `1 1 ${DEVICES[host.shown]} ${INSIDE} /var/lib/containerd rw - ext4 /dev/x rw\n`;
+				return `${host.state ?? ""}${
+					host.shown === null
+						? ""
+						: `1 1 ${DEVICES[host.shown]} ${INSIDE} /var/lib/containerd rw - ext4 /dev/x rw\n`
+				}`;
 			return host.files[path.replace("/proc/1/root", "")] ?? null;
 		},
 		listDir: async (path) =>
@@ -312,7 +345,7 @@ function rig() {
 					}
 				: null;
 		},
-		sleep: async () => {},
+		sleep: () => new Promise((resolve) => setTimeout(resolve, 1)),
 		unitDir: at("units"),
 		node: "/usr/bin/node",
 	};
@@ -334,15 +367,22 @@ function rig() {
 			| "discard"
 			| "remove",
 		place?: string,
+		over: object = {},
+		ctx?: object,
 	) => {
 		const name = `docker.store.${op}` as keyof typeof ops;
 		const schema = HELPER_OPS[name];
-		const args = schema.args.parse(place ? { place } : {});
+		const args = schema.args.parse(place ? { place, ...over } : {});
 		return schema.result.parse(
-			await (ops[name] as (a: unknown) => Promise<unknown>)(args),
+			await (ops[name] as (a: unknown, c?: unknown) => Promise<unknown>)(
+				args,
+				ctx,
+			),
 		) as Record<string, unknown>;
 	};
 	const move = async (place: string) => {
+		if ((await call("status")).place === "system")
+			await call("remove", "system").catch(() => {});
 		await call("stop");
 		await call("copy", place);
 		await call("switch", place);
@@ -450,6 +490,20 @@ describe("the sandbox of the copy", () => {
 			]),
 		);
 		expect(props.join("\n")).toMatch(/SystemCallFilter=~@mount /);
+	});
+	test("nothing but files is open to any of them", () => {
+		for (const action of ["copy", "compare", "discard", "look"] as const)
+			expect(sandboxOf(action, null)).toEqual(
+				expect.arrayContaining([
+					"RestrictAddressFamilies=none",
+					"RestrictNamespaces=yes",
+					"ProtectKernelTunables=yes",
+					"ProtectKernelModules=yes",
+					"ProtectKernelLogs=yes",
+					"ProtectControlGroups=yes",
+					"InaccessiblePaths=-/run/dbus -/run/systemd/private",
+				]),
+			);
 	});
 	test("the comparison can write nothing at all", () => {
 		const props = sandboxOf("compare", null);
@@ -573,17 +627,19 @@ describe.skipIf(!hasRsync)("the move", () => {
 		expect(r.host.jobs.map((j) => j.request.action)).not.toContain("copy");
 	});
 
-	test("Docker that was started during the copy: the copy is not used and goes", async () => {
+	test("Docker that was started during the copy: the copy is not used", async () => {
 		const r = rig();
 		await r.call("stop");
 		r.host.before = (what) => {
 			if (what === "compare") r.host.processes = ["containerd"];
 		};
 		await refused(r.call("copy", "disk1"), /is running/);
-		expect(readdirSync(at("srv/disks/disk1/neod/docker"))).toEqual([]);
+		expect(readdirSync(at("srv/disks/disk1/neod/docker"))).toEqual([
+			"containerd.neo-part",
+		]);
 	});
 
-	test("a copy that differs is not used and goes", async () => {
+	test("a copy that differs is not used, and goes with the next tidying", async () => {
 		const r = rig();
 		await r.call("stop");
 		r.host.before = (what) => {
@@ -594,6 +650,9 @@ describe.skipIf(!hasRsync)("the move", () => {
 				);
 		};
 		await refused(r.call("copy", "disk1"), /not the same as the original/);
+		// nothing is written into what an earlier copy left
+		await refused(r.call("copy", "disk1"), /not deleted yet/);
+		await r.call("discard");
 		expect(readdirSync(at("srv/disks/disk1/neod/docker"))).toEqual([]);
 		expect(slotNow()).toBeNull();
 	});
@@ -606,15 +665,15 @@ describe.skipIf(!hasRsync)("the move", () => {
 			const r = rig();
 			await r.call("stop");
 			r.host.before = (what) => {
-				if (what === step || what === "discard") throw new Error("cut");
+				if (what === step) throw new Error("cut");
 			};
 			await expect(r.call("copy", "disk1")).rejects.toThrow("cut");
 			r.host.before = () => {};
-			r.host.leftWork = true;
-			await refused(r.call("start"), /still being copied/);
-			await r.call("discard");
+			r.host.left.add(STORE_UNITS.work);
+			await refused(r.call("switch", "disk1"), /still being copied/);
 			await r.call("start");
 			expect(r.host.ran, step).toEqual(["first"]);
+			await r.call("discard");
 			const left = at("srv/disks/disk1/neod/docker");
 			expect(existsSync(left) ? readdirSync(left) : [], step).toEqual([]);
 		}
@@ -686,14 +745,252 @@ describe.skipIf(!hasRsync)("the move", () => {
 		expect((await r.call("status")).copies).toEqual(["disk1"]);
 	});
 
-	test("an old store is not used again once the containers are others", async () => {
+	test("an old store is not used again once a container was made, also not to take a later move back", async () => {
+		const r = rig();
+		await r.move("disk1");
+		r.host.containers(OLD_ID, NEW_ID);
+		expect((await r.call("status")).oldFits).toBe(false);
+		await r.call("stop");
+		await refused(r.call("switch", "system"), /were made since/);
+		expect(slotNow()).toBe("disk1");
+		// the notes of two moves are two notes
+		await r.call("start");
+		await r.move("disk2");
+		await r.call("stop");
+		r.host.containers(OLD_ID, NEW_ID, "c".repeat(64));
+		await refused(
+			r.call("switch", "system", { undo: true }),
+			/were made since/,
+		);
+	});
+
+	test("a container that is gone since takes nothing away from the old store", async () => {
+		const r = rig();
+		r.host.containers(OLD_ID, NEW_ID);
+		await r.move("disk1");
+		r.host.containers(NEW_ID);
+		expect((await r.call("status")).oldFits).toBe(true);
+		await r.call("stop");
+		await r.call("switch", "system");
+		expect(slotNow()).toBeNull();
+	});
+
+	test("a move is taken back although an app made a container in between", async () => {
+		const r = rig();
+		await r.move("disk1");
+		r.host.containers(OLD_ID, NEW_ID);
+		await r.call("stop");
+		await r.call("switch", "system", { undo: true });
+		await r.call("start");
+		expect(slotNow()).toBeNull();
+		expect(r.host.ran.at(-1)).toBe("first");
+	});
+
+	test("a copy that was finished and not used says which containers it is for", async () => {
+		const r = rig();
+		await r.call("stop");
+		await r.call("copy", "disk1");
+		await r.call("start");
+		r.host.containers(OLD_ID, NEW_ID);
+		await r.call("stop");
+		await refused(r.call("switch", "disk1"), /were made since/);
+	});
+
+	test("a cut between containerd's drop-in and the others is finished by the next start", async () => {
+		const r = rig();
+		await r.call("stop");
+		await r.call("copy", "disk1");
+		const write = r.deps.units.writeOwnedUnit;
+		r.deps.units.writeOwnedUnit = async (name, text) => {
+			if (name === DOCKER_DROP_INS[0]) throw new Error("cut");
+			await write(name, text);
+		};
+		await expect(r.call("switch", "disk1")).rejects.toThrow("cut");
+		// it is no reason not to start
+		await r.call("start");
+		expect(r.host.shown).toBe("disk1");
+		r.deps.units.writeOwnedUnit = write;
+		await r.call("start");
+		for (const name of DOCKER_DROP_INS)
+			expect(readFileSync(at(`units/${name}`), "utf8")).toBe(
+				renderDropIn(name),
+			);
+	});
+});
+
+describe.skipIf(!hasRsync)("Docker comes back first", () => {
+	test("the disk can only be read when the copy fails: Docker starts all the same, and the rest goes once it can be written to", async () => {
+		const r = rig();
+		await r.call("stop");
+		r.host.before = (what) => {
+			if (what !== "copy") return;
+			r.host.connected.set("disk1", { readOnly: true });
+			throw new Error("I/O error");
+		};
+		await expect(r.call("copy", "disk1")).rejects.toThrow("I/O error");
+		r.host.before = () => {};
+		await r.call("start");
+		expect(r.host.ran).toEqual(["first"]);
+		await refused(r.call("discard"), /only be read/);
+		expect((await r.call("status")).running).toBe(true);
+		r.host.connected.set("disk1", {});
+		await r.call("discard");
+		expect(readdirSync(at("srv/disks/disk1/neod/docker"))).toEqual([]);
+	});
+
+	test("nor does it wait for a removal that takes its time", async () => {
+		const r = rig();
+		await r.move("disk1");
+		let done = () => {};
+		const waits = new Promise<void>((resolve) => {
+			done = resolve;
+		});
+		let removing = false;
+		r.host.slow = async (what) => {
+			if (what !== "remove") return;
+			removing = true;
+			await waits;
+		};
+		const removal = r.call("remove", "system");
+		while (!removing) await new Promise((resolve) => setTimeout(resolve, 1));
+		r.host.units["docker.service"] = "inactive";
+		await r.call("start");
+		expect(r.host.units["docker.service"]).toBe("active");
+		// but nothing is stopped or switched meanwhile
+		await refused(r.call("stop"), /Another change/);
+		await refused(r.call("switch", "system"), /Another change/);
+		await refused(r.call("leave"), /Another change/);
+		done();
+		await removal;
+	});
+
+	test("a copy that hangs on a dead disk is given up: the start does not wait for its unit", async () => {
+		const r = rig();
+		await r.call("stop");
+		let begun = false;
+		r.host.slow = (what) => {
+			if (what !== "copy") return Promise.resolve();
+			begun = true;
+			r.host.left.add(STORE_UNITS.work);
+			r.host.hangs = true;
+			return new Promise(() => {});
+		};
+		const copy = r.call("copy", "disk1").catch((error: unknown) => error);
+		while (!begun) await new Promise((resolve) => setTimeout(resolve, 1));
+		await r.call("start");
+		expect(r.host.ran).toEqual(["first"]);
+		expect(String(await copy)).toMatch(/was stopped/);
+		// and as long as the unit is there, no other copy begins
+		await refused(r.call("stop"), /still being copied/);
+	});
+
+	test("the owner stops the copy: it ends, and nothing is removed before Docker is started", async () => {
+		const r = rig();
+		await r.call("stop");
+		const stop = new AbortController();
+		r.host.before = (what) => {
+			if (what === "compare") stop.abort();
+		};
+		await refused(
+			r.call("copy", "disk1", {}, { signal: stop.signal }),
+			/was stopped/,
+		);
+		expect(r.host.jobs.map((j) => j.request.action)).not.toContain("discard");
+		await r.call("start");
+		expect(r.host.ran).toEqual(["first"]);
+	});
+
+	test("a switch that a stopped helper left running is waited for, never stopped", async () => {
+		const r = rig();
+		await r.call("stop");
+		r.host.left.add(STORE_UNITS.switch);
+		await refused(r.call("start"), /still being copied or switched/);
+		expect(r.host.left).toEqual(new Set([STORE_UNITS.switch]));
+		setTimeout(() => r.host.left.clear(), 10);
+		await r.call("start");
+		expect(r.host.ran).toEqual(["first"]);
+	});
+
+	test("a disk that gives errors takes neither the state of the others nor the tidying of them with it", async () => {
+		const r = rig();
+		for (const disk of ["disk1", "disk2"])
+			mkdirSync(at(`srv/disks/${disk}/neod/docker/containerd.neo-part/x`), {
+				recursive: true,
+			});
+		r.host.before = (what) => {
+			if (what === "look disk1") throw new Error("I/O error");
+		};
+		expect((await r.call("status")).place).toBe("system");
+		await r.call("discard");
+		expect(readdirSync(at("srv/disks/disk2/neod/docker"))).toEqual([]);
+		r.host.before = () => {};
+		mkdirSync(at("srv/disks/disk2/neod/docker/containerd.neo-part"));
+		r.host.connected.set("disk1", { readOnly: true });
+		await refused(r.call("discard"), /only be read/);
+		expect(readdirSync(at("srv/disks/disk2/neod/docker"))).toEqual([]);
+	});
+});
+
+describe("with the state lock", () => {
+	const volume = "1 1 254:9 /@neo /srv/neo-state rw - ext4 /dev/x rw\n";
+	const bind = (folder: string, device = "254:9") =>
+		`1 1 ${device} /@neo/binds/var/lib/${folder} /var/lib/containerd rw - ext4 /dev/x rw\n`;
+	test.each([
+		["the volume's own folder", bind("containerd"), true],
+		["nothing", "", false],
+		["the folder that was set aside", bind("containerd.neo-old"), false],
+		["another device", bind("containerd", "254:7"), false],
+	])("Docker starts with %s at its path: %#", async (_, table, starts) => {
+		const r = rig();
+		r.host.files["/etc/neo/state-lock.conf"] = "";
+		r.host.state = volume + table;
+		const start = r.call("start");
+		if (starts) await start;
+		else await refused(start, /is not in place/);
+	});
+});
+
+describe.skipIf(!hasRsync)("an old copy on the system disk", () => {
+	test("nothing goes away from the system disk while one is there; deleted, it does", async () => {
 		const r = rig();
 		await r.move("disk1");
 		r.host.containers(NEW_ID);
-		expect((await r.call("status")).oldFits).toBe(false);
+		r.host.connected.delete("disk1");
+		await r.call("leave");
+		await r.call("start");
+		store("var/lib/containerd", "second");
+		r.host.connected.set("disk1", {});
 		await r.call("stop");
-		await refused(r.call("switch", "system"), /have changed since/);
-		expect(slotNow()).toBe("disk1");
+		await refused(r.call("copy", "disk2"), /old copy.*Delete it first/);
+		await r.call("start");
+		await r.call("remove", "system");
+		await r.move("disk2");
+		expect(markOf("srv/disks/disk2/neod/docker/containerd")).toBe("second");
+		expect(markOf("var/lib/containerd.neo-old")).toBe("second");
+	});
+	test("a third name from two of them is shown, measured and deleted with the old one", async () => {
+		const r = rig();
+		await r.move("disk1");
+		store("var/lib/containerd.neo-older", "oldest");
+		const { bytes } = (await r.call("measure", "system")) as { bytes: number };
+		await r.call("remove", "system");
+		expect(existsSync(at("var/lib/containerd.neo-older"))).toBe(false);
+		expect((await r.call("status")).copies).toEqual([]);
+		store("var/lib/containerd.neo-older", "oldest");
+		expect((await r.call("status")).copies).toEqual(["system"]);
+		expect(
+			((await r.call("measure", "system")) as { bytes: number }).bytes,
+		).toBeLessThan(bytes);
+	});
+	test("what the data disk's bind shows is not taken for a store of the system disk", async () => {
+		const r = rig();
+		await r.move("disk1");
+		await r.call("remove", "system");
+		expect(r.host.shown).toBe("disk1");
+		expect((await r.call("status")).oldFits).toBe(false);
+		await r.move("system");
+		expect(r.host.shown).toBeNull();
+		expect(r.host.ran.at(-1)).toBe("first");
 	});
 });
 
@@ -823,11 +1120,8 @@ describe.skipIf(!hasRsync)("the system disk again, without the disk", () => {
 		expect(r.host.ran.at(-1)).toBeNull();
 		// the copy stays for the owner to look into or delete
 		expect(markOf("var/lib/containerd.neo-old")).toBe("first");
-		// the index of the build cache names layers that are gone
-		expect(readdirSync(at("var/lib/docker")).sort()).toEqual([
-			"buildkit.neo-old",
-			"containers",
-		]);
+		// the index of the build cache names layers that are gone, so nobody has a use for it
+		expect(readdirSync(at("var/lib/docker"))).toEqual(["containers"]);
 	});
 
 	test("without an old copy it starts empty", async () => {
