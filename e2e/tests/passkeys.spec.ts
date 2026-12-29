@@ -259,12 +259,24 @@ test("Passkey only on the Internet: no password field, and the passkey signs in 
 	await setInternet(page, { passkeyOnly: true }, confirmWithPasskey);
 	const away = await otherBrowser(browser, server, "internet", first);
 	await setTapping(away.authenticator, false);
+	await away.page.addInitScript(() => {
+		const get = navigator.credentials.get.bind(navigator.credentials);
+		navigator.credentials.get = (options) => {
+			// a moment later: by then the browser has handed it to the authenticator
+			setTimeout(() => {
+				document.documentElement.dataset.asked = "yes";
+			}, 200);
+			return get(options);
+		};
+	});
 	await away.page.goto("/login");
 	await expect(away.page.getByText(PASSKEY_RECOVERY)).toBeVisible();
 	await expect(away.page.getByLabel("Password", { exact: true })).toHaveCount(
 		0,
 	);
-	// The button ends the prompt the page opened by itself and opens one of its own.
+	// The button ends the prompt the page opened by itself and opens one of its own. That first prompt has to be open before the
+	// authenticator taps: it answers a prompt that comes later, and the page signs in without the button.
+	await expect(away.page.locator("html")).toHaveAttribute("data-asked", "yes");
 	await setTapping(away.authenticator, true);
 	await signInWithPasskey(away.page).click();
 	await expect(away.page.getByText(RUN_CLI)).toBeVisible();
