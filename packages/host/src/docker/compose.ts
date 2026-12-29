@@ -63,7 +63,9 @@ export function withProjectEnv(
 	envFiles: string[],
 	exists: (path: string) => boolean,
 ): string[] {
-	const dotenv = `${directory.replace(/\/+$/, "")}/.env`;
+	let end = directory.length;
+	while (end > 0 && directory[end - 1] === "/") end -= 1;
+	const dotenv = `${directory.slice(0, end)}/.env`;
 	return exists(dotenv) ? [dotenv, ...envFiles] : envFiles;
 }
 
