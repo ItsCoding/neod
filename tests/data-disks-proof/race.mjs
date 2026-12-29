@@ -101,11 +101,11 @@ export function away(group) {
 	let n = 0;
 	for (const [off, how, half] of [
 		[true, "pulled", false],
-		[true, "read-only", false],
+		[true, "shut by an error", false],
 		[true, "pulled", true],
-		[true, "read-only", true],
+		[true, "shut by an error", true],
 		[false, "pulled", false],
-		[false, "read-only", false],
+		[false, "shut by an error", false],
 	])
 		group.case(
 			`A16.${++n}`,
@@ -150,10 +150,10 @@ export function away(group) {
 					);
 					vm.until(
 						"nothing can be written on the disk",
-						`touch ${PLACE}/proof-w 2>&1 | grep -q 'Read-only file system'`,
+						`! touch ${PLACE}/proof-w 2>/dev/null`,
 						20,
 					);
-					// a newer kernel does not say "ro" there after an error
+					// Debian 13's kernel shuts the file system down after an error and goes on saying "rw" (A18)
 					group.note(vm.sh(`grep ' ${PLACE} ' /proc/self/mountinfo; uname -r`));
 				}
 				release(vm);
