@@ -332,7 +332,11 @@ function everyday(group, image) {
 			const view = store(vm);
 			group.note(JSON.stringify(view.loss));
 			assert.equal(view.loss?.oldCopy, false);
-			assert.deepEqual([...view.loss.byHand].sort(), ["byhand", "shaky"]);
+			assert.deepEqual([...view.loss.byHand].sort(), [
+				"attrs",
+				"byhand",
+				"shaky",
+			]);
 			group.note(JSON.stringify(vm.neod("mutate", "disk.docker.useSystem")));
 			waitDocker(vm);
 			vm.until(

@@ -277,7 +277,7 @@ if [ -e "/dev/$n" ] && [ "$(stat -c %Hr:%Lr "/dev/$n")" != "$want" ]; then rm -f
 if [ ! -e "/dev/$n" ]; then mknod "/dev/$n" b "\${want%:*}" "\${want#*:}" && udevadm trigger --action=change "/sys/class/block/$n"; fi
 done
 done < ${WORK}/loops
-sleep 0.5
+sleep 0.05
 done
 `;
 

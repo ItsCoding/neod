@@ -254,7 +254,11 @@ function everyday(group, image) {
 		"virsh start from outside, again and again, while the disk is moved",
 		() => {
 			stop(vm);
-			for (const to of ["system", "disk1", "system", "disk1"]) {
+			let done = 0;
+			for (let i = 0; i < 6; i += 1) {
+				const before = fileOf(vm);
+				// a start that wins the race may rightly end a move: the next one goes where the machine is not
+				const to = before.startsWith(`${ON_DISK}/`) ? "system" : "disk1";
 				const was = starts(vm, fileOf(vm));
 				const { jobId } = vm.neod("mutate", "machines.disks.move", {
 					opId: "auto",
@@ -270,6 +274,8 @@ function everyday(group, image) {
 				const job = vm.neod("job", jobId);
 				vm.try("systemctl stop proof-start");
 				group.note(`to ${to}: ${job.state}: ${job.message}`);
+				assert.equal(fileOf(vm) !== before, job.state === "succeeded");
+				if (job.state === "succeeded") done += 1;
 				if (!state(vm).startsWith("running")) vm.sh(`virsh -q start ${NAME}`);
 				runsWith(vm, was + 1);
 				assert.equal(
@@ -279,11 +285,13 @@ function everyday(group, image) {
 				);
 				stop(vm);
 				assert.equal(starts(vm, fileOf(vm)), was + 1);
+				assert.equal(content(vm, fileOf(vm)), has, "what the machine has");
 				group.note(`old disks: ${vm.sh(`ls -la ${HOME} ${ON_DISK}`)}`);
 				vm.sh(
 					`f="$(virsh dumpxml ${NAME} | sed -n "s/.*<source file='\\([^']*\\)'.*/\\1/p")"; find ${HOME} ${ON_DISK} -name '*proof*' ! -path "$f" -delete; for p in neo-vms neo-disk1; do virsh -q pool-refresh $p; done`,
 				);
 			}
+			group.note(`${done} of 6 moves went through`);
 		},
 		{ needs: ["M5"] },
 	);
