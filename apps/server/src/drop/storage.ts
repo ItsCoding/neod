@@ -447,6 +447,30 @@ export class DropStorage {
 	}
 
 	// ---------------------------------------------------------------------------------------------------------------------
+		await this.assertDiskSpace(bytes);
+	}
+
+	/**
+	 * The same for a data disk with the Drop folder, which machines, apps and Docker's images can be on too: with the margin, and all
+	 * that the open uploads will still copy to it (`bytes`: one that is not among them yet). Asked when an upload begins and again
+	 * right before its copy, as something else may have filled the disk. The sentence is also a guest's: it names no disk.
+	 */
+	async assertDiskSpace(bytes = 0): Promise<void> {
+		if (this.deps.settings().target.kind !== "disk") return;
+		const { client, root } = await this.files();
+		const free = this.deps.freeBytes
+			? await this.deps.freeBytes(root.path)
+			: (await client.statfs("root")).freeBytes;
+		const open =
+			this.deps.db
+				.select({
+					n: sql<number>`coalesce(sum(${dropUpload.declaredSize}), 0)`,
+				})
+				.from(dropUpload)
+				.where(isNull(dropUpload.committedAt))
+				.get()?.n ?? 0;
+		if (free - open < bytes + STAGING_MARGIN_BYTES)
+			throw new DropError("quota", "There is not enough room left in Drop");
 	// The files of one upload, in its staging folder (`<stagingDir>/files/<path>`)
 
 	/** The folder of the upload's files exists and is a real folder, not a link someone put in its place. */

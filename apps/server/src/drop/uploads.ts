@@ -792,6 +792,7 @@ export class DropUploads {
 		// that attempt wrote). Then the folder this attempt writes is recorded before anything is written, so that whatever a crash
 		// or a failed copy leaves there can be found and removed by its id.
 		if (row.itemId) await this.deps.storage.removeItemFolder(row.itemId);
+		await this.deps.storage.assertDiskSpace();
 		this.deps.db
 			.update(dropUpload)
 			.set({ itemId })
