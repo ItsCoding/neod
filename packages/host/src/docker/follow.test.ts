@@ -101,6 +101,16 @@ describe("followDocker", () => {
 		expect(await f.toldRemoved([A])).toBe(false);
 	});
 
+	test("its output ends while the client lives: the client is ended, once", async () => {
+		const d = daemon(line("create", A));
+		const f = await d.follow();
+		d.out.end();
+		expect(await f.toldRemoved([A])).toBe(false);
+		expect(d.seen.kills).toBe(1);
+		f.stop();
+		expect(d.seen.kills).toBe(1);
+	});
+
 	test("nothing comes, or no event: it is not taken for an answer, and the client is ended", async () => {
 		const quiet = daemon(line("create", A) + line("destroy", A), {
 			silent: true,

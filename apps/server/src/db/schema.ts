@@ -4627,6 +4627,8 @@ export const stackDataOld = sqliteTable("stack_data_old", {
 	why: text("why").notNull(),
 	/** `StackDataOld.ran`. */
 	ran: text("ran"),
+	/** Whether it is all of the data; null where that was not written down. */
+	whole: integer("whole", { mode: "boolean" }),
 });
 
 // Disk images of the library, machines made from them, first starts (0171, `images/records.ts`, `machines/first-start.ts`).
