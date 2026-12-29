@@ -7,6 +7,7 @@ import type {
 	ContainerRecord,
 	DockerDriver,
 	HelperClient,
+	VolumeRecord,
 } from "@neo/host";
 import {
 	type MoveStackDataInput,
@@ -202,6 +203,15 @@ export const SETTLING =
 export const OPEN_MOVE =
 	"A move of this app's data was not finished, and this version of neod cannot read how far it got. End the open move on its Storage tab first";
 
+/** Whether this is the volume a copy is in: the one for its folder, or the one Docker keeps itself that the copy was compared in. */
+const isCopy = (
+	volume: VolumeRecord,
+	project: string,
+	path: string | null,
+	born: number | null,
+) =>
+	isRight(volume, { path, project }) &&
+	(path !== null || born === null || volume.createdAt === born);
 const runs = (c: ContainerRecord) =>
 	c.state === "running" || c.state === "restarting";
 const well = (c: ContainerRecord) =>
@@ -817,12 +827,7 @@ export class DataMoves {
 		for (const { from, to, services, born } of note.items) {
 			const made = volumes.find((v) => v.name === to?.volume);
 			if (!to) return "volume";
-			if (
-				made
-					? !isRight(made, { path: to.path, project: note.stack }) ||
-						(to.path === null && born !== null && made.createdAt !== born)
-					: to.path === null
-			)
+			if (made ? !isCopy(made, note.stack, to.path, born) : to.path === null)
 				return "volume";
 			const used = now.filter((c) => services.includes(c.service ?? ""));
 			if (
@@ -833,6 +838,16 @@ export class DataMoves {
 				right = false;
 		}
 		return right ? "right" : "containers";
+	}
+
+	/** The names of the new places by which Docker has another volume. One that is only gone is none. */
+	private async wrongVolumes(note: DataMoveNote): Promise<string[]> {
+		const volumes = await this.deps.docker.volumes();
+		return note.items.flatMap(({ to, born }) => {
+			const made = volumes.find((v) => v.name === to?.volume);
+			if (!to || !made) return [];
+			return isCopy(made, note.stack, to.path, born) ? [] : [made.name];
+		});
 	}
 
 	/** Before the app starts on its new place, and before its old copy is called one. */
@@ -1059,14 +1074,18 @@ export class DataMoves {
 		);
 	}
 
-	/** The app goes back. `seen`: its containers when that was safe; false, for the end of `goesOn`. */
+	/**
+	 * The app goes back. `seen`: its containers when that was safe. `ran`: it may have written to the new copies, and the list has to say so.
+	 * False, for the end of `goesOn`.
+	 */
 	private goBack(
 		note: DataMoveNote,
 		seen: readonly Pick<ContainerRecord, "id" | "startedAt">[],
+		ran = false,
 	): false {
 		this.notes.put({
 			...this.latest(note),
-			ran: false,
+			ran,
 			phase: "back",
 			seen: seen.map(({ id, startedAt }) => ({ id, startedAt })),
 		});
@@ -1096,11 +1115,19 @@ export class DataMoves {
 					)));
 		const proof = await this.proof(note);
 		if (proof === "volume") {
+			// the app ran on the new copies and one is still there: going back would take the older data for the newest
+			const wrong = ran ? await this.wrongVolumes(note) : [];
+			if (wrong.length > 0) {
+				if (now.some((c) => has(c, "to") && runs(c))) await this.stop(row, log);
+				throw conflict(
+					`Docker has another volume by the name ${wrong.join(", ")}, which is not where neod put the data of ${row.name}. ${row.name} is stopped and both copies of its data stay. Look at what is in that volume; when you do not need it, remove the containers of ${row.name} and then the volume with "docker volume rm". neod then goes on by itself`,
+				);
+			}
 			this.deps.say(
 				row.name,
 				`A volume of ${row.name} on its new place is not the one its data was copied to, so it goes back to its old place`,
 			);
-			return this.goBack(note, now);
+			return this.goBack(note, now, ran);
 		}
 		const oldAway = () => this.awayText(note.items.map((i) => i.from.place));
 		const newAway = await this.awayText([note.to]);

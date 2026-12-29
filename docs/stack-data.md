@@ -68,6 +68,10 @@ the new, whole copy instead. **Once it has started there, neod never puts an old
 come up, neod stops it and compares the copies again. Only when nothing was written does it go back; else it stays on its new place, the job
 says so, and the old copy is still there. After a power cut it goes back only when no container has run on the new place.
 
+When the app has run on its new place and Docker then has another volume by that name, neod cannot tell which data is the newest. It stops
+the app, keeps both copies and leaves the move open; the job or neod's log names the volume. Remove the app's containers and that volume, and
+neod goes on by itself.
+
 If the disk the app is on goes away meanwhile, the move ends, and the app waits for the disk like any other app. It can be stopped, and
 deleted.
 
