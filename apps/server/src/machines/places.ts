@@ -127,7 +127,7 @@ export interface MachinePlacesDeps {
 	helper: Pick<HelperClient, "call">;
 	/** The data disks; they are put together after the machines. */
 	disks: () =>
-		| (Pick<DataDisks, "ensureMounted" | "seenNow"> & {
+		| (Pick<DataDisks, "ensureMounted" | "seenNow" | "lookAt"> & {
 				list(): Promise<Pick<DataDiskList, "disks">>;
 		  })
 		| undefined;
@@ -258,6 +258,15 @@ export class MachinePlaces implements DiskUser {
 			if (!slot) continue;
 			const on = now.some((d) => d.slot === slot && d.state === "ready");
 			if (on === active) continue;
+			// what was seen last can be older than the disk's set up or its return: a pool that something may just be copied into is
+			// stopped only for a disk that is not ready now. Without an answer it stays until the next round.
+			if (!on) {
+				const state = await disks.lookAt(slot).then(
+					(d) => d?.state ?? null,
+					() => "ready",
+				);
+				if (state === "ready") continue;
+			}
 			await this.vm
 				.setDiskPool(name as Exclude<VmPoolName, "neo-vms">, on)
 				.catch((error) => this.deps.onError(error));

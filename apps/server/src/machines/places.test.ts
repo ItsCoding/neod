@@ -83,6 +83,15 @@ describe("a data disk as a place for machines", () => {
 		expect(await pools()).toEqual([["neo-disk1", true]]);
 	});
 
+	// a disk that was just set up or came back counts as away until the next look, and a machine may be copied to it already
+	test("its pool is not stopped for what a disk was before it was ready", async () => {
+		rig = await diskRig();
+		await rig.places.ready("disk1");
+		rig.disks.disk1.seen = "not-finished";
+		await rig.places.follow();
+		expect(await pools()).toEqual([["neo-disk1", true]]);
+	});
+
 	test("the places are listed with their names and their room", async () => {
 		rig = await diskRig();
 		rig.disks.disk2.state = "missing";
