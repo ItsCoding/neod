@@ -19,6 +19,7 @@ import {
 	type PowerStatus,
 } from "@neo/shared";
 import { z } from "zod";
+import { mismatchRefusal } from "../boxes/mismatch.js";
 import type { Db } from "../db/open.js";
 import type { RestartGate, Sees } from "../host-settings/gate.js";
 import type { JobService } from "../jobs/service.js";
@@ -288,7 +289,7 @@ export class PowerService {
 		else if (own && this.d.gate.holding())
 			block("neod is about to restart. Try again in a moment");
 		if (!own && target.link === "mismatch")
-			block(`${target.name} is being updated`, "/settings/boxes");
+			block(mismatchRefusal(target), "/settings/boxes");
 		else if (!online)
 			block(`${target.name} does not answer`, "/settings/boxes");
 		for (const text of rules.refused) block(text);

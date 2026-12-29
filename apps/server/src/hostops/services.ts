@@ -16,6 +16,7 @@ import {
 	opsServicesOf,
 } from "@neo/shared";
 import { z } from "zod";
+import { mismatchWords } from "../boxes/mismatch.js";
 import type { Db } from "../db/open.js";
 import type { HostFacts } from "./facts.js";
 import { kept } from "./kept.js";
@@ -269,7 +270,7 @@ export class OpsServices {
 			away: answers
 				? null
 				: target.link === "mismatch"
-					? `${target.name} is being updated, so its services are not known.`
+					? `${mismatchWords(target)}, so its services are not known.`
 					: `${target.name} does not answer, so its services are not known.`,
 			startedAt: facts?.startedAt ?? null,
 			services,

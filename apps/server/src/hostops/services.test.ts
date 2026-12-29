@@ -174,6 +174,11 @@ describe("the list", () => {
 		});
 		r.state.boxes[1] = box(TWO, { link: "mismatch" });
 		expect((await r.services.list(TWO)).away).toMatch(/being updated/);
+		r.state.boxes[1] = box(TWO, {
+			link: "mismatch",
+			update: { step: "failed", message: "The installer failed" },
+		});
+		expect((await r.services.list(TWO)).away).toMatch(/could not be updated/);
 	});
 
 	test("systemd that restarts it again and again: it has problems", async () => {

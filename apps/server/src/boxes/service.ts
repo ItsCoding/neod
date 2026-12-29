@@ -37,6 +37,7 @@ import {
 	type Candidate,
 } from "./adoption.js";
 import { deleteBoxKeys, loadControlKey } from "./keys.js";
+import { mismatchRefusal } from "./mismatch.js";
 import type { BoxStore, StoredBox } from "./store.js";
 import {
 	BoxUpdater,
@@ -295,10 +296,7 @@ export class BoxService {
 
 	/** What an action is told while a box runs another release: it is being updated, or it could not be. */
 	private mismatchText(id: string, name: string): string {
-		const state = this.updater?.state(id);
-		return state?.step === "failed"
-			? `${name} runs another release of neod and could not be updated. Open Settings > Boxes and choose Try again`
-			: `${name} is being updated`;
+		return mismatchRefusal({ name, ...this.updateView(id) });
 	}
 
 	/** "Try again" after an update that did not finish. */
