@@ -248,3 +248,125 @@ volumes: { data: {} }
 		{ needs: ["P4"] },
 	);
 }
+
+/**
+ * P6 and P7 (M2 of the final review): the disk with an app's data breaks, is forgotten, and a new disk gets its place. The copy from before the
+ * move is the last one then.
+ */
+export function swapApp(group) {
+	const other = { id: "two", file: disk("swap-app-two", { gib: 2 }) };
+	const { vm } = machine(group, "swap-app", "plain", {
+		gib: 4,
+		extra: [other],
+	});
+	const all = () => vm.sh(`cd ${PLACE}; find . -xdev | sort`);
+	const lastCopy = () =>
+		vm.sh(
+			"docker volume inspect own_data --format '{{.Mountpoint}}' | while read -r at; do cat \"$at/word\"; done",
+		);
+	const about = () => vm.neod("query", "stacks.data.get", { name: "own" });
+	const runs = () =>
+		vm.sh(
+			"docker ps -a --filter label=com.docker.compose.project=own --format '{{.Names}} {{.State}} {{.Mounts}}'",
+		);
+	const ends = (path, input) => {
+		const r = vm.neodTry("mutate", path, input);
+		const end = r.answer?.jobId ? vm.neod("job", r.answer.jobId) : r;
+		group.note(`${path}: ${JSON.stringify(end).slice(0, 1200)}`);
+		return end;
+	};
+	/** The copy is there, neod says that it is the last one and does not delete it. */
+	const kept = () => {
+		const [one] = about().old;
+		group.note(JSON.stringify(about()));
+		assert(one, "the old copy is on the list");
+		const r = vm.neodTry("mutate", "stacks.data.deleteCopy", { id: one.id });
+		const end = r.answer?.jobId ? vm.neod("job", r.answer.jobId) : r;
+		group.note(`delete the old copy: ${JSON.stringify(end).slice(0, 600)}`);
+		assert.equal(lastCopy(), "before");
+		assert(end.error || end.state === "failed", "it is refused");
+		assert(one.last, "neod says that it may be the last one");
+		assert(one.held, "and why it is not deleted");
+	};
+	let empty = "";
+
+	group.case(
+		"P6",
+		"a new disk at the place of a broken one: the app's last copy stays, nothing starts on the new disk",
+		() => {
+			boot(vm);
+			waitDocker(vm);
+			setUp(vm, "one", "Data one");
+			waitState(vm, "ready");
+			stack(
+				vm,
+				"own",
+				`services:
+  own:
+    image: busybox:1.37
+    restart: always
+    command: sleep 86400
+    stop_grace_period: 1s
+    volumes: ["data:/data"]
+volumes: { data: {} }
+`,
+			);
+			const write = (word) =>
+				vm.sh(`docker exec own-own-1 sh -c 'echo ${word} >/data/word; sync'`);
+			write("before");
+			const job = ends("stacks.data.move", {
+				opId: "auto",
+				name: "own",
+				to: "disk1",
+				stop: true,
+			});
+			assert.equal(job.state, "succeeded");
+			write("newest");
+			vm.unplug("one");
+			waitState(vm, "missing");
+			kept();
+			vm.sh("docker stop own-own-1");
+			const gone = vm.ssh("sudo neo disks forget disk1 --yes 2>&1", {
+				ok: true,
+			});
+			group.note(gone.out);
+			assert.equal(gone.code, 0);
+			kept();
+			assert.equal(setUp(vm, "two", "Data two").slot, "disk1");
+			waitState(vm, "ready");
+			empty = all();
+			pause(60_000);
+			kept();
+			group.note(runs());
+			ends("stacks.action", { name: "own", action: "up", opId: "auto" });
+			ends("stacks.deploy", { name: "own", opId: "auto", acknowledge: [] });
+			vm.reboot();
+			vm.waitNeod();
+			waitDocker(vm);
+			waitState(vm, "ready");
+			pause(60_000);
+			group.note(`after a restart: ${runs()}`);
+			kept();
+			assert.doesNotMatch(runs(), / running /);
+			assert.equal(all(), empty, "nothing new on the other disk");
+		},
+	);
+	group.case(
+		"P7",
+		"the app is deleted with its volumes: the last copy stays",
+		() => {
+			const { id } = vm.neod("query", "stacks.get", { name: "own" });
+			ends("stacks.delete", {
+				name: "own",
+				id,
+				confirm: "own",
+				removeVolumes: true,
+				removeProjectDir: true,
+				opId: "auto",
+			});
+			assert.equal(lastCopy(), "before");
+			assert.equal(all(), empty);
+		},
+		{ needs: ["P6"] },
+	);
+}
