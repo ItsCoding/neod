@@ -551,7 +551,9 @@ dmesg | grep -iE '${dev}|ext4' | tail -n 8`),
 			pause(5000);
 			const disk = listed(vm);
 			group.note(`neod: ${JSON.stringify(disk).slice(0, 500)}`);
-			told();
+			const item = told();
+			const unit = vm.try("systemctl is-enabled srv-disks-disk1.mount").out;
+			group.note(`the unit: ${unit}`);
 			assert.notEqual(vm.try(`mountpoint -q ${PLACE}`).code, 0, "not mounted");
 			vm.reboot();
 			vm.waitNeod();
@@ -562,6 +564,8 @@ dmesg | grep -iE '${dev}|ext4' | tail -n 8`),
 			}
 			group.note(`after a restart: ${after}`);
 			assert.equal(disk.state, "failed", "it is shown as not connected");
+			assert.match(item, /data-disk-[a-z-]*:disk1/, "Home names it at once");
+			assert.equal(unit.trim(), "enabled", "the system connects it again");
 			assert.equal(after, "ready", "it comes by itself after a restart");
 			works("after a restart");
 		},
