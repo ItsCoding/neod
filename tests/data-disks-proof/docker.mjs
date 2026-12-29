@@ -658,10 +658,10 @@ export function dockerMore(group) {
 				"cd /root/release/neo && bash install/uninstall.sh --purge-data --yes </dev/null 2>&1",
 				{ timeoutS: 600 },
 			);
-			group.note(`exit ${r.code}\n${r.out.slice(-3500)}`);
+			group.note(`exit ${r.code}\n${r.out.slice(0, 5000)}`);
 			group.note(
 				vm.sh(
-					"ls /dev/mapper; ls -la /etc/neo/disk-keys; ls /srv/disks 2>&1; ls /etc/systemd/system | grep -i neo || true",
+					"ls /dev/mapper; ls -la /etc/neo/disk-keys; ls /srv/disks 2>&1 || true; ls -A /var/lib/containerd | head; systemctl is-active docker || true; ls /etc/systemd/system | grep -i neo || true",
 				),
 			);
 			assert.equal(r.code, 0);
