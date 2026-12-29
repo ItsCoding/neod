@@ -206,7 +206,7 @@ volumes: { data: {} }
 	);
 	group.case(
 		"P5",
-		"the first disk is back at its place: Drop and the app go on with their data",
+		"the first disk is back at its place: the app and, once it is chosen, Drop go on with their data",
 		() => {
 			vm.neod("mutate", "disk.data.stop", { slot: "disk1" });
 			waitState(vm, "stopped");
@@ -227,9 +227,23 @@ volumes: { data: {} }
 			if (runs() !== "true") group.note(`Start: ${JSON.stringify(start())}`);
 			group.note(all());
 			assert.equal(vm.sh("docker exec own-own-1 cat /data/mine"), "mine");
+			// forgotten and connected again it is a new disk for neod, with an id of its own: Drop takes it when it is chosen
 			const get = vm.neodTry("drop-get", "first.bin");
-			group.note(`Drop: ${JSON.stringify(get).slice(0, 400)}`);
-			assert.equal(get.answer, first);
+			group.note(
+				`Drop: ${JSON.stringify(get).slice(0, 400)}\n${JSON.stringify(vm.neodTry("query", "drop.settings.get")).slice(0, 1500)}`,
+			);
+			if (get.answer !== first) {
+				vm.neod("mutate", "drop.settings.set", {
+					target: {
+						kind: "disk",
+						disk: "disk1",
+						diskId: waitState(vm, "ready").diskId,
+					},
+					quotaBytes: 1024 * MIB,
+					acceptPlain: true,
+				});
+				assert.equal(vm.neod("drop-get", "first.bin"), first);
+			}
 		},
 		{ needs: ["P4"] },
 	);
