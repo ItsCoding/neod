@@ -133,7 +133,7 @@ jobs:
   # what a fix of the product on this branch touches; the full run is not started for this branch
   unit:
     name: Unit tests near the fixes
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
       contents: read
