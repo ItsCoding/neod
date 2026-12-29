@@ -242,6 +242,8 @@ function scriptOutput(command: unknown): {
 	return { lines, loop };
 }
 
+const VOLUME_HASH = "com.docker.compose.config-hash";
+
 export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 	const clock = options.clock ?? Date.now;
 	const transitionMs = options.transitionMs ?? 0;
@@ -714,6 +716,51 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 		return def.external ? key : `${project}_${key}`;
 	}
 
+	/**
+	 * What Compose 5 does about the volumes before it makes containers (`pkg/compose/reconcile.go`, `reconcileVolumes`). It finds a volume by
+	 * the labels for project and key, the one with the wanted name before any other. One without the hash of its definition is taken as it is,
+	 * also when its name is another one: the wanted volume is not made then.
+	 */
+	function reconcileVolumes(
+		model: ComposeModel,
+		project: string,
+		keys: Iterable<string>,
+	): void {
+		for (const key of [...new Set(keys)].sort()) {
+			const def = objectOf(model.volumes?.[key]);
+			if (def.external) continue;
+			const name = volumeName(model, project, key);
+			const texts = (of: unknown) =>
+				Object.fromEntries(
+					Object.entries(objectOf(of)).map(([k, x]) => [k, String(x ?? "")]),
+				);
+			const options = texts(def.driver_opts);
+			const hash = createHash("sha256")
+				.update(JSON.stringify([name, options, texts(def.labels)]))
+				.digest("hex");
+			const known = [...volumes.values()]
+				.filter(
+					(v) =>
+						v.labels["com.docker.compose.project"] === project &&
+						v.labels["com.docker.compose.volume"] === key,
+				)
+				.sort((a, b) => (a.name < b.name ? -1 : 1));
+			const seen =
+				known.find((v) => v.name === name) ?? known[0] ?? volumes.get(name);
+			const has = seen?.labels[VOLUME_HASH] ?? "";
+			if (seen && (has === "" || has === hash)) continue;
+			// the same name with another definition: Compose asks whether to delete it, and nobody says yes
+			if (seen?.name === name) continue;
+			const made = addVolume(name, {
+				...texts(def.labels),
+				"com.docker.compose.project": project,
+				"com.docker.compose.volume": key,
+				[VOLUME_HASH]: hash,
+			});
+			made.options = options;
+		}
+	}
+
 	/** A local image by tag, or (`repo@sha256:...`) by the digest it was pulled with, as Docker resolves a pin. */
 	function localImage(ref: string): Img | undefined {
 		const digest = /@(sha256:[a-f0-9]{64})$/.exec(ref)?.[1];
@@ -819,6 +866,19 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 						);
 				}
 			}
+			reconcileVolumes(
+				model,
+				p.name,
+				wanted.flatMap((n) => {
+					const of = model.services[n]?.volumes;
+					return (Array.isArray(of) ? of : []).flatMap((raw) => {
+						const { type, source } = objectOf(raw);
+						return type === "volume" && typeof source === "string" && source
+							? [source]
+							: [];
+					});
+				}),
+			);
 			const usedKeys = new Set<string>();
 			for (const n of wanted) {
 				const svc = model.services[n] ?? {};
@@ -941,28 +1001,9 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 									"NOT_FOUND",
 									`external volume "${name}" not found`,
 								);
-							const made = addVolume(
-								name,
-								key
-									? {
-											...Object.fromEntries(
-												Object.entries(objectOf(def.labels)).map(([k, x]) => [
-													k,
-													String(x),
-												]),
-											),
-											"com.docker.compose.project": p.name,
-											"com.docker.compose.volume": key,
-										}
-									: { "com.docker.volume.anonymous": "" },
-							);
-							// Docker keeps `driver_opts` as the volume's options (a bind, an NFS folder)
-							made.options = Object.fromEntries(
-								Object.entries(objectOf(def.driver_opts)).map(([k, x]) => [
-									k,
-									String(x),
-								]),
-							);
+							// Compose made the ones it knows to be missing (`reconcileVolumes`). Any other is made by Docker with the container:
+							// plain and empty, without what the compose file says of it
+							addVolume(name, key ? {} : { "com.docker.volume.anonymous": "" });
 						}
 						volumeNames.add(name);
 						mounts.push({
@@ -1467,6 +1508,8 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 
 		async createVolume(spec: VolumeSpec) {
 			assertDockerName(spec.name, "volume name");
+			// one of that name is left as it is, whatever is asked of it: Docker answers as if it had made it
+			if (volumes.has(spec.name)) return;
 			const vol = addVolume(spec.name, spec.labels);
 			vol.options = { ...spec.options };
 		},
