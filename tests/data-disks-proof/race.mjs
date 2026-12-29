@@ -314,7 +314,7 @@ echo "errors_count: $(cat /sys/fs/ext4/${dev}/errors_count)"
 python3 -c 'import os; print("statvfs says read-only:", bool(os.statvfs("${PLACE}").f_flag & os.ST_RDONLY))'
 echo "a new file: $(touch ${PLACE}/new 2>&1 && echo written)"
 echo "an old file: $(cat ${PLACE}/old 2>&1), $(sha256sum ${PLACE}/big 2>&1 | cut -c1-12)"
-dmesg | grep -i '${dev}|ext4' | tail -n 8`),
+dmesg | grep -iE '${dev}|ext4' | tail -n 8`),
 				);
 				const disk = listed(vm);
 				group.note(
@@ -327,6 +327,9 @@ dmesg | grep -i '${dev}|ext4' | tail -n 8`),
 			look("right after the error");
 			pause(90_000);
 			const state = look("90 s later");
+			group.note(
+				`what the owner is told: ${JSON.stringify(vm.neodTry("query", "attention.list")).slice(0, 1500)}`,
+			);
 			const refused =
 				vm.try(`touch ${PLACE}/new-2`).code !== 0 ? "refused" : "taken";
 			vm.reboot();
