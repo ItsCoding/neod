@@ -19,6 +19,8 @@ export interface FilesClientOptions {
 	socketPath: string;
 	/** Called when the process does not answer at all (a placement uses it to start it again). */
 	onDown?: () => void;
+	/** How long `/health` may take. Default 5 s. */
+	healthMs?: number;
 }
 
 type Body = Buffer | AsyncIterable<Uint8Array> | undefined;
@@ -88,8 +90,16 @@ export class FilesClient {
 
 	constructor(private readonly options: FilesClientOptions) {}
 
-	health(): Promise<HealthReply> {
-		return this.get<HealthReply>("/health");
+	/** The one call with a time limit: it is asked in a row that everything else of Drop waits behind. */
+	async health(): Promise<HealthReply> {
+		const signal = AbortSignal.timeout(this.options.healthMs ?? 5_000);
+		try {
+			return await this.json<HealthReply>(
+				await this.send("GET", "/health", undefined, {}, signal),
+			);
+		} catch (error) {
+			throw signal.aborted ? notAnswering() : error;
+		}
 	}
 
 	stat(tree: Tree, path: string): Promise<StatReply> {
@@ -229,10 +239,6 @@ export class FilesClient {
 
 	// ---------------------------------------------------------------------------------------------------------------------
 
-	private get<T>(path: string): Promise<T> {
-		return this.send("GET", path, undefined).then((res) => this.json<T>(res));
-	}
-
 	private post<T = Record<string, never>>(
 		path: string,
 		body: Record<string, unknown>,
@@ -265,6 +271,7 @@ export class FilesClient {
 		path: string,
 		body: Body,
 		headers: Record<string, string> = {},
+		signal?: AbortSignal,
 	): Promise<IncomingMessage> {
 		return new Promise((resolve, reject) => {
 			let answered = false;
@@ -274,6 +281,7 @@ export class FilesClient {
 				method,
 				path,
 				agent: this.agent,
+				signal,
 				headers:
 					body instanceof Buffer
 						? { ...headers, "content-length": String(body.length) }
