@@ -4,7 +4,8 @@ neod runs this by itself in a container of the worker's image, as root of that c
 a copy needs. The app is stopped meanwhile. An app can write whatever it likes into its data, so nothing in there is trusted:
 
 - no link is followed, a link is copied as the link it is;
-- a folder on another file system or another mount ends the copy;
+- a folder on another file system ends the copy. What is mounted below a folder of the host is not in the container at all (the bind is not
+  recursive), so neod itself looks for that before it runs this;
 - a device file ends the copy (it is never made on the other side);
 - nothing is written but new files inside `/to`, which must be empty;
 - no name of a file is ever told: what comes out is counts, sizes and fixed words.
@@ -101,6 +102,7 @@ def _deeper(depth):
 
 
 def survey(root, tell):
+    """The app may still run: what goes, or is swapped, between two looks is left out. The copy itself is strict."""
     top = os.open(root, FOLDER)
     seen = set()
     taken = 0
@@ -109,9 +111,18 @@ def survey(root, tell):
         nonlocal taken
         _deeper(depth)
         for name in _names(fd):
-            info = _look(name, fd)
-            if stat.S_ISDIR(info.st_mode):
-                inner = _enter(name, fd, info, dev)
+            try:
+                info = _look(name, fd)
+                inner = _enter(name, fd, info, dev) if stat.S_ISDIR(info.st_mode) else None
+            except OSError as error:
+                if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                    continue
+                raise
+            except Refused as refused:
+                if refused.code == "changed":
+                    continue
+                raise
+            if inner is not None:
                 try:
                     walk(inner, dev, depth + 1)
                 finally:

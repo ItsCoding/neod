@@ -229,6 +229,31 @@ class Refusing(Data):
         with patch("data_copy.os.lstat", lambda name, **how: Far(real(name, **how))):
             self.refuses("other_mount", "copy")
 
+    def test_a_file_that_goes_while_it_is_counted(self):
+        """The app may still run then. Once it is off, for the copy, nothing may go any more."""
+        for name in ("a", "b", "c"):
+            (self.src / name).write_text("12345")
+        (self.src / "sub").mkdir()
+        every = self.ok("survey")["files"]
+        real = os.lstat
+
+        def gone(name, **how):
+            if os.path.basename(str(name)) == "b":
+                raise FileNotFoundError(2, "gone")
+            return real(name, **how)
+
+        def swapped(name, **how):
+            if os.path.basename(str(name)) == "sub":
+                raise NotADirectoryError(20, "swapped")
+            return real(name, **how)
+
+        with patch("data_copy.os.lstat", gone):
+            self.assertEqual(self.ok("survey")["files"], every - 1)
+            code, lines = self.run_mode("copy")
+            self.assertEqual((code, lines[-1]["event"]), (1, "error"))
+        with patch("data_copy.os.lstat", swapped):
+            self.assertEqual(self.ok("survey")["files"], every - 1)
+
     def test_a_folder_swapped_for_a_link_while_it_is_opened(self):
         (self.src / "sub").mkdir()
         (self.outside / "secret").write_text("x")
