@@ -229,11 +229,16 @@ volumes: { many: {} }
 			const want = picture();
 			const at = () =>
 				vm.sh(
-					"docker inspect box-box-1 --format '{{range .Mounts}}{{.Source}} {{end}}'",
+					"for v in $(docker inspect box-box-1 --format '{{range .Mounts}}{{.Name}} {{end}}'); do docker volume inspect $v --format '{{.Name}} {{.Options.device}}'; done",
 				);
-			const where = at();
-			group.note(where);
-			assert(where.includes(PLACE), where);
+			const onDisk = (where) => {
+				group.note(where);
+				const lines = where.split("\n");
+				assert.equal(lines.length, 2, where);
+				for (const one of lines)
+					assert(one.includes(` ${PLACE}/neod/apps/box/`), one);
+			};
+			onDisk(at());
 			const items = vm.neod("query", "backups.items.list");
 			const item = (items.items ?? items).find(
 				(one) => one.kind === "stack" && one.name === "box",
@@ -276,7 +281,7 @@ volumes: { many: {} }
 				60,
 			);
 			assert.equal(picture(), want);
-			assert.equal(at(), where, "its data is on the disk as before");
+			onDisk(at());
 		},
 		{ needs: ["R0"] },
 	);
