@@ -167,26 +167,26 @@ describe.skipIf(skipRealHost)("disk.drives on the dev target", () => {
 		const IMAGE = `/var/tmp/neo-drives-ops-${process.pid}.img`;
 		let loop = "";
 		let loopName = "";
-		let pump: ReturnType<typeof setInterval> | undefined;
+		const NODES_UNIT = `neo-drives-nodes-${process.pid}`;
 
 		/**
 		 * Keeps the /dev node of every partition of the loop device as the kernel has it (udev makes none): makes a missing one, and
-		 * replaces one with old numbers (a second read of the table gives the partitions new minor numbers; the node stays).
+		 * replaces one with old numbers (a second read of the table gives the partitions new minor numbers; the node stays). It runs in
+		 * the target and looks all the time: the helper reads the table again itself, right before it writes to a partition.
 		 */
-		const makeNodes = () => {
-			if (loopName === "") return;
-			run([
+		const keepNodes = () => {
+			ok([
+				"systemd-run",
+				"--quiet",
+				"--collect",
+				`--unit=${NODES_UNIT}`,
 				"bash",
 				"-c",
-				`for d in /sys/block/${loopName}/${loopName}p*; do [ -e "$d/dev" ] || continue; n=$(basename "$d"); want=$(cat "$d/dev"); if [ -e "/dev/$n" ] && [ "$(stat -c %Hr:%Lr "/dev/$n")" != "$want" ]; then rm -f "/dev/$n"; fi; [ -e "/dev/$n" ] || mknod "/dev/$n" b "$(cut -d: -f1 <<<"$want")" "$(cut -d: -f2 <<<"$want")"; done`,
+				`while sleep 0.01; do for d in /sys/block/${loopName}/${loopName}p*; do [ -e "$d/dev" ] || continue; n="\${d##*/}"; read -r want <"$d/dev" || continue; if [ -e "/dev/$n" ] && [ "$(stat -c %Hr:%Lr "/dev/$n")" != "$want" ]; then rm -f "/dev/$n"; fi; [ -e "/dev/$n" ] || mknod "/dev/$n" b "\${want%:*}" "\${want#*:}"; done; done`,
 			]);
 		};
-		const keepNodes = () => {
-			pump = setInterval(makeNodes, 700);
-		};
 		const stopNodes = () => {
-			if (pump) clearInterval(pump);
-			pump = undefined;
+			run(["systemctl", "stop", `${NODES_UNIT}.service`]);
 		};
 
 		const helper = () => helperAs("neo", 180_000);
@@ -213,6 +213,7 @@ describe.skipIf(skipRealHost)("disk.drives on the dev target", () => {
 			ok(["truncate", "-s", "256M", IMAGE]);
 			loop = ok(["losetup", "-P", "--find", "--show", IMAGE]).trim();
 			loopName = loop.replace("/dev/", "");
+			keepNodes();
 			sh(`install -m 0644 -o root -g root /dev/null ${ALLOW}`);
 		}, 60_000);
 
@@ -330,21 +331,15 @@ describe.skipIf(skipRealHost)("disk.drives on the dev target", () => {
 
 		it("partitions into two, formats each, mounts, writes, unmounts and ejects", async () => {
 			const drive = await mine();
-			keepNodes();
-			let made: Awaited<ReturnType<ReturnType<typeof helper>["call"]>>;
-			try {
-				made = await helper().call("drive.partition", {
-					driveId: drive.id,
-					expect: await digest(drive.id),
-					table: "gpt",
-					parts: [
-						{ sizeBytes: 100 * 1024 * 1024, fs: "ext4", label: "files" },
-						{ sizeBytes: "rest", fs: "vfat", label: "share" },
-					],
-				});
-			} finally {
-				stopNodes();
-			}
+			const made = await helper().call("drive.partition", {
+				driveId: drive.id,
+				expect: await digest(drive.id),
+				table: "gpt",
+				parts: [
+					{ sizeBytes: 100 * 1024 * 1024, fs: "ext4", label: "files" },
+					{ sizeBytes: "rest", fs: "vfat", label: "share" },
+				],
+			});
 			const parts = (made as { partitions: { path: string }[] }).partitions;
 			expect(parts.map((p) => p.path)).toEqual([`${loop}p1`, `${loop}p2`]);
 			// what is on the device now, read by the kernel and blkid, not by neo

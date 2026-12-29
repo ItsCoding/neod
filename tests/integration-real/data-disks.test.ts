@@ -937,8 +937,9 @@ debugfs -w -f journal ${own(disk)}`,
 					slot: "disk5",
 					folder,
 				});
+			// only root makes and removes in it: each app's data has a closed folder there
 			expect(sh(`stat -c '%U:%G %a' ${ROOT}/disk5/neod/apps`).trim()).toBe(
-				"root:neo-stacks 2775",
+				"root:neo-stacks 750",
 			);
 			expect(sh(`stat -c '%U:%G %a' ${ROOT}/disk5/neod/drop`).trim()).toBe(
 				"neo:neo 700",
