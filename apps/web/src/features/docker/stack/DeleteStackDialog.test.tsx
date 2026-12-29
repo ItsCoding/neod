@@ -102,6 +102,8 @@ describe("DeleteStackDialog: the old copies of its data", () => {
 		at: 1,
 		why: "moved",
 		gone: false,
+		last: false,
+		held: null,
 		...over,
 	});
 
@@ -140,5 +142,25 @@ describe("DeleteStackDialog: the old copies of its data", () => {
 		renderDialog("inline");
 		await waitFor(() => expect(mocks.data).toHaveBeenCalled());
 		expect(screen.queryByText(/old copies/)).toBeNull();
+	});
+
+	it("the last copies one can reach stay, and so does the folder that holds one", async () => {
+		const user = userEvent.setup();
+		mocks.data.mockResolvedValue({
+			old: [
+				old({ last: true }),
+				old({ id: "cccccccccccc", name: "./files", last: true }),
+			],
+		});
+		renderDialog("inline");
+		expect(await screen.findByText(/They stay in any case/)).toBeTruthy();
+		await user.click(
+			screen.getByRole("checkbox", { name: /Also delete its volumes/ }),
+		);
+		expect(screen.queryByText(/old copies are deleted too/)).toBeNull();
+		const folder = tick() as HTMLInputElement;
+		expect(folder.disabled).toBe(true);
+		expect(screen.getByText(/It holds the old copy of \.\/files/)).toBeTruthy();
+		expect((await confirmDelete(user)).removeProjectDir).toBe(false);
 	});
 });

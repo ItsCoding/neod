@@ -208,7 +208,10 @@ export interface DockerBackupDeps {
 	};
 	volumes: () => Promise<DockerVolume[]>;
 	/** Where neod has put the apps' data (`stacks/data/service.ts`). */
-	data?: Pick<StackData, "targetOf" | "movedFolders" | "leftFolders">;
+	data?: Pick<
+		StackData,
+		"targetOf" | "movedFolders" | "leftFolders" | "readyFor"
+	>;
 	/** The containers say which unnamed volumes a stack has, and where. */
 	docker: Pick<DockerDriver, "runOnce" | "containers">;
 	/**
@@ -2002,7 +2005,12 @@ export class DockerBackupService {
 					copyName = copyVolumeName(row.name, plan.place, plan.from, stamp);
 			} else {
 				const into = input.target === "in-place" ? plan.into : name;
-				const volume = live.find((v) => v.name === into);
+				let volume = live.find((v) => v.name === into);
+				if (!volume && input.target === "in-place") {
+					// Docker has lost it: neod makes the right one, before a container for the restore gets an empty one from Docker
+					await this.d.data?.readyFor(row, into);
+					volume = (await this.d.volumes()).find((v) => v.name === into);
+				}
 				if (plan.data !== undefined) {
 					item = { kind: "volume", name: into };
 					from = plan.from;

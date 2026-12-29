@@ -952,6 +952,9 @@ export class StackService {
 		return out;
 	}
 
+	/** Why the project folder of an app must not be deleted with it, or null (`data/service.ts`). */
+	folderHolds?: (row: StackRow) => Promise<string | null>;
+
 	/** The moves of apps' data that are not settled (`data/move.ts`): the app is busy until they are. */
 	openMoves?: () => { stack: string; since: number; held: boolean }[];
 
@@ -2434,6 +2437,10 @@ export class StackService {
 				const settling = this.openMoves?.().find((m) => m.stack === row.name);
 				if (active && (active.jobId !== null || settling?.held !== false))
 					throw new NeoError("CONFLICT", busyText(active.op));
+				if (input.removeProjectDir && this.ownsProjectDir(row)) {
+					const holds = await this.folderHolds?.(row);
+					if (holds) throw new NeoError("CONFLICT", holds);
+				}
 				const l = this.layoutOf(row);
 				const job = await this.opts.jobs.start("stack.delete", {
 					...(box ? { box: { id: box.id, name: box.name } } : {}),

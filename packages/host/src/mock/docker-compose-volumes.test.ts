@@ -1,0 +1,102 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createMockDocker, type MockDocker } from "./docker.js";
+
+// The mock treats volumes as Compose 5 and Docker do (`pkg/compose/reconcile.go`, `reconcileVolumes`).
+
+let docker: MockDocker;
+let dir = "";
+beforeEach(() => {
+	docker = createMockDocker();
+	dir = mkdtempSync(join(tmpdir(), "neo-mock-volumes-"));
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const HASH = "com.docker.compose.config-hash";
+const up = async (volume: string) => {
+	const file = join(dir, "compose.yaml");
+	writeFileSync(
+		file,
+		`services:\n  db:\n    image: busybox:1.36\n    volumes: ["data:/data"]\nvolumes:\n  data:\n${volume}`,
+	);
+	await docker.compose.up(
+		{ name: "app", files: [file], directory: dir, envFiles: [] } as never,
+		{
+			pull: "never",
+			build: false,
+			wait: false,
+			waitTimeoutS: 1,
+			onLine: () => {},
+		},
+	);
+};
+const volume = async (name: string) =>
+	(await docker.volumes()).find((v) => v.name === name);
+const labels = {
+	"com.docker.compose.project": "app",
+	"com.docker.compose.volume": "data",
+};
+const DISK =
+	"    name: app.disk1\n    driver: local\n    driver_opts: {type: none, o: bind, device: /srv/disks/disk1/x}\n";
+
+describe("volumes and Compose", () => {
+	it("a missing one is made as the file says, with the hash of it", async () => {
+		await up(DISK);
+		expect(await volume("app.disk1")).toMatchObject({
+			options: { type: "none", o: "bind", device: "/srv/disks/disk1/x" },
+			labels: { ...labels, [HASH]: expect.stringMatching(/^[0-9a-f]{64}$/) },
+		});
+	});
+
+	it("after a rename the new one is made beside the old one, when that has a hash", async () => {
+		await up("    name: app.old\n");
+		await up(DISK);
+		expect((await volume("app.disk1"))?.options.device).toBe(
+			"/srv/disks/disk1/x",
+		);
+		expect(await volume("app.old")).toBeDefined();
+	});
+
+	it("one without a hash stands for the key whatever its name is: Docker then makes a plain, empty one by the new name", async () => {
+		await docker.createVolume({
+			name: "app.old",
+			driver: "local",
+			options: {},
+			labels,
+		});
+		await up(DISK);
+		expect(await volume("app.disk1")).toMatchObject({
+			options: {},
+			labels: {},
+		});
+	});
+
+	it("one by the wanted name goes before any other, and without a hash it is taken as it is", async () => {
+		const options = { type: "none", o: "bind", device: "/srv/disks/disk1/x" };
+		for (const [name, o] of [
+			["app.a", {}],
+			["app.disk1", options],
+		] as const)
+			await docker.createVolume({ name, driver: "local", options: o, labels });
+		await up(DISK);
+		expect(await volume("app.disk1")).toMatchObject({ options, labels });
+	});
+
+	it("to make one that is there already changes nothing, and says nothing", async () => {
+		await docker.createVolume({
+			name: "x",
+			driver: "local",
+			options: {},
+			labels: {},
+		});
+		await docker.createVolume({
+			name: "x",
+			driver: "local",
+			options: { device: "/y" },
+			labels: {},
+		});
+		expect((await volume("x"))?.options).toEqual({});
+	});
+});

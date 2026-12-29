@@ -10,6 +10,7 @@ import {
 	SnapshotSelectionPath,
 	StackId,
 	StackName,
+	stackDataVolumeHash,
 	VolumeName,
 } from "@neo/shared";
 import { z } from "zod";
@@ -251,7 +252,9 @@ export function createFilesRestoreJob(getDeps: () => BackupJobDeps) {
 							)
 								throw new Error("not a volume of the stack");
 							// Docker would make a volume that is gone anew: an unnamed one must be there before files are moved in it
-							const volume = root.volume;
+							const volume =
+								root.volume ??
+								(stackDataVolumeHash(name) === null ? undefined : name);
 							if (
 								volume &&
 								!(await ctx.host.docker.volumes()).some(
@@ -259,7 +262,7 @@ export function createFilesRestoreJob(getDeps: () => BackupJobDeps) {
 								)
 							)
 								throw new Error(
-									`${root.label ?? "the unnamed volume"} changed while the restore was starting; nothing was touched, start it again`,
+									`${root.label ?? name} changed while the restore was starting; nothing was touched, start it again`,
 								);
 							mounted.push({
 								snapshotRoot: root.snapshotRoot,

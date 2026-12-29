@@ -5,10 +5,12 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Tile } from "@/components/ui/table";
 import {
+	COPY_WORDS,
 	DeleteCopyDialog,
 	type OldCopy,
 	useCopyDeletion,
 } from "@/features/docker/data/DeleteCopyDialog";
+import { EndMoveDialog } from "@/features/docker/data/EndMoveDialog";
 import { MoveDataDialog } from "@/features/docker/data/MoveDataDialog";
 import {
 	MOVE_HASH,
@@ -18,6 +20,8 @@ import {
 import { formatSize, formatWhen } from "@/features/docker/format";
 import { hasChoice, placeText } from "@/features/machines/places";
 import { useHostInfo } from "@/lib/host";
+
+const capital = (text: string) => `${text[0]?.toUpperCase()}${text.slice(1)}`;
 
 /**
  * On which disk the app's data lies, "Move data", and the old copies. Nothing is shown while there is no data disk and no old copy: with
@@ -32,6 +36,7 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 		select: (s) => s.location.hash === MOVE_HASH,
 	});
 	const [moving, setMoving] = useState(asked);
+	const [ending, setEnding] = useState(false);
 	const [deleting, setDeleting] = useState<OldCopy | null>(null);
 	const [job, setJob] = useState<{ id: string; copy: string } | null>(null);
 	useCopyDeletion(job?.id ?? null, () => setJob(null));
@@ -42,7 +47,11 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 		void navigate({ to: ".", hash: "", replace: true });
 	}, [asked, navigate]);
 	const view = data.data;
-	if (!view || (!hasChoice(view.places) && view.old.length === 0)) return null;
+	if (
+		!view ||
+		(!hasChoice(view.places) && view.old.length === 0 && !view.openMove)
+	)
+		return null;
 	const { items, places, old } = view;
 	const unused = items.filter((i) => i.uses.length === 0);
 	const on = [...new Set(items.map((i) => i.place))];
@@ -77,6 +86,18 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 						</div>
 					) : null}
 				</div>
+				{view.openMove ? (
+					<div className="lrow data-old">
+						<Tile icon="alert-triangle" />
+						<div className="name-2">
+							<b>A move is not over</b>
+							<span>{view.blocked}</span>
+						</div>
+						<Button size="sm" onClick={() => setEnding(true)}>
+							End the open move…
+						</Button>
+					</div>
+				) : null}
 				{unused.map((i) => (
 					<div className="lrow" key={i.id}>
 						<Tile icon="archive" />
@@ -99,8 +120,7 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 						<Tile icon="archive" />
 						<div className="name-2">
 							<b>
-								{copy.why === "tried" ? "Unused copy" : "Old copy"} of{" "}
-								{copy.name}
+								{capital(COPY_WORDS[copy.why].which)} copy of {copy.name}
 							</b>
 							<span>
 								{[
@@ -108,7 +128,7 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 										? `on a disk neod does not know any more (${copy.placeName})`
 										: placeText(copy.place, places),
 									copy.bytes === null ? null : formatSize(copy.bytes),
-									`${copy.why === "tried" ? "the app went back" : "moved"} ${formatWhen(copy.at, Date.now(), timeZone)}`,
+									`${COPY_WORDS[copy.why].past} ${formatWhen(copy.at, Date.now(), timeZone)}`,
 								]
 									.filter(Boolean)
 									.join(" · ")}
@@ -121,25 +141,28 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 								size="sm"
 								variant={copy.gone ? "secondary" : "danger"}
 								disabledReason={
-									job ? "Another copy is being deleted" : undefined
+									job
+										? "Another copy is being deleted"
+										: (copy.held ?? undefined)
 								}
 								aria-label={
 									copy.gone
 										? `Take the copy of ${copy.name} off the list`
-										: `Delete the ${copy.why === "tried" ? "unused" : "old"} copy of ${copy.name}`
+										: `Delete the ${COPY_WORDS[copy.why].which} copy of ${copy.name}`
 								}
 								onClick={() => setDeleting({ ...copy, stack: stack.name })}
 							>
 								{copy.gone
 									? "Take off the list"
-									: copy.why === "tried"
-										? "Delete the unused copy"
-										: "Delete the old copy"}
+									: `Delete the ${COPY_WORDS[copy.why].which} copy`}
 							</Button>
 						)}
 					</div>
 				))}
 			</div>
+			{ending ? (
+				<EndMoveDialog name={stack.name} onClose={() => setEnding(false)} />
+			) : null}
 			{moving ? (
 				<MoveDataDialog
 					name={stack.name}

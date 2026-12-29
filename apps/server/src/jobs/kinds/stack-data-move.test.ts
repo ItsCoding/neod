@@ -12,6 +12,7 @@ import {
 	type Front,
 	fill,
 	startOther,
+	wholeCopies,
 } from "../../stacks/data/rig.js";
 import { StackData } from "../../stacks/data/service.js";
 import { opId, waitFor } from "../../stacks/test-support.js";
@@ -45,23 +46,33 @@ const states = async () =>
 	Object.fromEntries((await rig.containers()).map((c) => [c.service, c.state]));
 const RUNNING = { db: "running", web: "running", idle: "running" };
 
-/** The app is as it was before the move: its old places, all of its data, and nothing left of a copy. */
+/**
+ * The app is as it was before the move: its old places and all of its data. A copy that had been compared is on the list, whole, as one
+ * the app does not use; of any other nothing is left.
+ */
 async function expectOld(label = ""): Promise<void> {
 	expect(await rig.mountOf("db", DB), label).toBe(VOLUME);
 	expect(await rig.mountOf("web", "/shared"), label).toBe(VOLUME);
 	expect(await rig.mountOf("web", "/srv/files"), label).toBe(folder());
+	const olds = rig.moves.store.olds();
 	expect(rig.docker.dataTrees.places(), label).toEqual(
-		[folder(), `volume:${VOLUME}`].sort(),
+		[folder(), `volume:${VOLUME}`, ...olds.map((o) => o.path)].sort(),
 	);
 	expect(rig.moves.store.rows(rig.row().id), label).toEqual([]);
-	expect(rig.moves.store.olds(), label).toEqual([]);
+	for (const old of olds) {
+		expect([old.place, old.why], label).toEqual(["disk1", "unused"]);
+		expect(rig.docker.dataTrees.get(old.path ?? "")?.content, label).toBe(
+			old.item === DATA ? "rows" : "pictures",
+		);
+	}
 	expect(rig.moves.store.place(rig.row().id), label).toBe("system");
 	expect(
 		(await rig.docker.volumes())
 			.map((v) => v.name)
-			.filter((n) => n.includes(".disk1.")),
+			.filter((n) => n.includes(".disk1."))
+			.sort(),
 		label,
-	).toEqual([]);
+	).toEqual(olds.map((o) => o.volume).sort());
 	expect(JSON.stringify(rig.override()), label).not.toContain("/srv/disks");
 	await expectWhole(label);
 }
@@ -318,8 +329,10 @@ describe("a move that fails leaves the app as it was", () => {
 		expect(job?.state).toBe("failed");
 		expect(job?.message).toContain("goes back to the old one");
 		expect(await states()).toEqual(RUNNING);
-		// nothing was written there: the copy is not worth a place on the list
+		// nothing was written there, and still only the owner deletes that copy
 		await expectOld();
+		expect(rig.moves.store.olds()).toHaveLength(2);
+		expect(job?.message).toContain("stays on its Storage tab");
 	});
 
 	test("an app that fell over after it had written on its new place stays there: an older state is never put back", async () => {
@@ -618,6 +631,7 @@ describe("a cut at any point", () => {
 					...(running ? ["compose.action"] : []),
 					"compose.up",
 					"containers",
+					"createVolume",
 					"helper.call",
 					"runOnce",
 					"volumes",
@@ -822,9 +836,13 @@ describe("the disk the data comes from dies", () => {
 					},
 					bytes: 4000,
 					there: true,
+					whole: true,
+					born: null,
 					services: ["db"],
 				},
 			],
+			seen: [],
+			switched: true,
 			override: null,
 			since: 1,
 		} as never);
@@ -859,29 +877,505 @@ describe("the disk the data comes from dies", () => {
 				.sort(),
 		).toEqual([
 			["disk1", "kept"],
-			["disk2", "kept"],
+			["disk2", "tried"],
 		]);
 	});
 });
 
-test("a note another version of neod wrote is not taken for nothing: the app stays as it is", async () => {
-	await app();
-	const raw = {
-		jobId: "01HZZZZZZZZZZZZZZZZZZZZZZZ",
-		stackId: rig.row().id,
-		stack: APP,
-		phase: "later",
-		since: 5,
+describe("a note another version of neod wrote", () => {
+	const unreadable = (more: object = {}) => {
+		const raw = {
+			jobId: "01HZZZZZZZZZZZZZZZZZZZZZZZ",
+			stackId: rig.row().id,
+			stack: APP,
+			phase: "later",
+			since: 5,
+			...more,
+		};
+		rig.h.db
+			.insert(setting)
+			.values({ key: "stacks.data_moves", value: [raw], updatedAt: 1 })
+			.onConflictDoUpdate({ target: setting.key, set: { value: [raw] } })
+			.run();
+		expect(rig.moves.notes.list()).toEqual([]);
 	};
-	rig.h.db
-		.insert(setting)
-		.values({ key: "stacks.data_moves", value: [raw], updatedAt: 1 })
-		.onConflictDoUpdate({ target: setting.key, set: { value: [raw] } })
-		.run();
-	expect(rig.moves.notes.list()).toEqual([]);
-	expect(rig.h.service.busyByName().get(APP)).toMatchObject({
-		op: "data-move",
-		since: 5,
+	const act = async (action: string) => {
+		const { jobId } = await rig.h.service.action({
+			name: APP,
+			action,
+			opId: opId(),
+		} as never);
+		await rig.h.jobs.ended(jobId);
+		return rig.h.jobs.get(jobId)?.state;
+	};
+	/** A move to disk1 that got as far as two whole copies, told in a way this neod cannot read. */
+	const half = async () => {
+		await app();
+		const items = [
+			[DATA, "volume", "data", { place: "system", volume: VOLUME, path: null }],
+			[
+				FILES,
+				"folder",
+				"files",
+				{ place: "system", volume: null, path: folder() },
+			],
+		].map(([id, kind, key, from]) => ({
+			id,
+			kind,
+			key,
+			from,
+			to: {
+				place: "disk1",
+				volume: `neod.${APP}.${id}.disk1.1`,
+				path: at("disk1", id as string),
+				made: true,
+			},
+			bytes: 4000,
+			new: "a field of a later neod",
+		}));
+		for (const { to } of items) {
+			await rig.docker.createVolume({
+				name: to.volume,
+				driver: "local",
+				options: { type: "none", o: "bind", device: to.path },
+				labels: {},
+			});
+			fill(rig, { [to.path]: "rows" });
+			rig.made.add(to.path);
+		}
+		unreadable({ items, to: "disk1" });
+	};
+
+	test("keeps the app from a new move alone: stop, start and deploy work", async () => {
+		await app();
+		unreadable();
+		expect(rig.h.service.busyByName().has(APP)).toBe(false);
+		await expect(rig.moves.move(rig.request())).rejects.toThrow(
+			"End the open move",
+		);
+		expect(await act("stop")).toBe("succeeded");
+		expect(await act("up")).toBe("succeeded");
+		await rig.deploy();
+		expect(await states()).toEqual(RUNNING);
 	});
-	await expect(rig.moves.move(rig.request())).rejects.toThrow();
+
+	test("ending it deletes nothing, and lists the place the app does not use", async () => {
+		await half();
+		const before = rig.docker.dataTrees.places();
+		const ended = await rig.moves.endOpen(rig.row());
+		expect(ended).toEqual({ uses: ["system"], listed: ["disk1"] });
+		expect(rig.docker.dataTrees.places()).toEqual(before);
+		expect(listed()).toEqual(
+			[
+				[DATA, "disk1", "tried"],
+				[FILES, "disk1", "tried"],
+			].sort(),
+		);
+		expect(rig.moves.notes.unreadable()).toEqual([]);
+		// and the app can be moved again, into places of its own
+		expect((await rig.move())?.state).toBe("succeeded");
+		expect(rig.docker.dataTrees.places()).toEqual(
+			expect.arrayContaining(before),
+		);
+	});
+
+	test("the app had been switched already: then the new place is the one it uses", async () => {
+		await app();
+		expect((await rig.move())?.state).toBe("succeeded");
+		const { store } = rig.moves;
+		const rows = store.rows(rig.row().id);
+		// as it was before the end was written down
+		for (const old of store.olds()) store.dropOld(old.id);
+		for (const r of rows) store.drop(r.stackId, r.item);
+		unreadable({
+			items: rows.map((r) => ({
+				id: r.item,
+				kind: r.kind,
+				key: r.key,
+				from:
+					r.item === DATA
+						? { place: "system", volume: VOLUME, path: null }
+						: { place: "system", volume: null, path: folder() },
+				to: { place: r.place, volume: r.volume, path: r.path, made: true },
+				bytes: 1,
+				new: 1,
+			})),
+		});
+		expect(await rig.moves.endOpen(rig.row())).toEqual({
+			uses: ["disk1"],
+			listed: ["system"],
+		});
+		expect(places()).toEqual(["disk1", "disk1"]);
+		expect(listed()).toEqual(
+			[
+				[DATA, "system", "tried"],
+				[FILES, "system", "tried"],
+			].sort(),
+		);
+		await rig.deploy();
+		expect(await rig.contentOf("db", DB)).toBe("rows");
+		expect(await rig.mountOf("db", DB)).toBe(
+			rows.find((r) => r.item === DATA)?.volume,
+		);
+	});
+
+	test("not while a job works on it, and not without an open move", async () => {
+		await app();
+		await expect(rig.moves.endOpen(rig.row())).rejects.toThrow("no open move");
+		const { jobId } = await rig.moves.move(rig.request());
+		await expect(rig.moves.endOpen(rig.row())).rejects.toThrow("being moved");
+		await rig.h.jobs.ended(jobId ?? "");
+	});
+});
+
+/** The app lives on disk1 alone, with nothing on the list. */
+async function onDisk1(): Promise<void> {
+	await app();
+	expect((await rig.move())?.state).toBe("succeeded");
+	const { store } = rig.moves;
+	for (const old of store.olds()) {
+		store.dropOld(old.id);
+		if (old.volume !== null) await rig.docker.removeVolume(old.volume);
+	}
+}
+const places = () =>
+	rig.moves.store
+		.rows(rig.row().id)
+		.map((r) => r.place)
+		.sort();
+const listed = () =>
+	rig.moves.store
+		.olds()
+		.map((o) => [o.item, o.place, o.why])
+		.sort();
+
+describe("no whole copy is ever deleted by neod", () => {
+	const STEPS_AT_MOST = 120;
+	/** What goes wrong at the `n`th call of the host. */
+	const faults = {
+		"the server is cut": { dead: true, call: true },
+		"the call fails": { dead: false, call: false },
+		"the answer is lost": { dead: false, call: true },
+		"the disk it comes from dies": { slot: "disk1", dead: false, call: false },
+		"the disk it goes to dies": { slot: "disk2", dead: false, call: false },
+		"the old disk dies and the server is cut": {
+			slot: "disk1",
+			dead: true,
+			call: true,
+		},
+	} as const;
+
+	/** These also with an app that does not come up on its new place. */
+	const FALLS = [
+		"the server is cut",
+		"the call fails",
+		"the disk it comes from dies",
+	];
+	for (const [what, fault] of Object.entries(faults))
+		for (const comesUp of FALLS.includes(what) ? [true, false] : [true])
+			test(`${what}, the app ${comesUp ? "comes up" : "falls over on its new place"}`, async () => {
+				let reached = 0;
+				let kept = 0;
+				// before the first comparison there is no whole copy, and "a cut at any point" looks at that part
+				let first = 0;
+				await onDisk1();
+				let asked = 0;
+				const free = rig.again((_, next, args) => {
+					asked += 1;
+					const spec = args[0] as { args?: string[] } | undefined;
+					if (first === 0 && spec?.args?.includes("compare")) first = asked;
+					return next();
+				});
+				await rig.move({ to: "disk2" }, free);
+				await rig.dispose();
+				expect(first).toBeGreaterThan(5);
+				for (let n = first; n < STEPS_AT_MOST; n += 1) {
+					await onDisk1();
+					const label = `call ${n}`;
+					const copies = wholeCopies(rig);
+					const gone = new Promise<never>(() => {});
+					let calls = 0;
+					let dead = false;
+					let cut: () => void = () => {};
+					const isCut = new Promise<void>((r) => {
+						cut = r;
+					});
+					const fall = async (name: string) => {
+						if (comesUp || name !== "compose.up") return;
+						for (const c of await rig.containers())
+							if (
+								c.service === "db" &&
+								c.state === "running" &&
+								c.mounts?.some((m) => m.volume?.includes(".disk2."))
+							)
+								await rig.docker.containerAction(c.id, "stop");
+					};
+					const server = rig.again((name, next, args) => {
+						if (dead) return gone;
+						return copies.watch(
+							name,
+							async () => {
+								calls += 1;
+								if (calls !== n) {
+									const answer = await next();
+									await fall(name);
+									return answer;
+								}
+								if (fault.call) {
+									await next().catch(() => undefined);
+									await fall(name);
+								}
+								if ("slot" in fault) rig.disks[fault.slot].state = "missing";
+								if (fault.dead) {
+									dead = true;
+									cut();
+									return gone;
+								}
+								throw new Error("no answer");
+							},
+							args,
+						);
+					});
+					const started = server.moves
+						.move(rig.request({ to: "disk2" }))
+						.then(({ jobId }) => server.h.jobs.ended(jobId ?? ""))
+						.catch(() => undefined);
+					await Promise.race([started, isCut]);
+					dead = true;
+					const over = calls < n;
+					expect(await copies.lost(), label).toEqual([]);
+					const next = rig.again((name, call, args) =>
+						copies.watch(
+							name,
+							async () => {
+								const answer = await call();
+								await fall(name);
+								return answer;
+							},
+							args,
+						),
+					);
+					await next.h.jobs.startup();
+					await next.moves.recover();
+					await next.moves.recover();
+					expect(await copies.lost(), label).toEqual([]);
+					// what is away comes back: nothing is taken then either
+					rig.disks.disk1.state = "ready";
+					rig.disks.disk2.state = "ready";
+					await next.moves.recover();
+					await next.moves.recover();
+					expect(await copies.lost(), label).toEqual([]);
+					expect(next.moves.notes.list(), label).toEqual([]);
+					expect(rig.both(), label).toBe(false);
+					if (copies.whole.size > 0) kept += 1;
+					await rig.dispose();
+					if (over) break;
+					reached = n;
+				}
+				expect(reached).toBeGreaterThan(first + 10);
+				expect(reached).toBeLessThan(STEPS_AT_MOST - 1);
+				expect(kept).toBeGreaterThan(5);
+				rig = await dataRig();
+			}, 240_000);
+
+	test("a copy that was never compared goes; one that was stays on the list, when the comparison of the next one fails", async () => {
+		await app();
+		let compared = 0;
+		const server = rig.again(async (name, next, args) => {
+			const spec = args[0] as { args?: string[] } | undefined;
+			if (name === "runOnce" && spec?.args?.includes("compare")) compared += 1;
+			if (name === "runOnce" && compared === 2) {
+				compared += 1;
+				throw new Error("input/output error");
+			}
+			return next();
+		});
+		const job = await rig.move({}, server);
+		expect(job?.state).toBe("failed");
+		expect(job?.message).toContain("stays on its Storage tab");
+		expect(await states()).toEqual(RUNNING);
+		expect(listed()).toEqual([[DATA, "disk1", "unused"]]);
+		expect(
+			rig.docker.dataTrees.places().filter((x) => x.includes("disk1")),
+		).toEqual([at("disk1", DATA)]);
+	});
+});
+
+describe("the disk the data comes from dies during the switch", () => {
+	for (const how of ["the job goes on", "the server is cut"] as const)
+		test(`${how}: the app goes forward to the whole copy`, async () => {
+			await onDisk1();
+			let dead = false;
+			const gone = new Promise<never>(() => {});
+			let cut: () => void = () => {};
+			const isCut = new Promise<void>((r) => {
+				cut = r;
+			});
+			const server = rig.again(async (name, next) => {
+				if (dead) return gone;
+				if (name === "compose.up" && rig.disks.disk1.state === "ready") {
+					// no container was made anew yet
+					rig.disks.disk1.state = "missing";
+					if (how === "the job goes on") throw new Error("no such device");
+					dead = true;
+					cut();
+					return gone;
+				}
+				return next();
+			});
+			const moving = rig.move({ to: "disk2" }, server);
+			if (how === "the server is cut") {
+				await isCut;
+				const next = rig.again();
+				await next.h.jobs.startup();
+				await next.moves.recover();
+			} else expect((await moving)?.state).toBe("succeeded");
+			expect(places()).toEqual(["disk2", "disk2"]);
+			expect(await states()).toEqual(RUNNING);
+			expect(await rig.contentOf("db", DB)).toBe("rows");
+			expect(await rig.contentOf("web", "/srv/files")).toBe("pictures");
+			expect(listed()).toEqual(
+				[
+					[DATA, "disk1", "moved"],
+					[FILES, "disk1", "moved"],
+				].sort(),
+			);
+			expect(rig.moves.notes.list()).toEqual([]);
+		});
+});
+
+describe("a cut while the app goes back", () => {
+	/** The app fell over on its new place, the copies were found equal, and the server is cut before the containers are made anew. */
+	async function cutGoingBack(): Promise<void> {
+		await app();
+		let ups = 0;
+		let dead = false;
+		const gone = new Promise<never>(() => {});
+		let cut: () => void = () => {};
+		const isCut = new Promise<void>((r) => {
+			cut = r;
+		});
+		const server = rig.again(async (name, next) => {
+			if (dead) return gone;
+			if (name === "compose.up") ups += 1;
+			if (name === "compose.up" && ups === 3) {
+				dead = true;
+				cut();
+				return gone;
+			}
+			const answer = await next();
+			if (name === "compose.up" && ups === 2) {
+				const db = (await rig.containers()).find((c) => c.service === "db");
+				await rig.docker.containerAction(db?.id ?? "", "stop");
+			}
+			return answer;
+		});
+		void rig.move({}, server);
+		await isCut;
+		expect(rig.moves.notes.list()[0]?.phase).toBe("back");
+	}
+
+	test("Docker started the new containers and the app wrote: it stays on the new copy", async () => {
+		await cutGoingBack();
+		rig.h.now.value += 60_000;
+		for (const c of await rig.containers())
+			await rig.docker.containerAction(c.id, "start");
+		rig.docker.dataTrees.set(at("disk1", DATA), {
+			files: 2,
+			bytes: 20,
+			content: "rows and newer",
+		});
+		const next = rig.again();
+		await next.h.jobs.startup();
+		await next.moves.recover();
+		expect(await rig.contentOf("db", DB)).toBe("rows and newer");
+		expect(places()).toEqual(["disk1", "disk1"]);
+		expect(await states()).toEqual(RUNNING);
+		expect(listed()).toEqual(
+			[
+				[DATA, "system", "moved"],
+				[FILES, "system", "moved"],
+			].sort(),
+		);
+		expect(rig.docker.dataTrees.get(VOLUME)?.content).toBe("rows");
+	});
+
+	test("nothing ran meanwhile: it goes back, and the new copies are on the list", async () => {
+		await cutGoingBack();
+		const next = rig.again();
+		await next.h.jobs.startup();
+		await next.moves.recover();
+		expect(await rig.mountOf("db", DB)).toBe(VOLUME);
+		expect(await states()).toEqual(RUNNING);
+		expect(places()).toEqual([]);
+		expect(listed()).toEqual(
+			[
+				[DATA, "disk1", "unused"],
+				[FILES, "disk1", "unused"],
+			].sort(),
+		);
+	});
+});
+
+describe("an app that does not come up on its new place", () => {
+	test("after a cut nobody goes back, also when the copies are equal", async () => {
+		await app();
+		let ups = 0;
+		let dead = false;
+		const gone = new Promise<never>(() => {});
+		let cut: () => void = () => {};
+		const isCut = new Promise<void>((r) => {
+			cut = r;
+		});
+		const server = rig.again(async (name, next) => {
+			if (dead) return gone;
+			const answer = await next();
+			if (name === "compose.up") ups += 1;
+			if (ups < 2) return answer;
+			dead = true;
+			cut();
+			return gone;
+		});
+		void rig.move({}, server);
+		await isCut;
+		const stopDb = async () => {
+			const db = (await rig.containers()).find((c) => c.service === "db");
+			await rig.docker.containerAction(db?.id ?? "", "stop");
+		};
+		await stopDb();
+		const next = rig.again(async (name, call) => {
+			const answer = await call();
+			if (name === "compose.up") await stopDb();
+			return answer;
+		});
+		await next.h.jobs.startup();
+		await next.moves.recover();
+		expect(places()).toEqual(["disk1", "disk1"]);
+		expect(rig.said.join()).toContain("stays on its new place");
+	});
+
+	test("only what ran before is started again there", async () => {
+		await app();
+		const idle = (await rig.containers()).find((c) => c.service === "idle");
+		await rig.docker.containerAction(idle?.id ?? "", "stop");
+		let ups = 0;
+		const server = rig.again(async (name, next) => {
+			const answer = await next();
+			if (name === "compose.up") ups += 1;
+			if (name === "compose.up" && ups > 1) {
+				rig.docker.dataTrees.set(at("disk1", DATA), {
+					files: 1,
+					bytes: 10,
+					content: "newer rows",
+				});
+				const db = (await rig.containers()).find((c) => c.service === "db");
+				await rig.docker.containerAction(db?.id ?? "", "stop");
+			}
+			return answer;
+		});
+		expect((await rig.move({}, server))?.state).toBe("failed");
+		expect(places()).toEqual(["disk1", "disk1"]);
+		expect((await states()).idle).not.toBe("running");
+		expect((await states()).web).toBe("running");
+	});
 });

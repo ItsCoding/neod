@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
 	get: vi.fn(),
 	move: vi.fn(),
 	deleteCopy: vi.fn(),
+	endMove: vi.fn(),
 	cancel: vi.fn(),
 	watch: vi.fn(),
 	navigate: vi.fn(),
@@ -31,6 +32,7 @@ vi.mock("@/lib/trpc", () => ({
 				get: { query: mocks.get },
 				move: { mutate: mocks.move },
 				deleteCopy: { mutate: mocks.deleteCopy },
+				endMove: { mutate: mocks.endMove },
 			},
 		},
 		jobs: {
@@ -88,6 +90,7 @@ const view = (over: Partial<StackDataView> = {}): StackDataView => ({
 	running: true,
 	jobId: null,
 	blocked: null,
+	openMove: false,
 	...over,
 });
 const OLD: StackDataView["old"][number] = {
@@ -99,6 +102,8 @@ const OLD: StackDataView["old"][number] = {
 	at: 1_800_000_000_000,
 	why: "moved",
 	gone: false,
+	last: false,
+	held: null,
 };
 const job = (over: Partial<JobView> = {}): JobView => ({
 	id: JOB,
@@ -363,4 +368,62 @@ it("data the compose file does not name now is shown with that", async () => {
 		await screen.findByText(/the compose file does not use it now/),
 	).toBeTruthy();
 	expect(screen.getByText("./files")).toBeTruthy();
+});
+
+it.each([
+	["unused", "Unused copy of", "The app never wrote here"],
+	["tried", "Second copy of", "does not know which copy is the newer one"],
+	["unfinished", "Unfinished copy of", "a part of the data at most"],
+] as const)(
+	"a copy that is %s has its own words",
+	async (why, title, words) => {
+		mocks.get.mockResolvedValue(view({ old: [{ ...OLD, why, last: true }] }));
+		const user = userEvent.setup();
+		show();
+		expect(await screen.findByText(new RegExp(title))).toBeTruthy();
+		await user.click(
+			screen.getByRole("button", { name: /^Delete the .* copy of db$/ }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain(words);
+		expect(dialog.textContent).not.toContain("only copy");
+		expect(dialog.textContent).toContain("the last copy you can reach");
+	},
+);
+
+it("an open move can be ended: nothing is deleted, and both places are named", async () => {
+	mocks.endMove.mockResolvedValue({
+		uses: ["System disk"],
+		listed: ["Films"],
+	});
+	mocks.get.mockResolvedValue(
+		view({ openMove: true, blocked: "A move was not finished." }),
+	);
+	const user = userEvent.setup();
+	show();
+	await user.click(
+		await screen.findByRole("button", { name: "End the open move…" }),
+	);
+	const dialog = await screen.findByRole("dialog");
+	expect(dialog.textContent).toContain("Nothing is deleted");
+	await user.click(
+		within(dialog).getByRole("button", { name: "End the open move" }),
+	);
+	expect(mocks.endMove).toHaveBeenCalledWith({ name: "shop" });
+	expect(
+		await screen.findByText(/uses System disk; on the list: Films/),
+	).toBeTruthy();
+});
+
+it("a copy neod holds back cannot be deleted, and the reason is there", async () => {
+	mocks.get.mockResolvedValue(
+		view({ old: [{ ...OLD, held: "neod cannot show that it is whole" }] }),
+	);
+	show();
+	const button = await screen.findByRole("button", {
+		name: /Delete the old copy of db/,
+	});
+	await userEvent.setup().click(button);
+	expect(screen.queryByRole("dialog")).toBeNull();
+	expect(document.body.textContent).toContain("cannot show");
 });
