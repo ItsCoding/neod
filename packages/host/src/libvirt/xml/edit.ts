@@ -118,13 +118,16 @@ export interface EditableDomain {
 	/**
 	 * Writes the disks that name a pool volume (`type='volume'`) as plain files in the pool's directory. libvirt
 	 * refuses to revert an external snapshot of a disk that is not a file (spike gotcha, found by the 2b.3 real test).
+	 * `cdroms`: the CD drives too.
 	 */
-	setDiskFiles(dirs: Record<string, string>): void;
+	setDiskFiles(dirs: Record<string, string>, opts?: { cdroms?: boolean }): void;
 	/**
 	 * Adds or removes the `qemu-vdagent` channel with `<clipboard copypaste='yes'/>`: the clipboard the console shares
 	 * with the guest (spice-vdagent there). Removing it also removes the address libvirt gave it.
 	 */
 	setClipboard(on: boolean): void;
+	/** Memory the guest frees goes back to the host (`freePageReporting`); whether it may is `freed-memory.ts`' to say. */
+	setFreePageReporting(): void;
 	/** Points the adapter with this MAC at a bridge or at libvirt's NAT network. */
 	setNic(
 		mac: string,
@@ -231,11 +234,11 @@ function editable(domain: El): EditableDomain {
 				});
 		},
 
-		setDiskFiles(dirs) {
+		setDiskFiles(dirs, opts) {
 			for (const disk of kids(devices(), "disk")) {
 				if (
 					disk.attrs.type !== "volume" ||
-					(disk.attrs.device ?? "disk") !== "disk"
+					((disk.attrs.device ?? "disk") !== "disk" && !opts?.cdroms)
 				)
 					continue;
 				const source = kid(disk, "source");
@@ -286,6 +289,11 @@ function editable(domain: El): EditableDomain {
 			if (graphics)
 				dev.children.splice(dev.children.indexOf(graphics), 0, channel);
 			else dev.children.push(channel);
+		},
+
+		setFreePageReporting() {
+			for (const balloon of kids(devices(), "memballoon"))
+				balloon.attrs.freePageReporting = "on";
 		},
 
 		setNic(mac, source) {
@@ -400,6 +408,19 @@ export function editDomain(
 ): string {
 	const domain = parseXml(xml);
 	edit(editable(domain));
+	return `${write(domain, 0)}\n`;
+}
+
+/**
+ * `stripBackingStore` for a definition nobody asked to change: an empty `<backingStore/>` stays. It says that the image has no backing
+ * chain (a restore writes it), and without it libvirt would follow whatever file the image's header names.
+ */
+export function stripBackingChains(xml: string): string {
+	const domain = parseXml(xml);
+	for (const devices of kids(domain, "devices"))
+		for (const disk of kids(devices, "disk"))
+			if (kids(disk, "backingStore").some((b) => b.children.length > 0))
+				drop(disk, "backingStore");
 	return `${write(domain, 0)}\n`;
 }
 

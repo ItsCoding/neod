@@ -561,6 +561,7 @@ export function createCompositeVm(o: {
 			return await scoped(box).defineXml(xml, mode);
 		},
 		materializeNvram: (name) => byName(name, (d) => d.materializeNvram(name)),
+		returnFreedMemory: (name) => byName(name, (d) => d.returnFreedMemory(name)),
 		setTitle: (name, title) => byName(name, (d) => d.setTitle(name, title)),
 		async retire(name) {
 			const result = await byName(name, (d) => d.retire(name));

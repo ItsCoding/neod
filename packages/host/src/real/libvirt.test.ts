@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, test } from "vitest";
+import { buildDomainXml } from "../libvirt/xml/build.js";
+import { BASE_SPEC } from "../libvirt/xml/golden-specs.js";
 import type { HostExec, SpawnStream, VmEvent } from "../ports.js";
 import { createRealVm, guestHasKvm } from "./libvirt.js";
 
@@ -474,5 +476,43 @@ describe("retire (M-4: a start between the check and the undefine)", () => {
 		});
 		expect(h.log.some((key) => key.startsWith("undefine"))).toBe(false);
 		expect(h.isDefined()).toBe(true);
+	});
+});
+
+describe("freed memory of a machine that is off", () => {
+	const saved = buildDomainXml(BASE_SPEC);
+	const older = saved.replace(" freePageReporting='on'", "");
+	const get = async (managedSave: string | null, image?: Reply) => {
+		const name = BASE_SPEC.name;
+		const { exec } = scripted({
+			[`domstate --domain ${name} --reason`]: { stdout: "shut off (saved)\n" },
+			[`dumpxml --domain ${name}`]: { stdout: saved },
+			[`dominfo --domain ${name}`]: {
+				stdout: `Persistent: yes\nAutostart: disable\nManaged save: ${managedSave ?? "no"}\n`,
+			},
+			[`snapshot-list --domain ${BASE_SPEC.uuid} --name --external`]: {},
+			[`snapshot-list --domain ${BASE_SPEC.uuid} --name`]: {},
+			[`managedsave-dumpxml --domain ${name}`]: image ?? { code: 1 },
+		});
+		return (await createRealVm({ exec }).get(name))?.freedMemory;
+	};
+
+	test("is what the saved definition says: the next start uses it", async () => {
+		expect(await get(null)).toEqual({ now: true, next: true });
+	});
+
+	test("a saved state goes on as it was: what it was saved with counts first", async () => {
+		expect(await get("yes", { stdout: older })).toEqual({
+			now: false,
+			next: true,
+			resumes: true,
+		});
+		expect(await get("yes", { stdout: saved })).toEqual({
+			now: true,
+			next: true,
+			resumes: true,
+		});
+		// one that cannot be read promises nothing
+		expect(await get("yes")).toEqual({ now: false, next: true, resumes: true });
 	});
 });

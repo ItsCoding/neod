@@ -48,7 +48,7 @@
     <video>
       <model type='virtio'/>
     </video>
-    <memballoon model='virtio'>
+    <memballoon model='virtio' freePageReporting='on'>
       <stats period='2'/>
     </memballoon>
     <rng model='virtio'>

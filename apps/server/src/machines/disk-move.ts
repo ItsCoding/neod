@@ -661,6 +661,11 @@ export class DiskMoves {
 		this.timer = null;
 	}
 
+	/** Whether a move of a disk of this machine is not over, with or without its job. */
+	unsettled(name: string): boolean {
+		return this.notes.list().some((note) => note.name === name);
+	}
+
 	/** Settles every move whose job is not running any more. One that cannot be settled yet is tried again. */
 	async recover(): Promise<void> {
 		if (this.settling) return;

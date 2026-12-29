@@ -143,6 +143,7 @@ export {
 	onBackupLayer,
 } from "./libvirt/backup-layer.js";
 export { OwnerStep } from "./libvirt/backup-snapshot.js";
+export { freedMemoryReason, withFreedMemory } from "./libvirt/freed-memory.js";
 export {
 	assertReadable,
 	firmwareHoldersOf,

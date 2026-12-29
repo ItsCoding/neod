@@ -674,6 +674,11 @@ describe("a machine on a backup's layer is not changed", () => {
 			async () => ({ xml: await vm.dumpXml("web"), mode: "replace" }),
 		],
 		[
+			"told to give freed memory back",
+			"vm.freedmemory",
+			async () => ({ name: "web" }),
+		],
+		[
 			"given other hardware",
 			"vm.hardware.update",
 			async () => ({ name: "web", patch: { vcpus: 1 } }),

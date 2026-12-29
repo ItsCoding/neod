@@ -41,14 +41,18 @@ export function messageOf(
 }
 
 function mergeOne(queryClient: QueryClient, machine: Machine) {
-	queryClient.setQueryData<MachineDetail>(detailKey(machine.name), (detail) =>
-		detail ? { ...detail, ...machine } : detail,
-	);
+	const queryKey = detailKey(machine.name);
+	const before = queryClient.getQueryData<MachineDetail>(queryKey);
+	if (!before) return;
+	queryClient.setQueryData<MachineDetail>(queryKey, { ...before, ...machine });
+	// a start or stop settles what waited for one (pending changes, freed memory), which only `machines.get` knows
+	if (before.state !== machine.state)
+		void queryClient.invalidateQueries({ queryKey });
 }
 
 /**
  * Applies a `machines.watch` event to the open machine details: the list fields (state, IP, usage) are merged in
- * place, so an open detail page follows the machine without a refetch. Hardware, disks and snapshots still come from
+ * place, so an open detail page follows the machine without a refetch (but for a start or a stop). Hardware, disks and snapshots still come from
  * `machines.get`, which the mutations invalidate.
  */
 export function mergeIntoDetails(

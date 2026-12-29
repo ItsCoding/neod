@@ -923,6 +923,19 @@ describe("runtimeDiff", () => {
 			pendingRestart: ["vcpus"],
 			memoryMiB: 512,
 			clipboard: false,
+			freedMemory: { now: false, next: false },
+		});
+	});
+
+	test("freed memory that goes back from the next start on is said, and is no change that waits for a restart", async () => {
+		const r = rig({ domstate: RUNNING });
+		r.state.saved = LINUX.replace(
+			"<memballoon model='virtio'",
+			"$& freePageReporting='on'",
+		);
+		expect(await r.hw.runtimeDiff("fx-linux")).toMatchObject({
+			pendingRestart: [],
+			freedMemory: { now: false, next: true },
 		});
 	});
 });

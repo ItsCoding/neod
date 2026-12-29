@@ -50,12 +50,14 @@ import {
 	retireOnLayer,
 } from "../libvirt/backup-layer.js";
 import { onDataDisks } from "../libvirt/domains.js";
+import { freedMemoryAnswer, planFreedMemory } from "../libvirt/freed-memory.js";
 import {
 	firmwareHoldersOf,
 	holdersIn,
 	holdingsOf,
 } from "../libvirt/holdings.js";
 import {
+	type FreedMemoryState,
 	type ParsedDomain,
 	parseDomainXml,
 	poolDir,
@@ -170,6 +172,30 @@ interface Rec {
 	savedState?: boolean;
 	/** What its definition says of the UEFI variables and the TPM that the builder would not (see `MockVm.setFirmwarePlace`). */
 	place?: FirmwarePlace;
+	/** Memory the guest frees: what its saved definition says of it, and whether the running machine gives it back. */
+	freed: Freed;
+}
+
+interface Freed {
+	saved: FreedMemoryState;
+	live: boolean;
+}
+const NOT_SAID: Freed = { saved: "unset", live: false };
+
+const BALLOON = /<memballoon model='virtio'[^>]*>/;
+
+/** The built definition with what the machine's own says about freed memory. */
+function withBalloon(xml: string, said: FreedMemoryState): string {
+	const model = said === "none" ? "none" : "virtio";
+	const reports =
+		said === "on" || said === "off" ? ` freePageReporting='${said}'` : "";
+	const out = xml.replace(BALLOON, `<memballoon model='${model}'${reports}>`);
+	return said === "fixed"
+		? out.replace(
+				"  <features>",
+				"  <memoryBacking>\n    <locked/>\n  </memoryBacking>\n  <features>",
+			)
+		: out;
 }
 
 /** Where a definition puts the UEFI variables and the TPM state; what is not set is as neod makes it. */
@@ -397,6 +423,8 @@ export interface MockVm extends VmDriver, VmKeptDefinitions, VmLayerFacts {
 	putVolume(pool: VmPoolName, name: string, data: Buffer): void;
 	/** The machine goes off without anybody turning it off: its start failed, or it crashed. */
 	goesOff(name: string, reason: OffReason): void;
+	/** What the saved definition of a machine says about memory its guest frees (`ParsedDomain.freedMemory`). */
+	setFreedMemory(name: string, said: FreedMemoryState): void;
 	/** Gives a machine that is off a saved state, as `libvirt-guests` makes one when the host shuts down. */
 	setSavedState(name: string, saved: boolean): void;
 	/** Somebody else merges the backup layer of one disk (a `blockcommit` by hand) while the machine is on the layers. */
@@ -434,6 +462,8 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 	const volumes = new Map<string, Vol>();
 	/** What libvirt would keep with each snapshot (`<domainsnapshot>`), by `<machine>/<snapshot>`. */
 	const snapshotXml = new Map<string, string>();
+	/** What each snapshot keeps of `Rec.freed`; one of the seed is from before neod set anything about it. */
+	const snapshotFreed = new WeakMap<Snapshot, Freed>();
 	const listeners = new Set<(e: VmEvent) => void>();
 	const timers = new Set<ReturnType<typeof setTimeout>>();
 	let baseUsedBytes = 0;
@@ -545,6 +575,8 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				pending: {},
 				knownIp: m.detail.ip,
 				moving: false,
+				// made before neod set anything about it
+				freed: { ...NOT_SAID },
 			});
 			addSeedVolume(m.volume);
 			seeded += m.volume.allocationBytes;
@@ -725,6 +757,13 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			.filter((f): f is HardwareField => f !== undefined);
 		// `detail.clipboard` is what the running machine has; the saved setting is what the view shows.
 		d.clipboard = r.pending.clipboard ?? r.detail.clipboard;
+		const next = r.freed.saved === "on";
+		const resumes = !isActive(d) && r.savedState === true;
+		d.freedMemory = {
+			now: isActive(d) || resumes ? r.freed.live : next,
+			next,
+			...(resumes ? { resumes } : {}),
+		};
 		d.snapshots = support(r);
 		d.snapshotCount = r.snapshots.length;
 		return d;
@@ -754,6 +793,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		d.pausedReason = null;
 		delete d.offReason;
 		delete r.live;
+		r.freed.live = r.freed.saved === "on";
 		d.startedAt = clock();
 		d.stoppedAt = null;
 		d.cpuPercent = 1;
@@ -945,7 +985,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 					`'${vmPoolDir("neo-vms")}/${outside(disk.target)}'`,
 					`'${disk.path}'`,
 				);
-		return withPlace(xml, r.place);
+		return withPlace(withBalloon(xml, r.freed.saved), r.place);
 	};
 
 	const api: MockVm = {
@@ -997,6 +1037,9 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				mtime: clock(),
 				data,
 			});
+		},
+		setFreedMemory(name, said) {
+			recOf(name).freed.saved = said;
 		},
 		setSavedState(name, saved) {
 			recOf(name).savedState = saved;
@@ -1148,9 +1191,12 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 								"INTERNAL",
 								`Cannot access storage file '${disk.path}': No such file or directory`,
 							);
+					const resumed = r.savedState ? r.freed.live : null;
 					r.savedState = false;
 					await adrift();
 					setRunning(r);
+					// it goes on with what it was saved with
+					if (resumed !== null) r.freed.live = resumed;
 					emit(name, "lifecycle", "Started Booted");
 					return;
 				}
@@ -1330,6 +1376,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				pending: {},
 				knownIp: null,
 				moving: false,
+				freed: { saved: "on", live: false },
 			});
 			emit(spec.name, "lifecycle", "Defined Added");
 		},
@@ -1367,6 +1414,16 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			const r = recOf(name);
 			if (r.detail.state !== "stopped" && r.detail.state !== "crashed")
 				throw conflict("Shut the machine down first");
+		},
+
+		async returnFreedMemory(name) {
+			const r = recOf(name);
+			const xml = xmlOf(r);
+			const plan = planFreedMemory(xml, null, await api.capabilities());
+			if (plan.outcome !== "add") return freedMemoryAnswer(name, plan);
+			r.freed.saved = "on";
+			emit(name, "lifecycle", "Defined Updated");
+			return { outcome: "added", reason: null };
 		},
 
 		async setTitle(name, title) {
@@ -2245,6 +2302,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				memoryBytes: null,
 			};
 			r.snapshots.push(snapshot);
+			snapshotFreed.set(snapshot, { ...r.freed });
 			if (external) {
 				for (const file of externalFiles(r, input.snapshot, withMemory)) {
 					const isMemory = file.name.endsWith(".mem");
@@ -2298,6 +2356,8 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 					d.pausedReason = null;
 				}
 			}
+			// the definition of that time comes back with it
+			r.freed = { ...(snapshotFreed.get(target) ?? NOT_SAID) };
 			for (const s of r.snapshots) s.current = s.name === snapshot;
 		},
 
@@ -2458,6 +2518,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 					throw conflict("a machine with this UUID already exists");
 				await api.define(specOfParsed(parsed));
 				const made = machines.get(parsed.name) as Rec;
+				made.freed.saved = parsed.freedMemory;
 				made.place = placeOf(xml, xmlOf(made));
 				return { name: parsed.name, uuid: parsed.uuid };
 			}
@@ -2487,6 +2548,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				throw error;
 			}
 			const next = machines.get(parsed.name) as Rec;
+			next.freed = { saved: parsed.freedMemory, live: previous.freed.live };
 			next.place = placeOf(xml, xmlOf(next));
 			if (standsIn) next.detail.disks = [];
 			// a disk outside the pools is not in the spec: it is as the definition says, with the size it had

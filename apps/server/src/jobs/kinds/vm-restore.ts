@@ -8,6 +8,7 @@ import {
 	NVRAM_DIR,
 	rawXmlProblem,
 	type VmDriver,
+	withFreedMemory,
 } from "@neo/host";
 import {
 	BackupId,
@@ -452,6 +453,7 @@ export function createVmRestoreJob(
 						doc.useStandardNvramTemplate();
 					}
 				});
+				newXml = withFreedMemory(newXml, await vm.capabilities());
 				const problems = auditRestoredDomain(newXml, {
 					name: p.name,
 					uuid: p.uuid,

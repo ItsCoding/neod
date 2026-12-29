@@ -445,6 +445,20 @@ export const VM_OPS = {
 		result: z.strictObject({ name: DomainName, uuid: MachineUuid }),
 		timeoutMs: SHORT_ACTION_MS,
 	},
+	// a call: an agent without it ends only that session, and every machine of a box is asked about
+	"vm.freedmemory": {
+		args: Name,
+		result: z.discriminatedUnion("outcome", [
+			z.strictObject({ outcome: z.literal("added"), reason: z.null() }),
+			z.strictObject({ outcome: z.literal("unchanged"), reason: z.null() }),
+			z.strictObject({
+				outcome: z.literal("left"),
+				reason: z.string().max(300),
+			}),
+		]),
+		mode: "call",
+		timeoutMs: SHORT_ACTION_MS,
+	},
 	"vm.nvram.materialize": {
 		args: Name,
 		result: Nothing,

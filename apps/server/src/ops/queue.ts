@@ -49,6 +49,17 @@ export class OpQueue<Op extends string = MachineOp> {
 		return null;
 	}
 
+	/**
+	 * Short work that takes its turn like an operation but is not shown as one: what comes after it waits for it. It does not wait itself:
+	 * null when an operation runs or waits for its turn.
+	 */
+	aside<T>(key: string, fn: () => Promise<T>): Promise<T> | null {
+		if (this.tails.has(key)) return null;
+		const result = fn();
+		this.follow(key, result);
+		return result;
+	}
+
 	run<T>(key: string, opId: string, op: Op, fn: () => Promise<T>): Promise<T> {
 		const now = this.clock();
 		for (const [id, entry] of this.seen)
@@ -72,7 +83,18 @@ export class OpQueue<Op extends string = MachineOp> {
 				this.onChange?.(key);
 			}
 		});
-		// The next op waits for this one whatever its outcome.
+		this.follow(key, result);
+		this.seen.set(dedupeKey, { at: now, result });
+		// A failed op may be tried again with the same id (the caller decided to retry after seeing the error).
+		result.catch(() => {
+			if (this.seen.get(dedupeKey)?.result === result)
+				this.seen.delete(dedupeKey);
+		});
+		return result;
+	}
+
+	/** The next op waits for this one whatever its outcome. */
+	private follow(key: string, result: Promise<unknown>): void {
 		const tail = result.then(
 			() => undefined,
 			() => undefined,
@@ -81,12 +103,5 @@ export class OpQueue<Op extends string = MachineOp> {
 		void tail.then(() => {
 			if (this.tails.get(key) === tail) this.tails.delete(key);
 		});
-		this.seen.set(dedupeKey, { at: now, result });
-		// A failed op may be tried again with the same id (the caller decided to retry after seeing the error).
-		result.catch(() => {
-			if (this.seen.get(dedupeKey)?.result === result)
-				this.seen.delete(dedupeKey);
-		});
-		return result;
 	}
 }

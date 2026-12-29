@@ -8,6 +8,7 @@ import {
 	ImageRef,
 	isNasPool,
 	isVmDiskPool,
+	type MachineDetail,
 	NeoError,
 	type NetworkChoice,
 	type PoolName,
@@ -38,6 +39,7 @@ export interface Hardware extends HardwareMethods {
 		memoryMiB: number;
 		/** The saved clipboard setting (the live machine has it only once `clipboard` is no longer pending). */
 		clipboard: boolean;
+		freedMemory: NonNullable<MachineDetail["freedMemory"]>;
 	}>;
 }
 
@@ -125,6 +127,10 @@ export function createHardware(deps: HardwareDeps): Hardware {
 				pendingRestart: pendingFromParsed(live, saved),
 				memoryMiB: mib(saved.currentMemoryKiB),
 				clipboard: saved.vdagent,
+				freedMemory: {
+					now: live.freedMemory === "on",
+					next: saved.freedMemory === "on",
+				},
 			};
 		},
 

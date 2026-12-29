@@ -923,6 +923,10 @@ export interface BoxLayerKeeper {
 	}>;
 }
 
+export type FreedMemoryResult =
+	| { outcome: "added" | "unchanged"; reason: null }
+	| { outcome: "left"; reason: string };
+
 export interface VmDriver {
 	/** Only the driver of another box (see `BoxLayerKeeper`). */
 	layers?: BoxLayerKeeper;
@@ -954,6 +958,13 @@ export interface VmDriver {
 	 * machine stays stopped. A BIOS machine is left alone.
 	 */
 	materializeNvram(name: string): Promise<void>;
+	/**
+	 * Writes `freePageReporting='on'` into the saved definition of a machine that says nothing about it, so that memory its guest frees
+	 * goes back to the host after its next full stop and start. Nothing is restarted, and the running machine is not changed. A
+	 * definition neod cannot safely change is `left` with the reason (see `libvirt/freed-memory.ts`). CONFLICT while a backup or an
+	 * update has the machine on a working layer.
+	 */
+	returnFreedMemory(name: string): Promise<FreedMemoryResult>;
 	setTitle(name: string, title: string | null): Promise<void>;
 	/** `refresh` re-reads the directory first (`pool-refresh`): the cached numbers lag behind finished work. */
 	pools(opts?: { refresh?: boolean }): Promise<PoolInfo[]>;

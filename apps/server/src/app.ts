@@ -289,6 +289,7 @@ import { DiskMoves } from "./machines/disk-move.js";
 import { MachineEventLog } from "./machines/event-log.js";
 import { registerExportDownload } from "./machines/exports.js";
 import { keepFirmware } from "./machines/firmware-kept.js";
+import { FreedMemory, heldElsewhere } from "./machines/freed-memory.js";
 import { createDiskGuard, permissiveGuard } from "./machines/guard.js";
 import { imagesAfterJob } from "./machines/image-copies.js";
 import { createMoves, type Moves } from "./machines/move-wiring.js";
@@ -3843,6 +3844,24 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onReady", async () => diskMoves.start());
 		app.addHook("onClose", async () => diskMoves.stop());
 	}
+	// Memory a guest frees goes back to the host: the machines that were there before get it in their saved definition.
+	const freedMemory = machines
+		? new FreedMemory({
+				driver: deps.host.vm,
+				machines,
+				holds: heldElsewhere({
+					originals: machines.originals,
+					jobs,
+					backups,
+					diskMoves,
+				}),
+				clock: deps.clock,
+				log: (line) => app.log.info({}, line),
+				onError: (what, error) => failed(what)(error),
+			})
+		: undefined;
+	app.addHook("onReady", async () => freedMemory?.start());
+	app.addHook("onClose", async () => freedMemory?.stop());
 	// The folder walks of the start (not a hook: no request can reach them); `main.ts` calls this once the app listens.
 	app.decorate("runStartup", () =>
 		runStartup({

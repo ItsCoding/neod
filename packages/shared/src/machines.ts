@@ -416,6 +416,20 @@ export const MachineDetail = Machine.extend({
 	clipboard: z.boolean(),
 	bootOrder: z.array(BootDevice),
 	pendingRestart: z.array(HardwareField),
+	/**
+	 * Whether memory the guest frees goes back to the host: `now` for the machine as it runs, `next` for the saved definition, which counts
+	 * from the next full stop and start (a machine that is off has the same in both). `resumes`: it is off with its memory saved, so its
+	 * next start goes on with `now`. `why`: a part of a sentence, why neod leaves the definition as it is. Left out by a box of an older
+	 * release.
+	 */
+	freedMemory: z
+		.object({
+			now: z.boolean(),
+			next: z.boolean(),
+			resumes: z.literal(true).optional(),
+			why: z.string().max(300).optional(),
+		})
+		.optional(),
 	snapshots: SnapshotSupport,
 	/** How many snapshots the machine has (the badge on the Snapshots tab). */
 	snapshotCount: count,

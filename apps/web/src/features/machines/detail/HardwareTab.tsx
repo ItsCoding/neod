@@ -245,6 +245,31 @@ function CpuCard({
 	);
 }
 
+/** What becomes of memory the guest frees, and from when on; nothing for a box that does not tell. */
+function freedMemoryText(m: MachineDetail): string | null {
+	if (!m.freedMemory) return null;
+	const { now, next, resumes, why } = m.freedMemory;
+	// The setting only offers it to the guest. The Windows driver does not take it (virtio-win, December 2026).
+	if (m.os.family === "windows")
+		return `Windows keeps the memory it frees while the machine runs, because its driver does not report it${now || next ? "; neod's setting for it does no harm" : ""}.`;
+	// A machine that is off starts with its saved definition, unless its memory was saved: then it goes on with what it had.
+	const off = m.state === "stopped";
+	const has = off && !resumes ? next : now;
+	if (!has && !next)
+		return `Memory this machine frees stays with the machine while it runs${why ? `: ${why}` : ""}.`;
+	let when = off
+		? " after it was started, turned off and started again"
+		: " after the machine was off and on again";
+	if (has) {
+		when = off ? " from its next start on" : "";
+		if (!next)
+			when += off
+				? " until it is turned off"
+				: " until the machine is turned off";
+	}
+	return `Memory this machine frees goes back to the host${when}, if its system reports it (Linux 5.7 or newer does).`;
+}
+
 function MemoryCard({
 	m,
 	gb,
@@ -258,6 +283,7 @@ function MemoryCard({
 }) {
 	const running = m.state === "running" || m.state === "paused";
 	const aboveMax = running && gb * GIB_MIB > m.maxMemoryMiB;
+	const freed = freedMemoryText(m);
 	return (
 		<HwCard title="Memory" icon="memory">
 			<Field
@@ -292,6 +318,7 @@ function MemoryCard({
 					onValueChange={(value) => onChange({ maxGb: value })}
 				/>
 			</Field>
+			{freed ? <p className="help">{freed}</p> : null}
 		</HwCard>
 	);
 }

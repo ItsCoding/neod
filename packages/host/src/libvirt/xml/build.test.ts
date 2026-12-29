@@ -188,7 +188,7 @@ describe("buildDomainXml rules", () => {
 				"<channel type='unix'>\n      <target type='virtio' name='org.qemu.guest_agent.0'/>",
 			);
 			expect(xml).toContain(
-				"<memballoon model='virtio'>\n      <stats period='2'/>",
+				"<memballoon model='virtio' freePageReporting='on'>\n      <stats period='2'/>",
 			);
 			expect(xml).toMatch(
 				/<graphics type='vnc' keymap='[a-z-]+'>\n\s+<listen type='socket'\/>/,

@@ -488,3 +488,87 @@ describe("MachineService", () => {
 		expect(list).not.toHaveBeenCalled();
 	});
 });
+
+describe("short work of neod's own beside the owner's (`aside`)", () => {
+	const started = async () => {
+		const r = setup();
+		await r.service.start();
+		let end: () => void = () => {};
+		const order: string[] = [];
+		const work = r.service.aside("haos", async () => {
+			order.push("aside");
+			await new Promise<void>((done) => {
+				end = done;
+			});
+			order.push("aside done");
+		});
+		await settle();
+		return { ...r, order, work, end: () => end() };
+	};
+
+	test("nobody sees the machine as busy", async () => {
+		const r = await started();
+		expect(r.service.list().find((m) => m.name === "haos")?.busy).toBeNull();
+		expect(() => r.service.assertNotBusy("haos")).not.toThrow();
+		r.end();
+		await r.work;
+	});
+
+	test("a start and a job are not refused: they go on right after it", async () => {
+		const r = await started();
+		const held = r.service.hold("haos", "backup").then((release) => {
+			r.order.push("held");
+			return release;
+		});
+		await settle();
+		expect(r.order).toEqual(["aside"]);
+		r.end();
+		(await held)();
+		expect(r.order).toEqual(["aside", "aside done", "held"]);
+
+		const again = await started();
+		const start = again.service.power("haos", "start", randomUUID());
+		await settle();
+		expect((await again.mock.get("haos"))?.state).toBe("stopped");
+		again.end();
+		await start;
+		expect((await again.mock.get("haos"))?.state).toBe("running");
+	});
+
+	test("it does not begin while something has the machine", async () => {
+		const r = setup();
+		await r.service.start();
+		const fn = vi.fn(async () => {});
+		const release = await r.service.hold("haos", "backup");
+		await expect(r.service.aside("haos", fn)).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+		release();
+		let end: () => void = () => {};
+		const op = r.service.run("haos", "hardware", randomUUID(), async () => {
+			await new Promise<void>((done) => {
+				end = done;
+			});
+		});
+		// also in the moment before the operation runs
+		await expect(r.service.aside("haos", fn)).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+		await settle();
+		end();
+		await op;
+		expect(fn).not.toHaveBeenCalled();
+	});
+
+	test("one that fails leaves nothing behind", async () => {
+		const r = setup();
+		await r.service.start();
+		await expect(
+			r.service.aside("haos", async () => {
+				throw new Error("no");
+			}),
+		).rejects.toThrow("no");
+		await r.service.power("haos", "start", randomUUID());
+		expect((await r.mock.get("haos"))?.state).toBe("running");
+	});
+});
