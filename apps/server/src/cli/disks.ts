@@ -29,7 +29,8 @@ export type DisksCommand =
 	/** `yes`: also when something that is off has its data there. */
 	| { sub: "forget"; slot: DataSlot; yes: boolean }
 	/** Before and after `use-again` (cli/disk-keys.ts), as the service user: may the disk go there, and connect it. */
-	| { sub: "fits" | "connect"; slot: DataSlot; partition: string };
+	| { sub: "fits"; slot: DataSlot; partition: string }
+	| { sub: "connect"; slot: DataSlot; partition: string };
 
 export function parseDisks(
 	sub: string | undefined,
