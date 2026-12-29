@@ -32,6 +32,10 @@ echo '/export 10.0.2.15(rw,sync,no_root_squash,no_subtree_check)' >/etc/exports;
 		"ls /mnt/neo/nas >/dev/null && findmnt -t nfs4 /mnt/neo/nas",
 		60,
 	);
+	vm.neod("mutate", "backups.docker.update", {
+		target: { mount: "nas", folder: "neo-backups/docker" },
+	});
+	vm.neod("mutate", "backups.docker.initRepository", {});
 }
 const said = (job) =>
 	`${job.state}: ${job.message}\n${(job.log ?? []).join("\n")}`;
@@ -202,10 +206,6 @@ export function rest(group) {
 		"A12",
 		"an app whose data is on the disk: backup, its data lost, restore in place",
 		() => {
-			vm.neod("mutate", "backups.docker.update", {
-				target: { mount: "nas", folder: "neo-backups/docker" },
-			});
-			vm.neod("mutate", "backups.docker.initRepository", {});
 			stack(
 				vm,
 				"box",
@@ -241,20 +241,20 @@ volumes: { many: {} }
 			};
 			onDisk(at());
 			const items = vm.neod("query", "backups.items.list");
-			const item = (items.items ?? items).find(
+			const item = items.find(
 				(one) => one.kind === "stack" && one.name === "box",
 			);
 			assert(item, JSON.stringify(items).slice(0, 800));
 			done("backups.items.runNow", { id: item.id });
 			const points = vm.neod("query", "backups.items.points", { id: item.id });
-			const point = (points.points ?? points)[0];
+			const [point] = points;
 			assert(point, JSON.stringify(points).slice(0, 800));
 			vm.sh(
 				"docker exec box-box-1 sh -c 'rm /files/big /many/big; echo two >/files/a; echo two >/many/a; echo new >/many/new'",
 			);
 			const answer = vm.neod("mutate", "backups.items.restore", {
 				itemId: item.id,
-				pointId: point.id,
+				pointId: point.pointId,
 				what: { kind: "whole" },
 				where: "in-place",
 				confirm: "box",
@@ -372,7 +372,7 @@ volumes:
 				const points = vm.neod("query", "backups.items.points", {
 					id: item.id,
 				});
-				const point = (points.points ?? points)[0];
+				const [point] = points;
 				group.note(`in the backup: ${JSON.stringify(point?.volumes)}`);
 				want(
 					"shop_data is in the backup",
@@ -397,7 +397,7 @@ volumes:
 			);
 			assert.deepEqual(bad, [], `not so: ${bad.join("; ")}`);
 		},
-		{ needs: ["A12"] },
+		{ needs: ["R0"] },
 	);
 
 	group.case(
