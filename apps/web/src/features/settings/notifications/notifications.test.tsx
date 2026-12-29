@@ -53,6 +53,7 @@ const EVENTS = {
 	"claude.finished": true,
 	"claude.failed": true,
 	"notes.reminder": true,
+	"drop.downloaded": false,
 	"disk.failing": true,
 	"disk.missing": true,
 	"disk.wear": true,

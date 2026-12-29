@@ -17,7 +17,7 @@ test.use({
 	},
 });
 
-const NEUTRAL = "This link is not available.";
+const NEUTRAL = "This link cannot be opened.";
 
 /** What publishing the hostname leaves in the settings (the Cloudflare side of it is the tests of the gateway). */
 function publish(server: MockServer) {
@@ -89,21 +89,22 @@ async function shareFromFiles(
 	return link;
 }
 
-/** The Links section of Drop: revokes the link to `what`. */
-async function revoke(page: Page, what: string) {
+/** Drop's list, links only: takes back the link to `what`, which then is under Ended. */
+async function takeBack(page: Page, what: string) {
 	await gotoApp(page, "/drop/links");
 	const drop = appFrame(page, "drop");
-	await drop
-		.locator(".drp-token", { hasText: what })
-		.getByRole("button", { name: /Revoke/ })
-		.click();
+	await drop.getByRole("button", { name: `Take back: ${what}` }).click();
 	await page
-		.getByRole("dialog", { name: /Revoke the link/ })
-		.getByRole("button", { name: "Revoke link" })
+		.getByRole("dialog", { name: "Take back the link?" })
+		.getByRole("button", { name: "Take back" })
 		.click();
 	await expect(
-		drop.locator(".drp-token", { hasText: what }).getByText("Revoked").first(),
-	).toBeVisible();
+		drop.getByRole("button", { name: `Take back: ${what}` }),
+	).toHaveCount(0);
+	await drop.getByRole("button", { name: "Ended (1)" }).click();
+	await expect(
+		drop.locator(".dr-row.is-ended", { hasText: what }),
+	).toContainText("Taken back");
 }
 
 async function downloaded(page: Page, link: RegExp | string): Promise<string> {
@@ -149,12 +150,15 @@ test.describe("from the Files app", () => {
 		);
 		expect(response?.headers()["referrer-policy"]).toBe("no-referrer");
 
-		// the copy is not in the owner's history, and the link is in the Links list
+		// the copy is no item of its own in the list: there is the link's row alone, which says the file was taken
 		await gotoApp(page, "/drop");
-		await expect(
-			appFrame(page, "drop").locator(".drp-item", { hasText: "report.txt" }),
-		).toHaveCount(0);
-		await revoke(page, "report.txt");
+		const rows = appFrame(page, "drop").locator(".dr-row", {
+			hasText: "report.txt",
+		});
+		await expect(rows).toHaveCount(1);
+		await expect(rows).toContainText("Link for someone else");
+		await expect(rows).toContainText("Downloaded once");
+		await takeBack(page, "report.txt");
 
 		// revoked: the same neutral page as for a link that never existed, and the same status
 		const gone = await visitor.goto(guestUrl(server, link));
@@ -166,6 +170,38 @@ test.describe("from the Files app", () => {
 		);
 		expect(never?.status()).toBe(404);
 		expect(await never?.text()).toBe(goneBody);
+	});
+
+	test("a picture is shown on the page and is not counted as downloaded", async ({
+		page,
+		browser,
+		server,
+	}, testInfo) => {
+		await firstRunSetup(page, server);
+		publish(server);
+		await writeFile(
+			join(server.filesDir, "dot.png"),
+			Buffer.from(
+				"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+				"base64",
+			),
+		);
+		const picture = await shareFromFiles(page, "dot.png");
+		await waitForPublic(server);
+
+		const visitor = await guest(browser, testInfo);
+		await visitor.goto(guestUrl(server, picture));
+		const shown = visitor.getByRole("img", { name: "dot.png" });
+		await expect(shown).toBeVisible();
+		await expect
+			.poll(() =>
+				shown.evaluate((img) => (img as HTMLImageElement).naturalWidth),
+			)
+			.toBe(1);
+		await gotoApp(page, "/drop");
+		await expect(
+			appFrame(page, "drop").locator(".dr-row", { hasText: "dot.png" }),
+		).toContainText("Opened, not downloaded");
 	});
 
 	test("a password link asks first: a wrong password is refused, the right one opens it", async ({
@@ -212,21 +248,19 @@ test("an upload-only link: a guest sends two files, one of several chunks, the o
 	await firstRunSetup(page, server);
 	publish(server);
 
-	// the owner makes the link in the Links section
+	// the owner makes a link to send files
 	await gotoApp(page, "/drop/links");
 	const drop = appFrame(page, "drop");
-	await drop.getByRole("button", { name: /New upload-only link/ }).click();
-	const made = page.getByRole("dialog", { name: "New upload-only link" });
+	await drop.getByRole("button", { name: "Let someone send me files" }).click();
+	const made = page.getByRole("dialog", { name: "Let someone send me files" });
 	await made.getByLabel("Name").fill("Trip photos");
 	await made.getByRole("button", { name: "Make link" }).click();
-	const created = page.getByRole("dialog", { name: "Link made" });
-	const link = await created
-		.getByRole("textbox", { name: "Link" })
-		.inputValue();
-	await created.getByRole("button", { name: "Done" }).click();
+	// the dialog closes, and the page shows the address
+	await expect(drop.getByText("Ready to receive files")).toBeVisible();
+	const link = await drop.getByRole("textbox", { name: "Link" }).inputValue();
 	await expect(
-		drop.locator(".drp-token", { hasText: "Trip photos" }),
-	).toBeVisible();
+		drop.locator('.dr-row[data-kind="receive"]', { hasText: "Trip photos" }),
+	).toContainText("Nothing received yet");
 	await waitForPublic(server);
 
 	// the guest: 300 000 bytes are five chunks of 64 KiB, and a small file
@@ -249,25 +283,37 @@ test("an upload-only link: a guest sends two files, one of several chunks, the o
 		timeout: 30_000,
 	});
 	await expect(visitor.locator("#drop-list li.failed")).toHaveCount(0);
+	await expect(
+		visitor.getByRole("heading", { name: "2 files sent" }),
+	).toBeVisible();
+	await visitor.getByRole("button", { name: "Send more" }).click();
+	await expect(visitor.getByText("Choose files to send")).toBeVisible();
 
-	// the owner: both are in the history as a guest's, with the 7 day badge
+	// the owner: both are in the list as a guest's, each saying when it goes away, and the link counts them
 	await gotoApp(page, "/drop");
 	const rowOf = (name: string) =>
-		appFrame(page, "drop").locator(".drp-item", { hasText: name });
+		appFrame(page, "drop").locator('.dr-row[data-kind="received"]', {
+			hasText: name,
+		});
 	await expect(rowOf("big.bin")).toBeVisible();
 	await expect(rowOf("note.txt")).toBeVisible();
-	// the history names the link the guest used (the title of the link), not only "A guest"
-	await expect(rowOf("big.bin").getByText(/Guest Trip photos/)).toBeVisible();
 	await expect(
-		rowOf("big.bin").getByText(/Expires in [67] days/),
+		appFrame(page, "drop").locator('.dr-row[data-kind="receive"]'),
+	).toContainText("2 files received");
+	// the list names the link the guest used (the title of the link), not only "A guest"
+	await expect(
+		rowOf("big.bin").getByText(/From a guest, link Trip photos/),
 	).toBeVisible();
 	await expect(
-		rowOf("note.txt").getByText(/Expires in [67] days/),
+		rowOf("big.bin").getByText(/Goes away in [67] days/),
+	).toBeVisible();
+	await expect(
+		rowOf("note.txt").getByText(/Goes away in [67] days/),
 	).toBeVisible();
 
 	// the bytes arrived as they were sent, in order (a chunk lost or doubled would show here)
 	const href = await rowOf("big.bin")
-		.getByRole("link", { name: "Download big.bin" })
+		.getByRole("link", { name: "Download: big.bin" })
 		.getAttribute("href");
 	const res = await page.request.get(href ?? "", {
 		headers: { origin: new URL(page.url()).origin },
@@ -275,15 +321,15 @@ test("an upload-only link: a guest sends two files, one of several chunks, the o
 	expect(res.ok()).toBe(true);
 	expect(Buffer.compare(await res.body(), big)).toBe(0);
 
-	// Keep takes the badge away and nothing else
-	await rowOf("big.bin").getByRole("button", { name: "Keep" }).click();
-	await expect(rowOf("big.bin").getByText(/Expires in/)).toHaveCount(0);
+	// Keep takes the date away and nothing else
+	await rowOf("big.bin").getByRole("button", { name: "Keep: big.bin" }).click();
+	await expect(rowOf("big.bin").getByText("Kept")).toBeVisible();
 	await expect(
-		rowOf("note.txt").getByText(/Expires in [67] days/),
+		rowOf("note.txt").getByText(/Goes away in [67] days/),
 	).toBeVisible();
 
-	// revoking ends the link: the guest page is the neutral one, and nothing more can be sent through it
-	await revoke(page, "Trip photos");
+	// taking the link back ends it: the guest page is the neutral one, and nothing more can be sent through it
+	await takeBack(page, "Trip photos");
 	const gone = await visitor.goto(guestUrl(server, link));
 	expect(gone?.status()).toBe(404);
 	await expect(visitor.getByText(NEUTRAL)).toBeVisible();
@@ -329,4 +375,54 @@ test("the public service answers only for its hostname, and for nothing before a
 		req.end();
 	});
 	expect(other).toBe(404);
+});
+
+test("two files put in become one link for someone else, and Take back ends it", async ({
+	page,
+	browser,
+	server,
+}, testInfo) => {
+	await firstRunSetup(page, server);
+	publish(server);
+	await gotoApp(page, "/drop");
+	const drop = appFrame(page, "drop");
+	await drop.getByLabel("Choose files").setInputFiles([
+		{ name: "one.txt", mimeType: "text/plain", buffer: Buffer.from("first") },
+		{ name: "two.txt", mimeType: "text/plain", buffer: Buffer.from("second") },
+	]);
+	await expect(
+		drop.getByRole("heading", { name: "Who is it for?" }),
+	).toBeVisible();
+	await drop.getByRole("button", { name: /^Someone else/ }).click();
+	// several files get an address only after a press that says how many
+	await drop.getByRole("button", { name: "Make a link for 2 files" }).click();
+	await expect(drop.getByText("Link ready")).toBeVisible();
+	const link = await drop.getByRole("textbox", { name: "Link" }).inputValue();
+	await expect(drop.getByText("Valid for 7 days, no password.")).toBeVisible();
+	await waitForPublic(server);
+
+	const visitor = await guest(browser, testInfo);
+	await visitor.goto(guestUrl(server, link));
+	await expect(
+		visitor.getByRole("heading", { name: "one.txt and 1 more" }),
+	).toBeVisible();
+	const download = visitor.waitForEvent("download");
+	await visitor.getByRole("link", { name: "Download all" }).click();
+	const { readFile } = await import("node:fs/promises");
+	const zip = await readFile(await (await download).path());
+	for (const part of ["one.txt", "two.txt", "first", "second"]) {
+		expect(zip.includes(Buffer.from(part)), part).toBe(true);
+	}
+
+	await drop
+		.getByRole("region", { name: "Link ready" })
+		.getByRole("button", { name: "Take back" })
+		.click();
+	await page
+		.getByRole("dialog", { name: "Take back the link?" })
+		.getByRole("button", { name: "Take back", exact: true })
+		.click();
+	await expect(drop.getByRole("button", { name: "Add files" })).toBeVisible();
+	const gone = await visitor.goto(guestUrl(server, link));
+	expect(gone?.status()).toBe(404);
 });

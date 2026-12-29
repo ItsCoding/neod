@@ -102,8 +102,11 @@ export function tailscaleFact(
 	});
 }
 
-/** Under which features the messages of a group can come. */
-const SENT_WITH: Record<keyof typeof NOTIFICATION_GROUPS, readonly string[]> = {
+/** Under which features the messages of a group can come. Drop's say that somebody took a file: that is no alert. */
+const SENT_WITH: Record<
+	Exclude<keyof typeof NOTIFICATION_GROUPS, "drop">,
+	readonly string[]
+> = {
 	backups: ["settings.backups", "machines.backups", "docker.backups"],
 	claude: ["terminal"],
 	notes: ["notes"],

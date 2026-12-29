@@ -151,6 +151,8 @@ describe("what is done is what was checked", () => {
 		const silent = { state: "todo", detail: "Every alert is switched off" };
 		expect(pushFact(view())).toEqual(silent);
 		expect(pushFact(view("backup.failed")).state).toBe("done");
+		// that somebody took a file is no alert: failed backups would still go unsaid
+		expect(pushFact(view("drop.downloaded"))).toEqual(silent);
 		// a switch of something this server does not have sends nothing
 		const features = ["settings", "settings.backups"];
 		expect(pushFact(view("claude.waiting"), features)).toEqual(silent);

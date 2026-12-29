@@ -5,11 +5,16 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { appsFor, BUILTIN_APPS } from "@/features/desktop/builtin-apps";
 import { renderNative } from "@/test/render-native";
+import { resetDraft } from "./draft";
 import { resetTransfers } from "./transfers";
 
 const api = vi.hoisted(() => ({
 	auth: { confirm: { mutate: vi.fn() } },
 	storage: { mounts: { list: { query: vi.fn() } } },
+	notifications: {
+		get: { query: vi.fn() },
+		events: { set: { mutate: vi.fn() } },
+	},
 	apiTokens: {
 		list: { query: vi.fn() },
 		create: { mutate: vi.fn() },
@@ -75,10 +80,12 @@ const token = (over: Partial<ApiTokenView> = {}): ApiTokenView => ({
 const FEATURES = ["home", "settings", "settings.storage"] as const;
 let items: DropItemView[] = [];
 let settings: DropSettings = DEFAULT_DROP_SETTINGS;
+let downloadsTold = false;
 
 beforeEach(() => {
 	vi.resetAllMocks();
 	resetTransfers();
+	resetDraft();
 	localStorage.clear();
 	items = [];
 	settings = DEFAULT_DROP_SETTINGS;
@@ -105,6 +112,7 @@ beforeEach(() => {
 		item({ id: "t", kind: "text", name: text.slice(0, 20), text }),
 	);
 	api.drop.rooms.list.query.mockResolvedValue([]);
+	api.drop.links.list.query.mockResolvedValue([]);
 	api.drop.settings.get.query.mockImplementation(async () => settings);
 	api.drop.settings.set.mutate.mockResolvedValue({});
 	api.drop.publishing.status.query.mockResolvedValue({
@@ -113,6 +121,18 @@ beforeEach(() => {
 		reason: null,
 	});
 	api.apiTokens.list.query.mockResolvedValue([]);
+	downloadsTold = false;
+	api.notifications.get.query.mockImplementation(async () => ({
+		smtp: null,
+		events: { "drop.downloaded": downloadsTold },
+		push: { available: true, devices: [], reachable: 0 },
+		secretsAvailable: true,
+	}));
+	api.notifications.events.set.mutate.mockImplementation(
+		async ({ enabled }) => {
+			downloadsTold = enabled;
+		},
+	);
 });
 
 describe("the Drop app is registered", () => {
@@ -126,8 +146,8 @@ describe("the Drop app is registered", () => {
 	});
 });
 
-describe("the history", () => {
-	it("lists each kind with who sent it, and says when a guest item expires", async () => {
+describe("the list", () => {
+	it("says who each thing is for, how far it got, and when a guest item goes away", async () => {
 		items = [
 			item(),
 			item({
@@ -155,21 +175,70 @@ describe("the history", () => {
 		renderNative("/drop", { device: "desktop", features: FEATURES });
 		const win = await screen.findByRole("region", { name: /^Drop/ });
 		expect(await within(win).findByText("report.pdf")).toBeTruthy();
-		expect(within(win).getByText("buy milk")).toBeTruthy();
-		expect(within(win).getByText(/3 files/)).toBeTruthy();
-		expect(within(win).getAllByText(/This device/)).toBeTruthy();
-		expect(within(win).getByText(/Guest Sam/)).toBeTruthy();
-		expect(within(win).getByText("Expires in 5 days")).toBeTruthy();
-		// only the guest item can be kept
-		expect(within(win).getAllByRole("button", { name: "Keep" })).toHaveLength(
+		expect(within(win).getByText("a note")).toBeTruthy();
+		expect(within(win).getByText(/For my devices · 3 files, /)).toBeTruthy();
+		expect(within(win).getAllByText("On all my devices")).toHaveLength(3);
+		expect(within(win).getByText(/From Sam/)).toBeTruthy();
+		expect(within(win).getByText("From a guest")).toBeTruthy();
+		expect(within(win).getByText("Goes away in 5 days")).toBeTruthy();
+		// only the guest item can be kept; a text is copied, a file downloaded
+		expect(within(win).getAllByRole("button", { name: /^Keep:/ })).toHaveLength(
 			1,
 		);
+		expect(
+			within(win).getByRole("button", { name: "Copy: a note" }),
+		).toBeTruthy();
+		expect(
+			within(win).getByRole("link", { name: "Download: report.pdf" }),
+		).toBeTruthy();
+	});
+
+	it("says where a send got, and that neod is not open on the device it waits for", async () => {
+		api.drop.devices.list.query.mockResolvedValue([
+			{
+				id: "d2",
+				name: "iPhone",
+				createdAt: NOW,
+				lastSeenAt: NOW,
+				open: false,
+			},
+		]);
+		items = [
+			item({
+				sends: [
+					{
+						deviceId: "d2",
+						deviceName: "iPhone",
+						sentAt: NOW,
+						arrivedAt: null,
+					},
+				],
+			}),
+		];
+		renderNative("/drop", { device: "desktop", features: FEATURES });
+		const win = await screen.findByRole("region", { name: /^Drop/ });
+		expect(await within(win).findByText("Waiting for iPhone")).toBeTruthy();
+		expect(await within(win).findByText("neod is not open there")).toBeTruthy();
+		expect(within(win).getByText(/For iPhone/)).toBeTruthy();
+	});
+
+	it("is one page: no sections, the gear leads to the settings", async () => {
+		renderNative("/drop", { device: "desktop", features: FEATURES });
+		const win = await screen.findByRole("region", { name: /^Drop/ });
+		await within(win).findByText("Nothing sent yet");
+		for (const name of ["History", "Links", "Rooms", "Settings"])
+			expect(within(win).queryByRole("link", { name })).toBeNull();
+		expect(
+			within(win)
+				.getByRole("link", { name: "Drop settings" })
+				.getAttribute("href"),
+		).toBe("/drop/settings");
 	});
 
 	it("keeps pasted text as a text item", async () => {
 		renderNative("/drop", { device: "desktop", features: FEATURES });
 		const win = await screen.findByRole("region", { name: /^Drop/ });
-		await within(win).findByText("Nothing here yet");
+		await within(win).findByText("Nothing sent yet");
 		const paste = new Event("paste", { bubbles: true, cancelable: true });
 		Object.defineProperty(paste, "clipboardData", {
 			value: { files: [], getData: () => "hello from the clipboard" },
@@ -184,14 +253,14 @@ describe("the history", () => {
 		);
 	});
 
-	it("Add text puts the cursor in the field, Ctrl+Enter adds it, and the toast says what happened", async () => {
+	it("Add text puts the cursor in the field, Ctrl+Enter adds it, and asks who it is for", async () => {
 		const user = userEvent.setup();
 		renderNative("/drop", { device: "desktop", features: FEATURES });
 		const win = await screen.findByRole("region", { name: "Drop" });
 		await user.click(
 			await within(win).findByRole("button", { name: "Add text" }),
 		);
-		const field = within(win).getByLabelText("Text to add");
+		const field = within(win).getByLabelText("Text or a link");
 		expect(document.activeElement).toBe(field);
 		await user.keyboard("typed with the keyboard");
 		await user.keyboard("{Control>}{Enter}{/Control}");
@@ -200,11 +269,11 @@ describe("the history", () => {
 				text: "typed with the keyboard",
 			}),
 		);
-		expect(await screen.findByText("Text added")).toBeTruthy();
-		// the form closes again
-		await waitFor(() =>
-			expect(within(win).queryByLabelText("Text to add")).toBeNull(),
-		);
+		// the form gives way to the question
+		expect(
+			await within(win).findByRole("heading", { name: "Who is it for?" }),
+		).toBeTruthy();
+		expect(within(win).queryByLabelText("Text or a link")).toBeNull();
 	});
 
 	it("a text that could not be added stays in its field", async () => {
@@ -219,7 +288,8 @@ describe("the history", () => {
 		await user.keyboard("{Control>}{Enter}{/Control}");
 		expect(await screen.findByText("Could not add the text")).toBeTruthy();
 		expect(
-			(within(win).getByLabelText("Text to add") as HTMLTextAreaElement).value,
+			(within(win).getByLabelText("Text or a link") as HTMLTextAreaElement)
+				.value,
 		).toBe("typed with the keyboard");
 	});
 
@@ -238,7 +308,7 @@ describe("the history", () => {
 					})
 				: Promise.resolve({ items, nextCursor: null }),
 		);
-		await user.type(within(win).getByLabelText("Search the history"), "rep");
+		await user.type(within(win).getByLabelText("Search names and text"), "rep");
 		await waitFor(() =>
 			expect(api.drop.items.list.query).toHaveBeenCalledWith(
 				expect.objectContaining({ query: "rep" }),
@@ -251,10 +321,10 @@ describe("the history", () => {
 		// the previous results are kept until the new ones arrive
 		expect(within(win).getByText("report.pdf")).toBeTruthy();
 		release({ items: [], nextCursor: null });
-		expect(await within(win).findByText("Nothing found")).toBeTruthy();
+		expect(await within(win).findByText("Nothing found.")).toBeTruthy();
 	});
 
-	it("Delete removes the row at once and puts it back with a reason when the server refuses", async () => {
+	it("Take back removes the row at once and puts it back with a reason when the server refuses", async () => {
 		items = [item()];
 		let refuse: (error: Error) => void = () => {};
 		api.drop.items.remove.mutate.mockImplementation(
@@ -267,15 +337,14 @@ describe("the history", () => {
 		renderNative("/drop", { device: "desktop", features: FEATURES });
 		const win = await screen.findByRole("region", { name: "Drop" });
 		await user.click(
-			await within(win).findByRole("button", { name: "Delete report.pdf" }),
+			await within(win).findByRole("button", { name: "Take back: report.pdf" }),
 		);
 		const dialog = await screen.findByRole("dialog");
-		expect(dialog.textContent).toMatch(/will be deleted for good/);
-		await user.click(
-			within(dialog).getByRole("button", { name: "Delete file" }),
-		);
+		expect(dialog.textContent).toMatch(/It is removed from neod/);
+		await user.click(within(dialog).getByRole("button", { name: "Take back" }));
+		// the row is gone while the dialog still waits for the answer
 		await waitFor(() =>
-			expect(within(win).queryByText("report.pdf")).toBeNull(),
+			expect(within(win).queryByLabelText("Take back: report.pdf")).toBeNull(),
 		);
 		refuse(new Error("The disk is busy"));
 		expect(await screen.findByText("Could not delete it")).toBeTruthy();
@@ -294,11 +363,13 @@ describe("the history", () => {
 		const user = userEvent.setup();
 		renderNative("/drop", { device: "desktop", features: FEATURES });
 		const win = await screen.findByRole("region", { name: "Drop" });
-		await user.click(await within(win).findByRole("button", { name: "Keep" }));
+		await user.click(
+			await within(win).findByRole("button", { name: "Keep: report.pdf" }),
+		);
 		expect(await screen.findByText("Could not keep it")).toBeTruthy();
 		expect(await screen.findByText("No room left")).toBeTruthy();
 		expect(
-			await within(win).findByRole("button", { name: "Keep" }),
+			await within(win).findByRole("button", { name: "Keep: report.pdf" }),
 		).toBeTruthy();
 	});
 
@@ -311,7 +382,10 @@ describe("the history", () => {
 		renderNative("/drop", { device: "desktop", features: FEATURES });
 		const win = await screen.findByRole("region", { name: "Drop" });
 		await user.click(
-			await within(win).findByRole("button", { name: "Send report.pdf to" }),
+			await within(win).findByRole("button", { name: "Share: report.pdf" }),
+		);
+		await user.click(
+			await screen.findByRole("button", { name: /^One of my devices/ }),
 		);
 		expect(
 			await screen.findByText(/Sign in to neod on your other device/),
@@ -323,7 +397,7 @@ describe("the history", () => {
 		vi.stubGlobal("fetch", fetchFn);
 		renderNative("/drop", { device: "desktop", features: FEATURES });
 		const win = await screen.findByRole("region", { name: /^Drop/ });
-		await within(win).findByText("Nothing here yet");
+		await within(win).findByText("Nothing sent yet");
 		const file = new File([new Uint8Array(8)], "image.png", {
 			type: "image/png",
 		});
@@ -366,7 +440,7 @@ describe("the history", () => {
 		const user = userEvent.setup();
 		renderNative("/drop", { device: "desktop", features: FEATURES });
 		const win = await screen.findByRole("region", { name: /^Drop/ });
-		await within(win).findByText("Nothing here yet");
+		await within(win).findByText("Nothing sent yet");
 		const file = new File([new Uint8Array(8)], "image.png", {
 			type: "image/png",
 		});
@@ -378,13 +452,20 @@ describe("the history", () => {
 			document.body.dispatchEvent(paste);
 		});
 		const retry = await within(win).findByRole("button", {
-			name: /^Try again /,
+			name: "Try again",
 		});
-		expect(within(win).getByText("Sign in first")).toBeTruthy();
+		expect(within(win).getByRole("alert").textContent).toMatch(
+			/The upload stopped at .* %\. Sign in first/,
+		);
 		// not cancelled: the server still has the bytes
 		expect(calls.some((c) => c.startsWith("DELETE"))).toBe(false);
 		await user.click(retry);
-		await within(win).findByText("Done");
+		await waitFor(() =>
+			expect(
+				within(win).queryByRole("button", { name: "Try again" }),
+			).toBeNull(),
+		);
+		await waitFor(() => expect(calls.at(-1)).toContain("/status"));
 		expect(calls.filter((c) => c.startsWith("PUT"))).toHaveLength(1);
 		expect(calls.at(-1)).toBe("GET /api/drop/upload/u1/status");
 		resetTransfers();
@@ -416,9 +497,12 @@ describe("the history", () => {
 		const win = await screen.findByRole("region", { name: /^Drop/ });
 		await within(win).findByText("report.pdf");
 		await user.click(
-			await within(win).findByRole("button", { name: "Send report.pdf to" }),
+			await within(win).findByRole("button", { name: "Share: report.pdf" }),
 		);
-		await user.click(await screen.findByRole("menuitem", { name: /iPhone/ }));
+		await user.click(
+			await screen.findByRole("button", { name: /^One of my devices/ }),
+		);
+		await user.click(await screen.findByRole("button", { name: /^iPhone/ }));
 		await waitFor(() =>
 			expect(api.drop.sendTo.mutate).toHaveBeenCalledWith({
 				deviceId: "d2",
@@ -428,7 +512,58 @@ describe("the history", () => {
 	});
 });
 
+const saveOf = (win: HTMLElement, card: string) =>
+	within(within(win).getByRole("region", { name: card })).getByRole("button", {
+		name: "Save",
+	});
+
 describe("the settings", () => {
+	it("saves what was changed and nothing else, whatever the other fields can show", async () => {
+		// sizes the form can only show rounded, and one it would refuse as typed
+		settings = {
+			...DEFAULT_DROP_SETTINGS,
+			quotaBytes: 53_687_091_200,
+			defaultCapBytes: 1_048_576,
+		};
+		const user = userEvent.setup();
+		renderNative("/drop/settings", { device: "desktop", features: FEATURES });
+		const win = await screen.findByRole("region", { name: /^Drop/ });
+		const days = await within(win).findByLabelText(/Default expiry/);
+		await user.clear(days);
+		await user.type(days, "31");
+		await user.click(saveOf(win, "New links and rooms"));
+		expect(
+			await within(win).findByText("Use a whole number of days from 1 to 30."),
+		).toBeTruthy();
+		await user.clear(days);
+		await user.type(days, "3");
+		await user.click(saveOf(win, "New links and rooms"));
+		await waitFor(() =>
+			expect(api.drop.settings.set.mutate).toHaveBeenCalledWith({
+				defaultExpiryDays: 3,
+			}),
+		);
+	});
+
+	it("tells about downloads only after the switch is turned on, and says when no device would get it", async () => {
+		const user = userEvent.setup();
+		renderNative("/drop/settings", { device: "desktop", features: FEATURES });
+		const win = await screen.findByRole("region", { name: /^Drop/ });
+		const toggle = (await within(win).findByLabelText(
+			/When something is downloaded/,
+		)) as HTMLInputElement;
+		expect(toggle.checked).toBe(false);
+		expect(
+			within(win).getByText(/No device gets push messages yet/),
+		).toBeTruthy();
+		await user.click(toggle);
+		expect(api.notifications.events.set.mutate).toHaveBeenCalledWith({
+			event: "drop.downloaded",
+			enabled: true,
+		});
+		await waitFor(() => expect(toggle.checked).toBe(true));
+	});
+
 	it("refuses a quota below 1 GB without asking the server", async () => {
 		const user = userEvent.setup();
 		renderNative("/drop/settings", { device: "desktop", features: FEATURES });
@@ -436,7 +571,7 @@ describe("the settings", () => {
 		const quota = await within(win).findByLabelText(/Quota/);
 		await user.clear(quota);
 		await user.type(quota, "0.5");
-		await user.click(within(win).getByRole("button", { name: "Save" }));
+		await user.click(saveOf(win, "Storage"));
 		expect(
 			await within(win).findByText("The quota is at least 1 GB."),
 		).toBeTruthy();
@@ -450,13 +585,10 @@ describe("the settings", () => {
 		const quota = await within(win).findByLabelText(/Quota/);
 		await user.clear(quota);
 		await user.type(quota, "20");
-		await user.click(within(win).getByRole("button", { name: "Save" }));
+		await user.click(saveOf(win, "Storage"));
 		await waitFor(() =>
 			expect(api.drop.settings.set.mutate).toHaveBeenCalledWith({
-				target: { kind: "local" },
 				quotaBytes: 20_000_000_000,
-				defaultCapBytes: 2_000_000_000,
-				defaultExpiryDays: 7,
 			}),
 		);
 	});

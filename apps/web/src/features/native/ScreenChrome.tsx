@@ -39,6 +39,8 @@ export type ScreenOptions = {
 	actions?: ScreenAction[];
 	/** Desktop: replaces the title in the title bar (Terminal session tabs, Browser tabs). */
 	titleBar?: ReactNode;
+	/** Phone: a screen opened inside a page, without an address of its own, says how to get back to where it came from. */
+	back?: { label: string; onBack(): void };
 };
 
 /** What the chrome renders: the options of the screen on top, and the `go` of the router the screen lives in. */
@@ -47,6 +49,8 @@ export type ScreenState = {
 	go(href: string): void;
 	/** Runs the latest `onSelect` of an action, whatever render registered it. */
 	select(id: string): void;
+	/** Runs the latest `back` of the screen. */
+	back(): void;
 };
 
 type Setter = {
@@ -66,7 +70,8 @@ function sameOptions(a: ScreenOptions, b: ScreenOptions): boolean {
 	if (
 		a.title !== b.title ||
 		a.subtitle !== b.subtitle ||
-		a.titleBar !== b.titleBar
+		a.titleBar !== b.titleBar ||
+		a.back?.label !== b.back?.label
 	) {
 		return false;
 	}
@@ -113,6 +118,7 @@ export function ScreenChromeProvider({ children }: { children: ReactNode }) {
 						select: (id) => {
 							latest.current?.actions?.find((a) => a.id === id)?.onSelect?.();
 						},
+						back: () => latest.current?.back?.onBack(),
 					};
 				});
 			},

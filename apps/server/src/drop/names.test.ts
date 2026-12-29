@@ -1,6 +1,12 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { DropError } from "./errors.js";
-import { normaliseName, normaliseRelPath } from "./names.js";
+import {
+	freeName,
+	normaliseName,
+	normaliseRelPath,
+	sanitiseName,
+	takenNames,
+} from "./names.js";
 
 describe("normaliseName", () => {
 	test.each([
@@ -88,5 +94,68 @@ describe("normaliseRelPath", () => {
 		const ok = Array.from({ length: 32 }, (_, i) => `d${i}`).join("/");
 		expect(normaliseRelPath(ok)).toBe(ok);
 		expect(() => normaliseRelPath(`${ok}/more`)).toThrow(/too deep/);
+	});
+});
+
+describe("characters that turn the reading direction", () => {
+	const [rlo, rlm] = [0x202e, 0x200f].map((c) => String.fromCodePoint(c));
+
+	test("become a mark that is seen, in a name and in a path", () => {
+		expect(normaliseName(`holiday${rlo}gpj.exe`)).toBe("holiday\ufffdgpj.exe");
+		expect(sanitiseName(`a${rlm}.txt`)).toBe("a\ufffd.txt");
+		expect(normaliseRelPath(`x${rlo}/y${rlm}.txt`)).toBe("x\ufffd/y\ufffd.txt");
+	});
+});
+
+describe("freeName", () => {
+	test("a name that is taken gets a number before its ending; case and spelling do not make a new name", () => {
+		const taken = takenNames();
+		expect(
+			["a.jpg", "A.JPG", "a.jpg", "notes", "notes", ".env", ".env"].map((n) =>
+				freeName(n, taken),
+			),
+		).toEqual([
+			"a.jpg",
+			"A (2).JPG",
+			"a (3).jpg",
+			"notes",
+			"notes (2)",
+			".env",
+			".env (2)",
+		]);
+		expect(freeName("\u00e9.txt", taken)).toBe("\u00e9.txt");
+		expect(freeName("e\u0301.txt", taken)).toBe("e\u0301 (2).txt");
+	});
+
+	test("a name that looks numbered already is not given twice", () => {
+		const taken = takenNames();
+		expect(
+			["a (2).jpg", "a.jpg", "a.jpg", "a.jpg", "a (2).jpg"].map((n) =>
+				freeName(n, taken),
+			),
+		).toEqual([
+			"a (2).jpg",
+			"a.jpg",
+			"a (3).jpg",
+			"a (4).jpg",
+			"a (2) (2).jpg",
+		]);
+	});
+
+	test("thousands of files of one name are not counted from the start each time", () => {
+		const taken = takenNames();
+		const looks = vi.spyOn(taken.names, "has");
+		for (let i = 0; i < 5000; i++) freeName("image.jpg", taken);
+		expect(taken.names.size).toBe(5000);
+		expect(looks.mock.calls.length).toBeLessThan(5000 * 3);
+	});
+
+	test("the number still fits into 255 bytes", () => {
+		const taken = takenNames();
+		const long = `${"\u00e9".repeat(125)}.jpg`;
+		expect(freeName(long, taken)).toBe(long);
+		const second = freeName(long, taken);
+		expect(Buffer.byteLength(second)).toBeLessThanOrEqual(255);
+		expect(second).toMatch(/ \(2\)\.jpg$/);
 	});
 });

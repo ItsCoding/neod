@@ -1,11 +1,12 @@
+import { shownName } from "@neo/shared";
 import { DropError } from "./errors.js";
 
 // Names and relative paths of Drop items: what a guest or a device may call a file. Pure functions; every refusal is a
 // `DropError("bad-input")`. The result is NFC, so two spellings of one name are one name.
 
 /** A segment is at most this many bytes in UTF-8 (the limit of every file system neo writes to). */
-const SEGMENT_MAX_BYTES = 255;
-const SEGMENTS_MAX = 32;
+export const SEGMENT_MAX_BYTES = 255;
+export const SEGMENTS_MAX = 32;
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: refusing control characters is the point
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
@@ -33,7 +34,7 @@ function prepare(raw: string): string {
 		throw bad("A name must not be empty");
 	if (raw.includes("\\")) throw bad("A name must not contain a backslash");
 	if (raw.startsWith("/")) throw bad("A path must be relative");
-	return raw.normalize("NFC");
+	return shownName(raw.normalize("NFC"));
 }
 
 /** One file or folder name: no slash, none of the refused characters. */
@@ -53,8 +54,7 @@ export function sanitiseName(raw: string): string {
 		String(raw ?? "")
 			.split(/[\\/]/)
 			.pop() ?? "";
-	let name = last
-		.normalize("NFC")
+	let name = shownName(last.normalize("NFC"))
 		// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters have no place in a name
 		.replace(/[\u0000-\u001f\u007f-\u009f]/g, "")
 		.replace(/[. ]+$/, "")
@@ -66,6 +66,43 @@ export function sanitiseName(raw: string): string {
 		name = Array.from(name).slice(0, -1).join("");
 	}
 	return name.replace(/[. ]+$/, "") || "file";
+}
+
+/** The names an archive has so far, and for a name that came more than once the number that is tried next. */
+export interface TakenNames {
+	names: Set<string>;
+	next: Map<string, number>;
+}
+export const takenNames = (): TakenNames => ({
+	names: new Set(),
+	next: new Map(),
+});
+
+/**
+ * `name`, or `name (2)`, `name (3)` before its ending when it is taken. Two names that differ in case alone are one name: the
+ * guest may unpack on Windows or a Mac. `taken` gets the answer, and remembers how far it counted: thousands of files of one
+ * name are not counted from the start each time.
+ */
+export function freeName(name: string, taken: TakenNames): string {
+	const key = (n: string) => n.normalize("NFC").toLowerCase();
+	const dot = name.lastIndexOf(".");
+	const end = dot > 0 ? name.slice(dot) : "";
+	const stem = Array.from(dot > 0 ? name.slice(0, dot) : name);
+	let free = name;
+	let n = taken.next.get(key(name)) ?? 2;
+	while (taken.names.has(key(free))) {
+		const rest = ` (${n++})${end}`;
+		// the number must fit too, and no character is split
+		while (
+			stem.length > 1 &&
+			Buffer.byteLength(stem.join("") + rest, "utf8") > SEGMENT_MAX_BYTES
+		)
+			stem.pop();
+		free = stem.join("") + rest;
+	}
+	if (free !== name) taken.next.set(key(name), n);
+	taken.names.add(key(free));
+	return free;
 }
 
 /** The relative path of a file inside an uploaded folder: `a/b/c.txt`, at most 32 segments, every one a valid name. */

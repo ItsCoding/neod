@@ -49,6 +49,8 @@ export interface UploadOptions {
 	now?: () => number;
 	/** How long one status request may take (default 30 s); tests shorten it. */
 	statusTimeoutMs?: number;
+	/** Told the server's id of the upload, as soon as it has one. */
+	onBegun?: (uploadId: string) => void;
 	/** Commit the upload as an item of this room: the owner's item, kept, that the room's feed shows too. */
 	roomId?: string;
 }
@@ -236,6 +238,7 @@ export async function uploadToDrop(
 		if (!begun) await ctx.backoff(attempt);
 	}
 	const { id } = begun;
+	options.onBegun?.(id);
 	const step = Math.max(
 		1,
 		Math.min(options.chunkBytes ?? DEFAULT_CHUNK, begun.chunkBytes),

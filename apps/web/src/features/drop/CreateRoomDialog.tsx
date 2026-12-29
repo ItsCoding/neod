@@ -72,13 +72,12 @@ export function checkRoom(form: RoomForm):
 	};
 }
 
-/** The room as made: the address with Copy, and the same address as a QR code. Shown here and nowhere else (the token is not kept). */
+/** The room as made: the address with Copy, and the same address as a QR code. */
 function RoomCreatedPanel({ created }: { created: DropRoomCreated }) {
 	return (
 		<>
 			<Banner kind="warn" title="Anyone with this link can open the room.">
-				neod keeps only a fingerprint of the link. Copy it now; it is not shown
-				again. You can close the room any time in Drop, Rooms.
+				You can copy the link again, change the room or close it in Drop.
 			</Banner>
 			<Field label="Link" className="mt16">
 				<CopyField value={created.url} label="Room link" />
@@ -99,7 +98,7 @@ function RoomCreatedPanel({ created }: { created: DropRoomCreated }) {
 	);
 }
 
-/** Makes a room. The address is shown once, in this dialog's state only (never in the query cache). */
+/** Makes a room. The address is held in this dialog's state only (never in the query cache). */
 export function CreateRoomDialog({ onClose }: { onClose: () => void }) {
 	const settings = useDropSettings();
 	const queryClient = useQueryClient();

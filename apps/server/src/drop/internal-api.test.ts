@@ -1,11 +1,13 @@
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, truncateSync } from "node:fs";
 import { request as httpRequest } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CHUNK_MAX_BYTES } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { dropItem } from "../db/schema.js";
+import { dropItem, dropLink } from "../db/schema.js";
 import {
 	createInternalApi,
 	listenDropSocket,
@@ -16,6 +18,7 @@ import {
 	GRANT_HEADER,
 	IP_HEADER,
 	NEUTRAL_BODY,
+	PROBE_HEADER,
 	ResolveReply,
 	SHA_HEADER,
 } from "./internal-protocol.js";
@@ -148,6 +151,82 @@ describe("config and resolve", () => {
 		h.settings.publicHostname = null;
 		const off = await app.inject({ method: "GET", url: "/config" });
 		expect(off.json()).toEqual({ hostname: null });
+	});
+
+	test("a look through the grant counts like a look, once there is a file", async () => {
+		const { link, grant } = await downloadLink();
+		const before = h.links.get(link.id)?.uses ?? 0;
+		await app.inject({
+			method: "GET",
+			url: "/link",
+			headers: withGrant(grant),
+		});
+		expect(h.links.get(link.id)?.uses).toBe(before + 1);
+	});
+
+	test("a name stored with a character that turns the reading direction reaches a guest with a mark", async () => {
+		const { item, link, grant } = await downloadLink();
+		const stored = `holiday${String.fromCodePoint(0x202e)}gpj.exe`;
+		h.db
+			.update(dropItem)
+			.set({ name: stored })
+			.where(eq(dropItem.id, item.id))
+			.run();
+		h.db
+			.update(dropLink)
+			.set({ title: stored })
+			.where(eq(dropLink.id, link.id))
+			.run();
+		const res = await app.inject({
+			method: "GET",
+			url: "/link",
+			headers: withGrant(grant),
+		});
+		expect(res.json()).toMatchObject({
+			title: "holiday\ufffdgpj.exe",
+			item: { name: "holiday\ufffdgpj.exe" },
+		});
+		// and on the owner's page
+		expect(h.links.get(link.id)).toMatchObject({
+			title: "holiday\ufffdgpj.exe",
+			itemName: "holiday\ufffdgpj.exe",
+		});
+		expect(h.items.get(item.id)?.name).toBe("holiday\ufffdgpj.exe");
+	});
+
+	test("a link whose file is still uploading says only that, and hands out nothing yet", async () => {
+		const { id } = await h.uploads.begin(
+			"owner",
+			{ name: "film.mp4", size: 4, kind: "file" },
+			"owner",
+		);
+		const { url } = await h.links.ahead({ uploadId: id });
+		const reply = ResolveReply.parse((await resolve(tokenOf(url))).json());
+		expect(reply).toMatchObject({
+			state: "ok",
+			view: { kind: "pending", title: "film.mp4" },
+		});
+		if (reply.state !== "ok") return;
+		expect(JSON.stringify(reply.view)).not.toContain(id);
+		// the same view again, for the guest who already holds the grant; without one there is nothing
+		const again = await app.inject({
+			method: "GET",
+			url: "/link",
+			headers: withGrant(reply.grant),
+		});
+		expect(again.json()).toEqual(reply.view);
+		for (const headers of [{}, withGrant("x.y")]) {
+			const none = await app.inject({ method: "GET", url: "/link", headers });
+			expect(none.statusCode).toBe(404);
+		}
+		for (const itemId of [id, `upload:${id}`, "null"]) {
+			const res = await app.inject({
+				method: "GET",
+				url: `/item/${encodeURIComponent(itemId)}/content`,
+				headers: withGrant(reply.grant),
+			});
+			expect(res.statusCode).toBe(404);
+		}
 	});
 
 	test("a download link resolves to a grant and the item, a folder with its files", async () => {
@@ -405,6 +484,139 @@ describe("downloads", () => {
 		expect(disposition).not.toMatch(/[\r\n]/);
 	});
 
+	const JPEG = `${Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString("latin1")}0123456789`;
+	const picture = async (name: string, data: Buffer) => {
+		const item = await h.uploads.ingest("owner", "owner", origin, {
+			name,
+			body: pieces(data),
+			maxBytes: 1000,
+		});
+		const { url, link } = await h.links.create({
+			kind: "download",
+			itemId: item.id,
+		});
+		const reply = ResolveReply.parse((await resolve(tokenOf(url))).json());
+		if (reply.state !== "ok" || reply.view.kind !== "download")
+			throw new Error("no grant");
+		const view = (headers: Record<string, string> = {}) =>
+			app.inject({
+				method: "GET",
+				url: `/item/${item.id}/view`,
+				headers: withGrant(reply.grant, headers),
+			});
+		return { item, link, view, preview: reply.view.item.preview };
+	};
+	const jpeg = Buffer.from(JPEG, "latin1");
+
+	test("a picture is shown by its bytes, in a sandbox, and showing it is no download", async () => {
+		const shown = await picture("notes.txt", jpeg);
+		expect(shown.preview).toBe("image");
+		const res = await shown.view();
+		expect(res.statusCode).toBe(200);
+		expect(res.rawPayload.equals(jpeg)).toBe(true);
+		expect(res.headers).toMatchObject({
+			"content-type": "image/jpeg",
+			"x-content-type-options": "nosniff",
+			"content-security-policy": "default-src 'none'; sandbox",
+			"cache-control": "no-store",
+		});
+		expect(String(res.headers["content-disposition"])).toMatch(/^inline/);
+		await new Promise((r) => setTimeout(r, 20));
+		expect(h.links.get(shown.link.id)?.downloads).toBe(0);
+	});
+
+	test("what is no picture by its bytes is not shown, whatever its name", async () => {
+		for (const [name, data] of [
+			["photo.jpg", "<script>alert(1)</script>"],
+			["photo.svg", '<svg xmlns="http://www.w3.org/2000/svg"/>'],
+			["page.html", "<!doctype html>"],
+		] as const) {
+			const other = await picture(name, Buffer.from(data));
+			expect(other.preview).toBeUndefined();
+			expect((await other.view()).statusCode).toBe(404);
+		}
+	});
+
+	test("one range comes as 206, one outside the file as 416, and several as the whole file", async () => {
+		const { view } = await picture("a.jpg", jpeg);
+		const part = await view({ range: "bytes=4-6" });
+		expect(part.statusCode).toBe(206);
+		expect(part.body).toBe("012");
+		expect(part.headers["content-range"]).toBe(`bytes 4-6/${jpeg.length}`);
+		expect(part.headers["content-length"]).toBe("3");
+		expect((await view({ range: "bytes=-2" })).body).toBe("89");
+		const out = await view({ range: "bytes=500-" });
+		expect(out.statusCode).toBe(416);
+		expect(out.headers["content-range"]).toBe(`bytes */${jpeg.length}`);
+		expect((await view({ range: "bytes=0-1,4-5" })).statusCode).toBe(200);
+	});
+
+	/** Holds every call of a storage method until `go`. */
+	const holdAll = (method: "headOf" | "openRead") => {
+		let go = () => {};
+		const held = new Promise<void>((resolve) => {
+			go = resolve;
+		});
+		const real = h.storage[method].bind(h.storage) as (
+			...args: unknown[]
+		) => Promise<never>;
+		const spy = vi
+			.spyOn(h.storage, method)
+			.mockImplementation(async (...args: unknown[]) => {
+				await held;
+				return real(...args);
+			});
+		return { go, spy };
+	};
+	const from = (n: number) => ({ [IP_HEADER]: `203.0.113.${n}` });
+
+	test("a guest has six previews open at once, all guests 24, and the places come back", async () => {
+		const { view } = await picture("a.jpg", jpeg);
+		const { go, spy } = holdAll("headOf");
+		const open = [1, 2, 3, 4].flatMap((n) =>
+			Array.from({ length: 6 }, () => view(from(n))),
+		);
+		await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(24));
+		expect((await view(from(1))).statusCode).toBe(429);
+		expect((await view(from(5))).statusCode).toBe(429);
+		go();
+		for (const res of await Promise.all(open)) expect(res.statusCode).toBe(200);
+		await vi.waitFor(async () =>
+			expect((await view(from(1))).statusCode).toBe(200),
+		);
+	});
+
+	test("one address has 60 downloads open at once; another address still gets its file", async () => {
+		const { grant, item } = await downloadLink("a.txt", "abc");
+		const get = (n: number) =>
+			app.inject({
+				method: "GET",
+				url: `/item/${item.id}/content`,
+				headers: withGrant(grant, from(n)),
+			});
+		const { go, spy } = holdAll("openRead");
+		const open = Array.from({ length: 60 }, () => get(1));
+		await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(60));
+		expect((await get(1)).statusCode).toBe(429);
+		const other = get(2);
+		await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(61));
+		go();
+		expect((await other).body).toBe("abc");
+		await Promise.all(open);
+		await vi.waitFor(async () => expect((await get(1)).statusCode).toBe(200));
+	});
+
+	test("the link of another file does not show it", async () => {
+		const mine = await picture("a.jpg", jpeg);
+		const { grant } = await downloadLink("b.txt", "bbb");
+		const res = await app.inject({
+			method: "GET",
+			url: `/item/${mine.item.id}/view`,
+			headers: withGrant(grant),
+		});
+		expect(res.statusCode).toBe(404);
+	});
+
 	test("a folder comes as a zip, and only as a zip", async () => {
 		const folder = await h.uploads.ingestFiles("owner", "owner", origin, {
 			name: "docs",
@@ -434,6 +646,95 @@ describe("downloads", () => {
 			headers: withGrant(reply.grant),
 		});
 		expect(content.statusCode).toBe(404);
+	});
+
+	test("a file that left whole is counted, with its time; a look, a probe and a refusal are not", async () => {
+		const { item, link, grant } = await downloadLink("a.txt", "aaa");
+		const count = () => h.links.get(link.id);
+		const get = (headers: Record<string, string> = {}, path = "content") =>
+			app.inject({
+				method: "GET",
+				url: `/item/${item.id}/${path}`,
+				headers: withGrant(grant, headers),
+			});
+		expect(count()).toMatchObject({ downloads: 0, lastDownloadAt: null });
+		await get({ [PROBE_HEADER]: "1" });
+		await get({}, "zip");
+		expect(count()?.downloads).toBe(0);
+		h.now.value += 1000;
+		await get();
+		await get();
+		await vi.waitFor(() => expect(count()?.downloads).toBe(2));
+		expect(count()?.lastDownloadAt).toBe(h.now.value);
+	});
+
+	test("a folder taken as a zip is counted", async () => {
+		const folder = await h.uploads.ingestFiles("owner", "owner", origin, {
+			name: "docs",
+			kind: "folder",
+			files: [
+				{ path: "a.txt", size: 2, open: () => pieces(Buffer.from("aa")) },
+			],
+		});
+		const made = await h.links.create({ kind: "download", itemId: folder.id });
+		const reply = ResolveReply.parse((await resolve(tokenOf(made.url))).json());
+		if (reply.state !== "ok") throw new Error("no grant");
+		const zip = await app.inject({
+			method: "GET",
+			url: `/item/${folder.id}/zip`,
+			headers: withGrant(reply.grant),
+		});
+		expect(zip.statusCode).toBe(200);
+		await vi.waitFor(() =>
+			expect(h.links.get(made.link.id)?.downloads).toBe(1),
+		);
+	});
+
+	test("a download the guest breaks off is not counted", async () => {
+		const { item, link, grant } = await downloadLink(
+			"big.bin",
+			"x".repeat(1024 * 1024),
+		);
+		// far more than the sockets hold, so that breaking off leaves most of it unsent
+		truncateSync(join(h.root, "items", item.id, "big.bin"), 64 * 1024 * 1024);
+		await app.listen({ port: 0, host: "127.0.0.1" });
+		const { port } = app.server.address() as AddressInfo;
+		const closed = new Promise<void>((resolve) => {
+			app.server.once("connection", (socket) => socket.once("close", resolve));
+		});
+		await new Promise<void>((resolve, reject) => {
+			const req = httpRequest(
+				{
+					host: "127.0.0.1",
+					port,
+					path: `/item/${item.id}/content`,
+					headers: withGrant(grant),
+				},
+				(res) => {
+					res.once("data", () => {
+						req.destroy();
+						resolve();
+					});
+				},
+			);
+			req.on("error", reject);
+			req.end();
+		});
+		await closed;
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(h.links.get(link.id)?.downloads).toBe(0);
+	});
+
+	test("the guest is never told how often the file was taken", async () => {
+		const { item, grant, url } = await downloadLink("a.txt", "aaa");
+		await app.inject({
+			method: "GET",
+			url: `/item/${item.id}/content`,
+			headers: withGrant(grant),
+		});
+		const again = await resolve(tokenOf(url));
+		expect(again.statusCode).toBe(200);
+		expect(again.body).not.toMatch(/downloads|lastDownload/);
 	});
 
 	test("a file is not a zip", async () => {

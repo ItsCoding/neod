@@ -3,12 +3,19 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHost } from "@neo/host";
+import { DEFAULT_DROP_SETTINGS } from "@neo/shared";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { knownDevice, sessionCookieOf } from "../test/signin.js";
 import { createApp } from "./app.js";
 import { createAuth } from "./auth/sessions.js";
+import { issueSetupToken } from "./auth/setup-token.js";
 import { runMigrations } from "./db/migrate.js";
 import { openDb } from "./db/open.js";
+import { writeDropSettings } from "./settings/drop.js";
+
+const T0 = 1_800_000_000_000;
+const PASSWORD = "correct horse battery";
 
 // Wiring: what main.ts passes to createApp is what makes the internal Drop socket exist. The tests of the API build it by hand.
 
@@ -61,6 +68,58 @@ const ask = (path: string): Promise<{ status: number; body: string }> =>
 		req.on("error", reject);
 		req.end();
 	});
+
+describe("Drop's secret store", () => {
+	test("is the app's: the address of a new link is shown again to the signed-in owner", async () => {
+		const origin = "http://127.0.0.1:8080";
+		const auth = createAuth(db, { now: () => T0 });
+		writeDropSettings(
+			db,
+			{ ...DEFAULT_DROP_SETTINGS, publicHostname: "drop.example.test" },
+			T0,
+		);
+		app = await createApp({
+			db,
+			auth,
+			host: createHost({ NEO_HOST: "mock" }),
+			clock: () => T0,
+			dataKey: Buffer.alloc(32, 5),
+			config: {
+				port: 8080,
+				origins: [origin],
+				features: ["home"],
+				version: "9.9.9",
+				cookieSecure: "false",
+			},
+			drop: { dir: join(dir, "drop") },
+		});
+		await auth.setupWithToken(issueSetupToken(db, T0), PASSWORD);
+		const headers = { origin, "content-type": "application/json" };
+		const login = await app.inject({
+			method: "POST",
+			url: "/trpc/auth.login",
+			headers: { ...headers, cookie: knownDevice(auth) },
+			payload: JSON.stringify({ password: PASSWORD }),
+		});
+		expect(login.statusCode).toBe(200);
+		const call = (path: string, input: unknown) =>
+			(app as FastifyInstance).inject({
+				method: "POST",
+				url: `/trpc/${path}`,
+				headers: {
+					...headers,
+					cookie: sessionCookieOf(login.headers["set-cookie"]) as string,
+					"x-neo-csrf": login.json().result.data.csrfToken as string,
+				},
+				payload: JSON.stringify(input),
+			});
+		const made = (
+			await call("drop.links.create", { kind: "upload", title: "Trip" })
+		).json().result.data;
+		const again = await call("drop.links.address", { id: made.link.id });
+		expect(again.json().result.data).toEqual({ url: made.url });
+	});
+});
 
 describe("the internal Drop socket", () => {
 	test("listens with mode 0660 when a socket is configured, and answers /config", async () => {

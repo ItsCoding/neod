@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { CHUNK_MAX_BYTES } from "@neo/shared";
 import Fastify, { type FastifyInstance } from "fastify";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { lanOf } from "../../test/signin.js";
 import type { Auth } from "../auth/sessions.js";
 import type { Csrf } from "../csrf.js";
@@ -10,7 +10,7 @@ import { audit, dropItem } from "../db/schema.js";
 import { readZip } from "../files/zip-test-support.js";
 import type { PanelPolicy } from "../panel-policy.js";
 import { registerDropRoutes } from "./owner-routes.js";
-import { type DropHarness, makeDrop, sha256 } from "./test-support.js";
+import { type DropHarness, makeDrop, pieces, sha256 } from "./test-support.js";
 
 const ORIGIN = "https://neo.example.test";
 const TOKEN = "csrf-ok";
@@ -47,6 +47,7 @@ beforeEach(async () => {
 		peerAddress: () => "127.0.0.1",
 		uploads: h.uploads,
 		storage: h.storage,
+		items: h.items,
 		devices: h.devices,
 		rooms: h.rooms,
 	});
@@ -454,6 +455,81 @@ describe("committing onto a NAS", () => {
 		const commit = await post(`/api/drop/upload/${id}/commit`, {});
 		expect(commit.statusCode).toBe(200);
 		expect(commit.json()).toMatchObject({ name: "l.txt" });
+	});
+});
+
+describe("everything received through one link or room", () => {
+	beforeEach(() => {
+		h.settings.publicHostname = "drop.example.test";
+	});
+	const url = (query: string) => `/api/drop/received/zip${query}`;
+	const sent = (
+		name: string,
+		text: string,
+		from: { linkId: string } | { roomId: string },
+		by: "guest" | "owner" = "guest",
+	) =>
+		h.uploads.ingest("owner", "owner", { by, ...from } as never, {
+			name,
+			body: pieces(Buffer.from(text)),
+			maxBytes: 1000,
+		});
+
+	test("is one zip: only what guests sent, only of that link", async () => {
+		const link = await h.links.create({ kind: "upload", title: "Wedding" });
+		const other = await h.links.create({ kind: "upload", title: "Other" });
+		await sent("a.jpg", "one", { linkId: link.link.id });
+		await sent("a.jpg", "two", { linkId: link.link.id });
+		await sent("b.jpg", "not this", { linkId: other.link.id });
+		const zip = await get(url(`?link=${link.link.id}`));
+		expect(zip.statusCode).toBe(200);
+		expect(zip.headers["content-security-policy"]).toBe("default-src 'none'");
+		expect(Number(zip.headers["content-length"])).toBe(zip.rawPayload.length);
+		expect(
+			readZip(zip.rawPayload).map((e) => [e.name, e.data.toString()]),
+		).toEqual([
+			["a.jpg", "one"],
+			["a (2).jpg", "two"],
+		]);
+	});
+
+	test("of a room it leaves the owner's own files out", async () => {
+		const room = await h.rooms.create({ title: "Trip", directAllowed: false });
+		await sent("guest.txt", "g", { roomId: room.room.id });
+		await sent("mine.txt", "m", { roomId: room.room.id }, "owner");
+		const zip = await get(url(`?room=${room.room.id}`));
+		expect(readZip(zip.rawPayload).map((e) => e.name)).toEqual(["guest.txt"]);
+	});
+
+	test("runs once at a time, says so, and is free again afterwards", async () => {
+		const { link } = await h.links.create({ kind: "upload", title: "Wedding" });
+		await sent("a.jpg", "one", { linkId: link.id });
+		let go = () => {};
+		const held = new Promise<void>((resolve) => {
+			go = resolve;
+		});
+		const zipItems = h.storage.zipItems.bind(h.storage);
+		const slow = vi
+			.spyOn(h.storage, "zipItems")
+			.mockImplementationOnce(async (list) => {
+				await held;
+				return zipItems(list);
+			});
+		const first = get(url(`?link=${link.id}`));
+		await vi.waitFor(() => expect(slow).toHaveBeenCalledTimes(1));
+		expect((await get(url(`?link=${link.id}`))).statusCode).toBe(429);
+		go();
+		expect((await first).statusCode).toBe(200);
+		await vi.waitFor(async () =>
+			expect((await get(url(`?link=${link.id}`))).statusCode).toBe(200),
+		);
+	});
+
+	test("needs a session and exactly one link or room, and says when there is nothing", async () => {
+		expect((await get(url("?link=x"), {})).statusCode).toBe(401);
+		expect((await get(url("?link=nothing"))).statusCode).toBe(404);
+		for (const bad of ["", "?link=a&room=b", "?link=../x", "?item=a"])
+			expect((await get(url(bad))).statusCode).toBe(400);
 	});
 });
 

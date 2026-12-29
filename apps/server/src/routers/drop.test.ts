@@ -22,11 +22,13 @@ import { issueSetupToken } from "../auth/setup-token.js";
 import type { Context } from "../context.js";
 import { createCsrf } from "../csrf.js";
 import { audit } from "../db/schema.js";
+import { DropAddresses } from "../drop/addresses.js";
 import { DropLinks } from "../drop/links.js";
 import { DropRooms } from "../drop/rooms.js";
-import { type DropHarness, makeDrop } from "../drop/test-support.js";
+import { type DropHarness, makeDrop, pieces } from "../drop/test-support.js";
 import { createLocalExecutor } from "../files/executor.js";
 import { FilesService } from "../files/service.js";
+import { SecretStore } from "../secrets/store.js";
 import { readDropSettings, writeDropSettings } from "../settings/drop.js";
 import { createRefusalAudit } from "../terminal/ws.js";
 import { appRouter } from "./index.js";
@@ -153,15 +155,25 @@ describe("drop router", () => {
 		await refused(() => c.drop.items.addText({ text: "x" }));
 		await refused(() => c.drop.items.keep({ id: "x" }));
 		await refused(() => c.drop.items.remove({ id: "x" }));
+		await refused(() => c.drop.items.handouts({ id: "x" }));
 		await refused(() => c.drop.devices.list());
 		await refused(() => c.drop.devices.rename({ id: "x", name: "y" }));
 		await refused(() => c.drop.sendTo({ deviceId: "x", itemId: "y" }));
+		await refused(() => c.drop.arrived({ itemId: "y" }));
 		await refused(() => c.drop.settings.get());
 		await refused(() => c.drop.usage());
 		await refused(() => c.drop.watch());
 		await refused(() => c.drop.links.list());
 		await refused(() => c.drop.links.create({ kind: "upload", title: "x" }));
 		await refused(() => c.drop.links.revoke({ id: "x" }));
+		await refused(() => c.drop.links.address({ id: "x" }));
+		await refused(() => c.drop.links.bundle({ itemIds: ["x", "y"] }));
+		await refused(() => c.drop.links.ahead({ uploadId: "x" }));
+		await refused(() => c.drop.links.forget({ id: "x" }));
+		await refused(() => c.drop.rooms.forget({ id: "x" }));
+		await refused(() => c.drop.links.update({ id: "x", title: "y" }));
+		await refused(() => c.drop.rooms.update({ id: "x", title: "y" }));
+		await refused(() => c.drop.rooms.address({ id: "x" }));
 		await refused(() => c.drop.links.freezeStatus({ jobId: "x" }));
 		await refused(() => c.drop.links.shareFromFiles({ path: "/home/me/a" }));
 		await refused(() => c.drop.publishing.status());
@@ -280,6 +292,21 @@ describe("drop router", () => {
 			).toContain("drop.settings");
 		});
 
+		test("set changes what it is given and leaves the rest as it is stored, also with two at once", async () => {
+			const ctx = await signIn(MAC);
+			await Promise.all([
+				call(ctx).drop.settings.set({ defaultExpiryDays: 3 }),
+				call(ctx).drop.settings.set({ quotaBytes: 10 * 1024 ** 3 }),
+			]);
+			expect(await call(ctx).drop.settings.get()).toEqual({
+				target: { kind: "local" },
+				quotaBytes: 10 * 1024 ** 3,
+				defaultCapBytes: 2_000_000_000,
+				defaultExpiryDays: 3,
+				publicHostname: null,
+			});
+		});
+
 		test("set refuses values outside the limits", async () => {
 			const ctx = await signIn(MAC);
 			const ok = {
@@ -347,6 +374,159 @@ describe("drop router", () => {
 			encrypted: false,
 			encryptionNote: "not encrypted (state lock off)",
 		});
+	});
+
+	test("the address of an open link or room is given again; the audit says which, never the address", async () => {
+		const ctx = await signIn(MAC);
+		writeDropSettings(
+			h.db,
+			{ ...readDropSettings(h.db), publicHostname: "drop.example.test" },
+			T0,
+		);
+		const addresses = new DropAddresses(
+			new SecretStore(h.db, Buffer.alloc(32, 3)),
+		);
+		const links = new DropLinks({
+			db: h.db,
+			items: h.items,
+			uploads: h.uploads,
+			settings: () => readDropSettings(h.db),
+			clock: () => clock.now,
+			addresses,
+		});
+		const withAddresses = {
+			...ctx,
+			services: { ...ctx.services, drop: { ...ctx.services.drop, links } },
+		} as unknown as Context;
+		const made = await call(withAddresses).drop.links.create({
+			kind: "upload",
+			title: "Trip",
+		});
+		expect(
+			await call(withAddresses).drop.links.address({ id: made.link.id }),
+		).toEqual({ url: made.url });
+		const token = made.url.slice(made.url.lastIndexOf("/") + 1);
+		const rows = h.db.select().from(audit).all();
+		expect(rows.map((r) => r.action)).toContain("drop.link.address");
+		expect(JSON.stringify(rows)).not.toContain(token);
+		expect(
+			JSON.stringify(await call(withAddresses).drop.links.list()),
+		).not.toContain(token);
+	});
+
+	test("an address is given to the owner's own page only: not an Assistant run, a token, a plugin or a box", async () => {
+		const owner = await signIn(MAC);
+		const token = (kind: "mcp" | "memory-device") => {
+			const made = tokens.create({
+				name: kind,
+				ceiling: "always",
+				allowShell: false,
+				lifetime: "90d",
+				kind,
+			});
+			return tokenContext(base, { id: made.id, name: kind });
+		};
+		const callers = {
+			// the owner's session with the Assistant's mark, as its tools call
+			assistant: { ...owner, assistant: { chatId: "c1" } } as Context,
+			token: token("mcp"),
+			// a computer's plugin signs in with a token of its own kind
+			plugin: token("memory-device"),
+		};
+		for (const [who, ctx] of Object.entries(callers)) {
+			for (const run of [
+				() => call(ctx).drop.links.address({ id: "x" }),
+				() => call(ctx).drop.rooms.address({ id: "x" }),
+			]) {
+				expect((await errorOf(run)).code, who).toBe("FORBIDDEN");
+			}
+		}
+		// a second box has no session at all here
+		const box = { ...base, session: null } as Context;
+		for (const run of [
+			() => call(box).drop.links.address({ id: "x" }),
+			() => call(box).drop.rooms.address({ id: "x" }),
+		]) {
+			expect((await errorOf(run)).code).toBe("UNAUTHORIZED");
+		}
+		expect(
+			h.db
+				.select()
+				.from(audit)
+				.all()
+				.filter((r) => r.action.endsWith(".address")),
+		).toEqual([]);
+	});
+
+	test("items are handed to others by the owner's own page only: not an Assistant run", async () => {
+		const owner = await signIn(MAC);
+		writeDropSettings(
+			h.db,
+			{ ...readDropSettings(h.db), publicHostname: "drop.example.test" },
+			T0,
+		);
+		const assistant = {
+			...owner,
+			assistant: { chatId: "c1" },
+		} as Context;
+		for (const run of [
+			() => call(assistant).drop.links.bundle({ itemIds: ["x", "y"] }),
+			() => call(assistant).drop.links.ahead({ uploadId: "x" }),
+			() =>
+				call(assistant).drop.rooms.create({
+					title: "Party",
+					directAllowed: false,
+					itemIds: ["x"],
+				}),
+		]) {
+			expect((await errorOf(run)).code).toBe("FORBIDDEN");
+		}
+		// a link for two items, and a room with them, each audited with how many went out
+		const one = await call(owner).drop.items.addText({ text: "one" });
+		const two = await call(owner).drop.items.addText({ text: "two" });
+		await call(owner).drop.rooms.create({
+			title: "Party",
+			directAllowed: false,
+			itemIds: [one.id, two.id],
+		});
+		expect(
+			h.db
+				.select()
+				.from(audit)
+				.all()
+				.find((r) => r.action === "drop.room.create")?.detail,
+		).toMatchObject({ items: 2 });
+	});
+
+	test("a change of a link or room is audited by what changed, never the password", async () => {
+		const ctx = await signIn(MAC);
+		writeDropSettings(
+			h.db,
+			{ ...readDropSettings(h.db), publicHostname: "drop.example.test" },
+			T0,
+		);
+		const link = await call(ctx).drop.links.create({
+			kind: "upload",
+			title: "Trip",
+		});
+		await call(ctx).drop.links.update({
+			id: link.link.id,
+			password: "another long password",
+			expiresDays: 3,
+		});
+		const room = await call(ctx).drop.rooms.create({
+			title: "Party",
+			directAllowed: false,
+		});
+		await call(ctx).drop.rooms.update({ id: room.room.id, password: null });
+		const rows = h.db.select().from(audit).all();
+		expect(
+			rows.find((r) => r.action === "drop.link.update")?.detail,
+		).toMatchObject({ linkId: link.link.id, password: "set", expiresDays: 3 });
+		expect(
+			rows.find((r) => r.action === "drop.room.update")?.detail,
+		).toMatchObject({ roomId: room.room.id, password: "removed" });
+		expect(JSON.stringify(rows)).not.toContain("another long password");
 	});
 
 	describe("watch", () => {
@@ -434,6 +614,91 @@ describe("drop router", () => {
 			for (const w of Object.values(watchers)) await w.stop();
 		});
 
+		test("what waits for a device is handed over when it opens neod, until it says it got it", async () => {
+			const mac = await signIn(MAC);
+			const phone = await signIn(IPHONE);
+			const macDevice = await call(mac).drop.me();
+			const phoneDevice = await call(phone).drop.me();
+			const item = await call(mac).drop.items.addText({ text: "later" });
+			await call(mac).drop.sendTo({
+				deviceId: phoneDevice.id,
+				itemId: item.id,
+			});
+			const sent = (w: { seen: DropEvent[] }) =>
+				w.seen.filter((e) => e.type === "sendTo");
+			const first = await open(phone);
+			expect(sent(first)).toEqual([
+				{
+					type: "sendTo",
+					item: expect.objectContaining({ id: item.id }),
+					from: { deviceId: macDevice.id, name: "Mac" },
+				},
+			]);
+			await first.stop();
+
+			const watching = await open(mac);
+			await call(phone).drop.arrived({ itemId: item.id });
+			await tick();
+			// the sender's pages are told
+			expect(
+				watching.seen.filter((e) => e.type === "item.changed").at(-1),
+			).toMatchObject({
+				item: { id: item.id, sends: [{ arrivedAt: T0 }] },
+			});
+			const second = await open(phone);
+			expect(sent(second)).toEqual([]);
+			await watching.stop();
+			await second.stop();
+		});
+
+		test("arrived does nothing for another device, and records one audit row for the real one", async () => {
+			const mac = await signIn(MAC);
+			const phone = await signIn(IPHONE);
+			await call(mac).drop.me();
+			const phoneDevice = await call(phone).drop.me();
+			const item = await call(mac).drop.items.addText({ text: "one" });
+			await call(mac).drop.sendTo({
+				deviceId: phoneDevice.id,
+				itemId: item.id,
+			});
+			const receipts = () =>
+				h.db
+					.select()
+					.from(audit)
+					.all()
+					.filter((r) => r.action === "drop.arrived").length;
+			await call(mac).drop.arrived({ itemId: item.id });
+			expect(receipts()).toBe(0);
+			await call(phone).drop.arrived({ itemId: item.id });
+			await call(phone).drop.arrived({ itemId: item.id });
+			expect(receipts()).toBe(1);
+		});
+
+		test("many changes of links at once reach a page as one", async () => {
+			const page = await open(await signIn(MAC));
+			for (let i = 0; i < 100; i++) h.events.emit("links");
+			await tick();
+			expect(
+				page.seen.filter((e) => e.type === "links").length,
+			).toBeLessThanOrEqual(2);
+			await page.stop();
+		});
+
+		test("a device is open while one of its pages watches", async () => {
+			const mac = await signIn(MAC);
+			const phone = await signIn(IPHONE);
+			await call(mac).drop.me();
+			await call(phone).drop.me();
+			const phoneOpen = async () =>
+				(await call(mac).drop.devices.list()).find((d) => d.name === "iPhone")
+					?.open;
+			expect(await phoneOpen()).toBe(false);
+			const page = await open(phone);
+			expect(await phoneOpen()).toBe(true);
+			await page.stop();
+			expect(await phoneOpen()).toBe(false);
+		});
+
 		test("stops with UNAUTHENTICATED after the session is revoked", async () => {
 			const mac = await signIn(MAC);
 			const other = await signIn(IPHONE);
@@ -467,6 +732,142 @@ describe("links", () => {
 			.from(audit)
 			.all()
 			.filter((r) => r.action.startsWith("drop.link"));
+
+	test("one link for several files is audited with how many, without the token", async () => {
+		publish();
+		const ctx = await signIn(MAC);
+		const add = (name: string) =>
+			h.uploads.ingest(
+				"owner",
+				"owner",
+				{ by: "owner", deviceId: "dev1" },
+				{ name, body: pieces(Buffer.from("data")), maxBytes: 1024 },
+			);
+		const a = await add("a.txt");
+		const b = await add("b.txt");
+		const started = await call(ctx).drop.links.bundle({
+			itemIds: [a.id, b.id],
+			expiresDays: 3,
+		});
+		if (started.state !== "done") throw new Error("not done at once");
+		const token = started.created.url.slice(
+			started.created.url.lastIndexOf("/") + 1,
+		);
+		expect(auditRows()).toEqual([
+			expect.objectContaining({
+				action: "drop.link.create",
+				target: "download a.txt and 1 more",
+				detail: expect.objectContaining({ items: 2, password: false }),
+			}),
+		]);
+		expect(JSON.stringify(auditRows())).not.toContain(token);
+	});
+
+	test("removing a file ends its own link, and tells before which links copy it", async () => {
+		publish();
+		const ctx = await signIn(MAC);
+		const add = (name: string) =>
+			h.uploads.ingest(
+				"owner",
+				"owner",
+				{ by: "owner", deviceId: "dev1" },
+				{ name, body: pieces(Buffer.from("data")), maxBytes: 1024 },
+			);
+		const a = await add("a.txt");
+		const b = await add("b.txt");
+		const own = await call(ctx).drop.links.create({
+			kind: "download",
+			itemId: a.id,
+		});
+		const copy = await call(ctx).drop.links.bundle({ itemIds: [a.id, b.id] });
+		if (copy.state !== "done") throw new Error("not done at once");
+		expect(await call(ctx).drop.items.handouts({ id: a.id })).toEqual({
+			copies: [{ id: copy.created.link.id, title: "a.txt and 1 more" }],
+			links: [{ id: own.link.id, title: "a.txt" }],
+			rooms: [],
+		});
+		await call(ctx).drop.items.remove({ id: a.id });
+		const states = new Map(
+			(await call(ctx).drop.links.list()).map((l) => [l.id, l.state]),
+		);
+		expect(states.get(own.link.id)).toBe("revoked");
+		expect(states.get(copy.created.link.id)).toBe("active");
+	});
+
+	test("removes nothing when more hands the file out than the page showed", async () => {
+		publish();
+		const ctx = await signIn(MAC);
+		const add = (name: string) =>
+			h.uploads.ingest(
+				"owner",
+				"owner",
+				{ by: "owner", deviceId: "dev1" },
+				{ name, body: pieces(Buffer.from("data")), maxBytes: 1024 },
+			);
+		const a = await add("a.txt");
+		const b = await add("b.txt");
+		// the page asked when nothing handed it out; a link of both was made since
+		const copy = await call(ctx).drop.links.bundle({ itemIds: [a.id, b.id] });
+		if (copy.state !== "done") throw new Error("not done at once");
+		const answer = await call(ctx).drop.items.remove({
+			id: a.id,
+			seen: [],
+			takeBack: [],
+		});
+		expect(answer).toEqual({
+			ok: false,
+			handouts: {
+				copies: [{ id: copy.created.link.id, title: "a.txt and 1 more" }],
+				links: [],
+				rooms: [],
+			},
+		});
+		expect(h.items.get(a.id)).toBeDefined();
+
+		// shown now, and ticked: the link goes with the file
+		expect(
+			await call(ctx).drop.items.remove({
+				id: a.id,
+				seen: [copy.created.link.id],
+				takeBack: [copy.created.link.id],
+			}),
+		).toEqual({ ok: true });
+		expect(h.items.get(a.id)).toBeUndefined();
+		expect(await call(ctx).drop.links.list()).toMatchObject([
+			{ id: copy.created.link.id, state: "revoked" },
+		]);
+		// each link that ended has its own line
+		expect(auditRows().map((r) => r.action)).toEqual([
+			"drop.link.create",
+			"drop.link.revoke",
+		]);
+	});
+
+	test("takes back only copies of the item that is removed", async () => {
+		publish();
+		const ctx = await signIn(MAC);
+		const add = (name: string) =>
+			h.uploads.ingest(
+				"owner",
+				"owner",
+				{ by: "owner", deviceId: "dev1" },
+				{ name, body: pieces(Buffer.from("data")), maxBytes: 1024 },
+			);
+		const a = await add("a.txt");
+		const b = await add("b.txt");
+		const other = await call(ctx).drop.links.create({
+			kind: "download",
+			itemId: b.id,
+		});
+		await call(ctx).drop.items.remove({
+			id: a.id,
+			seen: [],
+			takeBack: [other.link.id],
+		});
+		expect(await call(ctx).drop.links.list()).toMatchObject([
+			{ id: other.link.id, state: "active" },
+		]);
+	});
 
 	test("create, list and revoke, each audited without the token or the password", async () => {
 		publish();

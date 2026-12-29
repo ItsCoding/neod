@@ -95,8 +95,6 @@ const DATE_EXEMPT: Record<string, string> = {
 		"the root helper's own sentences: it does not know the owner's form",
 	// server: what goes to other systems
 	"../../../server/src/notify/service.ts": "mail and push",
-	"../../../server/src/drop/public/assets-room.ts": "the public page of a room",
-	"../../../server/src/drop/public/pages.ts": "a public page",
 	"../../../server/src/statelock/recovery.ts": "the recovery document",
 	"../../../server/src/updates/feed.ts": "a protocol's timestamp",
 	"../../../server/src/claude-view/mod/hooks/memory/tools.ts":

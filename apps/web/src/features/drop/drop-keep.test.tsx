@@ -8,7 +8,7 @@ import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { keptApp } from "@/test/kept-app";
 import { DirectPanel } from "./DirectPanel";
-import { StorageForm } from "./DropSettings";
+import { SettingsForm } from "./DropSettings";
 import { DropZone } from "./DropZone";
 import type { DirectEngine, DirectEntry } from "./direct";
 
@@ -101,7 +101,7 @@ describe("Drop keeps its phone app mounted", () => {
 				<ToastProvider>
 					<ConfirmProvider>
 						<Kept>
-							<StorageForm settings={DEFAULT_DROP_SETTINGS} />
+							<SettingsForm part="storage" settings={DEFAULT_DROP_SETTINGS} />
 						</Kept>
 					</ConfirmProvider>
 				</ToastProvider>
@@ -129,7 +129,8 @@ describe("Drop keeps its phone app mounted", () => {
 			<QueryClientProvider client={client}>
 				<ToastProvider>
 					<ConfirmProvider>
-						<StorageForm settings={settings} />
+						<SettingsForm part="defaults" settings={settings} />
+						<SettingsForm part="storage" settings={settings} />
 					</ConfirmProvider>
 				</ToastProvider>
 			</QueryClientProvider>
@@ -143,7 +144,7 @@ describe("Drop keeps its phone app mounted", () => {
 		expect(
 			(screen.getByLabelText(/Default expiry/) as HTMLInputElement).value,
 		).toBe("3");
-		// the form took the other field over, so there is nothing a save would write over
+		// the other card took its field over, so there is nothing a save would write over
 		expect(screen.queryByText("Changed meanwhile")).toBeNull();
 		rerender(
 			ui({

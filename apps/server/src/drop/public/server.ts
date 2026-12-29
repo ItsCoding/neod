@@ -14,13 +14,21 @@ import {
 	type LinkView,
 	LinkViewSchema,
 	limitKeyOf,
+	PROBE_HEADER,
 	SHA_HEADER,
 	WS_MESSAGE_MAX_BYTES,
 } from "../internal-protocol.js";
 import type { DropApi } from "./api-client.js";
 import { ASSETS } from "./assets.js";
-import { linkPage, NEUTRAL_PAGE, passwordPage, roomPage } from "./pages.js";
+import {
+	busyPage,
+	linkPage,
+	neutralPage,
+	passwordPage,
+	roomPage,
+} from "./pages.js";
 import { attachRoomSocket } from "./room-socket.js";
+import { languageOf } from "./texts.js";
 
 // neo-drop-public: the only part of Drop that faces the internet (through Caddy and the tunnel). It opens no database and no Drop
 // file; it holds no secret. Everything it knows comes from neo over one unix socket, and every failure looks the same.
@@ -35,6 +43,7 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const GRANT = /^[A-Za-z0-9_-]{1,400}\.[A-Za-z0-9_-]{1,100}$/;
 const OFFSET = /^[0-9]{1,15}$/;
 const SHA = /^[0-9a-f]{64}$/i;
+const RANGE = /^bytes=[0-9]{0,15}-[0-9]{0,15}$/;
 const LOOPBACK = new Set(["127.0.0.1", "::1"]);
 
 /** What neo may answer on an upload route and the guest gets to see as it is; anything else is the neutral page. */
@@ -49,6 +58,8 @@ export interface PublicDeps {
 	chunkBytes?: number;
 	/** The failed lookups per address: 20 in 15 minutes. */
 	limiter?: RateLimiter;
+	/** The lookups per address that found something: 600 in 15 minutes, far above what a crowd behind one address opens. */
+	served?: RateLimiter;
 	/** The schemes a room page's Origin may have (default https only; a plain-http development setup and the tests add http). */
 	originSchemes?: ("http" | "https")[];
 	/** A room socket that sends nothing for this long is closed (default 120 s; tests shorten it). */
@@ -75,7 +86,7 @@ export interface PublicDeps {
 /** The headers every response carries. */
 const SECURITY_HEADERS = {
 	"content-security-policy":
-		"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+		"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
 	"referrer-policy": "no-referrer",
 	"x-content-type-options": "nosniff",
 	"cache-control": "no-store",
@@ -136,6 +147,7 @@ async function readAll(res: IncomingMessage, limit: number): Promise<Buffer> {
 export function createPublicServer(deps: PublicDeps): FastifyInstance {
 	const clock = deps.clock ?? Date.now;
 	const limiter = deps.limiter ?? new RateLimiter(20, 15 * 60 * 1000);
+	const served = deps.served ?? new RateLimiter(600, 15 * 60 * 1000);
 	const t = deps.timeouts ?? {};
 	const app = fastify({
 		logger: false,
@@ -155,7 +167,11 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 		app.server as unknown as { connectionsCheckingInterval: number }
 	).connectionsCheckingInterval = t.checkMs ?? 5_000;
 
-	/** The one answer for everything that is not available. */
+	/** The language of the page a request gets. */
+	const langOf = (reply: FastifyReply) =>
+		languageOf(reply.request.headers["accept-language"]);
+
+	/** The one answer for everything that is not available, the same bytes in a language whatever the reason. */
 	const neutral = (reply: FastifyReply, status = 404) => {
 		// The headers are set here too: the framework answers a URL it cannot take before the onRequest hook runs.
 		for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
@@ -172,7 +188,7 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 		return reply
 			.code(status)
 			.type("text/html; charset=utf-8")
-			.send(NEUTRAL_PAGE);
+			.send(neutralPage(langOf(reply)));
 	};
 
 	app.addHook("onRequest", async (request, reply) => {
@@ -228,7 +244,9 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 		// An IPv6 guest has a whole /64: the limit counts the /64.
 		const who = limitKeyOf(ip);
 		const now = clock();
-		if (limiter.blocked(who, now)) return { page: neutral(reply, 429) };
+		if (limiter.blocked(who, now) || served.blocked(who, now)) {
+			return { page: neutral(reply, 429) };
+		}
 		if (!TOKEN.test(token)) {
 			limiter.fail(who, now);
 			return { page: neutral(reply) };
@@ -245,6 +263,7 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 			limiter.fail(who, now);
 			return { page: neutral(reply) };
 		}
+		served.fail(who, now);
 		return { token, outcome };
 	}
 
@@ -257,13 +276,42 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 		const { token, outcome } = found;
 		const base = `/l/${token}`;
 		if (outcome.kind === "password")
-			return html(reply, passwordPage(base, false));
+			return html(reply, passwordPage(langOf(reply), base, false));
 		// A room's token is not a link's: a view of the other kind is the neutral page.
 		if (outcome.kind !== "ok" || outcome.view.kind === "room") {
 			return neutral(reply);
 		}
 		reply.header("set-cookie", cookieFor("l", token, outcome.grant));
-		return html(reply, linkPage(base, outcome.view, deps.chunkBytes));
+		return html(
+			reply,
+			linkPage(langOf(reply), base, outcome.view, deps.chunkBytes),
+		);
+	});
+
+	// "Try again" of a file that is still being uploaded. A guest who gave the password holds the link's grant, and is not
+	// asked again; anyone else gets the password page.
+	app.get("/l/:token/again", async (request, reply) => {
+		const found = await lookup(request, reply);
+		if (found.page) return found.page;
+		const { token, outcome } = found;
+		const base = `/l/${token}`;
+		if (outcome.kind === "password") {
+			const grant = grantFrom(request);
+			const view = grant
+				? await deps.api.linkView(grant, clientIp(deps, request))
+				: undefined;
+			return view && view.kind !== "room"
+				? html(reply, linkPage(langOf(reply), base, view, deps.chunkBytes))
+				: html(reply, passwordPage(langOf(reply), base, false));
+		}
+		if (outcome.kind !== "ok" || outcome.view.kind === "room") {
+			return neutral(reply);
+		}
+		reply.header("set-cookie", cookieFor("l", token, outcome.grant));
+		return html(
+			reply,
+			linkPage(langOf(reply), base, outcome.view, deps.chunkBytes),
+		);
 	});
 
 	app.post("/l/:token/password", async (request, reply) => {
@@ -275,7 +323,7 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 		const { token, outcome } = found;
 		const base = `/l/${token}`;
 		if (outcome.kind === "password") {
-			return html(reply, passwordPage(base, outcome.wrong));
+			return html(reply, passwordPage(langOf(reply), base, outcome.wrong));
 		}
 		// A room's token is not a link's: a view of the other kind is the neutral page.
 		if (outcome.kind !== "ok" || outcome.view.kind === "room") {
@@ -283,7 +331,10 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 		}
 		// The page itself, not a redirect: asking again for the link would ask for the password again.
 		reply.header("set-cookie", cookieFor("l", token, outcome.grant));
-		return html(reply, linkPage(base, outcome.view, deps.chunkBytes));
+		return html(
+			reply,
+			linkPage(langOf(reply), base, outcome.view, deps.chunkBytes),
+		);
 	});
 
 	// ---- Rooms ------------------------------------------------------------------------------------------------------------
@@ -307,7 +358,7 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 				),
 			);
 		}
-		return html(reply, roomPage(base, view, deps.chunkBytes));
+		return html(reply, roomPage(langOf(reply), base, view, deps.chunkBytes));
 	}
 
 	/** The room a grant (a guest who is in already: a reload) is for, or nothing. No password is asked again while the grant lasts. */
@@ -351,7 +402,7 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 		const base = `/r/${found.token}`;
 		const { outcome } = found;
 		if (outcome.kind === "password") {
-			return html(reply, passwordPage(base, false));
+			return html(reply, passwordPage(langOf(reply), base, false));
 		}
 		if (outcome.kind !== "ok" || outcome.view.kind !== "room") {
 			return neutral(reply);
@@ -369,7 +420,7 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 		const base = `/r/${found.token}`;
 		const { outcome } = found;
 		if (outcome.kind === "password") {
-			return html(reply, passwordPage(base, outcome.wrong));
+			return html(reply, passwordPage(langOf(reply), base, outcome.wrong));
 		}
 		if (outcome.kind !== "ok" || outcome.view.kind !== "room") {
 			return neutral(reply);
@@ -533,22 +584,49 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 		return { grant, ip: clientIp(deps, request), params };
 	}
 
+	/** Passes a file through. `view`: the picture or video a page shows, of which a player asks for one range at a time. */
 	const download =
-		(zip: boolean) => async (request: FastifyRequest, reply: FastifyReply) => {
+		(pathOf: (id: string | undefined) => string | undefined, view = false) =>
+		async (request: FastifyRequest, reply: FastifyReply) => {
 			const start = proxied(request);
-			if (!start?.params.id) return neutral(reply);
+			const path = pathOf(start?.params.id);
+			if (!start || !path) return neutral(reply);
+			const { range } = request.headers;
 			try {
 				const up = await deps.api.forward({
 					method: "GET",
-					path: `/item/${start.params.id}/${zip ? "zip" : "content"}`,
+					path,
 					grant: start.grant,
 					ip: start.ip,
+					transfer: true,
+					headers: {
+						...(request.method === "HEAD" ? { [PROBE_HEADER]: "1" } : {}),
+						...(view && range !== undefined && RANGE.test(range)
+							? { range }
+							: {}),
+					},
 				});
-				if (up.statusCode !== 200) {
+				const status = up.statusCode ?? 0;
+				if (status !== 200 && !(view && status === 206)) {
 					up.resume();
+					// nobody reads the answer for a picture: no page
+					if (view) return neutral(reply, status === 416 ? 416 : 404);
+					// the guest, or all of them together, are taking as much as neod gives out at once, and are told so
+					if (status === 429)
+						return html(
+							reply.code(429),
+							busyPage(
+								langOf(reply),
+								`/${request.url.startsWith("/r/") ? "r" : "l"}/${start.params.token}`,
+							),
+						);
 					return neutral(reply);
 				}
+				reply.code(status);
 				for (const name of [
+					"content-range",
+					"accept-ranges",
+					"cross-origin-resource-policy",
 					"content-type",
 					"content-length",
 					"content-disposition",
@@ -587,6 +665,7 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 				ip: start.ip,
 				headers: call.headers,
 				body: call.body,
+				transfer: call.body !== undefined && !Buffer.isBuffer(call.body),
 			});
 			const status = up.statusCode ?? 0;
 			if (!PASSED_STATUS.has(status)) {
@@ -603,10 +682,26 @@ export function createPublicServer(deps: PublicDeps): FastifyInstance {
 		}
 	}
 
+	app.get(
+		"/r/:token/zip",
+		download(() => "/room/zip"),
+	);
+
+	app.get(
+		"/l/:token/item/:id/view",
+		download((id) => id && `/item/${id}/view`, true),
+	);
+
 	// the same upload and download routes serve a link (/l/<token>) and a room (/r/<token>): neo decides by the grant which it is
 	for (const prefix of ["/l", "/r"]) {
-		app.get(`${prefix}/:token/item/:id/content`, download(false));
-		app.get(`${prefix}/:token/item/:id/zip`, download(true));
+		app.get(
+			`${prefix}/:token/item/:id/content`,
+			download((id) => id && `/item/${id}/content`),
+		);
+		app.get(
+			`${prefix}/:token/item/:id/zip`,
+			download((id) => id && `/item/${id}/zip`),
+		);
 
 		app.post(
 			`${prefix}/:token/upload/begin`,

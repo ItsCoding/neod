@@ -5,6 +5,7 @@ import {
 	NeoError,
 	NOTIFY_APPROVAL_MAX_PER_HOUR,
 	NOTIFY_CLAUDE_MAX_PER_HOUR,
+	NOTIFY_DROP_MAX_PER_HOUR,
 	NOTIFY_LOG_SHOWN,
 	NOTIFY_MAX_PER_HOUR,
 	NOTIFY_REMINDER_MS,
@@ -101,6 +102,20 @@ export interface NotifyDeps {
 
 const clip = (text: string, max: number) =>
 	text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+
+/** The budget an event is counted in, and how many messages of it go out in an hour. */
+function budgetOf(kind: NotificationEvent): {
+	name: "approval" | "claude" | "drop" | "other";
+	max: number;
+} {
+	if (kind === "claude.approval")
+		return { name: "approval", max: NOTIFY_APPROVAL_MAX_PER_HOUR };
+	if (kind.startsWith("claude."))
+		return { name: "claude", max: NOTIFY_CLAUDE_MAX_PER_HOUR };
+	if (kind.startsWith("drop."))
+		return { name: "drop", max: NOTIFY_DROP_MAX_PER_HOUR };
+	return { name: "other", max: NOTIFY_MAX_PER_HOUR };
+}
 
 export class NotifyService {
 	private vapid: VapidKeys | undefined;
@@ -401,7 +416,8 @@ export class NotifyService {
 
 	/**
 	 * Approval pushes are counted against their own budget, the other Claude pushes (waiting, finished, failed) against a second
-	 * one, and every other message against the shared one, so none of them can use up another's hour.
+	 * one, downloads from Drop against a third, and every other message against the shared one, so none of them can use up
+	 * another's hour.
 	 */
 	private limited(
 		channel: NotificationChannel,
@@ -410,14 +426,8 @@ export class NotifyService {
 	): boolean {
 		// Reminders keep their own limit (notes/db-reminders.ts): what is beyond it comes together in one message.
 		if (event.kind === "notes.reminder") return false;
-		return event.kind === "claude.approval"
-			? this.d.store.attemptsSince(channel, at - HOUR, "approval") >=
-					NOTIFY_APPROVAL_MAX_PER_HOUR
-			: event.kind.startsWith("claude.")
-				? this.d.store.attemptsSince(channel, at - HOUR, "claude") >=
-					NOTIFY_CLAUDE_MAX_PER_HOUR
-				: this.d.store.attemptsSince(channel, at - HOUR, "other") >=
-					NOTIFY_MAX_PER_HOUR;
+		const { name, max } = budgetOf(event.kind);
+		return this.d.store.attemptsSince(channel, at - HOUR, name) >= max;
 	}
 
 	private heldBack(
@@ -426,14 +436,14 @@ export class NotifyService {
 		at: number,
 	): void {
 		// A heads-up is said once and never sent later (the run it announces has started by then): it is not "waiting", and each one
-		// is its own message. A Claude push is never sent later either (the dialog or the turn it announces is answered or old by then).
-		if (event.kind === "icloud.starting" || event.kind.startsWith("claude.")) {
-			const max =
-				event.kind === "claude.approval"
-					? NOTIFY_APPROVAL_MAX_PER_HOUR
-					: event.kind.startsWith("claude.")
-						? NOTIFY_CLAUDE_MAX_PER_HOUR
-						: NOTIFY_MAX_PER_HOUR;
+		// is its own message. A Claude push is never sent later either (the dialog or the turn it announces is answered or old by then),
+		// nor one about a download (Drop's list says it).
+		if (
+			event.kind === "icloud.starting" ||
+			event.kind.startsWith("claude.") ||
+			event.kind.startsWith("drop.")
+		) {
+			const { max } = budgetOf(event.kind);
 			this.d.store.log({
 				eventKey: event.key,
 				channel,

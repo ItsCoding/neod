@@ -225,6 +225,7 @@ import {
 } from "./docker/stack-icons.js";
 import { folderVolumes } from "./docker/volume-places.js";
 import { registerVolumeFileRoute } from "./docker/volume-route.js";
+import { createDownloadedNotice } from "./drop/downloaded-notice.js";
 import { FILES_UNIT } from "./drop/files/target.js";
 import { DROP_INBOX_PATH, registerDropInbox } from "./drop/inbox.js";
 import { createInternalApi, listenDropSocket } from "./drop/internal-api.js";
@@ -3904,11 +3905,18 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	});
 	app.addHook("onClose", async () => diskNotify.detach());
 	// neo Drop: the history, devices, uploads and the Drop folder. Always on (a NAS target needs the storage service).
+	const tellDownloaded = createDownloadedNotice({
+		notify,
+		clock: deps.clock,
+		log: (message, detail) => app.log.error(detail, message),
+	});
 	const drop = createDrop({
 		db: deps.db,
+		onDownloaded: (link) => void tellDownloaded(link),
 		auth: deps.auth,
 		storage,
 		clock: deps.clock,
+		secrets,
 		root: deps.drop?.dir ?? join(tmpdir(), `neo-drop-${process.pid}`),
 		stateLockConf: deps.drop?.stateLockConf,
 		files: deps.drop?.confined
@@ -4791,6 +4799,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		peerAddress: deps.terminal?.peerAddress,
 		uploads: drop.uploads,
 		storage: drop.storage,
+		items: drop.items,
 		devices: drop.devices,
 		rooms: drop.rooms,
 	});

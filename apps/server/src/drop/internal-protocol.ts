@@ -9,6 +9,8 @@ export const IP_HEADER = "x-drop-client-ip";
 export const GRANT_HEADER = "x-drop-grant";
 /** The SHA-256 of a chunk (hex). */
 export const SHA_HEADER = "x-drop-sha256";
+/** A request for a file whose bytes the guest will not get (HEAD): it is not a download. */
+export const PROBE_HEADER = "x-drop-probe";
 
 /** One answer for everything that is not available: unknown, expired, revoked, a bad grant, an unknown route. */
 export const NEUTRAL_BODY = { error: "Not available" } as const;
@@ -38,7 +40,15 @@ export const LinkViewSchema = z.discriminatedUnion("kind", [
 			/** A folder's files (names below it, and sizes), the first few hundred. */
 			files: z.array(z.object({ path: z.string(), size: z.number() })),
 			moreFiles: z.number().int().nonnegative(),
+			/** The page can show it: a picture or a video, by its first bytes. */
+			preview: z.enum(["image", "video"]).optional(),
 		}),
+	}),
+	/** A download link whose file is still being uploaded: nothing to take yet. */
+	z.object({
+		kind: z.literal("pending"),
+		title: z.string(),
+		expiresAt: z.number(),
 	}),
 	z.object({
 		kind: z.literal("upload"),

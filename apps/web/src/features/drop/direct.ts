@@ -9,6 +9,8 @@
 // Data channel "file": the sender sends binary chunks of 64 KiB, then the text "done"; the receiver answers "ok" when it holds
 // every byte. The sender then tells the room (a name and a size, never bytes) so the feed has a "sent directly" line.
 
+import { shownName } from "@neo/shared";
+
 export const ICE_SERVERS = [{ urls: "stun:stun.cloudflare.com:3478" }];
 export const CHUNK_BYTES = 64 * 1024;
 /** Sending pauses above this much unsent data in the channel and goes on below `LOW_WATER`. */
@@ -92,7 +94,7 @@ export function safeName(name: string): string {
 		const code = ch.codePointAt(0) ?? 0;
 		out += code < 32 || ch === "/" || ch === "\\" ? "_" : ch;
 	}
-	return out.slice(0, 200) || "file";
+	return shownName(out.slice(0, 200)) || "file";
 }
 
 const bytesOf = (text: string) => new TextEncoder().encode(text).length;

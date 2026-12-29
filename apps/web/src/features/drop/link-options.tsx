@@ -93,7 +93,7 @@ export function LinkOptionsFields({
 	);
 }
 
-/** The link as made. The address has the token in it and is shown only here. */
+/** The link as made, with its address (which has the token in it). */
 export function LinkCreatedPanel({
 	created,
 	note,
@@ -104,8 +104,7 @@ export function LinkCreatedPanel({
 	return (
 		<>
 			<Banner kind="warn" title="Anyone with this link can open it.">
-				neod keeps only a fingerprint of the link. Copy it now; it is not shown
-				again. You can revoke it any time in Drop, Links.
+				You can copy it again, change it or take it back in Drop.
 			</Banner>
 			<Field label="Link" className="mt16">
 				<CopyField value={created.url} label="Link" />
