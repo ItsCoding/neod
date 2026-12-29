@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
 	type ContainerRecord,
 	createMockHelper,
@@ -12,7 +12,13 @@ import { afterEach, describe, expect, test } from "vitest";
 import { minimalSpec } from "../../../../packages/host/src/contract/vm.contract.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
-import { audit, dataDisk, stack, stackData } from "../db/schema.js";
+import {
+	audit,
+	dataDisk,
+	stack,
+	stackData,
+	stackDataOld,
+} from "../db/schema.js";
 import { DockerStoreNotes } from "../disk/docker-store/notes.js";
 import { listDrives } from "../disk/drives.js";
 import { type CliIo, runNeo } from "./neo.js";
@@ -36,8 +42,12 @@ async function fixture(encryptedSystem = false) {
 	const mock = createMockHelper({ dataStepMs: 0, encryptedSystem });
 	const vm = createMockVm();
 	const running: ContainerRecord[] = [];
+	/** Containers that are there and do not run. */
+	const off: ContainerRecord[] = [];
+	const stacks = join(dir, "stacks");
 	const docker = {
-		containers: async (): Promise<ContainerRecord[]> => running,
+		containers: async (o?: { all?: boolean }): Promise<ContainerRecord[]> =>
+			o?.all ? [...running, ...off] : running,
 	};
 	const calls: string[] = [];
 	const helper: HelperClient = {
@@ -59,11 +69,17 @@ async function fixture(encryptedSystem = false) {
 		out.length = 0;
 		err.length = 0;
 		calls.length = 0;
-		return runNeo(argv, { NEO_DB: path }, io, () => 5, {
-			helper,
-			vm,
-			docker,
-		});
+		return runNeo(
+			argv,
+			{ NEO_DB: path, NEO_STACKS_STATE: stacks },
+			io,
+			() => 5,
+			{
+				helper,
+				vm,
+				docker,
+			},
+		);
 	};
 	/** A disk as the server leaves it: the unit of the helper and the row. */
 	const setUp = async (slot: "disk1" | "disk2", name: string) => {
@@ -106,6 +122,8 @@ async function fixture(encryptedSystem = false) {
 		vm,
 		docker,
 		running,
+		off,
+		stacks,
 		run,
 		setUp,
 		out,
@@ -313,6 +331,75 @@ describe("neo disks", () => {
 			expect(await f.run("disks", "forget", "disk1", "--yes")).toBe(1);
 			expect(f.err.join(" ")).toContain("in use by shop-web-1");
 			f.running.splice(0, 1, at("/srv/disks/disk10/films"));
+			expect(await f.run("disks", "forget", "disk1")).toBe(0);
+		});
+
+		test("an old copy that lies there is named, and one that lies elsewhere is not", async () => {
+			const f = await withApp();
+			f.db.delete(stackData).run();
+			const old = (id: string, place: "disk1" | "disk2") =>
+				f.db
+					.insert(stackDataOld)
+					.values({
+						id,
+						stackId: "s1",
+						stackName: "shop",
+						item: "vol-db-00000001",
+						kind: "volume",
+						key: "db",
+						place,
+						volume: `shop_db.${place}.1`,
+						path: `/srv/disks/${place}/neod/apps/shop/db.1`,
+						bytes: 5,
+						at: 1,
+						why: "moved",
+					})
+					.run();
+			old("0123456789ab", "disk1");
+			old("0123456789ac", "disk2");
+			expect(await f.run("disks", "forget", "disk1")).toBe(1);
+			expect(f.err).toEqual([
+				"Archive has an old copy of db of shop. Look first whether you still need it. To take it off all the same: sudo neo disks forget disk1 --yes",
+			]);
+			expect(await f.run("disks", "forget", "disk1", "--yes")).toBe(0);
+		});
+
+		test("an app that is off and has a folder of the owner's own there is named: by its file, or by what is left of its containers", async () => {
+			const f = await withApp();
+			f.db.delete(stackData).run();
+			f.db.update(stack).set({ id: "0123456789ab" }).run();
+			const file = join(f.stacks, "0123456789ab", "frozen.json");
+			mkdirSync(dirname(file), { recursive: true });
+			const deployed = (source: string) =>
+				writeFileSync(
+					file,
+					JSON.stringify({
+						services: {
+							web: { volumes: [{ type: "bind", source, target: "/x" }] },
+							db: {},
+						},
+					}),
+				);
+			deployed("/srv/disks/disk1/films");
+			expect(await f.run("disks", "forget", "disk1")).toBe(1);
+			expect(f.err.join(" ")).toContain("Archive holds data of stack shop,");
+			deployed("/srv/disks/disk10/films");
+			f.off.push(
+				container({
+					mounts: [
+						{
+							type: "bind",
+							source: "/srv/disks/disk1/films",
+							target: "/x",
+							rw: true,
+							volume: null,
+						},
+					],
+				}),
+			);
+			expect(await f.run("disks", "forget", "disk1")).toBe(1);
+			expect(f.err.join(" ")).toContain("holds data of shop-web-1,");
+			f.off.length = 0;
 			expect(await f.run("disks", "forget", "disk1")).toBe(0);
 		});
 

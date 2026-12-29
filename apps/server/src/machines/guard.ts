@@ -1,7 +1,9 @@
-import { existsSync, statfsSync, statSync } from "node:fs";
-import { dirname } from "node:path";
+import { statfsSync } from "node:fs";
 import { type VmDriver, vmOn } from "@neo/host";
 import { type BoxId, NeoError, type VmPoolName } from "@neo/shared";
+import { DiskRooms, nearestExisting } from "./rooms.js";
+
+export { sharesSpaceAcrossDevices } from "./rooms.js";
 
 /**
  * Gives the reserved space back; safe to call more than once. `progress(writtenBytes)` tells the guard how much of the
@@ -85,6 +87,8 @@ export const permissiveGuard: DiskGuard = {
 export interface Space {
 	capacityBytes: number;
 	availableBytes: number;
+	/** What of it work in flight was promised (`DiskRooms`); nothing when absent. */
+	promisedBytes?: number;
 }
 
 export interface DiskGuardOptions {
@@ -101,13 +105,9 @@ export interface DiskGuardOptions {
 	 * datasets): the places are then assumed to share their space.
 	 */
 	deviceOf?: (path: string) => string | number | undefined;
+	/** The room promised to work in flight, shared with everything else that writes much on a disk. Its own when absent. */
+	rooms?: DiskRooms;
 }
-
-/** `statfs.type` magic numbers of file systems whose sub-volumes have their own device id but one pool of space. */
-const BTRFS_MAGIC = 0x9123683e;
-const ZFS_MAGIC = 0x2fc12fc1;
-export const sharesSpaceAcrossDevices = (fsType: number): boolean =>
-	fsType === BTRFS_MAGIC || fsType === ZFS_MAGIC;
 
 const GIB = 2 ** 30;
 const gib = (bytes: number): string => (bytes / GIB).toFixed(1);
@@ -126,14 +126,12 @@ export function spaceProblem(
 	const reserve = Math.floor((space.capacityBytes * reservePercent) / 100);
 	const free = space.availableBytes - reserved;
 	if (free - bytes >= reserve) return null;
-	return `Not enough free disk space: ${gib(bytes)} GB needed, ${gib(Math.max(free, 0))} GB free, ${gib(reserve)} GB are kept free (Disk > VM reserve ${reservePercent} %)`;
-}
-
-/** The nearest directory that exists: a staging directory is created on the first upload. */
-function nearestExisting(path: string): string {
-	let dir = path;
-	while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir);
-	return dir;
+	// it would fit without the other work: then waiting is all there is to do
+	const wait =
+		reserved > 0 && space.availableBytes - bytes >= reserve
+			? `. Another ${gib(reserved)} GB there are for work that is still going on: try again when it is done`
+			: "";
+	return `Not enough free disk space: ${gib(bytes)} GB needed, ${gib(Math.max(free, 0))} GB free, ${gib(reserve)} GB are kept free (Disk > VM reserve ${reservePercent} %)${wait}`;
 }
 
 function filesystemSpace(path: string): Space {
@@ -144,16 +142,6 @@ function filesystemSpace(path: string): Space {
 	};
 }
 
-function filesystemDevice(path: string): number | undefined {
-	try {
-		const dir = nearestExisting(path);
-		if (sharesSpaceAcrossDevices(statfsSync(dir).type)) return undefined;
-		return statSync(dir).dev;
-	} catch {
-		return undefined;
-	}
-}
-
 /**
  * The real check. A place refuses when `available - reserved - bytes` would drop below `capacity * reserve / 100`
  * (exactly at the reserve is allowed). Creates, disks and snapshots are asked of the pool they go to; uploads of the
@@ -162,17 +150,8 @@ function filesystemDevice(path: string): number | undefined {
  */
 export function createDiskGuard(opts: DiskGuardOptions): DiskGuard {
 	const statfs = opts.statfs ?? filesystemSpace;
-	const deviceOf = opts.deviceOf ?? filesystemDevice;
-	/** Bytes promised to work still in flight, per filesystem. */
-	const reserved = new Map<string, number>();
-
-	/** Places with the same key are one filesystem. An unknown device gets a key of its own and counts as shared. */
-	function keyOf(path: string): { key: string; known: boolean } {
-		const dev = deviceOf(path);
-		return dev === undefined
-			? { key: "unknown", known: false }
-			: { key: `dev:${dev}`, known: true };
-	}
+	const rooms = opts.rooms ?? new DiskRooms(opts.deviceOf);
+	const keyOf = (path: string) => rooms.keyOf(path);
 
 	interface Place {
 		key: string;
@@ -196,7 +175,7 @@ export function createDiskGuard(opts: DiskGuardOptions): DiskGuard {
 			space,
 			bytes,
 			opts.reservePercent(),
-			reserved.get(key) ?? 0,
+			rooms.promised(key),
 		);
 		if (problem) throw new NeoError("CONFLICT", problem);
 	}
@@ -314,11 +293,8 @@ export function createDiskGuard(opts: DiskGuardOptions): DiskGuard {
 		}
 	};
 
-	const addReserved = (key: string, delta: number): void => {
-		const next = (reserved.get(key) ?? 0) + delta;
-		if (next > 0) reserved.set(key, next);
-		else reserved.delete(key);
-	};
+	const addReserved = (key: string, delta: number): void =>
+		rooms.add(key, delta);
 
 	/** Takes the room of `places` (no await between the check and this call) and hands back its release. */
 	function take(places: Place[]): Release {

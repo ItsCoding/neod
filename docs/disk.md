@@ -302,14 +302,21 @@ to do. neod looks every half a minute and connects the disk when it is back; **L
 
 ### When the disk is broken
 
-Copy what can still be read, then replace the drive. neod keeps the disk on the list, so what used it goes on waiting. To go on without it:
+Copy what can still be read. neod keeps the disk on the list, so what used it goes on waiting, and nothing starts on an empty place. To go on
+without it, keep to this order. **Forget the disk last, and set up no new disk before that**: until then neod knows what was on it, and
+keeps the old copies.
 
-1. Docker's images: **Use the system disk again**, on the same page.
-2. `sudo neo disks forget disk1` names what still has its things there. With `--yes` it takes the disk off the list all the same. Only the
+1. Docker's images: **Use the system disk again**, on the same page. Without them no app runs.
+2. **Look at what is left**: the old copies on the **Storage** tab of each app, the old disk files on the machine's page in **Backups**, and
+   the backups themselves. An old copy is the data from before the move, and it may be all there is. Delete none of them now.
+3. **Set up again or restore.** Apps: the four steps in [stack-data.md](stack-data.md), under "When the disk is away". Machines: restore them
+   from their backup; without the data disk they go to the system disk.
+4. **Forget the disk**: `sudo neo disks forget disk1` names what still has its things there: machines and apps, also those that are off, apps
+   with a folder of your own on it, and old copies that lie there. With `--yes` it takes the disk off the list all the same. Only the
    command line can do that.
-3. Restore machines and apps from their backups. Drop then asks for another place.
+5. Drop then asks for another place. Now you can set up a new disk.
 
-The card of a disk that is missing or cannot be connected shows the command of step 2 as well.
+The card of a disk that is missing or cannot be connected says the same and shows the command of step 4.
 
 A disk that you set up afterwards may get the same place (`/srv/disks/disk1`). It is another disk for neod: Drop does not go to it until you
 choose it, with the tick when it is not encrypted, and a stack that waited for the old one is not started on it by itself. Start the stack

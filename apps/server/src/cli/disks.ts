@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { DockerDriver, HelperClient, VmDriver } from "@neo/host";
 import {
 	DataSlot,
@@ -10,9 +12,11 @@ import {
 	dockerStorePath,
 	escapeUnsafeNameChars,
 	NeoError,
+	StackId,
 } from "@neo/shared";
 import { writeAudit } from "../auth/audit.js";
 import type { Db } from "../db/open.js";
+import { stack } from "../db/schema.js";
 import { dropDisk } from "../disk/data-disks/drop.js";
 import { headerShare } from "../disk/data-disks/header-copy.js";
 import { DataDisks } from "../disk/data-disks/service.js";
@@ -28,6 +32,8 @@ import {
 } from "../machines/places.js";
 import { readDropSettings } from "../settings/drop.js";
 import { appsOnDisk } from "../stacks/data/disk-use.js";
+import { pieceName } from "../stacks/data/items.js";
+import { StackDataStore } from "../stacks/data/store.js";
 import { fitsText } from "./disk-keys.js";
 import { EXIT } from "./exit.js";
 
@@ -85,6 +91,8 @@ export async function disksCommand(
 		vm: VmDriver;
 		/** The apps of this server, asked before a disk is forgotten. */
 		docker: Pick<DockerDriver, "containers">;
+		/** Where neod keeps the files each app was deployed with. */
+		stacksState: string;
 		out: (line: string) => void;
 		err: (line: string) => void;
 		now: () => number;
@@ -200,7 +208,22 @@ export async function disksCommand(
 			(await places.usedBy(slot)).filter((name) => name !== UNSEEN_MACHINES),
 		keptOn: (slot) => places.keptOn(slot),
 	});
-	disks.registerUser({ kind: "app", ...appsOnDisk(db, deps.docker) });
+	const apps = appsOnDisk(db, deps.docker);
+	disks.registerUser({
+		kind: "app",
+		...apps,
+		keptOn: async (slot) => [
+			...new Set([
+				...(await apps.keptOn(slot)),
+				...(await appsWithFoldersOn(db, deps, slot)),
+			]),
+		],
+		copiesOn: async (slot) =>
+			new StackDataStore(db)
+				.olds()
+				.filter((old) => old.place === slot)
+				.map((old) => `an old copy of ${pieceName(old)} of ${old.stackName}`),
+	});
 	let store: DockerPlace | undefined;
 	const dockerOn = async (slot: DataSlot) => {
 		store ??= (await deps.helper.call("docker.store.status", {})).place;
@@ -243,6 +266,59 @@ export async function disksCommand(
 	}
 	audit("disk.data.forget", command.slot);
 	return EXIT.done;
+}
+
+/**
+ * The apps that have a folder of the owner's own on the disk, also those that are off: by the file each was deployed with, and by the
+ * containers that are left of it. What cannot be read names nothing.
+ */
+async function appsWithFoldersOn(
+	db: Db,
+	{
+		docker,
+		stacksState,
+	}: { docker: Pick<DockerDriver, "containers">; stacksState: string },
+	slot: DataSlot,
+): Promise<string[]> {
+	const root = dataDiskPath(slot);
+	const isThere = (path: unknown): boolean =>
+		typeof path === "string" && (path === root || path.startsWith(`${root}/`));
+	const names = db
+		.select({ id: stack.id, name: stack.name, box: stack.box })
+		.from(stack)
+		.all()
+		.filter(({ id, box }) => {
+			// an app of another box has nothing on a disk of this server
+			if (box !== "local" || !StackId.safeParse(id).success) return false;
+			try {
+				const model = JSON.parse(
+					readFileSync(join(stacksState, id, "frozen.json"), "utf8"),
+				) as {
+					services?: Record<string, { volumes?: unknown } | null>;
+					volumes?: Record<
+						string,
+						{ driver_opts?: { device?: unknown } | null } | null
+					>;
+				};
+				return (
+					Object.values(model.services ?? {}).some(
+						(s) =>
+							Array.isArray(s?.volumes) &&
+							s.volumes.some((v) => v?.type === "bind" && isThere(v.source)),
+					) ||
+					Object.values(model.volumes ?? {}).some((v) =>
+						isThere(v?.driver_opts?.device),
+					)
+				);
+			} catch {
+				return false;
+			}
+		})
+		.map(({ name }) => `stack ${name}`);
+	const left = (await docker.containers({ all: true }).catch(() => []))
+		.filter((c) => c.mounts?.some((m) => isThere(m.source)))
+		.map((c) => (c.project ? `stack ${c.project}` : c.name));
+	return [...names, ...left];
 }
 
 /** neod itself does the work (it has the jobs and knows the stacks): this asks it, and says what it answered. */

@@ -44,7 +44,7 @@ export function RollbackCard({
 			footer={
 				<Button
 					variant="danger"
-					disabled={copyMissing}
+					disabled={copyMissing || rollback.refused !== undefined}
 					onClick={() => setConfirming(true)}
 				>
 					{`Roll back to ${rollback.version}…`}
@@ -65,6 +65,13 @@ export function RollbackCard({
 					},
 				]}
 			/>
+			{rollback.refused ? (
+				<div className="mt12">
+					<Banner kind="warn" title="Not while things are on a data disk">
+						{`${rollback.refused}.`}
+					</Banner>
+				</div>
+			) : null}
 			{needsCopy ? (
 				<div className="mt12">
 					<Banner

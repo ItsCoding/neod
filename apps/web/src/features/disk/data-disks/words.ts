@@ -27,7 +27,7 @@ export interface DiskWords {
 export function diskWords(disk: DataDiskView, seen: string | null): DiskWords {
 	const lastSeen = seen ? ` neod last saw it ${seen}.` : "";
 	const last = {
-		text: "If the disk is broken for good or does not come back, take it off the list. Run this in the terminal of the server: it says first what still has its things on the disk.",
+		text: "If the disk is broken for good: look at the old copies and backups of what was on it first, and set that up again or restore it. Take the disk off the list last, and set up no new disk before that. This does it in the terminal of the server, and says first what still has its things on the disk:",
 		command: forgetDiskCommand(disk.slot),
 	};
 	if (disk.connecting)

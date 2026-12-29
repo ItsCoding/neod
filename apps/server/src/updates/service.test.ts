@@ -602,6 +602,114 @@ describe("rollback", () => {
 		);
 	});
 
+	const updated = (db: ReturnType<typeof make>["db"], migrations = 31) =>
+		db.$client
+			.prepare(
+				"insert into neo_update (id, kind, from_version, to_version, state, from_migrations, to_migrations, actor, started_at, finished_at) values ('cccccccccccccccc', 'update', ?, ?, 'succeeded', 28, ?, 'o', ?, ?)",
+			)
+			.run(OLD, NEW, migrations, now - 5000, now - 4000);
+
+	test("what an older neod would not know on the data disks refuses the way back, on the page and here", async () => {
+		twoReleases();
+		let why: string | null = "Move this back first: the data of shop";
+		const asked: (string | null)[] = [];
+		const { db, service } = make(
+			{
+				leftBehind: async (copy) => {
+					asked.push(copy);
+					return why;
+				},
+			},
+			{ version: NEW, migrations: 31 },
+		);
+		updated(db);
+		mkdirSync(p("var/backups"), { recursive: true });
+		writeFileSync(p(`var/backups/pre-update-${OLD}.db`), "x", { mode: 0o600 });
+		expect((await service.state()).rollback).toMatchObject({ refused: why });
+		await expect(service.rollback(OLD, true, WHO)).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: why,
+		});
+		expect(asked).toEqual([`pre-update-${OLD}.db`, `pre-update-${OLD}.db`]);
+		expect(service.lastRun()?.kind).toBe("update");
+		expect(calls).toEqual([]);
+		why = null;
+		expect((await service.state()).rollback).not.toHaveProperty("refused");
+		await service.rollback(OLD, true, WHO);
+		await service.settled();
+		expect(calls[0]?.args).toEqual({ release: OLD, restoreDatabase: true });
+	});
+
+	test("something moved to a disk while the database is copied stops it before anything changed", async () => {
+		twoReleases();
+		let asked = 0;
+		const { db, service } = make(
+			{ leftBehind: async () => (++asked > 1 ? "Moved meanwhile" : null) },
+			{ version: NEW, migrations: 31 },
+		);
+		updated(db);
+		mkdirSync(p("var/backups"), { recursive: true });
+		writeFileSync(p(`var/backups/pre-update-${OLD}.db`), "x", { mode: 0o600 });
+		await service.rollback(OLD, true, WHO);
+		await service.settled();
+		expect(calls).toEqual([]);
+		expect(service.lastRun()).toMatchObject({
+			state: "failed",
+			message: "Moved meanwhile",
+		});
+	});
+
+	test("without the database copy nothing is forgotten, so nothing is asked; what cannot be told refuses", async () => {
+		twoReleases(28);
+		const { db, service } = make(
+			{
+				leftBehind: async () => {
+					throw new Error("no answer");
+				},
+			},
+			{ version: NEW, migrations: 28 },
+		);
+		updated(db, 28);
+		mkdirSync(p("var/backups"), { recursive: true });
+		writeFileSync(p(`var/backups/pre-update-${OLD}.db`), "x", { mode: 0o600 });
+		expect((await service.state()).rollback).not.toHaveProperty("refused");
+		await expect(service.rollback(OLD, true, WHO)).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringContaining("neod cannot tell now"),
+		});
+		await service.rollback(OLD, false, WHO);
+		await service.settled();
+		expect(calls[0]?.args).toEqual({ release: OLD, restoreDatabase: false });
+	});
+
+	test.each([
+		["it changed the database and there is a data disk", 31, true, true],
+		["there is no data disk", 31, false, false],
+		["the database is as it was", 28, true, false],
+	])(
+		"after an update that was undone the page and Home say what not to do when %s",
+		async (_what, migrations, disks, says) => {
+			const { db, service } = make({ hasDataDisks: () => disks });
+			updated(db, migrations);
+			expect((await service.state()).careful).toBeUndefined();
+			db.$client.prepare("update neo_update set state = 'rolled-back'").run();
+			const item = service
+				.attention()
+				.find((i) => i.id.startsWith("neo-update-careful"));
+			expect(item?.title ?? null).toBe(
+				says ? "Do not deploy apps until neod is up to date again" : null,
+			);
+			const { careful } = await service.state();
+			if (says) expect(careful).toContain("Until neod is up to date again");
+			else expect(careful).toBeUndefined();
+			// also long after the failed run has left Home
+			now += 30 * 24 * 60 * 60 * 1000;
+			expect(
+				service.attention().some((i) => i.id.startsWith("neo-update-careful")),
+			).toBe(says);
+		},
+	);
+
 	test("after a successful rollback there is no earlier release to offer", async () => {
 		twoReleases(28);
 		activate(OLD, now + 1000);
