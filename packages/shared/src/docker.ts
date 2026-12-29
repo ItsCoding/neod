@@ -137,12 +137,13 @@ export const DockerVolume = z.object({
 		})
 		.nullable(),
 	/**
-	 * neod put an app's data here: `used` by the app, `moved` (an old copy, the app uses a newer one) or `kept` (the app was deleted).
+	 * neod put an app's data here: `used` by the app, `moved` (an old copy, the app uses a newer one), `tried` (the app
+	 * went back from it) or `kept` (the app was deleted).
 	 * `copy`: its id on the list of old copies. Not there for any other volume.
 	 */
 	data: z
 		.object({
-			state: z.enum(["used", "moved", "kept"]),
+			state: z.enum(["used", "moved", "kept", "tried"]),
 			stack: z.string(),
 			name: z.string(),
 			placeName: z.string(),

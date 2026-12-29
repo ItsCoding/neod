@@ -76,12 +76,15 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 					<div className="lrow" key={copy.id}>
 						<Tile icon="archive" />
 						<div className="name-2">
-							<b>Old copy of {copy.name}</b>
+							<b>
+								{copy.why === "tried" ? "Unused copy" : "Old copy"} of{" "}
+								{copy.name}
+							</b>
 							<span>
 								{[
 									placeText(copy.place, places),
 									copy.bytes === null ? null : formatSize(copy.bytes),
-									`moved ${formatWhen(copy.at, Date.now(), timeZone)}`,
+									`${copy.why === "tried" ? "the app went back" : "moved"} ${formatWhen(copy.at, Date.now(), timeZone)}`,
 								]
 									.filter(Boolean)
 									.join(" · ")}
@@ -96,10 +99,12 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 								disabledReason={
 									job ? "Another copy is being deleted" : undefined
 								}
-								aria-label={`Delete the old copy of ${copy.name}`}
+								aria-label={`Delete the ${copy.why === "tried" ? "unused" : "old"} copy of ${copy.name}`}
 								onClick={() => setDeleting({ ...copy, stack: stack.name })}
 							>
-								Delete the old copy
+								{copy.why === "tried"
+									? "Delete the unused copy"
+									: "Delete the old copy"}
 							</Button>
 						)}
 					</div>

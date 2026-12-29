@@ -3,6 +3,7 @@ import {
 	type DataSlot,
 	StackDataId,
 	StackDataKind,
+	StackDataOld,
 	StackDataPlace,
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
@@ -37,7 +38,7 @@ export interface OldRow extends Omit<PlacedRow, "at"> {
 	stackName: string;
 	bytes: number | null;
 	at: number;
-	why: "moved" | "kept";
+	why: StackDataOld["why"];
 }
 
 const toPlaced = (r: typeof stackData.$inferSelect): PlacedRow => ({
@@ -51,7 +52,7 @@ const toOld = (r: typeof stackDataOld.$inferSelect): OldRow => ({
 	item: StackDataId.parse(r.item),
 	kind: StackDataKind.parse(r.kind),
 	place: StackDataPlace.parse(r.place),
-	why: r.why === "kept" ? "kept" : "moved",
+	why: StackDataOld.shape.why.parse(r.why),
 });
 
 export const newOldId = (): string => randomBytes(6).toString("hex");

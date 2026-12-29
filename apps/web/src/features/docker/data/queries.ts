@@ -48,6 +48,8 @@ export function dataText(v: Pick<DockerVolume, "data">): string | null {
 	if (!v.data) return null;
 	const { state, stack, name, placeName } = v.data;
 	if (state === "used") return `${name} of ${stack} · on ${placeName}`;
+	if (state === "tried")
+		return `Unused copy of ${name} of ${stack} · on ${placeName}`;
 	return state === "moved"
 		? `Old copy of ${name} of ${stack} · on ${placeName}`
 		: `Kept from the deleted app ${stack}: ${name} · on ${placeName}`;

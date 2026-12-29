@@ -44,7 +44,9 @@ under **More** you can pick single volumes and folders).
 4. It writes the new places into the override, makes the containers anew and starts what ran before. The app has five minutes to be as
    well as it was.
 
-If anything fails, or neod or the server stops in the middle, the app goes on from its old place and the unfinished copy is removed. Only
+If anything fails, or neod or the server stops in the middle, the app goes on from its old place and the unfinished copy is removed. If
+the app had started on the new copy already, that copy is not removed: the app may have written there. It is on the Storage tab as an
+**unused copy** until you delete it. Only
 when the disk goes away right after the app had started on it does neod wait for the disk: the new copy may hold the newest data then.
 No app ever runs on a partial copy, and no two containers on two copies. An app that was off stays off; whether it runs from the new
 place shows at its next start.

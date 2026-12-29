@@ -193,6 +193,28 @@ describe("the card", () => {
 		expect(await screen.findByText("Deleting…")).toBeTruthy();
 	});
 
+	it("says of a copy the app went back from that it may hold what is nowhere else", async () => {
+		mocks.get.mockResolvedValue(
+			view({
+				old: [{ ...OLD, why: "tried", place: "disk1", placeName: "Films" }],
+			}),
+		);
+		const user = userEvent.setup();
+		show();
+		expect(await screen.findByText("Unused copy of db")).toBeTruthy();
+		await user.click(
+			screen.getByRole("button", { name: "Delete the unused copy of db" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain(
+			"What it wrote here meanwhile is nowhere else",
+		);
+		await user.click(
+			within(dialog).getByRole("button", { name: "Delete the unused copy" }),
+		);
+		expect(mocks.deleteCopy).toHaveBeenCalledWith({ id: OLD.id });
+	});
+
 	it("opens the dialog when a container's menu led here, once", async () => {
 		mocks.hash.value = MOVE_HASH;
 		show();

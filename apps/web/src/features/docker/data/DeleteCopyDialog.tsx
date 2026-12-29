@@ -23,17 +23,20 @@ export function DeleteCopyDialog({
 	onStarted: (jobId: string) => void;
 }) {
 	const size = copy.bytes === null ? "" : ` (${formatSize(copy.bytes)})`;
+	const which = copy.why === "tried" ? "unused" : "old";
 	return (
 		<ConfirmDialog
 			open
 			onOpenChange={(open) => !open && onClose()}
-			title="Delete the old copy?"
+			title={`Delete the ${which} copy?`}
 			danger
-			confirmLabel="Delete the old copy"
+			confirmLabel={`Delete the ${which} copy`}
 			message={
 				copy.why === "moved"
 					? `${copy.name} of ${copy.stack} was moved. Its old copy on ${copy.placeName}${size} is deleted for good. The app does not use it; the data it uses now stays.`
-					: `This is ${copy.name} of the deleted app ${copy.stack}, on ${copy.placeName}${size}. It is the only copy, unless there is a backup. It is deleted for good.`
+					: copy.why === "tried"
+						? `${copy.stack} had started on this copy of ${copy.name} and went back to its old place. What it wrote here meanwhile is nowhere else. The copy on ${copy.placeName}${size} is deleted for good. The data the app uses now stays.`
+						: `This is ${copy.name} of the deleted app ${copy.stack}, on ${copy.placeName}${size}. It is the only copy, unless there is a backup. It is deleted for good.`
 			}
 			onConfirm={async () => {
 				const { jobId } = await trpcClient.stacks.data.deleteCopy.mutate({

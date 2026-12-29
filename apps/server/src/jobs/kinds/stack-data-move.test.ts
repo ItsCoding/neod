@@ -41,21 +41,39 @@ const states = async () =>
 	Object.fromEntries((await rig.containers()).map((c) => [c.service, c.state]));
 const RUNNING = { db: "running", web: "running", idle: "running" };
 
-/** The app is as it was before the move: its old places, all of its data, and nothing left of a copy. */
-async function expectOld(label = ""): Promise<void> {
+/**
+ * The app is as it was before the move: its old places, all of its data, and nothing left of a copy. `tried`: it had started on the
+ * new copies, so they are whole and on the list.
+ */
+async function expectOld(label = "", tried = false): Promise<void> {
 	expect(await rig.mountOf("db", DB), label).toBe(VOLUME);
 	expect(await rig.mountOf("web", "/shared"), label).toBe(VOLUME);
 	expect(await rig.mountOf("web", "/srv/files"), label).toBe(folder());
+	const olds = rig.moves.store.olds();
 	expect(rig.docker.dataTrees.places(), label).toEqual(
-		[folder(), `volume:${VOLUME}`].sort(),
+		[folder(), `volume:${VOLUME}`, ...olds.map((o) => o.path)].sort(),
 	);
 	expect(rig.moves.store.rows(rig.row().id), label).toEqual([]);
-	expect(rig.moves.store.olds(), label).toEqual([]);
+	expect(olds.map((o) => [o.item, o.place, o.why]).sort(), label).toEqual(
+		tried
+			? [
+					[DATA, "disk1", "tried"],
+					[FILES, "disk1", "tried"],
+				].sort()
+			: [],
+	);
+	for (const old of olds)
+		expect(rig.docker.dataTrees.get(old.path ?? "")?.content, label).toBe(
+			old.item === DATA ? "rows" : "pictures",
+		);
 	expect(rig.moves.store.place(rig.row().id), label).toBe("system");
 	expect(
-		(await rig.docker.volumes()).map((v) => v.name),
+		(await rig.docker.volumes())
+			.map((v) => v.name)
+			.filter((n) => n.includes(".disk1."))
+			.sort(),
 		label,
-	).not.toContain(expect.stringContaining(".disk1."));
+	).toEqual(olds.map((o) => o.volume).sort());
 	expect(JSON.stringify(rig.override()), label).not.toContain("/srv/disks");
 	await expectWhole(label);
 }
@@ -327,8 +345,43 @@ describe("a move that fails leaves the app as it was", () => {
 		const job = await rig.move({}, server);
 		expect(job?.state).toBe("failed");
 		expect(job?.message).toContain("goes back to the old one");
+		expect(job?.message).toContain("The new copy stays");
 		expect(await states()).toEqual(RUNNING);
-		await expectOld();
+		await expectOld("", true);
+	});
+
+	test("what an app wrote on its new place before it went back is not lost: that copy stays on the list", async () => {
+		await app();
+		let ups = 0;
+		const server = rig.again(async (name, next) => {
+			const answer = await next();
+			if (name === "compose.up") ups += 1;
+			if (name === "compose.up" && ups === 2) {
+				const db = (await rig.containers()).find((c) => c.service === "db");
+				const at = db?.mounts?.find((m) => m.target === DB);
+				const volume = (await rig.docker.volumes()).find(
+					(v) => v.name === at?.volume,
+				);
+				rig.docker.dataTrees.set(volume?.options.device ?? "", {
+					files: 1,
+					bytes: 10,
+					content: "newer rows",
+				});
+				await rig.docker.containerAction(db?.id ?? "", "stop");
+			}
+			return answer;
+		});
+		const job = await rig.move({}, server);
+		expect(job?.state).toBe("failed");
+		expect(await rig.contentOf("db", DB)).toBe("rows");
+		const kept = rig.moves.store.olds().find((o) => o.item === DATA);
+		expect(kept?.why).toBe("tried");
+		expect(rig.docker.dataTrees.get(kept?.path ?? "")?.content).toBe(
+			"newer rows",
+		);
+		// a look after a restart does not list it twice, and takes nothing
+		await rig.again().moves.recover();
+		expect(rig.moves.store.olds()).toHaveLength(2);
 	});
 
 	for (const lost of ["the call", "only its answer"])
@@ -488,6 +541,12 @@ describe("a cut at any point", () => {
 					}
 					seen.push(name);
 					const label = `cut ${when} call ${n}`;
+					// nothing an app has run on is removed
+					const ran = (await rig.containers()).some(
+						(c) =>
+							c.startedAt !== null &&
+							c.mounts?.some((m) => m.volume?.includes(".disk1.")),
+					);
 					// a new process over the same database and the same host
 					const next = rig.again();
 					await next.h.jobs.startup();
@@ -501,7 +560,10 @@ describe("a cut at any point", () => {
 						await expectNew(label);
 					} else {
 						undone += 1;
-						await expectOld(label);
+						const tried = rig.moves.store.olds().length > 0;
+						if (ran) expect(tried, label).toBe(true);
+						if (!running) expect(tried, label).toBe(false);
+						await expectOld(label, tried);
 					}
 					if (running) expect(await states(), label).toEqual(RUNNING);
 					else

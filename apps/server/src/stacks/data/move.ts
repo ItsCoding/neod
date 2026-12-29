@@ -94,6 +94,11 @@ export const DataMoveNote = z.object({
 	all: z.boolean(),
 	/** The app ran and was stopped for this: it is to run again. */
 	start: z.boolean(),
+	/**
+	 * Written before the app starts on its new place. From then on the new copy may hold what the app wrote last, so no move removes it,
+	 * however it ends.
+	 */
+	ran: z.boolean().default(false),
 	/** What ran, and whether it was well. */
 	before: z.array(z.object({ service: z.string(), well: z.boolean() })),
 	/** `clean`: the app is settled, only an unfinished copy is still to be removed. */
@@ -664,7 +669,7 @@ export class DataMoves {
 
 	/**
 	 * Ends a move by what the app's containers have mounted: "moved" when all of them are on the new copies and the app is as well as it
-	 * was, else "undone" (the app is on its old places and the unfinished copies are removed). Throws when something could not be done
+	 * was, else "undone" (the app is on its old places; the copies are removed, or kept when the app ran on them). Throws when something could not be done
 	 * yet; the note stays then, and it is tried again. `startFailed`: the app was started on the new copies already and did not come up.
 	 */
 	async settle(
@@ -679,7 +684,7 @@ export class DataMoves {
 			if (note.phase === "switch" && (await this.goesOn(row, note, opts, log)))
 				return "moved";
 			await this.back(row, note, log);
-			note = { ...note, phase: "clean", start: false };
+			note = { ...this.latest(note), phase: "clean", start: false };
 			this.notes.put(note);
 			this.dropSaved(this.deps.stacks.layoutOf(row));
 		}
@@ -694,6 +699,10 @@ export class DataMoves {
 			);
 		}
 		return "undone";
+	}
+
+	private latest(note: DataMoveNote): DataMoveNote {
+		return this.notes.list().find((n) => n.jobId === note.jobId) ?? note;
 	}
 
 	/** After the switch: whether the app is on its new places for good. */
@@ -723,6 +732,7 @@ export class DataMoves {
 					throw new NeoError("UNAVAILABLE", away);
 				return false;
 			}
+			this.notes.put({ ...note, ran: true });
 			if (!(await this.startUp(row, note, log))) return false;
 		}
 		this.finish(row, note);
@@ -792,6 +802,9 @@ export class DataMoves {
 			note.items.some((i) => i.to !== null && hasMounted(c, i.to));
 		if (note.phase === "switch") this.putOverrideBack(layout);
 		const made = (await this.containers(note.stack)).filter(isNew);
+		// also when somebody started it by hand
+		if (made.some((c) => c.startedAt !== null))
+			this.notes.put({ ...this.latest(note), ran: true });
 		if (made.some(runs)) await this.stop(row, log);
 		const away =
 			note.start || made.length > 0
@@ -811,8 +824,12 @@ export class DataMoves {
 			);
 	}
 
-	/** Removes the copies a move did not finish: only what it made itself, and nothing that is mounted or in use. */
+	/**
+	 * Removes the copies a move did not finish: only what it made itself, and nothing that is mounted or in use. What the app ran on goes
+	 * on the list of old copies instead: only the owner knows whether anything in it matters.
+	 */
 	private async clean(note: DataMoveNote): Promise<void> {
+		if (note.ran) return this.keepTried(note);
 		const all = await this.deps.docker.containers({ all: true });
 		const used = this.store.allRows();
 		for (const { to } of note.items) {
@@ -824,6 +841,30 @@ export class DataMoves {
 				continue;
 			await this.removeEnd(to, note.jobId);
 		}
+	}
+
+	private keepTried(note: DataMoveNote): void {
+		const at = this.deps.clock();
+		this.store.together(() => {
+			for (const { id, kind, key, to, bytes, there } of note.items)
+				if (to?.made)
+					this.store.putOld({
+						id: newOldId(),
+						stackId: note.stackId,
+						stackName: note.stack,
+						item: id,
+						kind,
+						key,
+						place: to.place,
+						volume: to.volume,
+						path: to.path,
+						bytes: there ? bytes : null,
+						at,
+						why: "tried",
+					});
+			// with the end of the note: a second look finds nothing left to list
+			this.notes.drop(note.jobId);
+		});
 	}
 
 	/** Removes a copy: Docker's volume, and on a data disk its folder. */
@@ -845,6 +886,18 @@ export class DataMoves {
 				jobId,
 				...(signal ? { signal } : {}),
 			});
+	}
+
+	/** For the end of a sentence: that a copy the app had started on is still there. */
+	triedText(note: Pick<DataMoveNote, "stackId" | "since">): string {
+		return this.store
+			.olds()
+			.some(
+				(o) =>
+					o.stackId === note.stackId && o.why === "tried" && o.at >= note.since,
+			)
+			? ". It had started on the new copy, so that copy stays on its Storage tab until you delete it"
+			: "";
 	}
 
 	// ---- after a restart ----
@@ -878,7 +931,7 @@ export class DataMoves {
 							note.stack,
 							end === "moved"
 								? `The move to ${this.nameOf(note.to)} was cut off at its end. The app is on its new place`
-								: `The move to ${this.nameOf(note.to)} was cut off. The app is on its old place, as it was`,
+								: `The move to ${this.nameOf(note.to)} was cut off. The app is on its old place, as it was${this.triedText(note)}`,
 						);
 				} catch (error) {
 					this.deps.onError(

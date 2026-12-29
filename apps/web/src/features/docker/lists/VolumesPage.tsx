@@ -165,7 +165,7 @@ export function VolumesPage() {
 			name: data.name,
 			placeName: data.placeName,
 			bytes: copies.find((c) => c.id === data.copy)?.bytes ?? null,
-			why: data.state === "kept" ? "kept" : "moved",
+			why: data.state === "used" ? "moved" : data.state,
 		};
 	};
 	const q = query.trim().toLowerCase();

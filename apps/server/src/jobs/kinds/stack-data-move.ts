@@ -145,6 +145,7 @@ async function moveData(
 			to: p.to,
 			all: p.all,
 			start: ran.length > 0,
+			ran: false,
 			before: ran.map((c) => ({
 				service: c.service ?? "",
 				well:
@@ -252,11 +253,11 @@ async function moveData(
 		if (note.start) {
 			if (p.running) step(copyStep + 3);
 			ctx.progress(null, `Starting ${p.stack}`);
-			if (!(await moves.startUp(row, note, log))) {
+			if (!(await moves.startUp(row, keep({ ran: true }), log))) {
 				startFailed = true;
 				throw new NeoError(
 					"CONFLICT",
-					`${p.stack} did not come up on its new place, so it goes back to the old one`,
+					`${p.stack} did not come up on its new place, so it goes back to the old one. The new copy stays on its Storage tab until you delete it`,
 				);
 			}
 		}

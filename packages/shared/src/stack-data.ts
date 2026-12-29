@@ -110,7 +110,7 @@ export const StackDataFixed = z.strictObject({
 export type StackDataFixed = z.infer<typeof StackDataFixed>;
 
 export const StackDataOldId = z.string().regex(/^[a-z0-9]{12}$/);
-/** A copy no app uses any more. It is whole, and stays until the owner deletes it. */
+/** A copy no app uses. It stays until the owner deletes it. */
 export const StackDataOld = z.strictObject({
 	id: StackDataOldId,
 	name: z.string(),
@@ -119,8 +119,11 @@ export const StackDataOld = z.strictObject({
 	/** What it takes; null where nobody has counted. */
 	bytes: z.number().nonnegative().nullable(),
 	at: z.number(),
-	/** `moved`: the app uses a newer copy. `kept`: the app was deleted and its data was not. */
-	why: z.enum(["moved", "kept"]),
+	/**
+	 * `moved`: the app uses a newer copy. `kept`: the app was deleted and its data was not. `tried`: a move went back after the app had
+	 * started on this copy, so what it wrote there meanwhile is nowhere else.
+	 */
+	why: z.enum(["moved", "kept", "tried"]),
 });
 export type StackDataOld = z.infer<typeof StackDataOld>;
 
