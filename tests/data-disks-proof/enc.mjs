@@ -297,8 +297,9 @@ findmnt ${PLACE} || echo 'nothing is mounted'; systemctl is-active proof-writer 
 			emptyPlace(vm);
 			assert.equal(vm.sh(`cryptsetup luksUUID ${KEYS}/disk1.header`), id);
 			vm.sh(`systemctl stop srv-disks-disk1.mount neo-data-disk-open@disk1.service
-cryptsetup luksHeaderRestore --batch-mode ${part} --header-backup-file ${KEYS}/disk1.header
-systemctl start srv-disks-disk1.mount`);
+cryptsetup luksHeaderRestore --batch-mode ${part} --header-backup-file ${KEYS}/disk1.header`);
+			// "Look again" and "Use again" are this call
+			vm.neod("mutate", "disk.data.retry", { slot: "disk1" });
 			waitState(vm, "ready");
 			whole(vm, part, { file: "of the owner" });
 		},
@@ -749,9 +750,8 @@ rm ${KEYS}/disk1.header; sudo -u neo cp '${copy}' /tmp/copy`);
 			group.note(`${read.code} ${read.out}${read.err}`);
 			assert.equal(read.code, 0);
 			vm.sh(
-				`cryptsetup luksHeaderRestore --batch-mode ${part} --header-backup-file /root/disk1.header; systemctl start srv-disks-disk1.mount`,
+				`cryptsetup luksHeaderRestore --batch-mode ${part} --header-backup-file /root/disk1.header`,
 			);
-			// "Use again": the list says "ready" as soon as it is mounted, but the mark of "Stop using" would keep it off after a restart
 			vm.neod("mutate", "disk.data.retry", { slot: "disk1" });
 			waitState(vm, "ready");
 			assert.equal(vm.sh(`cat ${PLACE}/proof.txt`), "of the owner");
