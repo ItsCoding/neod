@@ -75,6 +75,8 @@ export const DockerStoreStatus = z.strictObject({
 	held: z.boolean(),
 	/** Whole stores nothing uses: what a move left behind. */
 	copies: z.array(DockerPlace).max(DOCKER_PLACES.length),
+	/** Where something unfinished or half deleted lies: nothing can be copied there before it is gone. */
+	rests: z.array(DockerPlace).max(DOCKER_PLACES.length),
 	/** The one on the system disk has every container there is now: it can be used again as it is. */
 	oldFits: z.boolean(),
 	problem: DockerStoreProblem.nullable(),

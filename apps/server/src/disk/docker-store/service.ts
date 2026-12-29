@@ -35,6 +35,8 @@ const LOOK_MS = 30_000;
 /** How long a disk has to be ready again before Docker is started on it (as for apps on a data disk). */
 const BACK_AFTER_MS = 29_000;
 const SIZE_FOR_MS = 10 * 60_000;
+/** An app that falls over does so in its first seconds. */
+const STEADY_MS = 8000;
 /** After what a move left could not be deleted. */
 const TIDY_AGAIN_MS = 10 * 60_000;
 /** A container that restarted so shortly before a move is not one the move can be judged by. */
@@ -81,6 +83,8 @@ export interface DockerStoreDeps {
 	/** How long the containers may take until they run again, and how often that is looked at. */
 	backWaitMs?: number;
 	pollMs?: number;
+	/** How long after they all ran it is looked at again. */
+	steadyMs?: number;
 }
 
 /** Where a move leaves the old copy. */
@@ -106,6 +110,8 @@ export class DockerStore implements DiskUse {
 	private busy = false;
 	private tidying: Promise<void> | null = null;
 	private tidyAfter = 0;
+	/** The job of a move only deletes what an earlier one left: every app runs, and nothing has to wait for it. */
+	private clearing = false;
 	/** `useSystem` is at work. */
 	private leaving = false;
 	private readonly sizes = new Map<
@@ -339,7 +345,7 @@ export class DockerStore implements DiskUse {
 
 	/** Why nothing of neod may use Docker now, or null. As of the last look: it is asked before every call. */
 	held(): string | null {
-		if (this.moving()) return MOVING;
+		if (this.moving() && !this.clearing) return MOVING;
 		const { move, leaving } = this.notes.read();
 		if (move) return SETTLING;
 		if (leaving) return "Docker is being started on the system disk again";
@@ -670,6 +676,7 @@ export class DockerStore implements DiskUse {
 			(isDataPlace(to) ? await this.refusedAway(before) : null) ??
 			(before.copies.includes(to) ? COPY_THERE : null);
 		if (no) throw new NeoError("CONFLICT", no);
+		await this.clear(ctx, to);
 		const { bytes } = DockerStoreMeasured.parse(
 			await helper.call("docker.store.measure", { place: from }),
 		);
@@ -687,11 +694,6 @@ export class DockerStore implements DiskUse {
 		if (full) throw new NeoError("CONFLICT", full);
 		const other = this.otherWork();
 		if (other) throw new NeoError("CONFLICT", other);
-		// what an earlier move left is in the way of the copy: gone before anything is stopped
-		if (this.notes.read().tidy)
-			ctx.progress(null, "Deleting what an earlier move left");
-		await helper.call("docker.store.discard", {});
-		this.notes.change({ tidy: false });
 		const [containers, images] = await Promise.all([
 			this.deps.docker.containers({ all: true }),
 			this.deps.docker.images(),
@@ -766,6 +768,44 @@ export class DockerStore implements DiskUse {
 		this.sizes.set(to, { bytes, at: this.deps.clock() });
 		await this.look().catch(() => {});
 		ctx.log(`The old copy stays on ${fromName} until you delete it.`);
+	}
+
+	/**
+	 * What an earlier move left is gone before anything is stopped. When it cannot be deleted, only a move to that very disk is refused: any
+	 * other goes on, and it is tried again afterwards.
+	 */
+	private async clear(
+		ctx: JobContext<DockerStoreMoveParams>,
+		to: DockerPlace,
+	): Promise<void> {
+		if (this.notes.read().tidy)
+			ctx.progress(null, "Deleting what an earlier move left");
+		this.clearing = true;
+		try {
+			await this.deps.helper.call(
+				"docker.store.discard",
+				{},
+				{ signal: ctx.signal },
+			);
+			this.notes.change({ tidy: false });
+		} catch (error) {
+			ctx.signal.throwIfAborted();
+			const { rests } = await this.status();
+			if (rests.includes(to)) throw error;
+			const disks = (await this.deps.disks()?.list())?.disks ?? [];
+			const where = rests.map((place) =>
+				place === "system"
+					? SYSTEM
+					: (disks.find((d) => d.slot === place)?.name ?? place),
+			);
+			this.notes.change({ tidy: true });
+			ctx.log(
+				`What an earlier move left${where.length > 0 ? ` on ${where.join(", ")}` : ""} could not be deleted: ${messageOf(error)}. neod tries it again later.`,
+			);
+		} finally {
+			this.clearing = false;
+		}
+		ctx.signal.throwIfAborted();
 	}
 
 	/**
@@ -870,14 +910,19 @@ export class DockerStore implements DiskUse {
 	}
 
 	/**
-	 * Starts the containers that ran before and waits for them. Which of them do not run, each with its reason, or null. A shaky one is
-	 * started as well and not waited for.
+	 * Starts the containers that ran before and waits until they run, at two looks some seconds apart and with no restart in between. Which
+	 * of them do not, each with its reason, or null. A shaky one is started as well and not waited for.
 	 */
 	private async startThem(
 		ids: readonly string[],
 		note: Partial<Pick<MoveNote, "containers" | "shaky">> = {},
 	): Promise<string | null> {
+		if (ids.length === 0) return null;
 		const until = this.deps.clock() + (this.deps.backWaitMs ?? 3 * 60_000);
+		const wait = (ms: number) =>
+			new Promise((resolve) => setTimeout(resolve, ms));
+		/** How often each had restarted when all of them ran; null while one does not. */
+		let ran: Map<string, number> | null = null;
 		const names = new Map(note.containers?.map((c) => [c.id, c.name]));
 		const shaky = new Set(note.shaky);
 		/** The ones that were told to start, and what Docker said when it refused. */
@@ -901,13 +946,17 @@ export class DockerStore implements DiskUse {
 				if (said !== null) this.deps.log(`${c.name}: ${said}`);
 			}
 			const missed = waiting.filter((c) => !shaky.has(c.id));
-			if (missed.length === 0) return null;
-			if (this.deps.clock() >= until)
-				return missed
+			const judged = now.filter((c) => ids.includes(c.id) && !shaky.has(c.id));
+			const again = judged.filter(
+				(c) => c.restartCount > (ran?.get(c.id) ?? c.restartCount),
+			);
+			if (ran && missed.length + again.length === 0) return null;
+			if (this.deps.clock() >= until && missed.length + again.length > 0)
+				return (missed.length > 0 ? missed : again)
 					.map((c) => {
 						const reason =
 							tried.get(c.id) ??
-							(c.state === "restarting"
+							(c.state === "restarting" || c.state === "running"
 								? "it stops and restarts over and over"
 								: c.exitCode === null
 									? `it is ${c.state}`
@@ -915,8 +964,12 @@ export class DockerStore implements DiskUse {
 						return `${names.get(c.id) ?? c.name} did not start again: ${reason}`;
 					})
 					.join("; ");
-			await new Promise((resolve) =>
-				setTimeout(resolve, this.deps.pollMs ?? 2000),
+			ran =
+				missed.length === 0
+					? new Map(judged.map((c) => [c.id, c.restartCount]))
+					: null;
+			await wait(
+				ran ? (this.deps.steadyMs ?? STEADY_MS) : (this.deps.pollMs ?? 2000),
 			);
 		}
 	}

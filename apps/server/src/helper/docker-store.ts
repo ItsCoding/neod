@@ -969,6 +969,7 @@ export function createDockerStoreModule(
 						: look.store && look.place !== place,
 				)
 				.map((look) => look.place),
+			rests: found.filter((look) => look.rest).map((look) => look.place),
 			oldFits:
 				place !== "system" &&
 				system !== undefined &&

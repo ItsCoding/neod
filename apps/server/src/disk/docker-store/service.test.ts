@@ -1,6 +1,6 @@
 import { type DockerPlace, NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { Cut, GB, type Rig, storeRig } from "./rig.js";
+import { Cut, GB, JOB, type Rig, storeRig } from "./rig.js";
 
 // The move of Docker's images, there and back, and every place it can be cut at.
 
@@ -46,8 +46,8 @@ describe("a move", () => {
 		settled("disk1");
 		expect(rig.host.calls.filter((c) => c.startsWith("docker."))).toEqual([
 			"docker.store.status",
-			"docker.store.measure",
 			"docker.store.discard",
+			"docker.store.measure",
 			"docker.store.stop",
 			"docker.store.copy",
 			"docker.store.switch",
@@ -197,6 +197,71 @@ describe("a move", () => {
 			settled("system");
 		},
 	);
+
+	test("a broken disk that is no part of it does not stop a move", async () => {
+		onDisk();
+		const { host } = rig;
+		host.deadDisk2 = true;
+		const store = rig.neod();
+		store.notes.change({ tidy: true });
+		await rig.run(store, BACK);
+		expect(host.place).toBe("system");
+		expect(host.up2()).toEqual(BEFORE);
+		expect(host.wrong).toEqual([]);
+		expect(rig.lines.join("\n")).toMatch(/left on disk2 could not be deleted/);
+		// and it is still to be done
+		expect(store.notes.read().tidy).toBe(true);
+	});
+
+	test("while an earlier rest is deleted the apps and neod's own work go on, and it can be stopped", async () => {
+		const { host } = rig;
+		const store = rig.neod();
+		rig.jobs.active.push({ id: JOB, kind: "docker.images-move", params: {} });
+		const stop = new AbortController();
+		let held: string | null = "not asked";
+		host.ops["docker.store.discard"] = (_, opts) => {
+			held = store.held();
+			stop.abort();
+			opts?.signal?.throwIfAborted();
+			return { ok: true };
+		};
+		await expect(rig.run(store, {}, stop.signal)).rejects.toThrow(/abort/i);
+		expect(held).toBe(null);
+		expect(store.held()).toMatch(/being moved/);
+		expect(host.calls).not.toContain("docker.store.stop");
+	});
+
+	test("work with Docker that began meanwhile goes first", async () => {
+		const { host } = rig;
+		host.ops["docker.store.discard"] = () => {
+			rig.jobs.active.push({ id: "x", kind: "volume.backup", params: {} });
+			return { ok: true };
+		};
+		await expect(rig.run(rig.neod())).rejects.toThrow(/Another job/);
+		expect(host.calls).not.toContain("docker.store.stop");
+	});
+
+	test("an app that runs at the first look and has fallen over at the second does not run", async () => {
+		rig.host.falls = { id: "a1", times: 1000 };
+		await expect(rig.run(rig.neod())).rejects.toThrow(
+			/web \(shop\) did not start again: it ended with code 1/,
+		);
+		settled("system");
+	});
+
+	test("one that Docker restarts again and again is not taken for one that runs", async () => {
+		const { host } = rig;
+		const list = host.docker.containers.bind(host.docker);
+		host.docker.containers = async (filter) => {
+			if (host.place === "disk1")
+				for (const c of host.containers) if (c.id === "a1") c.restartCount += 1;
+			return list(filter);
+		};
+		await expect(rig.run(rig.neod())).rejects.toThrow(
+			/web \(shop\) did not start again: it stops and restarts/,
+		);
+		settled("system");
+	});
 
 	test("a removal that takes an hour keeps nothing else waiting", async () => {
 		const { host } = rig;

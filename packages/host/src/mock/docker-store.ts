@@ -64,6 +64,7 @@ export function createMockDockerStore(opts: {
 				inPlace,
 				held,
 				copies: ["system" as const, ...DATA_SLOTS].filter((p) => copies.has(p)),
+				rests: [],
 				oldFits: place !== "system" && copies.has("system"),
 				problem: null,
 			};
