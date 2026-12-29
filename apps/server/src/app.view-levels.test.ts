@@ -1094,6 +1094,7 @@ const INPUT: Record<string, () => unknown> = {
 	"sshServers.vscode": sshServer,
 	"stacks.sleep.get": stack,
 	"stacks.get": stack,
+	"stacks.data.get": stack,
 	"stacks.filesStatus": stack,
 	"stacks.directoryFolder": stack,
 	"stacks.filesRestorePlan": () => ({ name: "seeded", rev: 1 }),

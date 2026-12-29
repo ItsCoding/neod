@@ -243,6 +243,8 @@ const KINDS_OF: Array<[readonly AppId[], readonly JobKind[]]> = [
 			"catalog.refresh",
 			"catalog.folder",
 			"stack.deploy",
+			"stack.data-move",
+			"stack.data-delete",
 			"stack.action",
 			"stack.delete",
 			"stack.apply",
