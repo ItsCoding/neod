@@ -280,7 +280,9 @@ upto(); s.sendall(sys.argv[2].encode()+b"\\n"); sys.stdout.write(upto().decode(e
 		for (
 			let tries = 0;
 			tries < 36 &&
-			/^Another job works with Docker or a disk now/.test(r.error);
+			/^Another job works with Docker or a disk now|^neo-helper is busy/.test(
+				r.error,
+			);
 			tries++
 		) {
 			pause(5000);
