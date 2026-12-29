@@ -6,20 +6,25 @@
 #               Both images are artifacts named after what they are made of; a run with the same sources takes those of an earlier run.
 #   proof       one job per group of cases (tests/data-disks-proof/groups.txt), each on its own copy.
 #
-# It runs on a push to test/data-disks-real only. No secrets: everything the guests use is a test value (a throwaway ssh key for localhost, a
-# made-up owner password). A newer push ends an older run.
+# It is started by hand only (about three hours of runner time for all groups):
+#   gh workflow run data-disks-proof.yml --ref <branch> [-f groups='apps docker']
+# No secrets: everything the guests use is a test value (a throwaway ssh key for localhost, a made-up owner password). A second start for the
+# same branch ends the first.
 
 name: Data disks proof
 
 on:
-  push:
-    branches: ["test/data-disks-real"]
+  workflow_dispatch:
+    inputs:
+      groups:
+        description: "Groups, with a space between them (empty: all of tests/data-disks-proof/groups.txt)"
+        type: string
+        default: ""
 
 permissions: {}
 
 concurrency:
-  # a push replaces the run before it; one that says [beside] runs other groups and leaves that run alone
-  group: data-disks-proof-${{ contains(github.event.head_commit.message, '[beside]') && github.sha || github.ref }}
+  group: data-disks-proof-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -48,19 +53,22 @@ jobs:
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          WANTED: ${{ inputs.groups }}
         run: |
           set -euo pipefail
-          groups="$(grep -v '^#' tests/data-disks-proof/groups.txt | jq -Rnc '[inputs | select(length > 0 and . != "dev-target" and . != "update")]')"
+          [[ "$WANTED" =~ ^[a-z\ -]*$ ]] || { echo "::error::groups: small letters, - and spaces only"; exit 1; }
+          list="$(if [ -n "${WANTED// /}" ]; then tr -s ' ' '\n' <<<"$WANTED"; else grep -v '^#' tests/data-disks-proof/groups.txt; fi)"
+          groups="$(jq -Rnc '[inputs | select(length > 0 and . != "dev-target" and . != "update")]' <<<"$list")"
           # what the images are made of
           sources="$(git ls-tree -r HEAD -- apps packages install scripts package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json tests/apparmor-proof/run.sh | grep -v '\.test\.ts')"
           key() { sha256sum | cut -c1-16; }
-          made() { gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$1" --jq '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty'; }
+          made() { gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$1" --jq '[.artifacts[] | select((.expired | not) and .workflow_run.head_repository_id == .workflow_run.repository_id)][0].workflow_run.id // empty'; }
           name="data-disks-plain-$({ echo "$sources"; sed -n '/^function plain/,/^}/p' tests/data-disks-proof/base.mjs; } | key)"
           encrypted="data-disks-encrypted-$({ echo "$name"; sed -n '/^function encrypted/,/^}/p' tests/data-disks-proof/base.mjs; } | key)"
           {
             echo "groups=$groups"
-            echo "dev_target=$(grep -qx dev-target tests/data-disks-proof/groups.txt && echo yes || true)"
-            echo "update=$(grep -qx update tests/data-disks-proof/groups.txt && echo yes || true)"
+            echo "dev_target=$(grep -qx dev-target <<<"$list" && echo yes || true)"
+            echo "update=$(grep -qx update <<<"$list" && echo yes || true)"
             echo "name=$name"
             echo "run=$(made "$name")"
             echo "encrypted_name=$encrypted"
