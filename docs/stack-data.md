@@ -75,7 +75,7 @@ itself, five times a minute apart; after that the move is ended (see below), and
 **After a power cut** neod looks at the move when it starts, starts what ran before and waits up to five minutes for it. When the cut came
 while Docker was replacing a container of the app, its container may keep a name with 12 characters in front, like `0123456789ab_app-db-1`.
 The app runs with its data, and the next deploy that makes the container again gives it its usual name. Should a service stay down, press
-Start when neod is done with the move. A move neod cannot finish does not hold the app for ever: after five tries, a minute apart, it is
+Start when neod is done with the move. A service that was paused in between runs again. A move neod cannot finish does not hold the app for ever: after five tries, a minute apart, it is
 ended; a try while Docker does not answer does not count. Nothing is deleted. The app keeps the place its containers have, the other copy is
 on the Storage tab, which also says where the app ran last when neod knows it, neod's log says that the move was ended, and the app can be
 started, stopped, deployed, restored and deleted.
