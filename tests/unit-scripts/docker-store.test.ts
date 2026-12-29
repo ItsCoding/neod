@@ -313,16 +313,74 @@ describe("with the state lock", () => {
 });
 
 describe("an empty store", () => {
-	test("what lies on the system disk is set aside; with an older copy there nothing is mixed", () => {
+	test("what lies on the system disk is set aside, and again nothing changes", () => {
 		expect(run("aside").status).toBe(0);
 		expect(readdirSync(at("var/lib/containerd"))).toEqual([]);
 		expect(readdirSync(at("var/lib/containerd.neo-old"))).toEqual([
 			"from-before",
 		]);
 		expect(run("aside").status).toBe(0);
-		store("var/lib/containerd", "again");
+		expect(readdirSync(at("var/lib")).sort()).toEqual([
+			"containerd",
+			"containerd.neo-old",
+		]);
+	});
+});
+
+describe("two whole stores on the system disk", () => {
+	const names = () =>
+		Object.fromEntries(
+			readdirSync(at("var/lib")).map((n) => [
+				n.replace("containerd", "") || "in use",
+				readdirSync(at(`var/lib/${n}`)).join(),
+			]),
+		);
+	beforeEach(() => store("var/lib/containerd.neo-old", "older"));
+
+	test("the later one is the one in use: going back keeps both and says which is which", () => {
+		const r = run("back", "old");
+		expect(r.status, r.stderr).toBe(0);
+		expect(names()).toEqual({ "in use": "from-before", ".neo-old": "older" });
+		expect(r.stdout).toMatch(
+			/lib\/containerd is the one in use.*older copy.*containerd\.neo-old.*kept/,
+		);
+	});
+	test.each(["aside", "up"])(
+		"%s keeps the older copy under a third name and goes on",
+		(verb) => {
+			const r = verb === "up" ? up() : run("aside");
+			expect(r.status, r.stderr).toBe(0);
+			expect(names()).toEqual({
+				"in use": "",
+				".neo-old": "from-before",
+				".neo-older": "older",
+			});
+			expect(r.stdout).toMatch(/older copy.*is now.*containerd\.neo-older/);
+		},
+	);
+	test("a cut between the two names is finished by the next run", () => {
+		writeFileSync(at("exchange-fails"), "");
 		expect(run("aside").status).toBe(1);
-		expect(readdirSync(at("var/lib/containerd"))).toEqual(["again"]);
+		rmSync(at("exchange-fails"));
+		expect(names()["in use"]).toBe("from-before");
+		expect(run("aside").status).toBe(0);
+		expect(names()).toEqual({
+			"in use": "",
+			".neo-old": "from-before",
+			".neo-older": "older",
+		});
+	});
+	test("a third one is never mixed in: the data disk is used, and an empty store is refused with the names", () => {
+		store("var/lib/containerd.neo-older", "oldest");
+		const r = run("aside");
+		expect(r.status).toBe(1);
+		expect(r.stderr).toMatch(/containerd\.neo-old.*containerd\.neo-older/);
+		expect(up().status).toBe(0);
+		expect(names()).toEqual({
+			"in use": "from-before",
+			".neo-old": "older",
+			".neo-older": "oldest",
+		});
 	});
 });
 
@@ -357,10 +415,10 @@ describe("back to the system disk", () => {
 		expect(readdirSync(at("var/lib/containerd"))).toEqual(["from-before"]);
 	});
 	test("nothing is overwritten, a link is not followed, and an empty store is no store to go back to", () => {
-		store("var/lib/containerd.neo-old", "older");
-		expect(run("back", "old").status).toBe(1);
+		store("var/lib/containerd.neo-new", "newer");
+		expect(run("back", "new").status).toBe(1);
 		expect(readdirSync(at("var/lib/containerd"))).toEqual(["from-before"]);
-		rmSync(at("var/lib/containerd.neo-old"), { recursive: true });
+		rmSync(at("var/lib/containerd.neo-new"), { recursive: true });
 		symlinkSync(at("srv"), at("var/lib/containerd.neo-old"));
 		expect(run("back", "old").status).toBe(1);
 		rmSync(at("var/lib/containerd.neo-old"));

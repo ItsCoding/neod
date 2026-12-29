@@ -13,7 +13,8 @@
 #
 # The store of the system disk lies in $BASE/containerd: /var/lib, or its place on the encrypted volume. `up` sets it aside as
 # containerd.neo-old by an exchange of the two names, so there is a folder containerd at every moment (binds.sh refuses a volume that lost one).
-# Nothing here removes a file: only empty folders go.
+# Nothing here removes a file: only empty folders go. With an older copy there already, that one becomes containerd.neo-older: the note beside them
+# (which containers there were) is always about the one that was in use last.
 #
 # NEO_DOCKER_STORE_ROOT is put in front of the absolute paths by tests only.
 set -euo pipefail
@@ -84,12 +85,19 @@ exchange() {
 
 # The store of the system disk, from before the move, gets a name of its own. A folder that is empty is what that leaves.
 set_aside() {
-	local here="$BASE/containerd" old="$BASE/containerd.neo-old"
+	local here="$BASE/containerd" old="$BASE/containerd.neo-old" older="$BASE/containerd.neo-older"
 	! empty "$here" || return 0
 	if [ ! -e "$old" ] && [ ! -L "$old" ]; then mkdir -m 0700 -- "$old"; fi
-	if ! own_dir "$old" || ! empty "$old"; then
-		say "$here is not empty and there is an older copy at $old: both are left as they are"
-		return 0
+	own_dir "$old" || die "$old is not a folder of root"
+	if ! empty "$old"; then
+		if [ -e "$older" ] || [ -L "$older" ]; then
+			say "$here is not empty, and there are older copies at $old and $older: all are left as they are"
+			return 0
+		fi
+		mv -T -- "$old" "$older" || die "could not rename $old"
+		sync -f "$BASE"
+		say "the older copy $old is now $older"
+		mkdir -m 0700 -- "$old"
 	fi
 	chmod --reference="$here" -- "$old"
 	exchange "$old" "$here"
@@ -155,7 +163,8 @@ cmd_aside() {
 	top="$(top_at "$STORE")"
 	[ "${top#* }" != "$INSIDE" ] || die "$STORE still shows the data disk"
 	set_aside
-	empty "$BASE/containerd" || die "$BASE/containerd could not be set aside"
+	empty "$BASE/containerd" ||
+		die "$BASE/containerd could not be set aside: there are older copies at $BASE/containerd.neo-old and $BASE/containerd.neo-older. Delete those you do not need"
 }
 
 # Safe to repeat: a cut leaves either the copy under its own name, or the copy in place and an empty folder beside it.
@@ -168,6 +177,11 @@ cmd_back() {
 	if [ -e "$copy" ] || [ -L "$copy" ]; then
 		own_dir "$copy" || die "$copy is not a folder of root"
 		if ! empty "$copy"; then
+			# nothing set the store aside since it was in use here, so it is the later one of the two
+			if [ "$1" = old ] && ! empty "$here"; then
+				say "$here is the one in use; the older copy at $copy is kept"
+				return 0
+			fi
 			empty "$here" || die "$here is not empty: nothing was changed"
 			exchange "$copy" "$here"
 			bind_state_again
