@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderNative } from "@/test/render-native";
 import { checkRoom } from "./CreateRoomDialog";
+import { resetDraft } from "./draft";
 import { initialChoices } from "./link-options";
 import { QrCode } from "./QrCode";
 import { qrModel } from "./qr";
@@ -32,10 +33,14 @@ const api = vi.hoisted(() => ({
 			remove: { mutate: vi.fn() },
 		},
 		settings: { get: { query: vi.fn() } },
+		links: { list: { query: vi.fn() } },
 		rooms: {
 			list: { query: vi.fn() },
 			create: { mutate: vi.fn() },
 			close: { mutate: vi.fn() },
+			update: { mutate: vi.fn() },
+			forget: { mutate: vi.fn() },
+			address: { mutate: vi.fn() },
 			post: { mutate: vi.fn() },
 			watch: { subscribe: vi.fn() },
 			signal: { mutate: vi.fn() },
@@ -44,6 +49,11 @@ const api = vi.hoisted(() => ({
 	},
 }));
 vi.mock("@/lib/trpc", () => ({ trpcClient: api }));
+const level = vi.hoisted(() => ({ now: "full" as "full" | "view" }));
+vi.mock("@/features/access/FullAccessOnly", async (original) => ({
+	...(await original<typeof import("@/features/access/FullAccessOnly")>()),
+	useViewLevel: () => level.now === "view",
+}));
 
 const NOW = Date.now();
 const DAY = 86_400_000;
@@ -100,7 +110,9 @@ let historyItems: DropItemView[] = [];
 beforeEach(() => {
 	vi.resetAllMocks();
 	resetTransfers();
+	resetDraft();
 	localStorage.clear();
+	level.now = "full";
 	watch = [];
 	rooms = [];
 	historyItems = [];
@@ -126,6 +138,7 @@ beforeEach(() => {
 		publicHostname: "drop.example.org",
 	});
 	api.drop.rooms.list.query.mockImplementation(async () => rooms);
+	api.drop.links.list.query.mockResolvedValue([]);
 	api.drop.rooms.signal.mutate.mockResolvedValue({ ok: true });
 	api.drop.rooms.direct.mutate.mockResolvedValue({ ok: true });
 	api.drop.rooms.watch.subscribe.mockImplementation(
@@ -294,10 +307,15 @@ describe("the feed reducer", () => {
 	});
 });
 
-describe("the Rooms section", () => {
-	it("lists each room with its state, who is here and its cap; an open one can be opened", async () => {
+describe("rooms in the list", () => {
+	it("lists each open room with who is in it and what it holds, and folds the ended ones away", async () => {
 		rooms = [
-			room({ present: 2, usedBytes: 500_000_000, hasPassword: true }),
+			room({
+				present: 2,
+				usedBytes: 500_000_000,
+				files: 4,
+				hasPassword: true,
+			}),
 			room({
 				id: "r2",
 				title: "Old trip",
@@ -311,32 +329,104 @@ describe("the Rooms section", () => {
 				expiresAt: NOW - 1000,
 			}),
 		];
+		const user = userEvent.setup();
 		renderNative("/drop/rooms", { device: "desktop", features: FEATURES });
 		const win = await screen.findByRole("region", { name: /^Drop/ });
 		const first = (await within(win).findByText("Holiday photos")).closest(
 			"li",
-		);
-		expect(first?.textContent).toMatch(/with a password/);
-		expect(first?.textContent).toMatch(/2 guests here/);
-		expect(first?.textContent).toMatch(/500 MB of 2 GB/);
+		) as HTMLElement;
+		expect(first.textContent).toMatch(/with a password/);
+		expect(first.textContent).toMatch(/2 people in it/);
+		expect(first.textContent).toMatch(/Room · 4 files, 500 MB of 2 GB/);
 		expect(
-			within(first as HTMLElement).getByRole("button", { name: "Open" }),
+			within(first).getByRole("button", { name: "Open: Holiday photos" }),
 		).toBeTruthy();
+		expect(within(win).queryByText("Old trip")).toBeNull();
+
+		await user.click(within(win).getByRole("button", { name: /Ended \(2\)/ }));
 		const closed = within(win).getByText("Old trip").closest("li");
 		expect(closed?.textContent).toMatch(/Closed/);
 		expect(
-			within(closed as HTMLElement).queryByRole("button", { name: "Open" }),
+			within(closed as HTMLElement).queryByRole("button", { name: /^Open/ }),
 		).toBeNull();
 		expect(within(win).getByText("Gone").closest("li")?.textContent).toMatch(
 			/Expired/,
 		);
 	});
 
-	it("says what to do when there are no rooms, and that a hostname is needed first", async () => {
+	it("removes an ended room at once, and asks first when guests' files would go with it", async () => {
+		rooms = [
+			room({ state: "closed", closedAt: NOW - 1000, files: 2 }),
+			room({
+				id: "r2",
+				title: "Empty one",
+				state: "closed",
+				closedAt: NOW - 2000,
+				files: 0,
+			}),
+		];
+		api.drop.rooms.forget.mutate.mockResolvedValue({ ok: true });
+		const user = userEvent.setup();
+		renderNative("/drop", { device: "desktop", features: FEATURES });
+		const win = await screen.findByRole("region", { name: /^Drop/ });
+		await user.click(
+			await within(win).findByRole("button", { name: /Ended \(2\)/ }),
+		);
+		await user.click(
+			within(win).getByRole("button", { name: "Remove now: Empty one" }),
+		);
+		await waitFor(() =>
+			expect(api.drop.rooms.forget.mutate).toHaveBeenCalledWith({ id: "r2" }),
+		);
+		await user.click(
+			within(win).getByRole("button", { name: "Remove now: Holiday photos" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toMatch(/did not keep is deleted for good/);
+		expect(api.drop.rooms.forget.mutate).toHaveBeenCalledTimes(1);
+		await user.click(
+			within(dialog).getByRole("button", { name: "Remove now" }),
+		);
+		await waitFor(() =>
+			expect(api.drop.rooms.forget.mutate).toHaveBeenCalledWith({ id: "r1" }),
+		);
+	});
+
+	it("changes a room: the name guests see, and whether they send straight to each other", async () => {
+		rooms = [room()];
+		api.drop.rooms.update.mutate.mockResolvedValue(room());
+		const user = userEvent.setup();
+		renderNative("/drop", { device: "desktop", features: FEATURES });
+		const win = await screen.findByRole("region", { name: /^Drop/ });
+		await user.click(
+			await within(win).findByRole("button", {
+				name: "Change: Holiday photos",
+			}),
+		);
+		const dialog = await screen.findByRole("dialog");
+		const name = within(dialog).getByLabelText("Name");
+		await user.clear(name);
+		await user.type(name, "Summer photos");
+		await user.click(
+			within(dialog).getByRole("switch", {
+				name: /Send straight to each other/,
+			}),
+		);
+		await user.click(within(dialog).getByRole("button", { name: "Save" }));
+		await waitFor(() =>
+			expect(api.drop.rooms.update.mutate).toHaveBeenCalledWith({
+				id: "r1",
+				title: "Summer photos",
+				directAllowed: true,
+			}),
+		);
+	});
+
+	it("says what to do when there is nothing yet, and that a hostname is needed first", async () => {
 		api.drop.settings.get.query.mockResolvedValue(DEFAULT_DROP_SETTINGS);
 		renderNative("/drop/rooms", { device: "desktop", features: FEATURES });
 		const win = await screen.findByRole("region", { name: /^Drop/ });
-		expect(await within(win).findByText(/No rooms yet/)).toBeTruthy();
+		expect(await within(win).findByText("Nothing sent yet")).toBeTruthy();
 		expect(
 			await within(win).findByText("Set up a public address first"),
 		).toBeTruthy();
@@ -383,7 +473,7 @@ describe("the Rooms section", () => {
 		expect(
 			within(dialog).getByRole("img", { name: "QR code of the room link" }),
 		).toBeTruthy();
-		expect(dialog.textContent).toMatch(/not shown again/);
+		expect(dialog.textContent).toMatch(/copy the link again/);
 		expect(dialog.textContent).toMatch(/straight to each other/);
 	});
 
@@ -420,7 +510,11 @@ describe("a room, live", () => {
 		const user = userEvent.setup();
 		renderNative("/drop/rooms", { device: "desktop", features: FEATURES });
 		const win = await screen.findByRole("region", { name: /^Drop/ });
-		await user.click(await within(win).findByRole("button", { name: "Open" }));
+		await user.click(
+			await within(win).findByRole("button", {
+				name: `Open: ${rooms[0]?.title}`,
+			}),
+		);
 		await waitFor(() => expect(watch).toHaveLength(1));
 		return { user, win };
 	}
@@ -468,13 +562,13 @@ describe("a room, live", () => {
 		expect(rows).toHaveLength(3);
 		// Keep on the two guest items, not on the owner's own
 		expect(
-			within(rows[0] as HTMLElement).getByRole("button", { name: "Keep" }),
+			within(rows[0] as HTMLElement).getByRole("button", { name: /^Keep / }),
 		).toBeTruthy();
 		expect(
-			within(rows[1] as HTMLElement).queryByRole("button", { name: "Keep" }),
+			within(rows[1] as HTMLElement).queryByRole("button", { name: /^Keep / }),
 		).toBeNull();
 		expect(
-			within(rows[2] as HTMLElement).getByRole("button", { name: "Keep" }),
+			within(rows[2] as HTMLElement).getByRole("button", { name: /^Keep / }),
 		).toBeTruthy();
 		expect(rows[0]?.textContent).toMatch(/Anna/);
 		expect(rows[0]?.textContent).toMatch(/Goes in 7 days/);
@@ -494,7 +588,9 @@ describe("a room, live", () => {
 		const row = (await within(win).findByText("beach.jpg")).closest("li");
 		expect(row?.textContent).toMatch(/Goes in 7 days/);
 		await user.click(
-			within(row as HTMLElement).getByRole("button", { name: "Keep" }),
+			within(row as HTMLElement).getByRole("button", {
+				name: "Keep beach.jpg",
+			}),
 		);
 		await waitFor(() =>
 			expect(api.drop.items.keep.mutate).toHaveBeenCalledWith({ id: "i1" }),
@@ -507,7 +603,7 @@ describe("a room, live", () => {
 			const after = within(win).getByText("beach.jpg").closest("li");
 			expect(after?.textContent).not.toMatch(/Goes in/);
 			expect(
-				within(after as HTMLElement).queryByRole("button", { name: "Keep" }),
+				within(after as HTMLElement).queryByRole("button", { name: /^Keep / }),
 			).toBeNull();
 		});
 	});
@@ -556,14 +652,11 @@ describe("a room, live", () => {
 		const { user, win } = await open();
 		api.drop.rooms.post.mutate.mockResolvedValue(roomItem());
 		await send(snapshot());
-		await user.click(
-			await within(win).findByRole("button", { name: "Add text" }),
-		);
 		await user.type(
-			within(win).getByLabelText("Text to add"),
+			await within(win).findByLabelText("Text or a link"),
 			"from the owner",
 		);
-		await user.click(within(win).getByRole("button", { name: "Add" }));
+		await user.click(within(win).getByRole("button", { name: "Send" }));
 		await waitFor(() =>
 			expect(api.drop.rooms.post.mutate).toHaveBeenCalledWith({
 				roomId: "r1",
@@ -577,17 +670,15 @@ describe("a room, live", () => {
 		const { user, win } = await open();
 		api.drop.rooms.post.mutate.mockRejectedValueOnce(new Error("too long"));
 		await send(snapshot());
-		await user.click(
-			await within(win).findByRole("button", { name: "Add text" }),
-		);
 		await user.type(
-			within(win).getByLabelText("Text to add"),
+			await within(win).findByLabelText("Text or a link"),
 			"from the owner",
 		);
-		await user.click(within(win).getByRole("button", { name: "Add" }));
+		await user.click(within(win).getByRole("button", { name: "Send" }));
 		expect(await screen.findByText("Could not send the text")).toBeTruthy();
 		expect(
-			(within(win).getByLabelText("Text to add") as HTMLTextAreaElement).value,
+			(within(win).getByLabelText("Text or a link") as HTMLTextAreaElement)
+				.value,
 		).toBe("from the owner");
 	});
 
@@ -601,7 +692,7 @@ describe("a room, live", () => {
 			await within(win).findByRole("button", { name: /Close room/ }),
 		);
 		const dialog = await screen.findByRole("dialog");
-		expect(dialog.textContent).toMatch(/removed within the hour/);
+		expect(dialog.textContent).toMatch(/stays in your list for 7 days/);
 		expect(api.drop.rooms.close.mutate).not.toHaveBeenCalled();
 		// Cancel closes nothing
 		await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
@@ -619,17 +710,43 @@ describe("a room, live", () => {
 		);
 		await send({ type: "closed" });
 		expect(await within(win).findByText("This room is closed")).toBeTruthy();
-		// what guests sent is removed at the next hourly clean-up, not after 7 days
 		expect(win.textContent).toContain(
-			"What they sent is removed within the hour unless you keep it (History).",
+			"What they sent stays in your list for 7 days unless you keep it.",
 		);
-		expect(win.textContent).not.toContain("7 days");
 		expect(
 			within(win).queryByRole("button", { name: /Close room/ }),
 		).toBeNull();
 		expect(
-			within(win).queryByRole("region", { name: "Add to Drop" }),
+			within(win).queryByRole("region", { name: "Add to the room" }),
 		).toBeNull();
+		for (const name of ["Copy link", "Change"]) {
+			expect(within(win).queryByRole("button", { name })).toBeNull();
+		}
+	});
+
+	it("says who is here and until when, and copies and changes the room from its head", async () => {
+		const { user, win } = await open();
+		await send(snapshot());
+		expect(
+			await within(win).findByRole("heading", { name: "Holiday photos" }),
+		).toBeTruthy();
+		const here = within(win).getByLabelText("Who is here");
+		expect(here.textContent).toMatch(/^Nobody else is here/);
+		await send({
+			type: "presence",
+			members: [
+				{ id: "owner", label: "Owner" },
+				{ id: "m1", label: "Robin" },
+				{ id: "m2", label: "Sam" },
+			],
+		});
+		expect(here.textContent).toMatch(/Robin and Sam are here/);
+		expect(win.textContent).toMatch(/Open until /);
+		expect(within(win).getByRole("button", { name: "Copy link" })).toBeTruthy();
+		await user.click(within(win).getByRole("button", { name: "Change" }));
+		expect(
+			await screen.findByRole("dialog", { name: "Change the room" }),
+		).toBeTruthy();
 	});
 
 	it("has no direct panel in a room that does not allow it", async () => {
@@ -699,12 +816,117 @@ describe("a room, live", () => {
 		expect(within(win).queryByText("Nothing sent yet")).toBeTruthy();
 	});
 
+	it("has the newest entry first, a direct one among them", async () => {
+		const { win } = await open();
+		await send(
+			snapshot({
+				items: [
+					roomItem({ id: "i1", name: "old.jpg", createdAt: NOW - 50_000 }),
+					roomItem({ id: "i2", name: "new.jpg", createdAt: NOW - 1000 }),
+				],
+				directs: [
+					{
+						id: "d1",
+						name: "between.mkv",
+						size: 10,
+						from: "Anna",
+						to: "Ben",
+						at: NOW - 20_000,
+					},
+				],
+			}),
+		);
+		const list = await within(win).findByRole("list", {
+			name: "Sent in this room",
+		});
+		expect(
+			within(list)
+				.getAllByRole("listitem")
+				.map((row) => row.querySelector("b")?.textContent),
+		).toEqual(["new.jpg", "between.mkv", "old.jpg"]);
+	});
+
+	it("names the item on its Copy and Keep", async () => {
+		const { win } = await open();
+		await send(
+			snapshot({
+				items: [
+					roomItem({
+						kind: "text",
+						name: "a note",
+						text: "hello",
+						label: "Ben",
+					}),
+				],
+			}),
+		);
+		expect(
+			await within(win).findByRole("button", { name: "Copy a note" }),
+		).toBeTruthy();
+		expect(
+			within(win).getByRole("button", { name: "Keep a note" }),
+		).toBeTruthy();
+	});
+
+	it("shows a view-only network what is there and nothing to send or keep with", async () => {
+		level.now = "view";
+		const { win } = await open({ directAllowed: true });
+		await send(
+			snapshot({
+				items: [roomItem()],
+				members: [
+					{ id: "owner", label: "Owner" },
+					{ id: "m1", label: "Anna" },
+				],
+			}),
+		);
+		expect(
+			await within(win).findByRole("link", { name: "Download beach.jpg" }),
+		).toBeTruthy();
+		expect(within(win).queryByRole("button", { name: /^Keep/ })).toBeNull();
+		expect(within(win).queryByPlaceholderText("Text or a link")).toBeNull();
+		expect(within(win).queryByRole("button", { name: /^Send/ })).toBeNull();
+		expect(win.textContent).not.toMatch(/Send straight to someone/);
+	});
+
+	it("says a room has run out as soon as it does, while the page is open", async () => {
+		const { win } = await open({ expiresAt: Date.now() + 1500 });
+		await send(snapshot({ items: [roomItem()] }));
+		expect(win.textContent).toMatch(/Open until /);
+		expect(
+			await within(win).findByText("This room has expired", undefined, {
+				timeout: 4000,
+			}),
+		).toBeTruthy();
+		expect(win.textContent).not.toMatch(/Open until /);
+		expect(within(win).queryByRole("button", { name: "Copy link" })).toBeNull();
+		expect(within(win).queryByPlaceholderText("Text or a link")).toBeNull();
+	});
+
+	it("on a phone the bar has the room's name and the way back, and the page no second one", async () => {
+		rooms = [room()];
+		const user = userEvent.setup();
+		renderNative("/drop/rooms", { device: "phone", features: FEATURES });
+		await user.click(
+			await screen.findByRole("button", { name: "Open: Holiday photos" }),
+		);
+		await waitFor(() => expect(watch).toHaveLength(1));
+		const back = await screen.findByRole("button", { name: "Back to Drop" });
+		const head = document.querySelector<HTMLElement>(".dr-room-head");
+		expect(
+			within(head as HTMLElement).queryByRole("button", { name: "Drop" }),
+		).toBeNull();
+		expect(screen.getAllByText("Holiday photos")).toHaveLength(1);
+		await user.click(back);
+		expect(
+			await screen.findByRole("button", { name: "Open: Holiday photos" }),
+		).toBeTruthy();
+	});
+
 	it("stops watching when the view is left", async () => {
 		const { user, win } = await open();
 		await send(snapshot());
-		await user.click(
-			await within(win).findByRole("button", { name: /All rooms/ }),
-		);
+		await user.click(await within(win).findByRole("button", { name: "Drop" }));
 		await waitFor(() => expect(watch[0]?.unsubscribe).toHaveBeenCalled());
 	});
 
@@ -734,8 +956,8 @@ describe("a room, live", () => {
 	});
 });
 
-describe("the History tab", () => {
-	it("names the room an item came from", async () => {
+describe("what guests sent, in the list", () => {
+	it("names the room or the link it came through; the owner's own stays part of the open room", async () => {
 		rooms = [room({ id: "r1", title: "Holiday photos" })];
 		historyItems = [
 			{
@@ -774,15 +996,12 @@ describe("the History tab", () => {
 		const win = await screen.findByRole("region", { name: /^Drop/ });
 		const one = (await within(win).findByText("beach.jpg")).closest("li");
 		await waitFor(() =>
-			expect(one?.textContent).toMatch(/Room Holiday photos, Anna/),
+			expect(one?.textContent).toMatch(/From Anna, room Holiday photos/),
 		);
-		expect(
-			within(win).getByText("my note", { selector: "b" }).closest("li")
-				?.textContent,
-		).toMatch(/Room Holiday photos, you/);
-		// a link's guest is still a link's guest
+		expect(within(win).queryByText("my note")).toBeNull();
+		// a link's guest has no name: the item carries the link's
 		expect(
 			within(win).getByText("link.bin").closest("li")?.textContent,
-		).toMatch(/Guest Trip photos/);
+		).toMatch(/From a guest, link Trip photos/);
 	});
 });

@@ -6,6 +6,8 @@ import { DEFAULT_DROP_SETTINGS, type DropSettings } from "@neo/shared";
 import { RateLimiter } from "../auth/ratelimit.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
+import { SecretStore } from "../secrets/store.js";
+import { DropAddresses } from "./addresses.js";
 import { DropCleanup } from "./cleanup.js";
 import { DropDevices } from "./devices.js";
 import { DropEvents } from "./events.js";
@@ -40,7 +42,10 @@ export interface DropHarness {
 	cleanup(): Promise<void>;
 }
 
-export function makeDrop(overrides: Partial<DropSettings> = {}): DropHarness {
+export function makeDrop(
+	overrides: Partial<DropSettings> = {},
+	options: { inlineBytes?: number } = {},
+): DropHarness {
 	const dir = mkdtempSync(join(tmpdir(), "neo-drop-"));
 	const db = openDb(":memory:");
 	runMigrations(db);
@@ -69,7 +74,6 @@ export function makeDrop(overrides: Partial<DropSettings> = {}): DropHarness {
 		clock,
 	});
 	const uploads = new DropUploads({ db, storage, events, clock });
-	const items = new DropItems({ db, storage, events, clock });
 	const liveSessions = new Set<string>();
 	const devices = new DropDevices({
 		db,
@@ -77,10 +81,21 @@ export function makeDrop(overrides: Partial<DropSettings> = {}): DropHarness {
 		isActive: (id) => liveSessions.has(id),
 		clock,
 	});
+	const items = new DropItems({
+		db,
+		storage,
+		events,
+		clock,
+		sendsOf: (ids) => devices.sendsOf(ids),
+	});
 	// as the wiring does: one password limit over links and rooms
 	const limiter = new RateLimiter(5, 15 * 60 * 1000);
 	const targetLimiter = new RateLimiter(5, 15 * 60 * 1000);
+	const addresses = new DropAddresses(
+		new SecretStore(db, Buffer.alloc(32, 3), clock),
+	);
 	const links = new DropLinks({
+		addresses,
 		limiter,
 		linkLimiter: targetLimiter,
 		db,
@@ -88,8 +103,14 @@ export function makeDrop(overrides: Partial<DropSettings> = {}): DropHarness {
 		uploads,
 		settings: () => settings,
 		clock,
+		events,
+		inlineBytes: options.inlineBytes,
 	});
+	const keeps = (itemId: string): boolean =>
+		links.handsOut(itemId) || devices.waitsFor(itemId);
 	const rooms = new DropRooms({
+		keeps,
+		addresses,
 		limiter,
 		roomLimiter: targetLimiter,
 		db,
@@ -100,9 +121,30 @@ export function makeDrop(overrides: Partial<DropSettings> = {}): DropHarness {
 		clock,
 	});
 	const dropCleanup = new DropCleanup({
+		before: (now) => {
+			rooms.holdEnded(now);
+			links.holdEnded(now);
+		},
+		keeps,
 		hooks: [
+			{
+				name: "guest uploads",
+				run: async () => {
+					await uploads.releaseIdle();
+					return 0;
+				},
+			},
 			{ name: "frozen copies", run: () => links.sweepFrozen() },
 			{ name: "rooms", run: (now) => rooms.sweep(now) },
+			{
+				name: "ended",
+				run: async (now) =>
+					links.forgetEnded(now) + (await rooms.forgetEnded(now)),
+			},
+			{
+				name: "addresses",
+				run: async () => links.sweepAddresses() + rooms.sweepAddresses(),
+			},
 		],
 		db,
 		storage,

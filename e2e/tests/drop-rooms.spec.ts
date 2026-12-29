@@ -1,5 +1,6 @@
+import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
-import type { Browser, Page, TestInfo } from "@playwright/test";
+import type { Browser, Locator, Page, TestInfo } from "@playwright/test";
 import { expect, type MockServer, test } from "../fixtures/mock-server.ts";
 import { appFrame, gotoApp } from "../fixtures/native.ts";
 import { firstRunSetup } from "../fixtures/session.ts";
@@ -18,7 +19,7 @@ test.use({
 	launchOptions: { args: ["--disable-features=WebRtcHideLocalIpsWithMdns"] },
 });
 
-const NEUTRAL = "This link is not available.";
+const NEUTRAL = "This link cannot be opened.";
 
 function publish(server: MockServer) {
 	const settings = {
@@ -96,9 +97,9 @@ async function makeRoom(
 async function enter(page: Page, url: string, name: string) {
 	await page.goto(url);
 	await page.locator("#room-name").fill(name);
-	await page.getByRole("button", { name: "Join the room" }).click();
+	await page.getByRole("button", { name: "Enter the room" }).click();
 	await expect(page.locator("#room-main")).toBeVisible();
-	await expect(page.locator("#room-members")).toContainText(`${name} (you)`);
+	await expect(page.locator("#room-members")).toContainText("Here now: you");
 }
 
 test("a room: two guests join, post text and a file, everyone sees it, the owner keeps one item and closes the room", async ({
@@ -114,11 +115,16 @@ test("a room: two guests join, post text and a file, everyone sees it, the owner
 
 	// the owner opens the room: it is live there
 	const drop = appFrame(page, "drop");
-	await drop
-		.locator(".drp-list li, li", { hasText: "Holiday photos" })
-		.getByRole("button", { name: "Open" })
-		.click();
-	await expect(drop.getByLabel("Who is here")).toContainText("no guests");
+	await drop.getByRole("button", { name: "Open: Holiday photos" }).click();
+	// (a phone has the room's name in its title bar)
+	if (!testInfo.project.use.isMobile) {
+		await expect(
+			drop.getByRole("heading", { name: "Holiday photos" }),
+		).toBeVisible();
+	}
+	await expect(drop.getByLabel("Who is here")).toHaveText(
+		"Nobody else is here",
+	);
 
 	const anna = await guest(browser, testInfo);
 	const ben = await guest(browser, testInfo);
@@ -157,13 +163,11 @@ test("a room: two guests join, post text and a file, everyone sees it, the owner
 		);
 	}
 	await expect(
-		drop.locator(".drp-item-text", { hasText: "hello from Anna" }),
+		drop.locator(".dr-row", { hasText: "hello from Anna" }),
 	).toBeVisible();
+	await expect(drop.locator(".dr-row", { hasText: "beach.bin" })).toBeVisible();
 	await expect(
-		drop.locator(".drp-item", { hasText: "beach.bin" }),
-	).toBeVisible();
-	await expect(
-		drop.locator(".drp-item-text", { hasText: "hi Anna, it is Ben" }),
+		drop.locator(".dr-row", { hasText: "hi Anna, it is Ben" }),
 	).toBeVisible();
 
 	// the file arrives whole: Ben downloads it from the room
@@ -173,13 +177,11 @@ test("a room: two guests join, post text and a file, everyone sees it, the owner
 		.getByRole("link", { name: "Download" })
 		.click();
 	const path = await (await download).path();
-	const { readFile } = await import("node:fs/promises");
 	expect(Buffer.compare(await readFile(path), big)).toBe(0);
 
 	// the owner sends text too; the guests see it
-	await drop.getByRole("button", { name: "Add text" }).click();
-	await drop.getByLabel("Text to add").fill("welcome, both");
-	await drop.getByRole("button", { name: "Add", exact: true }).click();
+	await drop.getByLabel("Text or a link").fill("welcome, both");
+	await drop.getByRole("button", { name: "Send", exact: true }).click();
 	await expect(anna.locator("#room-feed")).toContainText("welcome, both");
 
 	// the owner keeps Anna's file: it loses its "goes in" badge and stays kept
@@ -188,25 +190,24 @@ test("a room: two guests join, post text and a file, everyone sees it, the owner
 	await row.getByRole("button", { name: "Keep" }).click();
 	await expect(row.getByText(/Goes in/)).toHaveCount(0);
 	await expect(row.getByRole("button", { name: "Keep" })).toHaveCount(0);
-	// in History it is named after the room
+	// in the list it is named after the guest and the room
 	await gotoApp(page, "/drop");
 	await expect(
 		appFrame(page, "drop")
-			.locator(".drp-item", { hasText: "beach.bin" })
-			.getByText(/Room Holiday photos, Anna/),
+			.locator(".dr-row", { hasText: "beach.bin" })
+			.getByText(/From Anna, room Holiday photos/),
 	).toBeVisible();
 
 	// closing: the owner is asked first, then the guests are out and the link is the neutral page
 	await gotoApp(page, "/drop/rooms");
 	await appFrame(page, "drop")
-		.locator("li", { hasText: "Holiday photos" })
-		.getByRole("button", { name: "Open" })
+		.getByRole("button", { name: "Open: Holiday photos" })
 		.click();
 	await appFrame(page, "drop")
 		.getByRole("button", { name: /Close room/ })
 		.click();
 	await page
-		.getByRole("dialog", { name: /Close Holiday photos/ })
+		.getByRole("dialog", { name: "Close the room?" })
 		.getByRole("button", { name: "Close room" })
 		.click();
 	await expect(anna.locator("#room-closed")).toContainText("closed");
@@ -215,6 +216,109 @@ test("a room: two guests join, post text and a file, everyone sees it, the owner
 	const gone = await anna.goto(url);
 	expect(gone?.status()).toBe(404);
 	await expect(anna.getByText(NEUTRAL)).toBeVisible();
+});
+
+test("Download all: a guest takes the room as one zip, the owner what one room brought", async ({
+	page,
+	browser,
+	server,
+}, testInfo) => {
+	await firstRunSetup(page, server);
+	publish(server);
+	const url = roomUrl(server, await makeRoom(page, "Holiday photos"));
+	await waitForPublic(server);
+	const anna = await guest(browser, testInfo);
+	await enter(anna, url, "Anna");
+	const send = async (names: string[], sent: number) => {
+		await anna.locator("#drop-input").setInputFiles(
+			names.map((name) => ({
+				name,
+				mimeType: "application/octet-stream",
+				buffer: Buffer.from(`this is ${name}`),
+			})),
+		);
+		await expect(
+			anna.locator("#room-feed li", { hasText: "Anna" }),
+		).toHaveCount(sent, { timeout: 30_000 });
+	};
+	const takeAll = async (from: Page, link: Locator) => {
+		const download = from.waitForEvent("download");
+		await link.click();
+		const bytes = await readFile(await (await download).path());
+		expect(bytes.subarray(0, 2).toString()).toBe("PK");
+		return bytes.toString("latin1");
+	};
+
+	// one file has its own button
+	await send(["one.bin"], 1);
+	const all = anna.getByRole("link", { name: "Download all" });
+	await expect(all).toBeHidden();
+	await send(["two.bin", "three.bin", "four.bin"], 4);
+	const zip = await takeAll(anna, all);
+	for (const name of ["one", "two", "three", "four"])
+		expect(zip).toContain(`this is ${name}.bin`);
+	// the guest is still in the room
+	await expect(anna.locator("#room-main")).toBeVisible();
+
+	// in the owner's list the newest keeps its row and the rest are one row, which opens in place
+	await gotoApp(page, "/drop");
+	const drop = appFrame(page, "drop");
+	const fold = drop.locator(".dr-fold", {
+		hasText: "3 more from Holiday photos",
+	});
+	await expect(fold).toBeVisible();
+	const files = drop.locator('.dr-row[data-kind="received"]');
+	await expect(files).toHaveCount(1);
+	await fold.getByRole("button", { name: /^Show them/ }).click();
+	await expect(files).toHaveCount(4);
+	await fold.getByRole("button", { name: /^Show fewer/ }).click();
+	await expect(files).toHaveCount(1);
+	expect(
+		await takeAll(page, fold.getByRole("link", { name: /^Download all/ })),
+	).toContain("this is four.bin");
+});
+
+test("a file put in for several people is what the guests of its room see", async ({
+	page,
+	browser,
+	server,
+}, testInfo) => {
+	await firstRunSetup(page, server);
+	publish(server);
+	await gotoApp(page, "/drop");
+	const drop = appFrame(page, "drop");
+	await drop.getByLabel("Choose files").setInputFiles({
+		name: "kept-apart.txt",
+		mimeType: "text/plain",
+		buffer: Buffer.from("not for the room"),
+	});
+	await drop.getByRole("button", { name: "Close", exact: true }).click();
+	await drop.getByLabel("Choose files").setInputFiles({
+		name: "plan.txt",
+		mimeType: "text/plain",
+		buffer: Buffer.from("for the room"),
+	});
+	await drop.getByRole("button", { name: /^Several people/ }).click();
+	await expect(drop.getByRole("heading", { name: "Room ready" })).toBeVisible();
+	const link = await drop.getByRole("textbox", { name: "Link" }).inputValue();
+	await waitForPublic(server);
+
+	const anna = await guest(browser, testInfo);
+	await enter(anna, roomUrl(server, link), "Anna");
+	await expect(anna.locator("#room-feed")).toContainText("plan.txt");
+	await expect(anna.locator("#room-feed")).not.toContainText("kept-apart");
+
+	// the room's own page: its head copies the link and changes it
+	await drop.getByRole("button", { name: "Open the room" }).click();
+	if (!testInfo.project.use.isMobile) {
+		await expect(drop.getByRole("heading", { name: "plan" })).toBeVisible();
+	}
+	await expect(drop.getByLabel("Who is here")).toContainText("Anna");
+	await expect(drop.getByRole("button", { name: "Copy link" })).toBeVisible();
+	await drop.getByRole("button", { name: "Change" }).click();
+	await expect(
+		page.getByRole("dialog", { name: "Change the room" }),
+	).toBeVisible();
 });
 
 test("a room with a password: a wrong one is refused, the right one opens it", async ({
@@ -251,6 +355,22 @@ test("a room with a password: a wrong one is refused, the right one opens it", a
 	await expect(
 		visitor.getByRole("heading", { name: "Secret room" }),
 	).toBeVisible();
+	await visitor.getByRole("button", { name: "Enter the room" }).click();
+	await expect(visitor.locator("#room-main")).toBeVisible();
+
+	// a new password puts the guest out, and the page says why
+	await page.keyboard.press("Escape");
+	await drop.getByRole("button", { name: /^Change/ }).click();
+	const change = page.getByRole("dialog", { name: "Change the room" });
+	await change.getByLabel("New password").fill("another battery staple");
+	await change.getByRole("button", { name: "Save" }).click();
+	await expect(visitor.locator("#room-closed")).toContainText(
+		"This room now asks for its password again.",
+	);
+	await visitor.getByRole("link", { name: "Enter the password" }).click();
+	await expect(
+		visitor.getByRole("heading", { name: "Password needed" }),
+	).toBeVisible();
 });
 
 test.describe("direct mode", () => {
@@ -273,7 +393,7 @@ test.describe("direct mode", () => {
 		const ben = await guest(browser, testInfo);
 		await enter(anna, url, "Anna");
 		await enter(ben, url, "Ben");
-		await expect(anna.locator("#room-direct")).toBeVisible();
+		await anna.getByText("Send a file straight to someone").click();
 		await expect(anna.locator("#room-direct-to")).toContainText("Ben");
 
 		const bytes = Buffer.alloc(150_000);

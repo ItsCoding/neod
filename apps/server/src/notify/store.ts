@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import {
 	NOTIFICATION_EVENTS,
+	NOTIFICATION_OFF_AT_FIRST,
 	NOTIFY_APPROVAL_KEY_PREFIX,
 	NOTIFY_CLAUDE_KEY_PREFIX,
+	NOTIFY_DROP_KEY_PREFIX,
 	NOTIFY_NOTES_KEY_PREFIX,
 	NOTIFY_SIGNIN_KEY_PREFIX,
 	type NotificationChannel,
@@ -105,7 +107,12 @@ export class NotifyStore {
 			unknown
 		>;
 		return Object.fromEntries(
-			NOTIFICATION_EVENTS.map((e) => [e, stored[e] !== false]),
+			NOTIFICATION_EVENTS.map((e) => [
+				e,
+				NOTIFICATION_OFF_AT_FIRST.includes(e)
+					? stored[e] === true
+					: stored[e] !== false,
+			]),
 		) as NotificationEventSwitches;
 	}
 
@@ -285,10 +292,10 @@ export class NotifyStore {
 		channel: NotificationChannel,
 		since: number,
 		/**
-		 * `approval`: only the approval pushes; `claude`: the other Claude pushes; `notes`: the reminders; `other`: everything that
+		 * `approval`: only the approval pushes; `claude`: the other Claude pushes; `notes`: the reminders; `drop`: downloads; `other`: everything that
 		 * is none of these; unset: all (the budgets are kept apart).
 		 */
-		budget?: "approval" | "claude" | "notes" | "other",
+		budget?: "approval" | "claude" | "notes" | "drop" | "other",
 	): number {
 		const row = this.db
 			.select({
@@ -321,22 +328,33 @@ export class NotifyStore {
 											`${NOTIFY_NOTES_KEY_PREFIX}%`,
 										),
 									]
-								: budget === "other"
+								: budget === "drop"
 									? [
-											notLike(
+											like(
 												notificationLog.eventKey,
-												`${NOTIFY_SIGNIN_KEY_PREFIX}%`,
-											),
-											notLike(
-												notificationLog.eventKey,
-												`${NOTIFY_CLAUDE_KEY_PREFIX}%`,
-											),
-											notLike(
-												notificationLog.eventKey,
-												`${NOTIFY_NOTES_KEY_PREFIX}%`,
+												`${NOTIFY_DROP_KEY_PREFIX}%`,
 											),
 										]
-									: []),
+									: budget === "other"
+										? [
+												notLike(
+													notificationLog.eventKey,
+													`${NOTIFY_DROP_KEY_PREFIX}%`,
+												),
+												notLike(
+													notificationLog.eventKey,
+													`${NOTIFY_SIGNIN_KEY_PREFIX}%`,
+												),
+												notLike(
+													notificationLog.eventKey,
+													`${NOTIFY_CLAUDE_KEY_PREFIX}%`,
+												),
+												notLike(
+													notificationLog.eventKey,
+													`${NOTIFY_NOTES_KEY_PREFIX}%`,
+												),
+											]
+										: []),
 				),
 			)
 			.get();

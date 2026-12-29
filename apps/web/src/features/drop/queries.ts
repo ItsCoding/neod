@@ -1,5 +1,7 @@
 import type {
 	DropDeviceView,
+	DropItemRemoved,
+	DropItemRemoveInput,
 	DropItemView,
 	DropListOutput,
 	DropSettings,
@@ -32,6 +34,12 @@ export function refreshHistory(queryClient: QueryClient): void {
 
 export function refreshDevices(queryClient: QueryClient): void {
 	void queryClient.invalidateQueries({ queryKey: DEVICES_KEY });
+}
+
+/** What a change of a link or a room refreshes. */
+export function refreshLinks(queryClient: QueryClient): void {
+	void queryClient.invalidateQueries({ queryKey: LINKS_KEY });
+	void queryClient.invalidateQueries({ queryKey: ROOMS_KEY });
 }
 
 /** A cached history (an infinite query's pages) with `change` applied to the items of every page. */
@@ -140,18 +148,20 @@ export function useItemActions() {
 		invalidate: [ITEMS_KEY, USAGE_KEY],
 		errorTitle: "Could not keep it",
 	});
-	const remove = useOptimisticMutation<unknown, string>({
-		mutationFn: (id) => trpcClient.drop.items.remove.mutate({ id }),
+	// An answer that is not `ok` removed nothing: the refresh that follows brings the row back.
+	const remove = useOptimisticMutation<DropItemRemoved, DropItemRemoveInput>({
+		mutationFn: (input) => trpcClient.drop.items.remove.mutate(input),
 		updates: [
 			{
 				queryKey: ITEMS_KEY,
-				updater: (current, id) =>
+				updater: (current, { id }) =>
 					mapHistory(current, (items) =>
 						items.filter((item) => item.id !== id),
 					),
 			},
 		],
-		invalidate: [ITEMS_KEY, USAGE_KEY],
+		// (links and rooms count what came through them)
+		invalidate: [ITEMS_KEY, USAGE_KEY, LINKS_KEY, ROOMS_KEY],
 		errorTitle: "Could not delete it",
 	});
 	const sendTo = useMutation({

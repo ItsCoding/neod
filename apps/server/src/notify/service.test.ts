@@ -386,6 +386,43 @@ describe("send", () => {
 		});
 	});
 
+	test("a message about a download is off until it is switched on, and has a budget guests cannot use up for others", async () => {
+		const r = rig();
+		await r.service.vapidPublicKey();
+		r.service.subscribe(sub(1));
+		const download = (n: number): NotifyEvent => ({
+			key: `drop.downloaded:link${n}`,
+			kind: "drop.downloaded",
+			title: "Downloaded from your link",
+			body: "photo.jpg was downloaded.",
+			href: "/drop/links",
+		});
+		expect(r.service.eventOn("drop.downloaded")).toBe(false);
+		expect(r.service.eventOn("backup.failed")).toBe(true);
+		expect((await r.service.send(download(0), { only: "push" })).idle).toBe(
+			true,
+		);
+		// another switch does not turn it on
+		r.service.setEvent("backup.never", false);
+		expect(r.service.eventOn("drop.downloaded")).toBe(false);
+		r.service.setEvent("drop.downloaded", true);
+		for (let n = 0; n < 20; n += 1) {
+			r.now.t += 1_000;
+			expect(await r.service.send(download(n), { only: "push" })).toMatchObject(
+				{ delivered: 1, held: 0 },
+			);
+		}
+		r.now.t += 1_000;
+		expect(await r.service.send(download(20), { only: "push" })).toMatchObject({
+			delivered: 0,
+			held: 1,
+		});
+		expect(await r.service.send(failed("c1"), { only: "push" })).toMatchObject({
+			delivered: 1,
+			held: 0,
+		});
+	});
+
 	test("waiting, finished and failed pushes have a Claude budget of their own: 20 of them leave the backup alert alone, the 21st is not sent, and never later", async () => {
 		const r = rig();
 		await r.service.vapidPublicKey();

@@ -30,6 +30,10 @@ export interface DropCleanupDeps {
 	isActive: (sessionId: string) => boolean;
 	clock: () => number;
 	hooks?: CleanupHook[];
+	/** Run before expired guest items are looked for: what moves an item's date (an ended room). */
+	before?: (now: number) => Promise<unknown> | unknown;
+	/** Whether something still needs an expired guest item (an open link, a waiting send): it stays. */
+	keeps?: (itemId: string) => boolean;
 	log?: (message: string, detail?: Record<string, unknown>) => void;
 }
 
@@ -111,6 +115,12 @@ export class DropCleanup {
 			hooks: {},
 		};
 
+		try {
+			await this.deps.before?.(now);
+		} catch (error) {
+			this.failed("item dates", error);
+		}
+
 		const expired = db
 			.select({ id: dropItem.id })
 			.from(dropItem)
@@ -125,6 +135,7 @@ export class DropCleanup {
 			.all();
 		for (const { id } of expired) {
 			try {
+				if (this.deps.keeps?.(id)) continue;
 				await items.remove(id);
 				counts.items++;
 			} catch (error) {

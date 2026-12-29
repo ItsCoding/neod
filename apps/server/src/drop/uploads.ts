@@ -40,6 +40,8 @@ interface Slot {
  * goes on in the background like a NAS copy does.
  */
 const INLINE_COMMIT_BYTES = 64 * 1024 * 1024;
+/** The owner of every upload the panel makes. (Links and rooms have their own: `link:<id>`, `room:<id>`.) */
+export const OWNER_UPLOADS = "owner";
 /** The size of the chunks `ingestFiles` cuts the bytes into. */
 const INGEST_CHUNK_BYTES = 8 * 1024 * 1024;
 
@@ -63,6 +65,13 @@ export interface DropUploadsDeps {
 }
 
 const FILES = "files";
+/** The owners of guests' uploads (`link:<id>`, `room:<id>`). */
+const GUEST_OWNER = /^(link|room):/;
+/** A guest's unfinished upload that has not gained `GUEST_GAIN_BYTES` (or the rest of it) for this long is given up. */
+const GUEST_IDLE_MS = 15 * 60 * 1000;
+const GUEST_GAIN_BYTES = 1024 * 1024;
+/** A guest's own earlier upload that has not moved for this long is given up when they begin another. */
+const OWN_QUIET_MS = 60 * 1000;
 
 const errorName = (error: unknown) =>
 	error instanceof Error ? error.name : "unknown";
@@ -108,8 +117,77 @@ export class DropUploads {
 	private readonly busy = new Set<string>();
 	/** Moves to a NAS that run (or ran) in the background, by upload id. In memory: a restart leaves an open upload to ask again. */
 	private readonly jobs = new Map<string, CommitJob>();
+	/** When each open upload last moved (begun, or bytes of it kept). In memory: after a restart it counts from the start. */
+	private readonly moved = new Map<string, number>();
+	/** When each open upload last gained enough to count, and how much it had then. In memory, like `moved`. */
+	private readonly gained = new Map<string, { at: number; received: number }>();
+	/** Which guest began an open upload. In memory: a restart ends every guest's way in anyway. */
+	private readonly holders = new Map<string, string>();
+	private readonly startedAt: number;
 
-	constructor(private readonly deps: DropUploadsDeps) {}
+	constructor(private readonly deps: DropUploadsDeps) {
+		this.startedAt = deps.clock();
+	}
+
+	/**
+	 * Gives up guests' unfinished uploads that have gained less than 1 MiB (or less than the rest of them) for 15 minutes, so
+	 * that the room they hold is free: those of one link or room (`owner`), or all. With `holder`, that guest's own are given
+	 * up after a minute without bytes, for the one they are about to begin. The owner's uploads are not touched.
+	 */
+	async releaseIdle(owner?: string, holder?: string): Promise<void> {
+		const now = this.deps.clock();
+		const open = this.deps.db
+			.select({
+				id: dropUpload.id,
+				owner: dropUpload.owner,
+				createdAt: dropUpload.createdAt,
+			})
+			.from(dropUpload)
+			.where(isNull(dropUpload.committedAt))
+			.all()
+			.filter((row) =>
+				owner === undefined ? GUEST_OWNER.test(row.owner) : row.owner === owner,
+			);
+		for (const row of open) {
+			const since = Math.max(row.createdAt, this.startedAt);
+			const own = holder !== undefined && this.holders.get(row.id) === holder;
+			const idle = own
+				? now - (this.moved.get(row.id) ?? since) >= OWN_QUIET_MS
+				: now - (this.gained.get(row.id)?.at ?? since) >= GUEST_IDLE_MS;
+			if (!idle) continue;
+			// one that is being written right now is moving: `abort` refuses it
+			await this.abort(row.id, row.owner).catch(() => {});
+		}
+	}
+
+	/** Whether an open upload has kept no byte for `ms`, with none being received or finished right now. */
+	stalled(id: string, createdAt: number, ms: number): boolean {
+		if (this.busy.has(id)) return false;
+		const since = this.moved.get(id) ?? Math.max(createdAt, this.startedAt);
+		return this.deps.clock() - since >= ms;
+	}
+
+	/** Whether this guest has an unfinished upload. */
+	private holds(holder: string): boolean {
+		for (const [id, of] of this.holders) {
+			if (of !== holder) continue;
+			const row = this.deps.db
+				.select({ committedAt: dropUpload.committedAt })
+				.from(dropUpload)
+				.where(eq(dropUpload.id, id))
+				.get();
+			if (row && row.committedAt === null) return true;
+			this.untrack(id);
+		}
+		return false;
+	}
+
+	/** Forgets what is kept in memory about an upload that is no longer open. */
+	private untrack(id: string): void {
+		this.moved.delete(id);
+		this.gained.delete(id);
+		this.holders.delete(id);
+	}
 
 	/**
 	 * `admit` is called in the same synchronous step that checks the quota and inserts the row (no `await` between): it throws to
@@ -121,6 +199,7 @@ export class DropUploads {
 		input: UploadBeginInput,
 		who: Who,
 		admit?: () => void,
+		holder?: string,
 	): Promise<{ id: string; chunkBytes: number }> {
 		this.takesNew();
 		const parsed = UploadBeginInput.safeParse(input);
@@ -148,8 +227,17 @@ export class DropUploads {
 					relPaths: slots.map(({ path, size }) => ({ path, size })),
 					stagingDir,
 				},
-				admit,
+				() => {
+					// the size first: "no room left" says more than "one at a time"
+					admit?.();
+					if (holder !== undefined && this.holds(holder)) {
+						throw new DropError("taken", "One file at a time");
+					}
+				},
 			);
+			this.moved.set(id, this.deps.clock());
+			this.gained.set(id, { at: this.deps.clock(), received: 0 });
+			if (holder !== undefined) this.holders.set(id, holder);
 		} catch (error) {
 			await this.deps.storage.removeStaging(stagingDir).catch(() => {});
 			throw error;
@@ -237,10 +325,31 @@ export class DropUploads {
 				.set({ received })
 				.where(eq(dropUpload.id, id))
 				.run();
+			// only bytes that were kept: a refused or empty chunk, sent again and again, holds nothing
+			if (got > 0) this.progress(id, row, received);
 			return { received };
 		} finally {
 			this.busy.delete(id);
 		}
+	}
+
+	/** Bytes of an upload were kept: it moved, and it counts as progress once they are enough. */
+	private progress(
+		id: string,
+		row: { received: number; declaredSize: number; createdAt: number },
+		received: number,
+	): void {
+		const now = this.deps.clock();
+		this.moved.set(id, now);
+		const mark = this.gained.get(id) ?? {
+			at: Math.max(row.createdAt, this.startedAt),
+			received: row.received,
+		};
+		const enough = Math.min(GUEST_GAIN_BYTES, row.declaredSize - mark.received);
+		this.gained.set(
+			id,
+			received - mark.received >= enough ? { at: now, received } : mark,
+		);
 	}
 
 	/**
@@ -354,9 +463,23 @@ export class DropUploads {
 				row.itemId ?? newDropId(),
 				options,
 			);
+		} catch (error) {
+			this.touch(id);
+			throw error;
 		} finally {
 			this.busy.delete(id);
 		}
+	}
+
+	/** A commit that failed can be asked again: the upload counts as moved just now, not as given up. */
+	private touch(id: string): void {
+		this.moved.set(id, this.deps.clock());
+	}
+
+	/** Refuses (QUOTA) a copy of `bytes` the owner has no room for, before anything is read. `ingestFiles` asks again. */
+	async assertFits(bytes: number): Promise<void> {
+		await this.deps.storage.assertStagingSpace(bytes);
+		this.deps.storage.assertRoom(bytes, "owner");
 	}
 
 	/**
@@ -517,6 +640,7 @@ export class DropUploads {
 					announce(item);
 				},
 				(error: unknown) => {
+					this.touch(id);
 					entry.state = "failed";
 					entry.error =
 						error instanceof DropError
@@ -720,15 +844,30 @@ export class DropUploads {
 			await this.deps.storage.remove(base).catch(() => {});
 			throw error;
 		}
+		this.untrack(id);
 		// The item exists: only now do the staged bytes go (a copy leaves them, so a failed commit can be asked again).
 		await this.deps.storage.removeStaging(row.stagingDir).catch(() => {});
 		const view = toItemView(inserted);
 		// `DropEvents` guards every listener: one that throws cannot make this commit look failed.
+		this.deps.events.emit("upload.committed", id, view.id);
 		if (!inserted.hidden) this.deps.events.emit("item.added", view);
 		return view;
 	}
 
 	/** Drops an upload and its staging folder. */
+	/**
+	 * Aborts every unfinished upload of `owner` (a link or a room that lets nobody in any more who had begun one): the room
+	 * they held is free again. One that is being written right now stays; it ends like any upload that stops.
+	 */
+	async abortAll(owner: string): Promise<void> {
+		const open = this.deps.db
+			.select({ id: dropUpload.id })
+			.from(dropUpload)
+			.where(and(eq(dropUpload.owner, owner), isNull(dropUpload.committedAt)))
+			.all();
+		for (const { id } of open) await this.abort(id, owner).catch(() => {});
+	}
+
 	async abort(id: string, owner: string): Promise<void> {
 		const row = this.open(id, owner);
 		if (this.busy.has(id)) {
@@ -746,6 +885,7 @@ export class DropUploads {
 			// sweep tries again, so the folder is never left behind as one the panel no longer knows.
 			await this.dropLeftover(row);
 			this.jobs.delete(id);
+			this.untrack(id);
 			this.deps.db.delete(dropUpload).where(eq(dropUpload.id, id)).run();
 		} finally {
 			this.busy.delete(id);

@@ -258,6 +258,7 @@ function change(c: Ctx) {
 		})
 		.run();
 	new NotifyStore(db, () => T0).setEvent("backup.failed", false);
+	new NotifyStore(db, () => T0).setEvent("drop.downloaded", true);
 	writeDockerRetention(
 		db,
 		{ deployCount: 200, deployDays: 365, revisionsKept: 100 },
@@ -391,6 +392,7 @@ describe("the preview", () => {
 		]);
 		expect(textsOf(view, "notifications")).toEqual([
 			"A backup failed: off → on",
+			"When something is downloaded: on → off",
 		]);
 		const access = areaOf(view, "access");
 		expect(access.lines).toContainEqual({
@@ -460,7 +462,9 @@ describe("a reset", () => {
 		});
 		expect(settingsOf(c)["connectivity.settings"]).toEqual({ quorum: 2 });
 		const events = new NotifyStore(db, () => T0).events();
-		for (const event of NOTIFICATION_EVENTS) expect(events[event]).toBe(true);
+		// each as a new neod has it: the message about downloads is off until it is asked for
+		for (const event of NOTIFICATION_EVENTS)
+			expect(events[event], event).toBe(event !== "drop.downloaded");
 		// not ticked, and not an area at all
 		expect(readPolicy(db)).toEqual(homeOnly());
 		expect(readDockerRetention(db).revisionsKept).toBe(100);

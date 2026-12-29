@@ -17,6 +17,28 @@ export function utcDay(ms: number, regional: Regional): string {
 		: `${name} ${day}, ${year}`;
 }
 
+const LONG = {
+	en: {
+		days: "Sunday Monday Tuesday Wednesday Thursday Friday Saturday",
+		months:
+			"January February March April May June July August September October November December",
+		day: (n: number) => String(n),
+	},
+	de: {
+		days: "Sonntag Montag Dienstag Mittwoch Donnerstag Freitag Samstag",
+		months:
+			"Januar Februar März April Mai Juni Juli August September Oktober November Dezember",
+		day: (n: number) => `${n}.`,
+	},
+};
+
+/** "Saturday, 2 January", for a page read by someone without neod, who has no settings to ask. */
+export function utcLongDay(ms: number, lang: keyof typeof LONG): string {
+	const at = new Date(ms);
+	const words = LONG[lang];
+	return `${words.days.split(" ")[at.getUTCDay()]}, ${words.day(at.getUTCDate())} ${words.months.split(" ")[at.getUTCMonth()]}`;
+}
+
 /** A time kept as "HH:MM" (a schedule): as it is, or "9:12 AM" where 12-hour is chosen. */
 export function clockWords(clock: string, regional: Regional): string {
 	const found = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(clock);

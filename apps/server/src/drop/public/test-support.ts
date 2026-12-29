@@ -34,6 +34,8 @@ export interface FakeLink {
 		files?: { path: string; size: number }[];
 	};
 	remaining?: number;
+	/** The file is still being uploaded. */
+	pending?: boolean;
 }
 
 export interface Call {
@@ -49,6 +51,8 @@ export interface FakeNeo {
 	hostname: string | null;
 	/** The uploads that were committed: name and bytes. */
 	committed: { linkId: string; name: string; data: Buffer }[];
+	/** neod gives out as many downloads as it does at once. */
+	full?: boolean;
 	/** Makes the next answers of /resolve slow or fail. */
 	down: boolean;
 }
@@ -59,6 +63,32 @@ const linkOfGrant = (fake: FakeNeo, header: unknown) => {
 	return fake.links.find(
 		(l) => grantOf(l) === header && !l.revoked && !l.expired,
 	);
+};
+
+const viewOf = (link: FakeLink) => {
+	const expiresAt = 1_900_000_000_000;
+	if (link.pending) return { kind: "pending", title: link.title, expiresAt };
+	if (link.kind === "upload") {
+		return {
+			kind: "upload",
+			title: link.title,
+			expiresAt,
+			remainingBytes: link.remaining ?? 1_000_000,
+		};
+	}
+	return {
+		kind: "download",
+		title: link.title,
+		expiresAt,
+		item: {
+			id: link.item?.id,
+			name: link.item?.name,
+			kind: link.item?.kind,
+			size: link.item?.data.length,
+			files: link.item?.files ?? [],
+			moreFiles: 0,
+		},
+	};
 };
 
 export async function startFakeNeo(): Promise<{
@@ -111,29 +141,12 @@ export async function startFakeNeo(): Promise<{
 				return { state: "password", wrong: true };
 			}
 		}
-		const expiresAt = 1_900_000_000_000;
-		const view =
-			link.kind === "upload"
-				? {
-						kind: "upload",
-						title: link.title,
-						expiresAt,
-						remainingBytes: link.remaining ?? 1_000_000,
-					}
-				: {
-						kind: "download",
-						title: link.title,
-						expiresAt,
-						item: {
-							id: link.item?.id,
-							name: link.item?.name,
-							kind: link.item?.kind,
-							size: link.item?.data.length,
-							files: link.item?.files ?? [],
-							moreFiles: 0,
-						},
-					};
-		return { state: "ok", grant: grantOf(link), view };
+		return { state: "ok", grant: grantOf(link), view: viewOf(link) };
+	});
+
+	app.get("/link", async (request, reply) => {
+		const link = linkOfGrant(fake, request.headers[GRANT_HEADER]);
+		return link ? viewOf(link) : gone(reply);
 	});
 
 	const secure = (
@@ -153,6 +166,7 @@ export async function startFakeNeo(): Promise<{
 			const id = (request.params as { id: string }).id;
 			if (!link?.item || link.item.id !== id) return gone(reply);
 			if ((link.item.kind === "folder") !== zip) return gone(reply);
+			if (fake.full) return reply.code(429).send({ error: "full" });
 			secure(reply, {
 				"content-type": zip ? "application/zip" : "application/octet-stream",
 				"content-disposition": `attachment; filename="${link.item.name}"`,
@@ -160,6 +174,30 @@ export async function startFakeNeo(): Promise<{
 			return reply.send(link.item.data);
 		});
 	}
+
+	// the preview of a link's picture: neod answers one range, and says so
+	app.get("/item/:id/view", async (request, reply) => {
+		const link = linkOfGrant(fake, request.headers[GRANT_HEADER]);
+		const id = (request.params as { id: string }).id;
+		if (!link?.item?.data || link.item.id !== id) return gone(reply);
+		const { data } = link.item;
+		reply.header("x-content-type-options", "nosniff");
+		reply.header("content-security-policy", "default-src 'none'; sandbox");
+		reply.header("accept-ranges", "bytes");
+		const asked = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range ?? "");
+		if (!asked) return reply.type("image/jpeg").send(data);
+		const [from, to] = [Number(asked[1]), Number(asked[2])];
+		if (from >= data.length)
+			return reply
+				.code(416)
+				.header("content-range", `bytes */${data.length}`)
+				.send({ error: "range" });
+		return reply
+			.code(206)
+			.type("image/jpeg")
+			.header("content-range", `bytes ${from}-${to}/${data.length}`)
+			.send(data.subarray(from, to + 1));
+	});
 
 	app.post("/upload/begin", async (request, reply) => {
 		const link = linkOfGrant(fake, request.headers[GRANT_HEADER]);

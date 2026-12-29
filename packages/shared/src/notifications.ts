@@ -19,9 +19,14 @@ export const NotificationEvent = z.enum([
 	"claude.finished",
 	"claude.failed",
 	"notes.reminder",
+	"drop.downloaded",
 ]);
 export type NotificationEvent = z.infer<typeof NotificationEvent>;
 export const NOTIFICATION_EVENTS = NotificationEvent.options;
+/** Events that are sent only after the owner switched them on; every other one is on until it is switched off. */
+export const NOTIFICATION_OFF_AT_FIRST: readonly NotificationEvent[] = [
+	"drop.downloaded",
+];
 
 /** What each event is called to the owner, and when it fires. */
 export const NOTIFICATION_EVENT_LABEL: Record<
@@ -72,6 +77,10 @@ export const NOTIFICATION_EVENT_LABEL: Record<
 		title: "A to-do is due",
 		hint: "The reminder of an entry in a to-do list of Notes. Push only.",
 	},
+	"drop.downloaded": {
+		title: "When something is downloaded",
+		hint: "Somebody took the file of a link you made in Drop. At most one message an hour for each link. Push only.",
+	},
 };
 
 /** The kinds, grouped by where the owner switches them: the backups card shows `backups`, the Claude card `claude`. */
@@ -79,12 +88,17 @@ export const NOTIFICATION_GROUPS: {
 	backups: NotificationEvent[];
 	claude: NotificationEvent[];
 	notes: NotificationEvent[];
+	drop: NotificationEvent[];
 } = {
 	backups: NOTIFICATION_EVENTS.filter(
-		(e) => !e.startsWith("claude.") && !e.startsWith("notes."),
+		(e) =>
+			!e.startsWith("claude.") &&
+			!e.startsWith("notes.") &&
+			!e.startsWith("drop."),
 	),
 	claude: NOTIFICATION_EVENTS.filter((e) => e.startsWith("claude.")),
 	notes: NOTIFICATION_EVENTS.filter((e) => e.startsWith("notes.")),
+	drop: NOTIFICATION_EVENTS.filter((e) => e.startsWith("drop.")),
 };
 
 export const NotificationChannel = z.enum(["email", "push"]);
@@ -118,6 +132,10 @@ export const NOTIFY_SIGNIN_KEY_PREFIX = "signin.browser:";
 export const NOTIFY_NOTES_MAX_PER_HOUR = 30;
 /** Log keys of reminders start with this; they are counted in their own budget. */
 export const NOTIFY_NOTES_KEY_PREFIX = "notes.reminder:";
+/** Messages about downloads have a budget of their own: guests cause them, and must not use up the one of backup messages. */
+export const NOTIFY_DROP_MAX_PER_HOUR = 20;
+/** Log keys of messages about downloads start with this; they are counted in their own budget. */
+export const NOTIFY_DROP_KEY_PREFIX = "drop.downloaded:";
 /** A condition that lasts is mentioned again after this long. */
 export const NOTIFY_REMINDER_MS = 24 * 60 * 60 * 1000;
 /** How many log rows the page shows. */

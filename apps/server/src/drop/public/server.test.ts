@@ -3,8 +3,14 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { GRANT_HEADER, IP_HEADER, SHA_HEADER } from "../internal-protocol.js";
-import { NEUTRAL_PAGE } from "./pages.js";
+import { RateLimiter } from "../../auth/ratelimit.js";
+import {
+	GRANT_HEADER,
+	IP_HEADER,
+	PROBE_HEADER,
+	SHA_HEADER,
+} from "../internal-protocol.js";
+import { NEUTRAL_PAGE, neutralPage } from "./pages.js";
 import { GRANT_COOKIE } from "./server.js";
 import { type FakeLink, type PublicRig, startPublic } from "./test-support.js";
 
@@ -84,6 +90,68 @@ describe("a download link", () => {
 		expect(file.headers["referrer-policy"]).toBe("no-referrer");
 	});
 
+	test("passes the preview through, one range at a time, and a file's download never in ranges", async () => {
+		rig.fake.links.push(fileLink());
+		const cookie = cookieOf(await rig.get(`/l/${TOKEN}`));
+		const view = (range?: string) =>
+			rig.get(`/l/${TOKEN}/item/I1/view`, {
+				headers: { cookie, ...(range ? { range } : {}) },
+			});
+		const whole = await view();
+		expect(whole.statusCode).toBe(200);
+		expect(whole.body).toBe("file bytes");
+		expect(whole.headers["content-type"]).toBe("image/jpeg");
+		expect(whole.headers["content-security-policy"]).toBe(
+			"default-src 'none'; sandbox",
+		);
+		expect(whole.headers["x-content-type-options"]).toBe("nosniff");
+		const part = await view("bytes=5-6");
+		expect(part.statusCode).toBe(206);
+		expect(part.body).toBe("by");
+		expect(part.headers["content-range"]).toBe("bytes 5-6/10");
+		expect((await view("bytes=50-60")).statusCode).toBe(416);
+		// anything but one plain range is not passed on
+		await view("bytes=0-1,3-4");
+		expect(
+			rig.fake.calls
+				.filter((c) => c.url === "/item/I1/view")
+				.map((c) => c.headers.range),
+		).toEqual([undefined, "bytes=5-6", "bytes=50-60", undefined]);
+
+		await rig.get(`/l/${TOKEN}/item/I1/content`, {
+			headers: { cookie, range: "bytes=5-6" },
+		});
+		expect(
+			rig.fake.calls.find((c) => c.url === "/item/I1/content")?.headers.range,
+		).toBeUndefined();
+	});
+
+	test("says so when too many downloads run, with the way back to the link", async () => {
+		rig.fake.links.push(fileLink());
+		const cookie = cookieOf(await rig.get(`/l/${TOKEN}`));
+		rig.fake.full = true;
+		const res = await rig.get(`/l/${TOKEN}/item/I1/content`, {
+			headers: { cookie },
+		});
+		expect(res.statusCode).toBe(429);
+		expect(res.body).toContain("Try again in a moment");
+		expect(res.body).toContain(`href="/l/${TOKEN}"`);
+		headersOk(res.headers);
+	});
+
+	test("shows no preview without the grant, or of another link's file", async () => {
+		rig.fake.links.push(fileLink());
+		const cookie = cookieOf(await rig.get(`/l/${TOKEN}`));
+		for (const [path, headers] of [
+			[`/l/${TOKEN}/item/I1/view`, {}],
+			[`/l/${TOKEN}/item/I2/view`, { cookie }],
+		] as const) {
+			const res = await rig.get(path, { headers });
+			expect(res.statusCode).toBe(404);
+			expect(res.body).not.toContain("file bytes");
+		}
+	});
+
 	test("asks neod with the guest's address and the grant, nothing else of the guest", async () => {
 		rig.fake.links.push(fileLink());
 		const page = await rig.get(`/l/${TOKEN}`, {
@@ -102,6 +170,41 @@ describe("a download link", () => {
 		expect(content?.headers["user-agent"]).not.toBe("Secret Agent");
 	});
 
+	test("a HEAD request for the file tells neod that nothing is being taken", async () => {
+		rig.fake.links.push(fileLink());
+		const page = await rig.get(`/l/${TOKEN}`);
+		const headers = { cookie: cookieOf(page) };
+		await rig.get(`/l/${TOKEN}/item/I1/content`, { method: "HEAD", headers });
+		await rig.get(`/l/${TOKEN}/item/I1/content`, { headers });
+		expect(
+			rig.fake.calls
+				.filter((c) => c.url === "/item/I1/content")
+				.map((c) => c.headers[PROBE_HEADER]),
+		).toEqual(["1", undefined]);
+	});
+
+	test("one address has a limit of lookups that find something; then every lookup of its is put off", async () => {
+		const small = await startPublic({ served: new RateLimiter(3, 60_000) });
+		try {
+			small.fake.links.push(fileLink());
+			for (let i = 0; i < 3; i++) {
+				expect((await small.get(`/l/${TOKEN}`)).statusCode).toBe(200);
+			}
+			const over = await small.get(`/l/${TOKEN}`);
+			expect(over.statusCode).toBe(429);
+			// the same answer whether the address leads anywhere or not
+			expect((await small.get(`/l/${OTHER}`)).statusCode).toBe(429);
+			expect((await small.get(`/l/${OTHER}`)).body).toBe(over.body);
+			// another address is not put off
+			const other = await small.get(`/l/${TOKEN}`, {
+				headers: { "x-forwarded-for": "203.0.113.8" },
+			});
+			expect(other.statusCode).toBe(200);
+		} finally {
+			await small.close();
+		}
+	});
+
 	test("a folder lists its files and downloads as a zip", async () => {
 		rig.fake.links.push(
 			fileLink({
@@ -118,12 +221,12 @@ describe("a download link", () => {
 			}),
 		);
 		const page = await rig.get(`/l/${TOKEN}`);
-		expect(page.body).toContain("Download all (zip)");
+		expect(page.body).toContain("Download all</a>");
 		expect(page.body).toContain("a.txt");
 		// names are escaped
 		expect(page.body).toContain("sub/&lt;b&gt;.txt");
 		expect(page.body).not.toContain("<b>.txt");
-		expect(page.body).toContain("3.0 KB");
+		expect(page.body).toContain("3.0 kB");
 		const zip = await rig.get(`/l/${TOKEN}/item/I2/zip`, {
 			headers: { cookie: cookieOf(page) },
 		});
@@ -137,6 +240,42 @@ describe("a download link", () => {
 		const res = await rig.get(`/l/${TOKEN}/item/I1/content`);
 		expect(res.statusCode).toBe(404);
 		expect(res.body).toBe(NEUTRAL_PAGE);
+	});
+});
+
+describe("the language", () => {
+	const german = { "accept-language": "de-DE,de;q=0.9,en;q=0.8" };
+
+	test("goes by the browser: a link's page, the password page and the room's", async () => {
+		rig.fake.links.push(fileLink());
+		const page = await rig.get(`/l/${TOKEN}`, { headers: german });
+		expect(page.body).toContain('<html lang="de">');
+		expect(page.body).toContain("Herunterladen</a>");
+		rig.fake.links[0] = fileLink({ password: PASSWORD });
+		const asks = await rig.get(`/l/${TOKEN}`, { headers: german });
+		expect(asks.body).toContain("Passwort nötig");
+		const unknown = await rig.get(`/l/${TOKEN}`, {
+			headers: { "accept-language": "xx" },
+		});
+		expect(unknown.body).toContain("Password needed");
+	});
+
+	test("one neutral page per language, the same bytes whatever went wrong", async () => {
+		const bodies = [];
+		for (const path of [
+			"/l/nosuchtoken123",
+			"/r/nosuchtoken123",
+			"/l/short",
+			"/anything",
+			`/l/${TOKEN}/item/I1/content`,
+			`/l/${"x".repeat(400)}`,
+		]) {
+			const res = await rig.get(path, { headers: german });
+			expect(res.statusCode, path).toBe(404);
+			bodies.push(res.body);
+		}
+		expect(new Set(bodies)).toEqual(new Set([neutralPage("de")]));
+		expect(bodies[0]).not.toBe(NEUTRAL_PAGE);
 	});
 });
 
@@ -323,7 +462,7 @@ describe("every response", () => {
 		rig.fake.links.push(fileLink(), uploadLink());
 		const cookie = cookieOf(await rig.get(`/l/${TOKEN}`));
 		const csp =
-			"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+			"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 		for (const res of await Promise.all([
 			rig.get(`/l/${TOKEN}`),
 			rig.get(`/l/${OTHER}`),
@@ -465,5 +604,56 @@ describe("the page script", () => {
 			"utf8",
 		);
 		expect(text).toContain('"/upload/" + id + "/abort"');
+	});
+});
+
+describe("a password link whose file is still uploading", () => {
+	const post = () =>
+		rig.get(`/l/${TOKEN}/password`, {
+			method: "POST",
+			headers: { "content-type": "application/x-www-form-urlencoded" },
+			payload: `password=${encodeURIComponent(PASSWORD)}`,
+		});
+
+	test("can be looked at again without the password, by the guest who gave it", async () => {
+		const link = fileLink({ password: PASSWORD, pending: true });
+		rig.fake.links.push(link);
+		const waiting = await post();
+		expect(waiting.body).toContain("This file is still being uploaded.");
+		expect(waiting.body).toContain(`href="/l/${TOKEN}/again"`);
+		const cookie = cookieOf(waiting);
+
+		link.pending = false;
+		const there = await rig.get(`/l/${TOKEN}/again`, { headers: { cookie } });
+		expect(there.body).toContain("photo.jpg");
+		expect(there.body).not.toContain('type="password"');
+		headersOk(there.headers);
+		const file = await rig.get(`/l/${TOKEN}/item/I1/content`, {
+			headers: { cookie },
+		});
+		expect(file.body).toBe("file bytes");
+
+		// without the grant, or with one that is not this link's, it asks
+		const held: Record<string, string>[] = [
+			{},
+			{ cookie: `${GRANT_COOKIE}=gL9.signature0123` },
+		];
+		for (const headers of held) {
+			const asked = await rig.get(`/l/${TOKEN}/again`, { headers });
+			expect(asked.body).toContain('type="password"');
+			expect(asked.body).not.toContain("photo.jpg");
+		}
+		// the link's own page still asks each time
+		const plain = await rig.get(`/l/${TOKEN}`, { headers: { cookie } });
+		expect(plain.body).toContain('type="password"');
+	});
+
+	test("is the neutral page once the link is gone", async () => {
+		const link = fileLink({ password: PASSWORD, pending: true });
+		rig.fake.links.push(link);
+		const cookie = cookieOf(await post());
+		link.revoked = true;
+		const res = await rig.get(`/l/${TOKEN}/again`, { headers: { cookie } });
+		expect(res.body).toBe(NEUTRAL_PAGE);
 	});
 });

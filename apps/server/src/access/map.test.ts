@@ -96,6 +96,11 @@ describe("appOfProcedure", () => {
 		expect(kindOfProcedure("files.machine", "query")).toBe("view");
 	});
 
+	test("saying that something sent to this device arrived needs no more than seeing it", () => {
+		expect(kindOfProcedure("drop.arrived", "mutation")).toBe("view");
+		expect(kindOfProcedure("drop.sendTo", "mutation")).toBe("change");
+	});
+
 	test("the server's settings file is not for a view only network, though it is a query", () => {
 		expect(appOfProcedure("settings.env.get")).toBe("settings");
 		expect(kindOfProcedure("settings.env.get", "query")).toBe("full");

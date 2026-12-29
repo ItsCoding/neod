@@ -53,6 +53,7 @@ const EVENTS = {
 	"claude.finished": true,
 	"claude.failed": true,
 	"notes.reminder": true,
+	"drop.downloaded": false,
 } as const;
 const view = (over: Partial<NotificationsView> = {}): NotificationsView => ({
 	smtp: null,

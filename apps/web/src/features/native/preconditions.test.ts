@@ -30,6 +30,8 @@ describe("preconditions of removing the classic layout", () => {
 			"/backups",
 			"/notes",
 			"/files",
+			// Drop is one page, its list: no sections of its own.
+			"/drop",
 			"/assistant",
 			"/terminal",
 			"/terminal/sessions",

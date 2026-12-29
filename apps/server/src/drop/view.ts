@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { DropItemView, DropOrigin } from "@neo/shared";
+import { type DropItemView, type DropOrigin, shownName } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { dropItem } from "../db/schema.js";
@@ -50,7 +50,7 @@ export function toItemView(row: DropItemRow): DropItemView {
 	return {
 		id: row.id,
 		kind: row.kind as DropItemView["kind"],
-		name: row.name,
+		name: shownName(row.name),
 		size: row.size,
 		...(row.text !== null ? { text: row.text } : {}),
 		origin: originOf(row),

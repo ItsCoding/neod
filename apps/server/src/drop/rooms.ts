@@ -1,8 +1,11 @@
 import { randomBytes } from "node:crypto";
 import {
+	DROP_ENDED_KEEP_DAYS,
+	DROP_GUEST_KEEP_DAYS,
 	type DropItemView,
 	type DropRoomCreated,
 	DropRoomCreateInput,
+	DropRoomUpdateInput,
 	type DropRoomView,
 	type DropSettings,
 	LinkExpiryDays,
@@ -15,8 +18,19 @@ import {
 	RoomLabel,
 	type RoomMember,
 	SIGNAL_MAX_BYTES,
+	shownName,
 } from "@neo/shared";
-import { and, asc, desc, eq, isNull, lt, notInArray, sql } from "drizzle-orm";
+import {
+	and,
+	asc,
+	desc,
+	eq,
+	isNull,
+	lt,
+	ne,
+	notInArray,
+	sql,
+} from "drizzle-orm";
 import { hashPassword, verifyPassword } from "../auth/password.js";
 import { RateLimiter } from "../auth/ratelimit.js";
 import type { Db } from "../db/open.js";
@@ -26,21 +40,20 @@ import {
 	dropRoomMember,
 	dropUpload,
 } from "../db/schema.js";
+import { DropAddresses } from "./addresses.js";
 import { DropError } from "./errors.js";
 import type { DropEvents } from "./events.js";
 import { limitKeyOf } from "./internal-protocol.js";
-import type { DropItems } from "./items.js";
-import { hashToken, newToken } from "./links.js";
+import { type DropItems, heldAfter } from "./items.js";
+import { changeError, hashToken, newToken } from "./links.js";
 import type { DropUploads } from "./uploads.js";
-import { toItemView } from "./view.js";
+import { liveItem, toItemView } from "./view.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A member who has not been heard from for this long is gone (the page sends a heartbeat every 20 s). */
 export const PRESENT_MS = 60_000;
 /** The most members who can be in one room at once. */
 export const MAX_PRESENT = 50;
-/** A guest's items stay this long unless the owner keeps them. */
-export const GUEST_ITEM_DAYS = 7;
 /** The most items one feed shows (the newest). */
 const FEED_LIMIT = 500;
 /**
@@ -67,7 +80,8 @@ type MemberRow = typeof dropRoomMember.$inferSelect;
 export type RoomResolveResult =
 	| { ok: false }
 	| { ok: "password"; wrong?: true }
-	| { ok: true; room: DropRoomView };
+	/** `password`: the stored form of the one that was checked, or null. It is what a grant is tied to; it goes nowhere. */
+	| { ok: true; room: DropRoomView; password: string | null };
 
 const neutral = { ok: false } as const;
 const newId = (): string => randomBytes(9).toString("base64url");
@@ -84,6 +98,10 @@ export interface DropRoomsDeps {
 	/** The password tries per address and room: 5 in 15 minutes. */
 	roomLimiter?: RateLimiter;
 	log?: (message: string, detail?: Record<string, unknown>) => void;
+	/** Where the addresses of open rooms are kept sealed; without it none can be shown again. */
+	addresses?: DropAddresses;
+	/** Whether something still needs a guest item (an open link, a waiting send): it stays when its room is removed. */
+	keeps?: (itemId: string) => boolean;
 }
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters have no place in a name
@@ -93,9 +111,16 @@ const CONTROL = /[\u0000-\u001f\u007f]/g;
 // joiner, byte order mark) are invisible or turn the text around them; they have no place in a name.
 const FORMAT = /\p{Cf}/gu;
 
+// What takes no room on a screen or is drawn as nothing: spaces, format characters, fillers, the empty braille pattern, and
+// marks that have no letter to sit on.
+const UNSEEN = /[\s\p{Cf}\p{Default_Ignorable_Code_Point}\p{M}\u2800]/gu;
+
+// How a room names its owner and oneself, on the owner's page and on a guest's.
+const TAKEN = new Set(["owner", "you", "besitzer", "besitzerin", "du"]);
+
 /**
- * What a guest's page is called by: no control or direction characters, one space between words, at most 40 characters. The
- * name "Owner" is the owner's: a guest who asks for it is "Owner (guest)".
+ * What a guest's page is called by: no control or direction characters, one space between words, at most 40 characters. A name
+ * with nothing to see is no name. A guest who asks for a word of `TAKEN`, however it is written, is marked as a guest.
  */
 function cleanLabel(label: string | undefined): string | undefined {
 	if (label === undefined) return undefined;
@@ -107,9 +132,9 @@ function cleanLabel(label: string | undefined): string | undefined {
 		Array.from(plain.trim()).slice(0, 40).join(""),
 	);
 	if (!parsed.success) return undefined;
-	return parsed.data.trim().toLowerCase() === "owner"
-		? `${parsed.data} (guest)`
-		: parsed.data;
+	const seen = parsed.data.normalize("NFKC").replace(UNSEEN, "").toLowerCase();
+	if (seen === "") return undefined;
+	return TAKEN.has(seen) ? `${parsed.data} (guest)` : parsed.data;
 }
 
 /** What everybody in a room sees of an item. */
@@ -149,10 +174,14 @@ export class DropRooms {
 	private readonly roomStreams = new Map<string, number>();
 	private readonly offs: (() => void)[] = [];
 	private timer: ReturnType<typeof setInterval> | undefined;
+	private readonly addresses: DropAddresses;
+	/** Ended rooms whose removal failed and was said: said once, not every hour. */
+	private readonly stuck = new Set<string>();
 
 	constructor(private readonly deps: DropRoomsDeps) {
 		this.limiter = deps.limiter ?? new RateLimiter(5, 15 * 60 * 1000);
 		this.roomLimiter = deps.roomLimiter ?? new RateLimiter(5, 15 * 60 * 1000);
+		this.addresses = deps.addresses ?? new DropAddresses(undefined);
 		// An item of the history that belongs to a room is an item of that room's feed.
 		const toRoom = (view: DropItemView) => {
 			const roomId = view.origin.roomId;
@@ -220,6 +249,9 @@ export class DropRooms {
 			options.password === undefined
 				? null
 				: await hashPassword(options.password);
+		// Checked, and below put into the room, with no `await` in between: nothing can change under it.
+		const itemIds = options.itemIds ?? [];
+		this.assertJoinable(itemIds);
 		const now = this.deps.clock();
 		const { token, hash } = newToken();
 		const row: RoomRow = {
@@ -235,8 +267,48 @@ export class DropRooms {
 			closedAt: null,
 			createdAt: now,
 		};
-		this.deps.db.insert(dropRoom).values(row).run();
+		this.deps.db.transaction(() => {
+			this.deps.db.insert(dropRoom).values(row).run();
+			this.addresses.keep("room", row.id, token);
+			for (const itemId of itemIds) {
+				this.deps.db
+					.update(dropItem)
+					.set({ originRoomId: row.id })
+					.where(eq(dropItem.id, itemId))
+					.run();
+			}
+		});
+		this.changed();
+		for (const itemId of itemIds) this.deps.items.announce(itemId);
 		return { room: this.view(row), url: this.urlOf(token) };
+	}
+
+	/**
+	 * The items a new room may start with: the owner's own, still there, and in no room that is open. A guest's file is
+	 * refused, kept or not, because the room would show who sent it to the new guests.
+	 */
+	private assertJoinable(itemIds: readonly string[]): void {
+		if (new Set(itemIds).size !== itemIds.length) {
+			throw new DropError("bad-input", "An item is in the list twice");
+		}
+		for (const id of itemIds) {
+			const item = liveItem(this.deps.db, id);
+			if (!item || item.hidden) {
+				throw new DropError("not-found", "No such item");
+			}
+			if (item.originBy !== "owner") {
+				throw new DropError(
+					"bad-input",
+					"A file a guest sent cannot go into a room",
+				);
+			}
+			const other = item.originRoomId
+				? this.rowOf(item.originRoomId)
+				: undefined;
+			if (other && this.isActive(other)) {
+				throw new DropError("bad-input", "That is in another room");
+			}
+		}
 	}
 
 	list(): DropRoomView[] {
@@ -274,27 +346,159 @@ export class DropRooms {
 				.where(eq(dropRoom.id, id))
 				.run();
 			row.closedAt = now;
+			this.addresses.forget("room", id);
+			this.changed();
 			this.directs.delete(id);
 			this.announced.delete(id);
 			this.deps.events.emit("room.closed", id);
-			const open = this.deps.db
-				.select({ id: dropUpload.id })
-				.from(dropUpload)
-				.where(
-					and(
-						eq(dropUpload.owner, roomUploadOwner(id)),
-						isNull(dropUpload.committedAt),
-					),
-				)
-				.all();
-			for (const upload of open) {
-				// One that is being written right now stays; the stale sweep removes it.
-				await this.deps.uploads
-					.abort(upload.id, roomUploadOwner(id))
-					.catch(() => {});
-			}
+			this.holdEnded(now, id);
+			await this.deps.uploads.abortAll(roomUploadOwner(id));
 		}
 		return this.view(row);
+	}
+
+	/**
+	 * Changes an open room. Its address stays. A changed password ends the streams of the guests who are in (their grants are
+	 * tied to the old one); the owner's view stays.
+	 */
+	async update(input: DropRoomUpdateInput): Promise<DropRoomView> {
+		const parsed = DropRoomUpdateInput.safeParse(input);
+		if (!parsed.success) throw new DropError("bad-input", changeError(input));
+		const { id, title, expiresDays, password, capBytes, directAllowed } =
+			parsed.data;
+		const passwordHash =
+			typeof password === "string" ? await hashPassword(password) : password;
+		// Read after the (slow) hashing: a room closed meanwhile stays closed.
+		const row = this.rowOf(id);
+		if (!row || !this.isActive(row)) {
+			throw new DropError("not-found", "No such room");
+		}
+		const next: RoomRow = {
+			...row,
+			...(title !== undefined ? { title } : {}),
+			...(expiresDays !== undefined
+				? { expiresAt: this.deps.clock() + expiresDays * DAY_MS }
+				: {}),
+			...(passwordHash !== undefined ? { passwordHash } : {}),
+			...(capBytes !== undefined ? { capBytes } : {}),
+			...(directAllowed !== undefined ? { directAllowed } : {}),
+		};
+		this.deps.db.update(dropRoom).set(next).where(eq(dropRoom.id, id)).run();
+		if (row.directAllowed !== next.directAllowed) {
+			this.deps.events.emit(
+				next.directAllowed ? "room.directOn" : "room.directOff",
+				id,
+			);
+		}
+		if (next.passwordHash !== row.passwordHash) {
+			this.deps.events.emit("room.rekeyed", id);
+			await this.deps.uploads.abortAll(roomUploadOwner(id));
+		}
+		this.changed();
+		return this.view(next);
+	}
+
+	/** What a grant is tied to: the stored form of the password, which changes with every new one. */
+	passwordOf(id: string): string | null {
+		return this.rowOf(id)?.passwordHash ?? null;
+	}
+
+	/** The address of a room that is still open, for the owner who asks for it again. */
+	address(id: string): { url: string } {
+		const row = this.rowOf(id);
+		if (!row || !this.isActive(row)) {
+			throw new DropError("not-found", "No such room");
+		}
+		const token = this.addresses.token("room", id, row.tokenHash);
+		if (!token) {
+			throw new DropError(
+				"not-found",
+				"neod cannot show the address of this room",
+			);
+		}
+		return { url: this.urlOf(token) };
+	}
+
+	/** Removes the kept addresses of rooms that are no longer open. */
+	sweepAddresses(): number {
+		return this.addresses.sweep("room", (id) => {
+			const row = this.rowOf(id);
+			return row !== undefined && this.isActive(row);
+		});
+	}
+
+	private changed(): void {
+		this.deps.events.emit("links");
+	}
+
+	/**
+	 * Takes an ended room out of the list, with its members. What guests sent and nobody kept goes first: without the room
+	 * nothing would tell the clean-up that it was a room's.
+	 */
+	async forget(id: string): Promise<void> {
+		const row = this.rowOf(id);
+		if (!row) throw new DropError("not-found", "No such room");
+		if (this.isActive(row)) {
+			throw new DropError("bad-input", "That room is still open");
+		}
+		await this.remove(id);
+		this.changed();
+	}
+
+	/** Forgets the rooms that ended 30 days ago or longer. Returns how many went. */
+	async forgetEnded(now: number): Promise<number> {
+		const before = now - DROP_ENDED_KEEP_DAYS * DAY_MS;
+		const old = this.deps.db
+			.select({ id: dropRoom.id })
+			.from(dropRoom)
+			.where(
+				sql`min(coalesce(${dropRoom.closedAt}, ${dropRoom.expiresAt}), ${dropRoom.expiresAt}) <= ${before}`,
+			)
+			.all();
+		let gone = 0;
+		for (const { id } of old) {
+			// one room whose files cannot be removed must not keep the others
+			try {
+				await this.remove(id);
+				this.stuck.delete(id);
+				gone++;
+			} catch {
+				if (!this.stuck.has(id)) {
+					this.deps.log?.("drop: an ended room could not be removed", {
+						roomId: id,
+					});
+					this.stuck.add(id);
+				}
+			}
+		}
+		if (gone > 0) this.changed();
+		return gone;
+	}
+
+	private async remove(id: string): Promise<void> {
+		const guests = this.deps.db
+			.select({ id: dropItem.id })
+			.from(dropItem)
+			.where(
+				and(
+					eq(dropItem.originRoomId, id),
+					eq(dropItem.originBy, "guest"),
+					eq(dropItem.kept, false),
+					isNull(dropItem.deletedAt),
+				),
+			)
+			.all();
+		for (const item of guests) {
+			if (!this.deps.keeps?.(item.id)) await this.deps.items.remove(item.id);
+		}
+		this.addresses.forget("room", id);
+		this.directs.delete(id);
+		this.announced.delete(id);
+		this.deps.db
+			.delete(dropRoomMember)
+			.where(eq(dropRoomMember.roomId, id))
+			.run();
+		this.deps.db.delete(dropRoom).where(eq(dropRoom.id, id)).run();
 	}
 
 	// ---------------------------------------------------------------------------------------------------------------------
@@ -345,7 +549,7 @@ export class DropRooms {
 			this.limiter.refund(who);
 			this.roomLimiter.refund(`${who}|${row.id}`);
 		}
-		return { ok: true, room: this.view(row) };
+		return { ok: true, room: this.view(row), password: row.passwordHash };
 	}
 
 	/** A guest comes in: a member with a name (a default "Guest n" when none is given). */
@@ -483,7 +687,7 @@ export class DropRooms {
 			const view = await this.deps.items.addText(
 				text,
 				{ by: "guest", roomId, label: member.label },
-				this.deps.clock() + GUEST_ITEM_DAYS * DAY_MS,
+				this.deps.clock() + DROP_GUEST_KEEP_DAYS * DAY_MS,
 			);
 			return roomItemOf(view);
 		} catch (error) {
@@ -509,6 +713,35 @@ export class DropRooms {
 			.limit(FEED_LIMIT)
 			.all();
 		return rows.reverse().map((row) => roomItemOf(toItemView(row)));
+	}
+
+	/** The files and folders of the room's feed, for "Download all". */
+	files(roomId: string): { relPath: string; name: string; folder: boolean }[] {
+		return this.deps.db
+			.select()
+			.from(dropItem)
+			.where(
+				and(
+					eq(dropItem.originRoomId, roomId),
+					isNull(dropItem.deletedAt),
+					eq(dropItem.hidden, false),
+				),
+			)
+			.orderBy(desc(dropItem.createdAt), sql`rowid desc`)
+			.limit(FEED_LIMIT)
+			.all()
+			.reverse()
+			.flatMap((row) =>
+				row.kind === "text" || row.relPath === null
+					? []
+					: [
+							{
+								relPath: row.relPath,
+								name: row.name,
+								folder: row.kind === "folder",
+							},
+						],
+			);
 	}
 
 	/** The feed a snapshot carries: the newest items that fit in `SNAPSHOT_BYTES`, oldest first. */
@@ -589,12 +822,14 @@ export class DropRooms {
 	/**
 	 * Starts telling `listener` what happens in a room: first a snapshot (the feed, who is here, the direct entries), then every
 	 * change. `self` is a member's id, or `OWNER_MEMBER` for a panel of the owner. A member who subscribes is present, and is
-	 * gone when the subscription ends. Returns the way to stop. Throws when the room cannot be used.
+	 * gone when the subscription ends. Returns the way to stop. Throws when the room cannot be used. `dropped` is called for a
+	 * guest whose way in no longer holds (the password changed): the stream must end, though the room is not closed.
 	 */
 	subscribe(
 		roomId: string,
 		self: string,
 		listener: (event: RoomEvent) => void,
+		dropped?: () => void,
 	): () => void {
 		const room = this.rowOf(roomId);
 		if (!room || !this.isActive(room)) {
@@ -649,6 +884,15 @@ export class DropRooms {
 			}),
 			events.on("room.closed", (id) => {
 				if (id === roomId) send({ type: "closed" });
+			}),
+			events.on("room.directOff", (id) => {
+				if (id === roomId) send({ type: "directOff" });
+			}),
+			events.on("room.directOn", (id) => {
+				if (id === roomId) send({ type: "directOn" });
+			}),
+			events.on("room.rekeyed", (id) => {
+				if (id === roomId && !isOwner) dropped?.();
 			}),
 		];
 		let stopped = false;
@@ -728,7 +972,7 @@ export class DropRooms {
 		const direct: RoomDirect = {
 			id: newId(),
 			// Only what a feed line shows: control characters have no place in it.
-			name: input.name.replace(CONTROL, " ").slice(0, 255),
+			name: shownName(input.name.replace(CONTROL, " ").slice(0, 255)),
 			size: input.size,
 			from: fromLabel,
 			to: toLabel,
@@ -777,38 +1021,39 @@ export class DropRooms {
 	// Clean-up
 
 	/**
-	 * Removes what rooms leave behind: guest items of rooms that are closed or have expired (unless the owner kept them; the
-	 * owner's own items stay), and the rows of members nobody has heard from for a day. Returns how many things went.
+	 * What guests sent into a room stays for 7 days after the room ended (closed or run out), then goes like any guest item.
+	 * Gives the items that were still there when their room ended that date; of one room, or of all.
 	 */
-	async sweep(now: number): Promise<number> {
-		let removed = 0;
-		const dead = this.deps.db
-			.select({ id: dropItem.id })
+	holdEnded(now: number, roomId?: string): void {
+		const end = sql<number>`min(coalesce(${dropRoom.closedAt}, ${dropRoom.expiresAt}), ${dropRoom.expiresAt})`;
+		const short = this.deps.db
+			.select({ id: dropItem.id, end })
 			.from(dropItem)
+			.innerJoin(dropRoom, eq(dropRoom.id, dropItem.originRoomId))
 			.where(
 				and(
-					isNull(dropItem.deletedAt),
-					eq(dropItem.originBy, "guest"),
-					eq(dropItem.kept, false),
-					sql`${dropItem.originRoomId} in (select ${dropRoom.id} from ${dropRoom} where ${dropRoom.closedAt} is not null or ${dropRoom.expiresAt} <= ${now})`,
+					heldAfter(end),
+					roomId === undefined ? undefined : eq(dropRoom.id, roomId),
+					sql`(${dropRoom.closedAt} is not null or ${dropRoom.expiresAt} <= ${now})`,
 				),
 			)
 			.all();
-		for (const { id } of dead) {
-			try {
-				await this.deps.items.remove(id);
-				removed++;
-			} catch (error) {
-				this.deps.log?.("drop: an item of a closed room could not be removed", {
-					name: error instanceof Error ? error.name : "unknown",
-				});
-			}
-		}
-		removed += this.deps.db
+		this.deps.items.hold(short);
+	}
+
+	/** Forgets the rows of members nobody has heard from for a day. Returns how many went. */
+	async sweep(now: number): Promise<number> {
+		return this.deps.db
 			.delete(dropRoomMember)
 			.where(lt(dropRoomMember.lastSeenAt, now - MEMBER_FORGET_MS))
 			.run().changes;
-		return removed;
+	}
+
+	/** The open room this item is in, if it is in one. */
+	holding(itemId: string): { id: string; title: string }[] {
+		const roomId = liveItem(this.deps.db, itemId)?.originRoomId;
+		const row = roomId ? this.rowOf(roomId) : undefined;
+		return row && this.isActive(row) ? [{ id: row.id, title: row.title }] : [];
 	}
 
 	// ---------------------------------------------------------------------------------------------------------------------
@@ -855,6 +1100,31 @@ export class DropRooms {
 			hasPassword: row.passwordHash !== null,
 			capBytes: row.capBytes,
 			usedBytes: this.takenBytes(row),
+			files:
+				this.deps.db
+					.select({ n: sql<number>`count(*)` })
+					.from(dropItem)
+					.where(
+						and(
+							eq(dropItem.originRoomId, row.id),
+							eq(dropItem.originBy, "guest"),
+							isNull(dropItem.deletedAt),
+						),
+					)
+					.get()?.n ?? 0,
+			ownFiles:
+				this.deps.db
+					.select({ n: sql<number>`count(*)` })
+					.from(dropItem)
+					.where(
+						and(
+							eq(dropItem.originRoomId, row.id),
+							eq(dropItem.originBy, "owner"),
+							ne(dropItem.kind, "text"),
+							isNull(dropItem.deletedAt),
+						),
+					)
+					.get()?.n ?? 0,
 			directAllowed: row.directAllowed,
 			closedAt: row.closedAt,
 			state:
@@ -864,6 +1134,7 @@ export class DropRooms {
 						? "expired"
 						: "open",
 			present: this.liveMembers(row.id, now).length,
+			canCopy: this.isActive(row) && this.addresses.has("room", row.id),
 		};
 	}
 }

@@ -49,7 +49,9 @@ export function roomReducer(state: RoomState, event: RoomEvent): RoomState {
 		case "closed":
 			return { ...state, status: "closed" };
 		case "signal":
-			// signalling is for the direct-mode code, not for the feed
+		case "directOff":
+		case "directOn":
+			// for the direct-mode code, not for the feed (which the room's own list tells that direct mode is off)
 			return state;
 	}
 }

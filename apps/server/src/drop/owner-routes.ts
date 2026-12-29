@@ -16,9 +16,10 @@ import { contentDisposition } from "../files/routes.js";
 import type { PanelPolicy } from "../panel-policy.js";
 import type { DropDevices } from "./devices.js";
 import { DropError } from "./errors.js";
+import type { DropItems } from "./items.js";
 import type { DropRooms } from "./rooms.js";
 import type { DropStorage } from "./storage.js";
-import type { DropUploads } from "./uploads.js";
+import { type DropUploads, OWNER_UPLOADS } from "./uploads.js";
 import { liveItem } from "./view.js";
 
 export const DROP_ROUTES = {
@@ -29,10 +30,10 @@ export const DROP_ROUTES = {
 	ABORT: "/api/drop/upload/:id",
 	CONTENT: "/api/drop/item/:id/content",
 	ZIP: "/api/drop/item/:id/zip",
+	RECEIVED_ZIP: "/api/drop/received/zip",
 } as const;
 
-/** The owner of every upload the panel makes. (Links and rooms have their own: `link:<id>`, `room:<id>`.) */
-export const OWNER_UPLOADS = "owner";
+export { OWNER_UPLOADS };
 
 export interface DropRoutesDeps {
 	networkOf: NetworkOfRequest;
@@ -45,6 +46,7 @@ export interface DropRoutesDeps {
 	peerAddress?: (request: IncomingMessage) => string | undefined;
 	uploads: DropUploads;
 	storage: DropStorage;
+	items: Pick<DropItems, "received">;
 	devices: DropDevices;
 	/** Rooms: a file the owner commits with `?room=<id>` is an item of that room (and of the owner's history). */
 	rooms?: DropRooms;
@@ -121,6 +123,11 @@ const RoomQuery = z.object({
 		.optional(),
 });
 const IdParams = z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/) });
+const Id = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+const ReceivedQuery = z.union([
+	z.strictObject({ link: Id }),
+	z.strictObject({ room: Id }),
+]);
 
 /** A chunk is raw bytes: any body (a length, or chunked encoding) must say so. */
 function chunkTypeWrong(request: FastifyRequest): boolean {
@@ -386,5 +393,45 @@ export function registerDropRoutes(
 			download(false),
 		);
 		scope.get(DROP_ROUTES.ZIP, { config: { ownCsp: true } }, download(true));
+
+		// Everything guests sent through one link or into one room. One at a time: it reads every file.
+		let zipping = false;
+		scope.get(
+			DROP_ROUTES.RECEIVED_ZIP,
+			{ config: { ownCsp: true } },
+			async (request, reply) => {
+				const query = ReceivedQuery.safeParse(request.query);
+				const decision = decisions.get(request);
+				if (!query.success || !decision) return reply.code(400).send({});
+				const files = deps.items.received(query.data);
+				if (files.length === 0)
+					return reply.code(404).send({ error: "Nothing was received" });
+				if (zipping)
+					return reply.code(429).send({
+						error: "Another download of everything is still running.",
+					});
+				zipping = true;
+				reply.raw.once("close", () => {
+					zipping = false;
+				});
+				try {
+					const made = await deps.storage.zipItems(files);
+					if (reply.raw.destroyed) made.stream.destroy();
+					reply.raw.once("close", () => made.stream.destroy());
+					audit(decision, "drop.download", `zip of ${files.length} received`);
+					return reply
+						.header("x-content-type-options", "nosniff")
+						.header("content-security-policy", "default-src 'none'")
+						.header("cache-control", "no-store")
+						.header("x-neo-zip-skipped", String(made.skipped))
+						.header("content-type", "application/zip")
+						.header("content-length", String(made.size))
+						.header("content-disposition", contentDisposition("Received.zip"))
+						.send(made.stream);
+				} catch (error) {
+					return failure(reply, error);
+				}
+			},
+		);
 	});
 }

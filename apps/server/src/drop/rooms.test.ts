@@ -696,6 +696,16 @@ describe("signalling (direct mode)", () => {
 		);
 	});
 
+	test("a direct transfer's name shows a character that turns the reading direction as a mark", async () => {
+		const r = await directRoom();
+		const direct = h.rooms.announceDirect(r.id, r.anna.id, {
+			to: r.ben.id,
+			name: `holiday${String.fromCodePoint(0x202e)}gpj.exe`,
+			size: 1,
+		});
+		expect(direct.name).toBe("holiday\ufffdgpj.exe");
+	});
+
 	test("a direct transfer is a feed entry with a name and a size and no file", async () => {
 		const r = await directRoom();
 		const before = h.db.select().from(dropItem).all().length;
@@ -778,14 +788,16 @@ describe("clean-up", () => {
 			.map((r) => r.text)
 			.sort();
 
-	test("guest items of closed or expired rooms go unless kept; the owner's and an open room's stay", async () => {
+	test("guest items of closed or expired rooms go a week after unless kept; the owner's stay", async () => {
 		const s = await seeded();
 		await h.rooms.close(s.shut.id);
 		h.now.value += 2 * DAY;
-		// the open room is still open (7 days), the old one has expired, the shut one is closed
-		const counts = await h.dropCleanup.run(h.now.value);
-		expect(counts.hooks.rooms).toBeGreaterThanOrEqual(2);
-		expect(alive()).toEqual(["open guest", "shut kept", "shut owner"]);
+		// the old room has expired, the shut one is closed
+		await h.dropCleanup.run(h.now.value);
+		expect(alive()).toHaveLength(5);
+		h.now.value += 7 * DAY;
+		await h.dropCleanup.run(h.now.value);
+		expect(alive()).toEqual(["shut kept", "shut owner"]);
 	});
 
 	test("nothing goes while the rooms are open", async () => {
@@ -806,10 +818,10 @@ describe("clean-up", () => {
 		expect(h.db.select().from(dropRoomMember).all()).toHaveLength(0);
 	});
 
-	test("the room row itself stays (the owner's list shows closed rooms)", async () => {
+	test("the room row stays for a while (the owner's list shows closed rooms)", async () => {
 		const { id } = await makeRoom();
 		await h.rooms.close(id);
-		h.now.value += 40 * DAY;
+		h.now.value += 29 * DAY;
 		await h.dropCleanup.run(h.now.value);
 		expect(
 			h.db.select().from(dropRoom).where(eq(dropRoom.id, id)).get(),
@@ -955,6 +967,30 @@ describe("names and left-over state (review-8)", () => {
 		expect(h.rooms.join(id, `Anna${zwsp}${wj}`).label).toBe("Anna");
 		// a name of nothing but such characters is a default name
 		expect(h.rooms.join(id, `${zwsp}${bom}`).label).toMatch(/^Guest /);
+	});
+
+	test("the words a room has for its owner and for oneself are no guest's name, however they are spaced", async () => {
+		const { id } = await makeRoom();
+		const [filler, blank, fullwidthO] = [0x3164, 0x2800, 0xff2f].map((c) =>
+			String.fromCodePoint(c),
+		);
+		for (const name of [
+			"You",
+			"y o u",
+			`Yo${filler}u`,
+			"Du",
+			"Besitzer",
+			"besitzerin",
+			"O wner",
+			`${fullwidthO}wner`,
+		]) {
+			expect(h.rooms.join(id, name).label).toMatch(/ \(guest\)$/);
+		}
+		for (const name of [filler, `${blank}${blank}`, " \u0301 "]) {
+			expect(h.rooms.join(id, name ?? "").label).toMatch(/^Guest \d+$/);
+		}
+		expect(h.rooms.join(id, "Youssef").label).toBe("Youssef");
+		expect(h.rooms.join(id, "Dudu").label).toBe("Dudu");
 	});
 
 	test("the direct entries of a room that expired are forgotten", async () => {

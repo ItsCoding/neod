@@ -20,8 +20,17 @@ export interface DropEventMap {
 		message: { from: string; to: string; data: string },
 	];
 	"room.closed": [roomId: string];
+	/** Direct mode of the room was turned off, or on again. */
+	"room.directOff": [roomId: string];
+	"room.directOn": [roomId: string];
+	/** The room's password changed: what the old one opened ends. */
+	"room.rekeyed": [roomId: string];
+	/** An upload became the item `itemId`. */
+	"upload.committed": [uploadId: string, itemId: string];
 	"item.added": [view: DropItemView];
 	"item.changed": [view: DropItemView];
+	/** Only what the panel is told of an item changed (a send, its date): the rooms are not told. */
+	"item.panel": [view: DropItemView];
 	"item.removed": [id: string];
 	/** The owner chose "Send to" for one device: only that device's session may see this. */
 	"device.sendTo": [
@@ -33,6 +42,8 @@ export interface DropEventMap {
 	];
 	/** The set of devices or a device's name changed. */
 	devices: [];
+	/** A link or a room was made, changed, ended or used. */
+	links: [];
 }
 
 /** A small typed event bus (the history, the devices and the rooms of Drop). A listener that throws does not stop the others. */

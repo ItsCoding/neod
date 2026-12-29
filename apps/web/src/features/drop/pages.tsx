@@ -1,9 +1,7 @@
 import type { ReactNode } from "react";
 import { type AnyPageDef, definePage } from "@/page-def";
+import { DropListPage } from "./DropList";
 import { DropSettingsPage } from "./DropSettings";
-import { HistoryPage } from "./HistoryList";
-import { LinksPage } from "./LinksTab";
-import { RoomsPage } from "./RoomsTab";
 
 const row = (path: string, render: () => ReactNode, parent?: string) =>
 	definePage({
@@ -15,10 +13,10 @@ const row = (path: string, render: () => ReactNode, parent?: string) =>
 		render,
 	});
 
-// Drop: one window; the section is the second segment (`/drop/settings`).
+// Drop: one window. `/drop/links` and `/drop/rooms` are the list with their chip pressed.
 export const dropPages: AnyPageDef[] = [
-	row("/drop", () => <HistoryPage />),
-	row("/drop/links", () => <LinksPage />, "/drop"),
-	row("/drop/rooms", () => <RoomsPage />, "/drop"),
+	row("/drop", () => <DropListPage />),
+	row("/drop/links", () => <DropListPage filter="links" />, "/drop"),
+	row("/drop/rooms", () => <DropListPage filter="rooms" />, "/drop"),
 	row("/drop/settings", () => <DropSettingsPage />, "/drop"),
 ];

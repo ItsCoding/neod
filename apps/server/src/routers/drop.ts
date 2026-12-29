@@ -1,11 +1,18 @@
 import {
 	DeviceName,
+	DropAddress,
 	DropDeviceView,
 	type DropEvent,
 	DropFreezeStatus,
+	DropHandoutsView,
+	DropItemRemoved,
+	DropItemRemoveInput,
 	DropItemView,
+	DropLinkAheadInput,
+	DropLinkBundleInput,
 	DropLinkCreated,
 	DropLinkCreateInput,
+	DropLinkUpdateInput,
 	DropLinkView,
 	DropListInput,
 	DropListOutput,
@@ -13,8 +20,9 @@ import {
 	DropPublishingStatus,
 	DropRoomCreated,
 	DropRoomCreateInput,
+	DropRoomUpdateInput,
 	DropRoomView,
-	DropSettingsInput,
+	DropSettingsChange,
 	DropSettingsSchema,
 	DropUsage,
 	NeoError,
@@ -35,6 +43,7 @@ import { auditPath } from "../files/routes.js";
 import { readDropSettings, writeDropSettings } from "../settings/drop.js";
 import {
 	authedProcedure,
+	requirePanelSession,
 	requireTerminalShell,
 	router,
 	sessionActive,
@@ -92,6 +101,44 @@ function auditLinkCreated(
 			...extra,
 		},
 	});
+}
+
+/** One audit row for a link that was ended. */
+function auditRevoked(
+	ctx: Context & { session: NonNullable<Context["session"]> },
+	link: DropLinkView,
+): void {
+	writeAudit(ctx.deps.db, ctx.deps.clock(), {
+		...auditActor(ctx),
+		action: "drop.link.revoke",
+		target: `${link.kind} ${link.title}`,
+		ip: ctx.ip,
+		detail: { linkId: link.id },
+	});
+}
+
+/** Where an item is handed out from besides the list. */
+function handoutsOf(parts: DropParts, itemId: string): DropHandoutsView {
+	return {
+		copies: parts.links.copiesOf(itemId),
+		links: parts.links.linksOf(itemId),
+		rooms: parts.rooms.holding(itemId),
+	};
+}
+
+/** What an update's audit row says: which things changed, and of the password only whether it was set or removed. */
+function changeDetail(input: {
+	id: string;
+	password?: string | null;
+	[key: string]: unknown;
+}): Record<string, unknown> {
+	const { id: _id, password, ...rest } = input;
+	return {
+		...rest,
+		...(password === undefined
+			? {}
+			: { password: password === null ? "removed" : "set" }),
+	};
 }
 
 const dropOf = (ctx: Context): DropParts => {
@@ -157,20 +204,43 @@ export const dropRouter = router({
 				return view;
 			}),
 
-		remove: panelOnly
+		handouts: panelOnly
 			.input(IdInput)
-			.output(Ok)
+			.output(DropHandoutsView)
+			.query(({ ctx, input }) => handoutsOf(dropOf(ctx), input.id)),
+
+		remove: panelOnly
+			.input(DropItemRemoveInput)
+			.output(DropItemRemoved)
 			.mutation(async ({ ctx, input }) => {
 				const parts = dropOf(ctx);
 				const view = parts.items.get(input.id);
+				const now = handoutsOf(parts, input.id);
+				if (input.seen) {
+					const shown = new Set(input.seen);
+					const more = [...now.copies, ...now.links, ...now.rooms].some(
+						(one) => !shown.has(one.id),
+					);
+					if (more) return { ok: false, handouts: now };
+				}
+				// the removal begins before anything is waited for: a copy under way fails from here on
 				await parts.items.remove(input.id);
+				const takeBack = new Set(input.takeBack ?? []);
+				const ended = [
+					...now.copies.filter((copy) => takeBack.has(copy.id)),
+					// a link to the file itself has nothing to hand out any more
+					...parts.links.linksOf(input.id),
+				];
+				for (const { id } of ended) {
+					auditRevoked(ctx, await parts.links.revoke(id));
+				}
 				writeAudit(ctx.deps.db, ctx.deps.clock(), {
 					...auditActor(ctx),
 					action: "drop.remove",
 					target: view ? auditTarget(view) : input.id,
 					ip: ctx.ip,
 				});
-				return { ok: true as const };
+				return { ok: true };
 			}),
 	}),
 
@@ -211,6 +281,7 @@ export const dropRouter = router({
 			// The sender is a device too, even if the panel has not said so yet.
 			parts.devices.touch(ctx.session.id, ctx.userAgent ?? "");
 			parts.devices.sendTo(ctx.session.id, input.deviceId, input.itemId);
+			parts.items.announce(input.itemId);
 			writeAudit(ctx.deps.db, ctx.deps.clock(), {
 				...auditActor(ctx),
 				action: "drop.send",
@@ -221,18 +292,38 @@ export const dropRouter = router({
 			return { ok: true as const };
 		}),
 
+	/**
+	 * A device's receipt for an item sent to it. It marks only the caller's own waiting send, so a view-only network may
+	 * send it too (`access/map.ts`): a device that received something there would else be said to wait for ever.
+	 */
+	arrived: panelOnly
+		.input(z.strictObject({ itemId: z.string().min(1).max(100) }))
+		.output(Ok)
+		.mutation(({ ctx, input }) => {
+			const parts = dropOf(ctx);
+			if (parts.devices.arrived(ctx.session.id, input.itemId)) {
+				parts.items.announce(input.itemId);
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "drop.arrived",
+					target: input.itemId,
+					ip: ctx.ip,
+				});
+			}
+			return { ok: true as const };
+		}),
+
 	settings: router({
 		get: panelOnly
 			.output(DropSettingsSchema)
 			.query(({ ctx }) => readDropSettings(ctx.deps.db)),
 
 		set: panelOnly
-			.input(DropSettingsInput)
+			.input(DropSettingsChange)
 			.output(DropSettingsSchema)
 			.mutation(async ({ ctx, input }) => {
 				const db = ctx.deps.db;
-				const current = readDropSettings(db);
-				if (input.target.kind === "nas") {
+				if (input.target?.kind === "nas") {
 					const storage = ctx.services.storage;
 					if (!storage) {
 						throw new NeoError("UNAVAILABLE", "NAS shares are not available");
@@ -243,8 +334,11 @@ export const dropRouter = router({
 						throw new NeoError("INVALID", "That NAS share does not exist");
 					}
 				}
+				// read after the look at the shares, and written without a pause: two saves at once both count
+				const current = readDropSettings(db);
+				const next = { ...current, ...input };
 				const moved =
-					JSON.stringify(current.target) !== JSON.stringify(input.target);
+					JSON.stringify(current.target) !== JSON.stringify(next.target);
 				if (moved) {
 					// Items are stored relative to the Drop folder: moving it would leave every one of them behind.
 					const anyItem = db
@@ -264,18 +358,17 @@ export const dropRouter = router({
 						);
 					}
 				}
-				const next = { ...input, publicHostname: current.publicHostname };
 				writeDropSettings(db, next, ctx.deps.clock());
 				writeAudit(db, ctx.deps.clock(), {
 					...auditActor(ctx),
 					action: "drop.settings",
 					target:
-						input.target.kind === "nas" ? `nas ${input.target.share}` : "local",
+						next.target.kind === "nas" ? `nas ${next.target.share}` : "local",
 					ip: ctx.ip,
 					detail: {
-						quotaBytes: input.quotaBytes,
-						defaultCapBytes: input.defaultCapBytes,
-						defaultExpiryDays: input.defaultExpiryDays,
+						quotaBytes: next.quotaBytes,
+						defaultCapBytes: next.defaultCapBytes,
+						defaultExpiryDays: next.defaultExpiryDays,
 					},
 				});
 				return next;
@@ -374,19 +467,96 @@ export const dropRouter = router({
 				return created;
 			}),
 
+		/** A link for a file that is still being uploaded; it is the file's link when the upload is done. */
+		ahead: panelOnly
+			.input(DropLinkAheadInput)
+			.output(DropLinkCreated)
+			.mutation(async ({ ctx, input }) => {
+				requirePanelSession(ctx);
+				const created = await dropOf(ctx).links.ahead(input);
+				auditLinkCreated(ctx, created, "download", input);
+				return created;
+			}),
+
+		/** One link for several items: they are copied into one folder that goes with the link. */
+		bundle: panelOnly
+			.input(DropLinkBundleInput)
+			.output(DropFreezeStatus)
+			.mutation(async ({ ctx, input }) => {
+				requirePanelSession(ctx);
+				const parts = dropOf(ctx);
+				const device = parts.devices.touch(ctx.session.id, ctx.userAgent ?? "");
+				return parts.links.bundle(
+					input,
+					{ by: "owner", deviceId: device.id },
+					(created) =>
+						auditLinkCreated(ctx, created, "download", input, {
+							items: input.itemIds.length,
+						}),
+				);
+			}),
+
 		revoke: panelOnly
 			.input(IdInput)
 			.output(DropLinkView)
 			.mutation(async ({ ctx, input }) => {
 				const link = await dropOf(ctx).links.revoke(input.id);
+				auditRevoked(ctx, link);
+				return link;
+			}),
+
+		update: panelOnly
+			.input(DropLinkUpdateInput)
+			.output(DropLinkView)
+			.mutation(async ({ ctx, input }) => {
+				const link = await dropOf(ctx).links.update(input);
 				writeAudit(ctx.deps.db, ctx.deps.clock(), {
 					...auditActor(ctx),
-					action: "drop.link.revoke",
+					action: "drop.link.update",
 					target: `${link.kind} ${link.title}`,
 					ip: ctx.ip,
-					detail: { linkId: link.id },
+					detail: { linkId: link.id, ...changeDetail(input) },
 				});
 				return link;
+			}),
+
+		/** Takes an ended link out of the list. */
+		forget: panelOnly
+			.input(IdInput)
+			.output(Ok)
+			.mutation(({ ctx, input }) => {
+				const parts = dropOf(ctx);
+				const link = parts.links.get(input.id);
+				parts.links.forget(input.id);
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "drop.link.forget",
+					target: link ? `${link.kind} ${link.title}` : input.id,
+					ip: ctx.ip,
+					detail: { linkId: input.id },
+				});
+				return { ok: true as const };
+			}),
+
+		/**
+		 * The address of an open link, again. A mutation, though it changes nothing: it needs full access, and the answer is
+		 * held by no query cache. Only the owner's own page: an address opens the link to whoever has it, so neither a token
+		 * nor an Assistant run is given one.
+		 */
+		address: panelOnly
+			.input(IdInput)
+			.output(DropAddress)
+			.mutation(({ ctx, input }) => {
+				requirePanelSession(ctx);
+				const address = dropOf(ctx).links.address(input.id);
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "drop.link.address",
+					target: input.id,
+					ip: ctx.ip,
+					detail: { linkId: input.id },
+				});
+				return address;
 			}),
 
 		/**
@@ -442,6 +612,8 @@ export const dropRouter = router({
 			.input(DropRoomCreateInput)
 			.output(DropRoomCreated)
 			.mutation(async ({ ctx, input }) => {
+				// putting the owner's items into a room hands them to others
+				if (input.itemIds) requirePanelSession(ctx);
 				const created = await dropOf(ctx).rooms.create(input);
 				writeAudit(ctx.deps.db, ctx.deps.clock(), {
 					...auditActor(ctx),
@@ -454,6 +626,7 @@ export const dropRouter = router({
 						password: created.room.hasPassword,
 						capBytes: created.room.capBytes,
 						directAllowed: created.room.directAllowed,
+						...(input.itemIds ? { items: input.itemIds.length } : {}),
 					},
 				});
 				return created;
@@ -472,6 +645,56 @@ export const dropRouter = router({
 					detail: { roomId: room.id },
 				});
 				return room;
+			}),
+
+		update: panelOnly
+			.input(DropRoomUpdateInput)
+			.output(DropRoomView)
+			.mutation(async ({ ctx, input }) => {
+				const room = await dropOf(ctx).rooms.update(input);
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "drop.room.update",
+					target: room.title,
+					ip: ctx.ip,
+					detail: { roomId: room.id, ...changeDetail(input) },
+				});
+				return room;
+			}),
+
+		/** Takes an ended room out of the list. */
+		forget: panelOnly
+			.input(IdInput)
+			.output(Ok)
+			.mutation(async ({ ctx, input }) => {
+				const parts = dropOf(ctx);
+				const room = parts.rooms.get(input.id);
+				await parts.rooms.forget(input.id);
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "drop.room.forget",
+					target: room?.title ?? input.id,
+					ip: ctx.ip,
+					detail: { roomId: input.id },
+				});
+				return { ok: true as const };
+			}),
+
+		/** The address of an open room, again (as for a link). */
+		address: panelOnly
+			.input(IdInput)
+			.output(DropAddress)
+			.mutation(({ ctx, input }) => {
+				requirePanelSession(ctx);
+				const address = dropOf(ctx).rooms.address(input.id);
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "drop.room.address",
+					target: input.id,
+					ip: ctx.ip,
+					detail: { roomId: input.id },
+				});
+				return address;
 			}),
 
 		/** A text from the owner into the room: an item of the owner's history, kept, that the room shows too. */
@@ -640,6 +863,8 @@ export const dropRouter = router({
 			if (queue.length > QUEUE_MAX) queue.shift();
 			wake();
 		};
+		// Before the listeners: the other pages are told that this device is open now, this one has nothing to reload.
+		const detach = parts.devices.attach(ctx.session.id);
 		const offs = [
 			parts.events.on("item.added", (item) =>
 				push({ type: "item.added", item }),
@@ -647,10 +872,17 @@ export const dropRouter = router({
 			parts.events.on("item.changed", (item) =>
 				push({ type: "item.changed", item }),
 			),
+			parts.events.on("item.panel", (item) =>
+				push({ type: "item.changed", item }),
+			),
 			parts.events.on("item.removed", (id) =>
 				push({ type: "item.removed", id }),
 			),
 			parts.events.on("devices", () => push({ type: "devices" })),
+			parts.events.on("links", () => {
+				// one that waits says the same: a stalled page loses no other event to a crowd of these
+				if (!queue.some((e) => e.type === "links")) push({ type: "links" });
+			}),
 			parts.events.on("device.sendTo", (event) => {
 				const mine = parts.devices.bySession(ctx.session.id);
 				if (!mine || mine.id !== event.deviceId) return;
@@ -659,6 +891,11 @@ export const dropRouter = router({
 			}),
 		];
 		signal?.addEventListener("abort", () => wake());
+		// What was sent while no page of this device was open, or was never acknowledged.
+		for (const waiting of parts.devices.pendingFor(ctx.session.id)) {
+			const item = parts.items.get(waiting.itemId);
+			if (item) push({ type: "sendTo", item, from: waiting.from });
+		}
 		try {
 			while (!signal?.aborted) {
 				// The context was built when the socket opened: a revoked or expired session must not keep receiving.
@@ -681,6 +918,7 @@ export const dropRouter = router({
 			}
 		} finally {
 			for (const off of offs) off();
+			detach();
 		}
 	}),
 });

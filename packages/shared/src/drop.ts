@@ -14,6 +14,13 @@ export const TEXT_MAX_BYTES = 65536;
 /** The most files one folder upload may declare. */
 export const FOLDER_MAX_FILES = 20000;
 
+/**
+ * A name as it is shown: a character that turns the reading direction becomes a mark that is seen, so one kind of file cannot
+ * read as another.
+ */
+export const shownName = (name: string): string =>
+	name.replace(/\p{Bidi_Control}/gu, "\ufffd");
+
 export const DropItemKind = z.enum(["file", "folder", "text", "image"]);
 export type DropItemKind = z.infer<typeof DropItemKind>;
 
@@ -35,6 +42,15 @@ export const DropOrigin = z.discriminatedUnion("by", [
 ]);
 export type DropOrigin = z.infer<typeof DropOrigin>;
 
+/** A send of an item to one of the owner's devices: waiting until that device says it got it. */
+export const DropSendView = z.object({
+	deviceId: z.string(),
+	deviceName: z.string(),
+	sentAt: z.number(),
+	arrivedAt: z.number().nullable(),
+});
+export type DropSendView = z.infer<typeof DropSendView>;
+
 export const DropItemView = z.object({
 	id: z.string(),
 	kind: DropItemKind,
@@ -49,6 +65,8 @@ export const DropItemView = z.object({
 	expiresAt: z.number().nullable(),
 	/** The number of files of a folder item. */
 	fileCount: z.number().int().nonnegative().optional(),
+	/** The devices it was sent to; left out when it was sent to none. Only the panel is told. */
+	sends: z.array(DropSendView).optional(),
 });
 export type DropItemView = z.infer<typeof DropItemView>;
 
@@ -95,6 +113,9 @@ export const DropSettingsInput = DropSettingsSchema.omit({
 	publicHostname: true,
 });
 export type DropSettingsInput = z.infer<typeof DropSettingsInput>;
+/** What one save changes. The rest stays as it is stored, also when another card or device changed it meanwhile. */
+export const DropSettingsChange = DropSettingsInput.partial();
+export type DropSettingsChange = z.infer<typeof DropSettingsChange>;
 
 /** The relative path of one file of a folder upload, and its size. The chunks are the files' bytes in this order. */
 export const UploadFileEntry = z.object({
@@ -127,6 +148,8 @@ export const DropDeviceView = z.object({
 	name: z.string(),
 	createdAt: z.number(),
 	lastSeenAt: z.number(),
+	/** Whether a page of neod is open on it now. */
+	open: z.boolean().optional(),
 });
 export type DropDeviceView = z.infer<typeof DropDeviceView>;
 
@@ -169,6 +192,8 @@ export const DropEvent = z.discriminatedUnion("type", [
 		from: z.object({ deviceId: z.string(), name: z.string() }),
 	}),
 	z.object({ type: z.literal("devices") }),
+	/** A link or a room was made, changed, ended or used: read them again. */
+	z.object({ type: z.literal("links") }),
 ]);
 export type DropEvent = z.infer<typeof DropEvent>;
 
@@ -178,6 +203,13 @@ export type DropEvent = z.infer<typeof DropEvent>;
 export const LinkPassword = z.string().min(12).max(512);
 /** A link lasts 1 to 30 days. */
 export const LinkExpiryDays = z.number().int().min(1).max(30);
+/** How long an ended link or room stays in the owner's list. */
+export const DROP_ENDED_KEEP_DAYS = 30;
+/**
+ * How long what a guest sent stays when nobody keeps it: from its arrival, and at least as long again from the day its
+ * link or room ended.
+ */
+export const DROP_GUEST_KEEP_DAYS = 7;
 
 /** What a link may be given besides what it shows. */
 export const DropLinkOptions = z.strictObject({
@@ -203,6 +235,42 @@ export const DropLinkCreateInput = z.discriminatedUnion("kind", [
 ]);
 export type DropLinkCreateInput = z.infer<typeof DropLinkCreateInput>;
 
+/** The most items one link takes together. */
+export const DROP_BUNDLE_MAX_ITEMS = 100;
+
+/** One link for several items: neod copies them into one folder, which lives as long as the link. */
+export const DropLinkBundleInput = z.strictObject({
+	itemIds: z
+		.array(z.string().min(1).max(100))
+		.min(2)
+		.max(DROP_BUNDLE_MAX_ITEMS),
+	expiresDays: LinkExpiryDays.optional(),
+	password: LinkPassword.optional(),
+});
+export type DropLinkBundleInput = z.infer<typeof DropLinkBundleInput>;
+
+/** A download link for a file the owner is still uploading; it hands the file out when the upload is done. */
+export const DropLinkAheadInput = z.strictObject({
+	uploadId: z.string().min(1).max(100),
+	expiresDays: LinkExpiryDays.optional(),
+	password: LinkPassword.optional(),
+});
+export type DropLinkAheadInput = z.infer<typeof DropLinkAheadInput>;
+
+/**
+ * What can be changed of an open link; its address stays. What is left out stays as it is. `password: null` takes the
+ * password off. `expiresDays` counts from now.
+ */
+export const DropLinkUpdateInput = z.strictObject({
+	id: z.string().min(1).max(100),
+	title: z.string().trim().min(1).max(80).optional(),
+	expiresDays: LinkExpiryDays.optional(),
+	password: LinkPassword.nullable().optional(),
+	/** An upload-only link: the most bytes guests may send through it. */
+	capBytes: z.number().int().positive().optional(),
+});
+export type DropLinkUpdateInput = z.infer<typeof DropLinkUpdateInput>;
+
 export const DropLinkView = z.object({
 	id: z.string(),
 	kind: DropLinkKind,
@@ -210,6 +278,12 @@ export const DropLinkView = z.object({
 	/** The item a download link hands out, and its name. */
 	itemId: z.string().nullable(),
 	itemName: z.string().nullable(),
+	/** What a download link hands out: its kind, its size and, for a folder, how many files. */
+	itemKind: DropItemKind.optional(),
+	itemSize: z.number().int().nonnegative().optional(),
+	itemFiles: z.number().int().nonnegative().optional(),
+	/** An upload-only link: how many things guests sent through it that are still there. */
+	files: z.number().int().nonnegative().optional(),
 	createdAt: z.number(),
 	expiresAt: z.number(),
 	hasPassword: z.boolean(),
@@ -217,10 +291,53 @@ export const DropLinkView = z.object({
 	usedBytes: z.number(),
 	uses: z.number().int().nonnegative(),
 	lastUsedAt: z.number().nullable(),
+	/** How often the whole file (or zip) was taken, and when last. Nothing about who took it. */
+	downloads: z.number().int().nonnegative().optional(),
+	lastDownloadAt: z.number().nullable().optional(),
 	revokedAt: z.number().nullable(),
 	state: z.enum(["active", "expired", "revoked"]),
+	/** Whether neod can show its address again (`links.address`). */
+	canCopy: z.boolean().optional(),
+	/** The file of this download link is still being uploaded. */
+	uploading: z.boolean().optional(),
+	/** The link ended because the upload of its file stopped. */
+	stopped: z.boolean().optional(),
 });
 export type DropLinkView = z.infer<typeof DropLinkView>;
+
+const Handout = z.object({ id: z.string(), title: z.string() });
+
+/** Where else an item is handed out from, asked before it is taken back. */
+export const DropHandoutsView = z.object({
+	/** Open links that hand out a copy of it: they go on when it is removed. */
+	copies: z.array(Handout),
+	/** Open links to the item itself, and open rooms it is in: they lose it with the item. */
+	links: z.array(Handout),
+	rooms: z.array(Handout),
+});
+export type DropHandoutsView = z.infer<typeof DropHandoutsView>;
+
+const HandoutIds = z.array(z.string().min(1).max(100)).max(1000);
+
+export const DropItemRemoveInput = z.strictObject({
+	id: z.string().min(1).max(100),
+	/** What the page showed to hand the item out: when there is more by now, nothing is removed. */
+	seen: HandoutIds.optional(),
+	/** Of the copies shown, the links to end with the item. */
+	takeBack: HandoutIds.optional(),
+});
+export type DropItemRemoveInput = z.infer<typeof DropItemRemoveInput>;
+
+export const DropItemRemoved = z.object({
+	ok: z.boolean(),
+	/** Why nothing was removed: what hands the item out now. */
+	handouts: DropHandoutsView.optional(),
+});
+export type DropItemRemoved = z.infer<typeof DropItemRemoved>;
+
+/** The address of an open link or room, asked for again. */
+export const DropAddress = z.object({ url: z.string() });
+export type DropAddress = z.infer<typeof DropAddress>;
 
 /** A link as made: the view and the address with the token in it. The token is shown here and nowhere else. */
 export const DropLinkCreated = z.object({
@@ -256,6 +373,8 @@ export const DropFreezeStatus = z.discriminatedUnion("state", [
 		state: z.literal("failed"),
 		jobId: z.string(),
 		error: z.string(),
+		/** The items that were taken back while their copy was made. */
+		gone: z.array(z.string()).optional(),
 	}),
 ]);
 export type DropFreezeStatus = z.infer<typeof DropFreezeStatus>;
@@ -298,8 +417,20 @@ export const DropRoomCreateInput = z.strictObject({
 	capBytes: z.number().int().positive().optional(),
 	/** Whether members may send a file straight to each other (WebRTC), without the NUC. */
 	directAllowed: z.boolean().default(false),
+	/** The owner's items that are in the room from the start. */
+	itemIds: z
+		.array(z.string().min(1).max(100))
+		.min(1)
+		.max(DROP_BUNDLE_MAX_ITEMS)
+		.optional(),
 });
 export type DropRoomCreateInput = z.input<typeof DropRoomCreateInput>;
+
+/** What can be changed of an open room, like a link; also whether members may send straight to each other. */
+export const DropRoomUpdateInput = DropLinkUpdateInput.extend({
+	directAllowed: z.boolean().optional(),
+});
+export type DropRoomUpdateInput = z.infer<typeof DropRoomUpdateInput>;
 
 export const DropRoomView = z.object({
 	id: z.string(),
@@ -310,11 +441,17 @@ export const DropRoomView = z.object({
 	capBytes: z.number(),
 	/** What guests have sent and what their open uploads hold. */
 	usedBytes: z.number(),
+	/** How many things guests sent into the room that are still there. */
+	files: z.number().int().nonnegative().optional(),
+	/** How many files and folders of the owner's are in it. */
+	ownFiles: z.number().int().nonnegative().optional(),
 	directAllowed: z.boolean(),
 	closedAt: z.number().nullable(),
 	state: z.enum(["open", "expired", "closed"]),
 	/** Guests who are here now (not counting the owner). */
 	present: z.number().int().nonnegative(),
+	/** Whether neod can show its address again (`rooms.address`). */
+	canCopy: z.boolean().optional(),
 });
 export type DropRoomView = z.infer<typeof DropRoomView>;
 
@@ -373,6 +510,10 @@ export const RoomEvent = z.discriminatedUnion("type", [
 	z.object({ type: z.literal("removed"), id: z.string() }),
 	z.object({ type: z.literal("presence"), members: z.array(RoomMember) }),
 	z.object({ type: z.literal("direct"), direct: RoomDirect }),
+	/** The owner turned direct mode off: what runs straight between members ends. */
+	z.object({ type: z.literal("directOff") }),
+	/** It was turned on again. */
+	z.object({ type: z.literal("directOn") }),
 	/** A signalling message of direct mode for this member. */
 	z.object({
 		type: z.literal("signal"),

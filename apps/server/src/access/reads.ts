@@ -213,7 +213,10 @@ export const LOOKING: ReadonlySet<string> = new Set([
 	"docker.volumes.files.list",
 	"docker.volumes.list",
 	"docker.volumes.places",
+	// a receipt: it answers nothing but `ok` (`map.ts`)
+	"drop.arrived",
 	"drop.devices.list",
+	"drop.items.handouts",
 	"drop.items.list",
 	"drop.links.list",
 	"drop.publishing.status",
@@ -471,6 +474,7 @@ export const LOOKING: ReadonlySet<string> = new Set([
 	"GET /api/docker/stack-icon/:stackId/:kind",
 	"GET /api/drop/item/:id/content",
 	"GET /api/drop/item/:id/zip",
+	"GET /api/drop/received/zip",
 	"GET /api/drop/upload/:id/status",
 	"GET /api/files/archive",
 	"GET /api/files/download",

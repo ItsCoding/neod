@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import type { Readable } from "node:stream";
 import {
 	CHUNK_MAX_BYTES,
+	DROP_GUEST_KEEP_DAYS,
 	type DropLinkView,
 	type DropOrigin,
 	type DropRoomView,
@@ -11,6 +12,7 @@ import {
 	type RoomEvent,
 	type RoomMember,
 	RoomSignalBody,
+	shownName,
 	TEXT_MAX_BYTES,
 	UploadBeginInput,
 } from "@neo/shared";
@@ -24,8 +26,15 @@ import { writeAudit } from "../auth/audit.js";
 import { RateLimiter } from "../auth/ratelimit.js";
 import type { Db } from "../db/open.js";
 import { listenOnSocket } from "../desktop/listener.js";
+import { parseRange } from "../files/preview.js";
 import { contentDisposition } from "../files/routes.js";
 import { DropError } from "./errors.js";
+import {
+	type GuestPreview,
+	guestPreview,
+	PREVIEW_HEAD_BYTES,
+	rangeWithin,
+} from "./guest-preview.js";
 import {
 	GRANT_HEADER,
 	GRANT_TTL_MS,
@@ -35,19 +44,34 @@ import {
 	type LinkView,
 	limitKeyOf,
 	NEUTRAL_BODY,
+	PROBE_HEADER,
 	ResolveBody,
 	type ResolveReply,
 	SHA_HEADER,
 } from "./internal-protocol.js";
 import { type DropLinks, linkUploadOwner } from "./links.js";
+import { sanitiseName } from "./names.js";
 import { type DropRooms, roomUploadOwner } from "./rooms.js";
+import { Slots } from "./slots.js";
 import type { DropStorage } from "./storage.js";
 import type { DropUploads } from "./uploads.js";
 import { liveItem } from "./view.js";
 
-/** A guest's uploads stay this long unless the owner keeps them. */
-const GUEST_ITEM_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
+/**
+ * Answers that stay open as long as a guest likes, for one address and for all guests together. The guests of a venue share one
+ * address, so an address gets more than the 50 people a room holds. The public service has connections for all of them and for
+ * uploads beside them, and others for the pages.
+ */
+const TRANSFERS_PER_ADDRESS = 60;
+const TRANSFERS_ALL = 200;
+/** Previews one guest of a link has open at once, and all guests together. */
+const VIEWS_PER_GUEST = 6;
+const VIEWS_ALL = 24;
+/** Whole rooms: each reads every file of the room. Open at once for one address and in all, and begun in 15 minutes. */
+const ZIPS_PER_ADDRESS = 10;
+const ZIPS_ALL = 24;
+const ZIP_STARTS = 120;
 /** A folder's file list in the answer of `/resolve`. */
 const LIST_LIMIT = 500;
 /** What may wait unread on a room stream before it is cut (a client that does not read). */
@@ -62,7 +86,21 @@ export interface Grant {
 	i: string;
 	/** The member of a room the grant belongs to. */
 	m?: string;
+	/** Which password opened it (a keyed mark, `passwordMark`); left out when there was none. */
+	p?: string;
 	e: number;
+}
+
+/**
+ * A mark for the password of a link or room, so that a grant ends when the password changes. Keyed: the guest who carries the
+ * grant learns nothing of the password from it.
+ */
+function passwordMark(key: Buffer, stored: string | null): string | undefined {
+	if (stored === null) return undefined;
+	return createHmac("sha256", key)
+		.update(`password:${stored}`)
+		.digest("base64url")
+		.slice(0, 22);
 }
 
 const b64 = (value: Buffer | string) =>
@@ -99,7 +137,8 @@ export function readGrant(
 			typeof grant.e !== "number" ||
 			grant.e <= now ||
 			(grant.m !== undefined &&
-				(grant.k !== "room" || typeof grant.m !== "string"))
+				(grant.k !== "room" || typeof grant.m !== "string")) ||
+			(grant.p !== undefined && typeof grant.p !== "string")
 		) {
 			return undefined;
 		}
@@ -107,6 +146,7 @@ export function readGrant(
 			k: grant.k,
 			i: grant.i,
 			...(grant.m !== undefined ? { m: grant.m } : {}),
+			...(grant.p !== undefined ? { p: grant.p } : {}),
 			e: grant.e,
 		};
 	} catch {
@@ -220,6 +260,7 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 				grant: signGrant(key, {
 					k: "room",
 					i: found.room.id,
+					p: passwordMark(key, found.password),
 					e: deps.clock() + GRANT_TTL_MS,
 				}),
 				view: roomViewOf(found.room),
@@ -246,12 +287,30 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 			grant: signGrant(key, {
 				k: "link",
 				i: result.link.id,
+				p: passwordMark(key, result.password),
 				e: deps.clock() + GRANT_TTL_MS,
 			}),
 			view,
 		};
 		return reply.header("cache-control", "no-store").send(answer);
 	});
+
+	/** What the page can show of a link's file, with its size; a file that cannot be read has no preview. */
+	async function previewOf(
+		relPath: string,
+	): Promise<(GuestPreview & { size: number }) | undefined> {
+		try {
+			const { head, size } = await deps.storage.headOf(
+				relPath,
+				PREVIEW_HEAD_BYTES,
+			);
+			const preview = guestPreview(head, size);
+			return preview && { ...preview, size };
+		} catch (error) {
+			if (error instanceof DropError) return undefined;
+			throw error;
+		}
+	}
 
 	/** What a guest sees of a link. A download link whose item is gone has no view. */
 	async function viewOf(link: DropLinkView): Promise<LinkView | undefined> {
@@ -264,23 +323,36 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 				remainingBytes: Math.max(0, cap - link.usedBytes),
 			};
 		}
+		if (link.uploading) {
+			return {
+				kind: "pending",
+				title: link.title,
+				expiresAt: link.expiresAt,
+			};
+		}
 		const row = link.itemId ? liveItem(deps.db, link.itemId) : undefined;
 		if (!row || row.kind === "text" || row.relPath === null) return undefined;
 		const listed =
 			row.kind === "folder"
 				? await deps.storage.listFiles(row.relPath, LIST_LIMIT)
 				: undefined;
+		const preview =
+			row.kind === "folder" ? undefined : await previewOf(row.relPath);
 		return {
 			kind: "download",
 			title: link.title,
 			expiresAt: link.expiresAt,
 			item: {
 				id: row.id,
-				name: row.name,
+				name: shownName(row.name),
 				kind: row.kind as "file" | "folder" | "image",
 				size: row.size,
-				files: listed?.files ?? [],
+				files: (listed?.files ?? []).map((file) => ({
+					...file,
+					path: shownName(file.path),
+				})),
 				moreFiles: listed ? Math.max(0, listed.total - listed.files.length) : 0,
+				...(preview ? { preview: preview.kind } : {}),
 			},
 		};
 	}
@@ -305,10 +377,14 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 				member?: RoomMember;
 				/** When the grant ends: a member grant ends with the grant it replaces, not later. */
 				until: number;
+				/** The password mark of the grant, carried into the member grant. */
+				mark?: string;
 		  };
 	/** Who may upload and how: its owner string (the rows that hold its room), the cap check, and what its items say of their origin. */
 	interface Uploader {
 		owner: string;
+		/** Which guest it is, for "one upload at a time": the way in they were given, or their place in the room. */
+		holder: string;
 		admit: (size: number) => void;
 		origin: DropOrigin;
 	}
@@ -334,7 +410,8 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 				if (
 					link?.state === "active" &&
 					link.expiresAt > now &&
-					link.revokedAt === null
+					link.revokedAt === null &&
+					grant.p === passwordMark(key, deps.links.passwordOf(grant.i))
 				) {
 					principal = { kind: "link", link };
 				}
@@ -345,11 +422,16 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 						? undefined
 						: deps.rooms.member(grant.i, grant.m);
 				// A grant that names a member the room no longer knows is no grant.
-				if (room && (grant.m === undefined || member)) {
+				if (
+					room &&
+					(grant.m === undefined || member) &&
+					grant.p === passwordMark(key, deps.rooms.passwordOf(grant.i))
+				) {
 					principal = {
 						kind: "room",
 						room,
 						until: grant.e,
+						mark: grant.p,
 						...(member ? { member } : {}),
 					};
 				}
@@ -362,6 +444,15 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 		});
 		const principalOf = (request: FastifyRequest) =>
 			principals.get(request) as Principal;
+		/** What the grant's link shows now: for a guest who waits for its file, without the password again. */
+		scope.get("/link", async (request, reply) => {
+			const principal = principalOf(request);
+			if (principal.kind !== "link") return neutral(reply);
+			const view = await viewOf(principal.link);
+			if (!view) return neutral(reply);
+			deps.links.looked(principal.link.id);
+			return view;
+		});
 		/** The uploader a request is: an upload-only link, or a member of a room. Anything else is the neutral answer. */
 		const uploaderOf = (
 			request: FastifyRequest,
@@ -377,6 +468,7 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 				const title = link.title.trim();
 				return {
 					owner: linkUploadOwner(link.id),
+					holder: String(request.headers[GRANT_HEADER]),
 					admit: (size) => {
 						if (!deps.links.hasRoom(link.id, size)) {
 							throw new DropError("quota", "That is more than this link takes");
@@ -397,6 +489,7 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 			const rooms = deps.rooms;
 			return {
 				owner: roomUploadOwner(room.id),
+				holder: `member:${member.id}`,
 				admit: (size) => {
 					if (!rooms.hasRoom(room.id, size)) {
 						throw new DropError("quota", "That is more than this room takes");
@@ -416,10 +509,15 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 				if (!body.success)
 					return reply.code(400).send({ error: "Bad request" });
 				try {
+					await deps.uploads.releaseIdle(up.owner, up.holder);
 					// The room is the row of the upload: the cap is checked in the step that inserts it, and the row (not a map
 					// in memory) is what holds the room until the upload is committed, aborted or swept.
-					return await deps.uploads.begin(up.owner, body.data, "guest", () =>
-						up.admit(body.data.size),
+					return await deps.uploads.begin(
+						up.owner,
+						body.data,
+						"guest",
+						() => up.admit(body.data.size),
+						up.holder,
 					);
 				} catch (error) {
 					return failure(reply, error);
@@ -493,7 +591,7 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 					id,
 					up.owner,
 					up.origin,
-					deps.clock() + GUEST_ITEM_DAYS * DAY_MS,
+					deps.clock() + DROP_GUEST_KEEP_DAYS * DAY_MS,
 				);
 				if (result.state === "committing") {
 					return reply.code(202).send({ state: "committing" });
@@ -542,6 +640,14 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 			}
 		});
 
+		const transfers = new Slots(TRANSFERS_PER_ADDRESS, TRANSFERS_ALL);
+		const addressOf = (request: FastifyRequest) => {
+			const ip = request.headers[IP_HEADER];
+			return limitKeyOf(typeof ip === "string" ? ip : "");
+		};
+		const tooMany = (reply: FastifyReply) =>
+			reply.code(429).send({ error: "Too many downloads at once" });
+
 		const download =
 			(zip: boolean) =>
 			async (request: FastifyRequest, reply: FastifyReply) => {
@@ -559,16 +665,24 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 					return neutral(reply);
 				}
 				if ((row.kind === "folder") !== zip) return neutral(reply);
+				if (!transfers.hold(addressOf(request), reply.raw))
+					return tooMany(reply);
 				const secure = (r: FastifyReply) =>
 					r
 						.header("x-content-type-options", "nosniff")
 						.header("content-security-policy", "default-src 'none'")
 						.header("cache-control", "no-store")
 						.header("referrer-policy", "no-referrer");
+				// A link's download counts once all of it has left neo: not when the guest breaks off, not for a probe.
+				const countWhenSent = () => {
+					if (who.kind !== "link" || request.headers[PROBE_HEADER]) return;
+					reply.raw.once("finish", () => deps.links.downloaded(who.link.id));
+				};
 				try {
 					if (zip) {
 						const made = await deps.storage.zipStream(row.relPath, row.name);
 						reply.raw.once("close", () => made.stream.destroy());
+						countWhenSent();
 						return secure(reply)
 							.header("content-type", "application/zip")
 							.header("content-length", String(made.size))
@@ -580,6 +694,7 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 					}
 					const file = await deps.storage.openRead(row.relPath);
 					reply.raw.once("close", () => file.stream.destroy());
+					countWhenSent();
 					return secure(reply)
 						.header("content-type", "application/octet-stream")
 						.header("content-length", String(file.size))
@@ -593,6 +708,73 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 					return failure(reply, error);
 				}
 			};
+		/**
+		 * The picture or video of a link's page. Never of a room: what a guest sent there is not shown by neod's page. A player
+		 * keeps requests open as long as it likes, so a guest has a few at a time, and all guests together leave room for others.
+		 */
+		const views = new Slots(VIEWS_PER_GUEST, VIEWS_ALL);
+		scope.get("/item/:id/view", async (request, reply) => {
+			const who = principalOf(request);
+			const params = IdParams.safeParse(request.params);
+			if (
+				!params.success ||
+				who.kind !== "link" ||
+				who.link.kind !== "download" ||
+				who.link.itemId !== params.data.id
+			)
+				return neutral(reply);
+			const row = liveItem(deps.db, params.data.id);
+			if (
+				!row ||
+				row.kind === "text" ||
+				row.kind === "folder" ||
+				row.relPath === null
+			)
+				return neutral(reply);
+			if (!views.hold(`${who.link.id}|${addressOf(request)}`, reply.raw))
+				return tooMany(reply);
+			try {
+				const preview = await previewOf(row.relPath);
+				if (!preview) return neutral(reply);
+				const range = rangeWithin(
+					parseRange(request.headers.range),
+					preview.size,
+				);
+				if (range === null)
+					return reply
+						.code(416)
+						.header("content-range", `bytes */${preview.size}`)
+						.send({ error: "That range is not in the file" });
+				const file = await deps.storage.openRead(row.relPath, range);
+				if (reply.raw.destroyed) file.stream.destroy();
+				reply.raw.once("close", () => file.stream.destroy());
+				if (range)
+					reply
+						.code(206)
+						.header(
+							"content-range",
+							`bytes ${range.start}-${range.end}/${preview.size}`,
+						);
+				return reply
+					.header("accept-ranges", "bytes")
+					.header("x-content-type-options", "nosniff")
+					.header("content-security-policy", "default-src 'none'; sandbox")
+					.header("cross-origin-resource-policy", "same-origin")
+					.header("cache-control", "no-store")
+					.header("referrer-policy", "no-referrer")
+					.header("content-type", preview.contentType)
+					.header(
+						"content-length",
+						String(range ? range.end - range.start + 1 : preview.size),
+					)
+					.header("content-disposition", contentDisposition(row.name, "inline"))
+					.send(file.stream);
+			} catch (error) {
+				if (error instanceof DropError && error.reason === "not-found")
+					return neutral(reply);
+				return failure(reply, error);
+			}
+		});
 		scope.get("/item/:id/content", download(false));
 		scope.get("/item/:id/zip", download(true));
 
@@ -616,6 +798,7 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 				room: who.room,
 				member: who.member,
 				until: who.until,
+				mark: who.mark,
 			};
 		};
 
@@ -625,6 +808,47 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 			return reply
 				.header("cache-control", "no-store")
 				.send({ view: roomViewOf(found.room) });
+		});
+
+		// A whole room reads every file of it: one at a time for each guest, and not over and over from one address.
+		const zipping = new Slots(1, ZIPS_ALL);
+		const zipsFrom = new Slots(ZIPS_PER_ADDRESS, ZIPS_ALL);
+		const zipStarts = new RateLimiter(ZIP_STARTS);
+		scope.get("/room/zip", async (request, reply) => {
+			const found = roomOf(request, reply, true);
+			if (!found?.member) return reply;
+			const files = found.rooms.files(found.room.id);
+			if (files.length === 0) return neutral(reply);
+			const address = addressOf(request);
+			const now = deps.clock();
+			if (
+				zipStarts.blocked(address, now) ||
+				!zipping.hold(found.member.id, reply.raw) ||
+				!zipsFrom.hold(address, reply.raw) ||
+				!transfers.hold(address, reply.raw)
+			)
+				return tooMany(reply);
+			zipStarts.fail(address, now);
+			try {
+				const made = await deps.storage.zipItems(files);
+				// the guest may have left while the files were looked up
+				if (reply.raw.destroyed) made.stream.destroy();
+				reply.raw.once("close", () => made.stream.destroy());
+				return reply
+					.header("x-content-type-options", "nosniff")
+					.header("content-security-policy", "default-src 'none'")
+					.header("cache-control", "no-store")
+					.header("referrer-policy", "no-referrer")
+					.header("content-type", "application/zip")
+					.header("content-length", String(made.size))
+					.header(
+						"content-disposition",
+						contentDisposition(`${sanitiseName(found.room.title)}.zip`),
+					)
+					.send(made.stream);
+			} catch (error) {
+				return failure(reply, error);
+			}
 		});
 
 		scope.post("/room/join", { bodyLimit: 2048 }, async (request, reply) => {
@@ -660,6 +884,7 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 						k: "room",
 						i: found.room.id,
 						m: member.id,
+						p: found.mark,
 						e: found.until,
 					}),
 				};
@@ -682,6 +907,7 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 				if (!body.success)
 					return reply.code(400).send({ error: "Bad request" });
 				try {
+					await deps.uploads.releaseIdle(roomUploadOwner(found.room.id));
 					const item = await found.rooms.post(
 						found.room.id,
 						found.member.id,
@@ -790,7 +1016,7 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 				}
 			};
 			try {
-				stop = rooms.subscribe(room.id, member.id, send);
+				stop = rooms.subscribe(room.id, member.id, send, end);
 			} catch {
 				send({ type: "closed" });
 				end();
