@@ -24,11 +24,15 @@ on:
         description: "The published release the group update starts from"
         type: string
         default: "0.1.0-beta.12"
+      on:
+        description: "Run the groups on this published release (empty: on what is built from the branch)"
+        type: string
+        default: ""
 
 permissions: {}
 
 concurrency:
-  group: data-disks-proof-${{ github.ref }}-${{ inputs.groups }}
+  group: data-disks-proof-${{ github.ref }}-${{ inputs.groups }}-${{ inputs.on }}
   cancel-in-progress: true
 
 env:
@@ -58,13 +62,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WANTED: ${{ inputs.groups }}
+          PUBLISHED: ${{ inputs.on }}
         run: |
           set -euo pipefail
+          [[ "$PUBLISHED" =~ ^([0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?)?$ ]] || { echo "::error::on: a version, like 0.1.0-beta.12"; exit 1; }
           [[ "$WANTED" =~ ^[a-z\ -]*$ ]] || { echo "::error::groups: small letters, - and spaces only"; exit 1; }
           list="$(if [ -n "${WANTED// /}" ]; then tr -s ' ' '\n' <<<"$WANTED"; else grep -v '^#' tests/data-disks-proof/groups.txt; fi)"
           groups="$(jq -Rnc '[inputs | select(length > 0 and . != "dev-target" and . != "update")]' <<<"$list")"
           # what the images are made of
           sources="$(git ls-tree -r HEAD -- apps packages install scripts package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json tests/apparmor-proof/run.sh | grep -v '\.test\.ts')"
+          [ -z "$PUBLISHED" ] || sources="published $PUBLISHED"
           key() { sha256sum | cut -c1-16; }
           made() { gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$1" --jq '[.artifacts[] | select((.expired | not) and .workflow_run.head_repository_id == .workflow_run.repository_id)][0].workflow_run.id // empty'; }
           name="data-disks-plain-$({ echo "$sources"; sed -n '/^function plain/,/^}/p' tests/data-disks-proof/base.mjs; } | key)"
@@ -88,7 +95,14 @@ jobs:
         env:
           NEO_DEV_TARGET_MIN_FREE_GB: "15"
           NEO_PREFLIGHT_WAIT_S: "120"
-        run: bash install/release/build.sh
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED: ${{ inputs.on }}
+        run: |
+          if [ -z "$PUBLISHED" ]; then bash install/release/build.sh; exit; fi
+          mkdir -p dist-release
+          cd dist-release
+          gh release download "v$PUBLISHED" --repo "$GITHUB_REPOSITORY" --pattern '*-linux-amd64.tar.gz' --pattern SHA256SUMS
+          sha256sum --check --ignore-missing SHA256SUMS
       - name: Build the image
         if: steps.plan.outputs.run == ''
         run: node tests/data-disks-proof/base.mjs plain "$(ls "$PWD"/dist-release/neo-*-linux-amd64.tar.gz | head -n 1)"
