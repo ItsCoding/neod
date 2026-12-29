@@ -60,6 +60,21 @@ const slot = async (r: Rig) =>
 	((await r.call("datadisk.status", {})) as { slots: N[] }).slots[0];
 const unitText = (name: string) => readFileSync(join(unitDir, name), "utf8");
 
+describe("a restart of the server", () => {
+	it("opens and connects the disk, and leaves one that was stopped closed until it is used again", async () => {
+		const r = await connected();
+		await r.world.restart();
+		expect(await slot(r)).toMatchObject({ mounted: true, locked: false });
+		await r.call("datadisk.stop", { slot: "disk1" });
+		await r.world.restart();
+		expect(r.world.mapper("neo-disk1")).toBeUndefined();
+		expect(await slot(r)).toMatchObject({ mounted: false, comesBack: false });
+		await r.call("datadisk.start", { slot: "disk1" });
+		await r.world.restart();
+		expect(await slot(r)).toMatchObject({ mounted: true, comesBack: true });
+	});
+});
+
 describe("erasing on an encrypted system", () => {
 	it("makes both keys, then the partition, the volume on it and the file system in that", async () => {
 		const r = encrypted();
@@ -456,6 +471,7 @@ describe("an encrypted disk in use", () => {
 			"systemctl stop",
 			"closed disk1",
 			"systemctl start",
+			"systemctl enable",
 		]);
 		expect(await slot(r)).toMatchObject({ mounted: true, ours: true });
 

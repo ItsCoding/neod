@@ -347,6 +347,8 @@ export const DataDiskSlotStatus = z.strictObject({
 	/** systemd's `ActiveState` and `Result` of the mount unit. */
 	unit: Text,
 	result: Text,
+	/** The system connects it by itself: when it starts, and a removable disk also when it is plugged in. Not one that was stopped. */
+	comesBack: z.boolean(),
 	/** A block device with that file system id is there, for an encrypted disk the device it is in. */
 	present: z.boolean(),
 	encrypted: z.boolean(),
@@ -431,6 +433,8 @@ export const DataDiskView = z.strictObject({
 	removable: z.boolean(),
 	/** The drive it is on now; null when it is not there. */
 	driveId: DriveId.nullable(),
+	/** The system connects it by itself when it is there; false for one the owner stopped. */
+	comesBack: z.boolean(),
 	totalBytes: Bytes.nullable(),
 	freeBytes: Bytes.nullable(),
 	/** Epoch milliseconds neod last saw it connected. */

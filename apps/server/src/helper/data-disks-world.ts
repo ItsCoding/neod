@@ -2,6 +2,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 } from "node:fs";
@@ -740,7 +741,13 @@ export class World {
 		const code = this.systemctlExit.get(verb) ?? 0;
 		if (verb === "show") {
 			const state = this.unitStates.get(args.at(-1) ?? "") ?? "active";
-			return { code, stdout: `ActiveState=${state}\nResult=success\n` };
+			const file = this.disabled.has(args.at(-1) ?? "")
+				? "disabled"
+				: "enabled";
+			return {
+				code,
+				stdout: `ActiveState=${state}\nResult=success\nUnitFileState=${file}\n`,
+			};
 		}
 		if (code !== 0) return { code, stdout: "" };
 		const unit = args.at(-1) ?? "";
@@ -753,10 +760,13 @@ export class World {
 			this.closeVolume(`neo-${opened}`);
 			this.order.push(`closed ${opened}`);
 		}
+		if (verb === "enable") this.disabled.delete(unit);
+		if (verb === "disable") this.disabled.add(unit);
+		const now = args.includes("--now");
 		if (unit.endsWith(".mount")) {
 			const text = textOf(unit);
 			const mapper = /^What=\/dev\/mapper\/(\S+)$/m.exec(text)?.[1];
-			const starts = verb === "start" || verb === "enable";
+			const starts = verb === "start" || (verb === "enable" && now);
 			if (mapper !== undefined && starts) {
 				// what the mount unit needs is started first
 				const needs = /^Requires=(\S+)$/m.exec(text)?.[1] ?? "";
@@ -771,10 +781,9 @@ export class World {
 				mapper === undefined
 					? this.all().find((x) => x.uuid === uuid)
 					: this.mapper(mapper);
-			if (d && where && (verb === "start" || verb === "enable"))
-				d.mountpoints = [where];
+			if (d && where && starts) d.mountpoints = [where];
 			// A stop lets go of whatever is mounted there.
-			if (verb === "stop" || verb === "disable")
+			if (verb === "stop" || (verb === "disable" && now))
 				for (const x of this.all())
 					if ((x.mountpoints as (string | null)[]).includes(where ?? ""))
 						x.mountpoints = [null];
@@ -782,6 +791,46 @@ export class World {
 		this.onSystemctl?.(verb);
 		return { code, stdout: "" };
 	};
+
+	/** The units systemd does not start by itself. */
+	private readonly disabled = new Set<string>();
+
+	/** What systemd does for a mount unit by itself, when the host starts or the disk of a removable one is plugged in. */
+	private async wants(slot: string): Promise<void> {
+		const unit = `srv-disks-${slot}.mount`;
+		if (this.disabled.has(unit) || !existsSync(join(this.unitDir, unit)))
+			return;
+		await this.ctl({ args: ["start", "--", unit] } as Parameters<
+			DataDiskDeps["run"]
+		>[0]);
+	}
+
+	/** The host is started again: nothing is mounted or open, then systemd starts what is enabled. */
+	async restart(): Promise<void> {
+		for (const d of this.all())
+			if (
+				(d.mountpoints as (string | null)[]).some((m) =>
+					m?.startsWith(this.root),
+				)
+			)
+				d.mountpoints = [null];
+		for (const { name } of this.crypts())
+			if (/^neo-disk/.test(name as string)) this.closeVolume(name as string);
+		for (const slot of DATA_SLOTS) await this.wants(slot);
+	}
+
+	/** A drive that was pulled out (`pull`) is plugged in again. */
+	async plug(drive: N): Promise<void> {
+		this.lsblk.push(drive);
+		for (const slot of DATA_SLOTS)
+			if (
+				readdirSync(this.unitDir).includes(`srv-disks-${slot}.mount`) &&
+				/^WantedBy=dev-disk-by/m.test(
+					readFileSync(join(this.unitDir, `srv-disks-${slot}.mount`), "utf8"),
+				)
+			)
+				await this.wants(slot);
+	}
 
 	/** The kernel does not say what its volumes are. */
 	noDm = false;

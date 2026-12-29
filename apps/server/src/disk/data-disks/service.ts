@@ -471,7 +471,8 @@ export class DataDisks {
 			if (!at.ours || at.markerDiskId !== row.diskId) return "wrong";
 			return at.readOnly ? "read-only" : "ready";
 		}
-		if (row.ejected) return "stopped";
+		// also when neod's own note of it is lost: the system does not connect a disk that was stopped
+		if (row.ejected || !at.comesBack) return "stopped";
 		return at.present ? "failed" : "missing";
 	}
 
@@ -523,6 +524,7 @@ export class DataDisks {
 			freeBytes: connected ? (at?.freeBytes ?? null) : null,
 			lastMountedAt: row.lastMountedAt,
 		};
+			comesBack: at?.comesBack ?? false,
 	}
 
 	async list(): Promise<DataDiskList> {
