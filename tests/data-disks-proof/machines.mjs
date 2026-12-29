@@ -255,7 +255,7 @@ function everyday(group, image) {
 		() => {
 			stop(vm);
 			let done = 0;
-			for (let i = 0; i < 6; i += 1) {
+			for (const delayS of [4, 6, 8, 10, 12, 14, 17, 20, 40]) {
 				const before = fileOf(vm);
 				// a start that wins the race may rightly end a move: the next one goes where the machine is not
 				const to = before.startsWith(`${ON_DISK}/`) ? "system" : "disk1";
@@ -267,13 +267,15 @@ function everyday(group, image) {
 					to,
 					shutDown: false,
 				});
-				// tried from the moment the copy is nearly whole, so that it falls around the switch
+				// later each time, so that it falls before, around and after the switch
 				vm.sh(
-					`systemd-run --quiet --collect --unit=proof-start bash -c 'sleep ${to === "system" ? 1 : 2}; while :; do virsh -q start ${NAME} 2>&1 && echo started && break; done'`,
+					`systemd-run --quiet --collect --unit=proof-start bash -c 'sleep ${delayS}; while :; do virsh -q start ${NAME} 2>&1 && echo started && break; done'`,
 				);
 				const job = vm.neod("job", jobId);
 				vm.try("systemctl stop proof-start");
-				group.note(`to ${to}: ${job.state}: ${job.message}`);
+				group.note(
+					`to ${to}, started from outside after ${delayS} s: ${job.state} after ${(job.updatedAt - job.createdAt) / 1000} s: ${job.message}`,
+				);
 				assert.equal(fileOf(vm) !== before, job.state === "succeeded");
 				if (job.state === "succeeded") done += 1;
 				if (!state(vm).startsWith("running")) vm.sh(`virsh -q start ${NAME}`);
@@ -291,7 +293,8 @@ function everyday(group, image) {
 					`f="$(virsh dumpxml ${NAME} | sed -n "s/.*<source file='\\([^']*\\)'.*/\\1/p")"; find ${HOME} ${ON_DISK} -name '*proof*' ! -path "$f" -delete; for p in neo-vms neo-disk1; do virsh -q pool-refresh $p; done`,
 				);
 			}
-			group.note(`${done} of 6 moves went through`);
+			group.note(`${done} of 9 moves went through`);
+			assert(done > 0 && done < 9, "both ends of the race were seen");
 		},
 		{ needs: ["M5"] },
 	);
