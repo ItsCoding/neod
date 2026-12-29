@@ -4,7 +4,7 @@
 //   neod.mjs query PROC [JSON] | mutate PROC JSON      an `opId` of "auto" gets a value
 //   neod.mjs job ID [SECONDS]                          waits for a job; its last view with its log
 //   neod.mjs erase sdb NAME | keep sdb PARTITION NAME [takeOver]    sets a disk up and waits; --start: does not wait
-//   neod.mjs peek sdb
+//   neod.mjs peek sdb | partition sdb PARTS | format sdb TARGET LABEL
 
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -98,6 +98,29 @@ const commands = {
 			name: b,
 			confirm: erasePhrase(one),
 		}));
+	},
+	partition: async () => {
+		await mutate("auth.confirm", { password: PASSWORD });
+		const one = await drive(a);
+		return mutate("disk.drive.partition", {
+			driveId: one.id,
+			expect: driveLayoutDigest(one),
+			table: "gpt",
+			parts: JSON.parse(b),
+			confirm: erasePhrase(one),
+		});
+	},
+	format: async () => {
+		await mutate("auth.confirm", { password: PASSWORD });
+		const one = await drive(a);
+		return mutate("disk.drive.format", {
+			target: b,
+			driveId: one.id,
+			expect: driveLayoutDigest(one),
+			fs: "ext4",
+			label: c,
+			confirm: erasePhrase(one),
+		});
 	},
 	keep: () =>
 		attach(a, () => ({

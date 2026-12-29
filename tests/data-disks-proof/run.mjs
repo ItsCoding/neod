@@ -7,6 +7,7 @@
 import { Group } from "./report.mjs";
 
 const GROUPS = {
+	plain: ["./plain.mjs", "plain"],
 	enc: ["./enc.mjs", "enc"],
 	"enc-again": ["./enc.mjs", "encAgain"],
 	"enc-setup": ["./enc.mjs", "encSetup"],
