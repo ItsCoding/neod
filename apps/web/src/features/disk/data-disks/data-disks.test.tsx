@@ -324,8 +324,17 @@ describe("the card", () => {
 	});
 
 	it.each([
-		["app", "stack immich", "Take down"],
-		["docker", "Docker's images", "Give them another place first"],
+		[
+			"app",
+			"stack immich",
+			"for the disk. Start it yourself once the disk is in use again.",
+		],
+		["docker", "Docker's images", "press Use the system disk again"],
+		[
+			"drop",
+			"Drop",
+			"while it has items on the disk, the disk cannot be put aside. Connect it again, or take it off the list with the command on its card",
+		],
 	] as const)(
 		"not connected and needed by %s: says what lets go of it",
 		async (kind, name, says) => {
@@ -342,6 +351,28 @@ describe("the card", () => {
 			expect(dialog.textContent).not.toMatch(/move them|Restart the server/);
 		},
 	);
+
+	it("not connected and needed by an app, Docker and Drop: names the way for each", async () => {
+		disks(disk({ state: "failed" }));
+		users(
+			{ kind: "app", name: "stack immich", now: true },
+			{ kind: "docker", name: "Docker's images", now: true },
+			{ kind: "drop", name: "Drop", now: true },
+		);
+		await open();
+		await userEvent.click(
+			within(await card()).getByRole("button", { name: "Stop using…" }),
+		);
+		const dialog = await screen.findByRole("dialog", {
+			name: "Photos is still in use",
+		});
+		for (const way of [
+			"Take down",
+			"Use the system disk again",
+			"Connect it again",
+		])
+			expect(dialog.textContent).toContain(way);
+	});
 
 	it("a stopped disk: nothing is said about its files, which nobody has looked at since", async () => {
 		disks(disk({ state: "stopped", comesBack: false }));

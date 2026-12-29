@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync, statSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -70,6 +71,23 @@ describe("a process that does not answer", () => {
 		await expect(
 			lost.write("root", "x", piecesOf(Buffer.from("data"))),
 		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+	});
+
+	test("/health does not wait for one that takes the call and says nothing, or not all", async () => {
+		for (const begins of [false, true]) {
+			const socketPath = join(rig.dir, `silent-${begins}`);
+			const silent = createServer((_req, res) => {
+				if (begins) res.writeHead(200).write('{"ok":');
+			});
+			await new Promise<void>((r) => silent.listen(socketPath, r));
+			const client = new FilesClient({ socketPath, healthMs: 50 });
+			await expect(client.health()).rejects.toMatchObject({
+				code: "UNAVAILABLE",
+				message: "Drop storage is not answering",
+			});
+			silent.closeAllConnections();
+			await new Promise((r) => silent.close(r));
+		}
 	});
 
 	test("one that stops while a call is on its way is UNAVAILABLE too", async () => {
