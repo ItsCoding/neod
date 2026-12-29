@@ -179,6 +179,8 @@ describe.skipIf(skipRealHost)("disk.drives on the dev target", () => {
 				"systemd-run",
 				"--quiet",
 				"--collect",
+				// the loop's own variables, not systemd's
+				"--expand-environment=no",
 				`--unit=${NODES_UNIT}`,
 				"bash",
 				"-c",

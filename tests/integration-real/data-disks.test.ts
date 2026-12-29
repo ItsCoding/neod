@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { sandboxOf } from "../../apps/server/src/helper/docker-store.js";
 import {
 	DriveList,
 	driveLayoutDigest,
@@ -607,6 +608,30 @@ describe.skipIf(skipRealHost)("data disks on the dev target", () => {
 			).not.toContain("/srv");
 		});
 
+		it("systemd takes the sandbox of every step of Docker's store, node runs in it and can make no socket", () => {
+			const tries =
+				"try { require('node:net').createServer().on('error', (e) => console.log(e.code)).listen('/run/x') } catch (e) { console.log(e.code) }";
+			for (const action of ["look", "copy", "compare", "remove"] as const) {
+				const out = run([
+					"systemd-run",
+					"--quiet",
+					"--wait",
+					"--collect",
+					"--pipe",
+					...sandboxOf(action, action === "copy" ? WORK : null).flatMap((p) => [
+						"-p",
+						p,
+					]),
+					"/opt/neo/node/bin/node",
+					"-e",
+					tries,
+				]);
+				expect(`${out.status} ${out.out}${out.err}`.trim(), action).toBe(
+					"0 EPERM",
+				);
+			}
+		});
+
 		it("looks at disks without changing one byte: files on ext4 and xfs, a blank one, one pulled out", async () => {
 			const files = loop("look-ext4", 128);
 			makeFs(files, "ext4", "echo hello > hello.txt; mkdir photos");
@@ -965,8 +990,12 @@ debugfs -w -f journal ${own(disk)}`,
 				uuid,
 				fsType: "ext4" as const,
 				removable: true,
+				encrypted: false,
 			};
-			await helper().call("datadisk.restore", restore);
+			expect(await helper().call("datadisk.restore", restore)).toEqual({
+				ok: true,
+				mounted: true,
+			});
 			expect(mountedAt("disk5")).toBe(disk.dev);
 			await detach("disk5");
 
