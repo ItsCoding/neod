@@ -9,7 +9,7 @@ import {
 import { z } from "zod";
 import { messageOf } from "../../message-of.js";
 import type { CopyCount, CopyRun } from "../../stacks/data/copier.js";
-import { pieceName } from "../../stacks/data/items.js";
+import { lookAtFolder, pieceName } from "../../stacks/data/items.js";
 import {
 	type DataMoveNote,
 	type DataMoves,
@@ -18,6 +18,7 @@ import {
 	type Situation,
 } from "../../stacks/data/move.js";
 import { newPlace } from "../../stacks/data/placing.js";
+import { makeVolume, volumeKey } from "../../stacks/data/volumes.js";
 import { defineJob, type JobContext } from "../service.js";
 
 // `stack.data-move`: the data of an app to another place of this server. The app is stopped; its data is copied and compared; only then
@@ -118,6 +119,7 @@ async function moveData(
 				"CONFLICT",
 				`${p.stack} was started meanwhile. Stop it, or let neod stop it for this`,
 			);
+		await moves.refuseMounts(named(pieces));
 		const present = await sourcesThere(moves, pieces);
 		const sizes = await survey(ctx, moves, present);
 		const items = pieces.map(
@@ -129,6 +131,9 @@ async function moveData(
 				to: null,
 				bytes: sizes.get(x.piece.id)?.bytes ?? 0,
 				there: sizes.has(x.piece.id),
+				whole: false,
+				born: null,
+				services: [...new Set(x.piece.uses.map((u) => u.service))],
 			}),
 		);
 		const total = items.reduce((sum, i) => sum + i.bytes, 0);
@@ -146,6 +151,9 @@ async function moveData(
 			all: p.all,
 			start: ran.length > 0,
 			ran: false,
+			fresh: [],
+			switched: false,
+			seen: [],
 			before: ran.map((c) => ({
 				service: c.service ?? "",
 				well:
@@ -164,11 +172,13 @@ async function moveData(
 			ctx.progress(null, `Stopping ${p.stack}`);
 			await moves.stop(row, log);
 		}
-		await assertOff(moves, p.stack);
+		const off = await assertOff(moves, p.stack);
 		ctx.signal.throwIfAborted();
 
 		// ---- copy ----
 		step(copyStep);
+		// asked again: a share may have been mounted since, and the copy would not see it
+		await moves.refuseMounts(named(pieces));
 		const volumes = new Set((await deps.docker.volumes()).map((v) => v.name));
 		const tell = teller(ctx, "Copying", total);
 		let copied = 0;
@@ -188,18 +198,15 @@ async function moveData(
 				// a volume's name was free just now; whether a folder there is this move's own is known only when the helper has made it
 				(chosen) => put({ ...chosen, made: chosen.path === null }),
 			);
-			if (to.path === null)
-				await deps.docker.createVolume({
-					name: to.volume,
-					driver: "local",
-					options: {},
-					labels: {
-						"com.docker.compose.project": p.stack,
-						"com.docker.compose.volume": piece.key.slice(0, 200),
-					},
-				});
 			volumes.add(to.volume);
 			put({ ...to, made: true });
+			// Compose does not make it in every case, and Docker would make an empty one
+			await makeVolume(deps.docker, {
+				name: to.volume,
+				path: to.path,
+				project: p.stack,
+				key: volumeKey(piece),
+			});
 			if (!present.some((x) => x.piece.id === piece.id)) {
 				ctx.log(`${pieceName(piece)}: nothing there yet`);
 				continue;
@@ -228,10 +235,26 @@ async function moveData(
 				onProgress: (c) => check(done + c.bytes),
 			});
 			checked += sizes.get(piece.id)?.bytes ?? 0;
+			// whole from here on: neod does not delete it by itself any more
+			const born =
+				to.path === null
+					? ((await deps.docker.volumes()).find((v) => v.name === to.volume)
+							?.createdAt ?? null)
+					: null;
+			keep({
+				items: note.items.map((i) =>
+					i.id === piece.id ? { ...i, whole: true, born } : i,
+				),
+			});
 		}
 		const last = lookAgain(moves, p);
-		await assertOff(moves, p.stack);
+		if ((await assertOff(moves, p.stack)) !== off)
+			throw new NeoError(
+				"CONFLICT",
+				`${p.stack} was started or changed while its data was copied, so the copy may be behind and was not used. Try again`,
+			);
 		await moves.refuseShared(row, ends);
+		await moves.refuseMounts(named(pieces));
 		await moves.ready([p.to]);
 		ctx.signal.throwIfAborted();
 
@@ -241,7 +264,7 @@ async function moveData(
 		ctx.progress(null, "Switching over");
 		const next = moves.newOverride(last, note);
 		moves.keepOverride(last.layout);
-		keep({ phase: "switch", override: next.sha256 });
+		keep({ phase: "switch", switched: true, override: next.sha256 });
 		moves.writeOverride(last.layout, next);
 		if (before.length > 0) {
 			await moves.remake(row, log);
@@ -253,22 +276,37 @@ async function moveData(
 		if (note.start) {
 			if (p.running) step(copyStep + 3);
 			ctx.progress(null, `Starting ${p.stack}`);
-			if (!(await moves.startUp(row, keep({ ran: true }), log))) {
+			note = moves.starting(note, await moves.containers(p.stack));
+			if (!(await moves.startUp(row, note, log))) {
 				startFailed = true;
 				throw new NeoError(
 					"CONFLICT",
-					`${p.stack} did not come up on its new place, so it goes back to the old one. The new copy stays on its Storage tab until you delete it`,
+					`${p.stack} did not come up on its new place. Nothing was written there, so it goes back to the old one`,
 				);
 			}
 		}
+		await moves.assertNew(note);
 		moves.finish(row, note);
 		ctx.step(current, "done");
 	} catch (error) {
 		ctx.step(current, "failed");
 		ctx.progress(null, "Undoing what was done");
 		const end = await undo(ctx, moves, ctx.id, startFailed);
-		if (end !== "moved") throw error;
+		if (end !== "moved") {
+			const left = note ? moves.leftText(note) : "";
+			if (left === "" || ctx.signal.aborted) throw error;
+			throw error instanceof NeoError
+				? new NeoError(error.code, `${error.message}${left}`)
+				: new Error(`${messageOf(error)}${left}`, { cause: error });
+		}
 		ctx.step(current, "done");
+		if (startFailed) {
+			deps.stacks.touch(p.stack);
+			throw new NeoError(
+				"CONFLICT",
+				`The data of ${p.stack} was moved, but the app did not come up as before. It stays on its new place, which may hold what it wrote last. Look at its logs; the old copy is still there`,
+			);
+		}
 		// the app is on its new place and well: what failed came after that
 		ctx.log(messageOf(error));
 	}
@@ -296,8 +334,10 @@ function lookAgain(moves: DataMoves, p: StackDataMoveParams): Situation {
 	return at;
 }
 
-async function assertOff(moves: DataMoves, stack: string): Promise<void> {
-	const on = (await moves.containers(stack)).find(
+/** Nothing of the app runs. Answers with which containers there are and when each last ran: that stays the same until the switch. */
+async function assertOff(moves: DataMoves, stack: string): Promise<string> {
+	const all = await moves.containers(stack);
+	const on = all.find(
 		(c) => c.state !== "exited" && c.state !== "created" && c.state !== "dead",
 	);
 	if (on)
@@ -305,9 +345,13 @@ async function assertOff(moves: DataMoves, stack: string): Promise<void> {
 			"CONFLICT",
 			`${on.name} runs again although the app was stopped, so its data was not moved`,
 		);
+	return JSON.stringify(all.map((c) => [c.id, c.startedAt]).sort());
 }
 
 type Pieces = Situation["pieces"];
+
+const named = (pieces: Pieces) =>
+	pieces.map(({ piece, at }) => ({ name: pieceName(piece), end: at }));
 
 /** The pieces that exist: Docker would make a volume that is not there, and neod must not take that for the app's data. */
 async function sourcesThere(moves: DataMoves, pieces: Pieces): Promise<Pieces> {
@@ -317,7 +361,14 @@ async function sourcesThere(moves: DataMoves, pieces: Pieces): Promise<Pieces> {
 	return pieces.filter(({ piece, at, row }) => {
 		if (at.path === null) return volumes.has(at.volume ?? "");
 		// a folder on a data disk was made by neod; one in the stack's folder may not be there yet
-		return row?.volume != null || moves.folderThere(piece.source ?? "");
+		if (row?.volume != null) return true;
+		const look = lookAtFolder(piece.source ?? "");
+		if (look !== "folder" && look !== "missing")
+			throw new NeoError(
+				"CONFLICT",
+				`neod could not look into ${pieceName(piece)}, so nothing was moved`,
+			);
+		return look === "folder";
 	});
 }
 
@@ -355,6 +406,7 @@ async function undo(
 	if (!note) return "undone";
 	try {
 		return await moves.settle(note, {
+			own: true,
 			startFailed,
 			log: (line) => ctx.log(line),
 		});

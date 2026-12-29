@@ -662,6 +662,7 @@ describe("reachability rows", () => {
 			["nas", "settings.storage"],
 			// Disk > Drives is always there
 			["drives", undefined],
+			["data-disks", undefined],
 		]);
 	});
 

@@ -276,6 +276,7 @@ export function DriveCard({
 	formats,
 	systemMove,
 	health,
+	onSetUp,
 }: {
 	drive: Drive;
 	/** The file systems the host can make (from the list); absent: ext4 only. */
@@ -283,6 +284,8 @@ export function DriveCard({
 	/** The system move of the host (the record), when there is one: it decides whether this card offers to erase the old system disk. */
 	systemMove?: SystemMoveInfo | undefined;
 	health?: CardHealth | undefined;
+	/** Opens the set up as a data disk. The dialog is the page's: this card goes while the work runs. */
+	onSetUp?: (() => void) | undefined;
 }) {
 	const runner = useDriveRunner();
 	const [dialog, setDialog] = useState<
@@ -438,6 +441,17 @@ export function DriveCard({
 						) : null}
 						{drive.changeable ? (
 							<>
+								{onSetUp ? (
+									<Button
+										variant="primary"
+										icon="hard-drive"
+										{...lock(runner)}
+										aria-label={`Set up ${deviceName(drive.path)} as data disk`}
+										onClick={onSetUp}
+									>
+										Set up as data disk…
+									</Button>
+								) : null}
 								<Button
 									variant="danger"
 									{...lock(runner)}

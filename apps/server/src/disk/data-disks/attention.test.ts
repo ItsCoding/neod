@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { dataDiskAttention } from "./attention.js";
+import { dataDiskAttention, dataDiskKeyAttention } from "./attention.js";
 import type { DiskNow } from "./service.js";
 
 // Home's items for data disks: one per disk, and none for a disk that is fine or that the owner took out.
@@ -10,6 +10,7 @@ const disk = (over: Partial<DiskNow> = {}): DiskNow => ({
 	state: "missing",
 	removable: false,
 	used: false,
+	keyOpen: false,
 	readyAt: null,
 	...over,
 });
@@ -83,4 +84,21 @@ describe("data disk items", () => {
 			dataDiskAttention([disk({ removable: true, used: true })], new Map()),
 		).toHaveLength(1);
 	});
+});
+
+test("an encrypted disk whose recovery key nobody has written down has a reminder, whatever its state", () => {
+	expect(dataDiskKeyAttention([disk(), disk({ state: "ready" })])).toEqual([]);
+	expect(
+		dataDiskKeyAttention([
+			disk({ state: "ready", keyOpen: true, removable: true }),
+		]),
+	).toEqual([
+		{
+			id: "recovery-key:disk1",
+			level: "warn",
+			title: "Write down the recovery key of the disk Films",
+			detail: expect.stringContaining("nobody can open the disk"),
+			href: "/disk/drives",
+		},
+	]);
 });

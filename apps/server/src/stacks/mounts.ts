@@ -6,6 +6,7 @@ import {
 	DATA_DISKS_ROOT,
 	type DataSlot,
 	type DockerVolume,
+	dataDiskBindProblem,
 	dataDiskPath,
 	MOUNT_ROOT,
 	type MountView,
@@ -134,8 +135,10 @@ export function panelMountsOf(
 export function panelSourceProblem(source: string): string | null {
 	const written = normalize(source);
 	const real = realPath(written);
-	if (isRefusedPath(written) || isRefusedPath(real))
-		return `the panel mount ${source} cannot be mounted any more`;
+	if (isRefusedPath(written) || isRefusedPath(real)) {
+		const onDisk = dataDiskBindProblem(written) ?? dataDiskBindProblem(real);
+		return `the panel mount ${source} cannot be mounted any more${onDisk ? `. ${onDisk}` : ""}`;
+	}
 	if (real !== written)
 		return `the panel mount ${source} now points to ${real}; remove it, and add ${real} instead if that is the folder you mean`;
 	return null;
@@ -371,7 +374,12 @@ export class StackMounts {
 				"A folder of a NAS share is added as a NAS folder",
 			);
 		if (isRefusedPath(source) || isRefusedPath(realPath(source)))
-			throw new NeoError("INVALID", "That folder cannot be mounted");
+			throw new NeoError(
+				"INVALID",
+				dataDiskBindProblem(source) ??
+					dataDiskBindProblem(realPath(source)) ??
+					"That folder cannot be mounted",
+			);
 		// G1-6: a project folder is a writer nobody judges here (a git checkout, a container with a writable bind)
 		const projects = this.d.projectsRoot;
 		if (

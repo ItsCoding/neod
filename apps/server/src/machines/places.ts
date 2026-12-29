@@ -13,7 +13,7 @@ import {
 	slotOfPool,
 	type VmPoolName,
 } from "@neo/shared";
-import type { DataDisks, DiskUse } from "../disk/data-disks/service.js";
+import type { DataDisks, DiskUser } from "../disk/data-disks/service.js";
 import type { JobService } from "../jobs/service.js";
 import { DiskReturn, type OnDataDisk } from "./disk-return.js";
 
@@ -160,7 +160,8 @@ const liesOn = (
 			d.path?.startsWith(`${dataDiskPath(slot)}/`),
 	) === true;
 
-export class MachinePlaces implements DiskUse {
+export class MachinePlaces implements DiskUser {
+	readonly kind = "machine" as const;
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private readonly back = new DiskReturn();
 	/** One place is made ready at a time: two at once would ask the helper and libvirt for the same. */

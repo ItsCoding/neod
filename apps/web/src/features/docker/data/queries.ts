@@ -15,6 +15,9 @@ export const dataKey = (name: string) =>
 const placesKey = ["docker", "data-places"] as const;
 export const copiesKey = ["docker", "volumes", "data-copies"] as const;
 
+/** Said of data neod has placed and the compose file no longer names. */
+export const UNUSED = "the compose file does not use it now";
+
 /** Where the data of an app lies, what stays and why, and its old copies. */
 export const useStackData = (name: string, on = true) =>
 	useQuery({
@@ -48,9 +51,13 @@ export function dataText(v: Pick<DockerVolume, "data">): string | null {
 	if (!v.data) return null;
 	const { state, stack, name, placeName } = v.data;
 	if (state === "used") return `${name} of ${stack} · on ${placeName}`;
-	if (state === "tried")
-		return `Unused copy of ${name} of ${stack} · on ${placeName}`;
-	return state === "moved"
-		? `Old copy of ${name} of ${stack} · on ${placeName}`
-		: `Kept from the deleted app ${stack}: ${name} · on ${placeName}`;
+	if (state === "kept")
+		return `Kept from the deleted app ${stack}: ${name} · on ${placeName}`;
+	const which = {
+		moved: "Old",
+		unused: "Unused",
+		tried: "Second",
+		unfinished: "Unfinished",
+	}[state];
+	return `${which} copy of ${name} of ${stack} · on ${placeName}`;
 }

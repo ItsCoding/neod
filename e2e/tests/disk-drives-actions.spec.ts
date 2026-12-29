@@ -4,7 +4,7 @@ import { appFrame, gotoApp } from "../fixtures/native.ts";
 import { firstRunSetup, PASSWORD } from "../fixtures/session.ts";
 
 // Disk > Drives, the drive operations on the mock host (D2): mount a USB stick, open it in Files, eject it; format it with the typed
-// device name and the sign-in; partition it into two. Both projects (desktop and phone). The mock host keeps the state of its drives
+// phrase (`erase sdc`: the stick is not empty) and the sign-in; partition it into two. Both projects (desktop and phone). The mock host keeps the state of its drives
 // for the life of the server, so every test starts its own server with the stick plugged in (`NEO_MOCK_DRIVES=usb`).
 const FEATURES =
 	"home,machines,docker,terminal,settings,settings.storage,desktop";
@@ -90,7 +90,7 @@ test("mount the stick, open it in Files, unmount it and eject it", async ({
 	await expect(stickCard(page)).toHaveCount(0);
 });
 
-test("format the stick: the typed device name, the sign-in, and what is erased", async ({
+test("format the stick: the typed phrase, the sign-in, and what is erased", async ({
 	page,
 	server,
 }) => {
@@ -108,9 +108,18 @@ test("format the stick: the typed device name, the sign-in, and what is erased",
 	await expect(format).toBeDisabled();
 	await dialog.getByLabel("File system").selectOption("ext4");
 	await dialog.getByLabel(/^Label/).fill("backup");
-	await dialog.getByLabel("Type sdc to confirm").fill("sdb");
-	await expect(format).toBeDisabled();
-	await dialog.getByLabel("Type sdc to confirm").fill("sdc");
+	// there are files on it, so its name alone is not enough, and the dialog says why
+	const typed = dialog.getByLabel("Type erase sdc to confirm");
+	await expect(
+		dialog.getByText(
+			"This drive is not empty, so write erase before its name.",
+		),
+	).toBeVisible();
+	for (const wrong of ["sdc", "erase sdb"]) {
+		await typed.fill(wrong);
+		await expect(format).toBeDisabled();
+	}
+	await typed.fill("erase sdc");
 	await expect(format).toBeEnabled();
 	await format.click();
 	await confirmIfAsked(page);
@@ -139,7 +148,9 @@ test("partition the stick into two", async ({ page, server }) => {
 	await dialog.locator("#part-label-0").fill("files");
 	await dialog.locator("#part-label-1").fill("SHARE");
 	await expect(dialog.getByText("The rest: 22 GB")).toBeVisible();
-	await dialog.getByLabel("Type sdc to confirm").fill("sdc");
+	await dialog.getByLabel("Type erase sdc to confirm").fill("sdc");
+	await expect(go).toBeDisabled();
+	await dialog.getByLabel("Type erase sdc to confirm").fill("erase sdc");
 	await expect(go).toBeEnabled();
 	await go.click();
 	await confirmIfAsked(page);

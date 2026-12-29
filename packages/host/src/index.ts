@@ -85,6 +85,7 @@ export {
 	wallSetupError,
 } from "./docker/errors.js";
 export { parseInspectContainers, parseVolumes } from "./docker/parse.js";
+export { runOnceArgv } from "./docker/run-args.js";
 export {
 	MEDIA_LABEL,
 	MEDIA_LABEL_FILTER,

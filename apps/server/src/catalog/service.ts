@@ -23,6 +23,7 @@ import {
 	type ComposeValidateInput,
 	catalogRepository,
 	catalogVersion,
+	dataDiskBindProblem,
 	type EnvVarInput,
 	type FolderChoice,
 	NeoError,
@@ -128,9 +129,9 @@ export function ownAddress(app: CatalogApp): {
 /** An app that mounts a path neo refuses cannot be installed: the wizard is not offered, the stack editor is. */
 function refusedMount(services: Record<string, unknown>): string | null {
 	const hit = refusedBind(services);
-	return hit
-		? `${hit.service} mounts ${hit.source.slice(0, 120)}, which neod does not allow`
-		: null;
+	if (!hit) return null;
+	const onDisk = dataDiskBindProblem(hit.source);
+	return `${hit.service} mounts ${hit.source.slice(0, 120)}, which neod does not allow${onDisk ? `. ${onDisk}` : ""}`;
 }
 
 /** Every chosen folder lies below one of the listed locations. */
@@ -138,12 +139,16 @@ export function assertFolders(
 	folders: FolderChoice[],
 	locations: Location[],
 ): void {
-	for (const folder of folders)
-		if (folder.path !== null && !locationOf(locations, folder.path))
+	for (const { path } of folders) {
+		if (path === null) continue;
+		const onDisk = dataDiskBindProblem(path);
+		if (onDisk) throw new NeoError("INVALID", onDisk);
+		if (!locationOf(locations, path))
 			throw new NeoError(
 				"INVALID",
-				`${folder.path} is not a folder in one of the places neod lists`,
+				`${path} is not a folder in one of the places neod lists`,
 			);
+	}
 }
 
 export class CatalogService {

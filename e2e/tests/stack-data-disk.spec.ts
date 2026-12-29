@@ -87,4 +87,23 @@ test("an app is made with its data on a data disk, moved to the system disk, and
 	await expect(card.getByText("Old copy of db")).toHaveCount(0);
 	await expect(card.getByText("Old copy of ./files")).toBeVisible();
 	await expect(frame.getByText("Running").first()).toBeVisible();
+
+	// the app goes, and its old copy with its data: the dialog names it first
+	await frame.getByRole("button", { name: "More actions for notes" }).click();
+	const remove = { name: "Delete stack…" };
+	await page
+		.getByRole("menuitem", remove)
+		.or(page.getByRole("button", remove))
+		.click();
+	const last = page.getByRole("dialog", { name: "Delete notes?" });
+	await expect(last.getByText(/Its old copies are kept\./)).toBeVisible();
+	await expect(last.getByRole("listitem")).toContainText("./files");
+	await expect(last.getByRole("listitem")).toContainText("on Archive");
+	await last.getByText("Also delete its volumes").click();
+	await expect(last.getByText(/Its old copies are deleted too/)).toBeVisible();
+	await last.getByLabel(/Type/).fill("notes");
+	await last.getByRole("button", { name: "Delete stack" }).click();
+	await expect(last).toHaveCount(0, { timeout: 60_000 });
+	await gotoApp(page, "/docker/volumes");
+	await expect(frame.getByText(/of notes|deleted app notes/)).toHaveCount(0);
 });

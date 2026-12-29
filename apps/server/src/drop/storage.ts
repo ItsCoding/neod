@@ -17,6 +17,7 @@ import type { SlotSpec } from "./files/protocol.js";
 import {
 	DEFAULT_LOCAL_ROOT,
 	DEFAULT_STATE_ROOT,
+	type DropDisks,
 	type DropRoot,
 	type FilesPlacement,
 	InProcessPlacement,
@@ -45,6 +46,8 @@ export interface DropStorageDeps {
 	db: Db;
 	settings: () => DropSettings;
 	storage: Pick<StorageService, "ensureMounted" | "pathOf">;
+	/** The data disks; without them a target on one is UNAVAILABLE. */
+	disks?: DropDisks;
 	/** Default `/var/lib/neo/drop`. */
 	localRoot?: string;
 	/**
@@ -148,6 +151,7 @@ export class DropStorage {
 				new TargetResolver({
 					settings: deps.settings,
 					storage: deps.storage,
+					disks: deps.disks,
 					localRoot: deps.localRoot,
 					stagingRoot: deps.stagingRoot,
 					stateRoot: deps.stateRoot,
@@ -159,6 +163,11 @@ export class DropStorage {
 	/** Stops the in-process file server (a no-op under systemd, where the unit is not neo's to stop). */
 	close(): Promise<void> {
 		return this.placement.close();
+	}
+
+	/** Lets go of a data disk that is away or is no longer Drop's. */
+	letGo(): Promise<void> {
+		return this.placement.letGo();
 	}
 
 	/** The file process, pointed at the current target. UNAVAILABLE while it starts. */
@@ -372,7 +381,7 @@ export class DropStorage {
 	 * last touched before `cutoff`. On the local root (neo's own folder, nobody else writes there) they are removed: what a crash
 	 * left between moving an upload into place and writing its row. On a NAS they are only counted (`unknown`) and left alone:
 	 * other machines write to a share, and a name read from it is never deleted (a recorded commit's folder is removed by its id,
-	 * see `removeItemFolder`).
+	 * see `removeItemFolder`). The same on a data disk: what lies there may be the Drop of an earlier system.
 	 *
 	 * `items` must be a real folder of this root on the same device. Another machine can write to a NAS, and a link put in its
 	 * place would make this walk somewhere else; that is refused, nothing is read or removed. `isKnown` is asked per folder,
@@ -384,7 +393,7 @@ export class DropStorage {
 		cutoff: number,
 	): Promise<{ removed: number; unknown: number }> {
 		const { client, root } = await this.files();
-		const nas = root.kind === "nas";
+		const local = root.kind === "local";
 		const info = await client.statOrNone("root", ITEMS);
 		if (!info) return { removed: 0, unknown: 0 };
 		const rootInfo = await client.stat("root", "");
@@ -399,7 +408,7 @@ export class DropStorage {
 			if (!ITEM_ID.test(entry.name)) continue;
 			if (entry.mtimeMs >= cutoff) continue;
 			if (isKnown(entry.name)) continue;
-			if (nas) {
+			if (!local) {
 				unknown++;
 				continue;
 			}

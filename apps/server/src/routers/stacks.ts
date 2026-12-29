@@ -627,19 +627,40 @@ export const stacksRouter = router({
 		copies: authedProcedure
 			.output(z.array(StackOldData))
 			.query(({ ctx }) => dataOfApps(ctx).copies()),
-		/** For good. No tool of the Assistant or of a token calls this. */
+		/** Ends a move that is not over. Deletes nothing: the place the app does not use goes on the list of old copies. */
+		endMove: authedProcedure
+			.input(StackRefInput)
+			.output(
+				z.object({
+					uses: z.array(z.string()),
+					listed: z.array(z.string()),
+				}),
+			)
+			.mutation(async ({ ctx, input }) => {
+				const data = dataOfApps(ctx);
+				const { uses, listed } = await data.endMove(input.name);
+				const names = (at: typeof uses) =>
+					at.map((place) => data.moves.nameOf(place));
+				auditStack(
+					ctx,
+					"stack.data.endMove",
+					`${input.name}: uses ${names(uses).join(", ") || "nothing"}, listed ${names(listed).join(", ") || "nothing"}`,
+				);
+				return { uses: names(uses), listed: names(listed) };
+			}),
+		/** For good; no job for one that is only taken off the list. No tool of the Assistant or of a token calls this. */
 		deleteCopy: authedProcedure
 			.input(StackDataCopyInput)
-			.output(z.object({ jobId: JobId }))
+			.output(z.object({ jobId: JobId.nullable() }))
 			.mutation(async ({ ctx, input }) => {
 				const data = dataOfApps(ctx);
 				const { jobId, old } = await data.deleteCopy(input.id);
 				auditStack(
 					ctx,
 					"stack.data.deleteCopy",
-					`${old.stackName} ${pieceName(old)} on ${data.moves.nameOf(old.place)}`,
+					`${old.stackName} ${pieceName(old)} on ${data.moves.nameOf(old.place)}${jobId === null ? ", taken off the list" : ""}`,
 				);
-				return { jobId: jobId as JobId };
+				return { jobId: jobId as JobId | null };
 			}),
 	}),
 

@@ -597,9 +597,12 @@ export class DropUploads {
 		this.takesNew();
 		const row = this.prepareCommit(id, owner);
 		let remote: boolean;
+		let nas = false;
 		try {
+			const { kind } = await this.deps.storage.root();
+			nas = kind === "nas";
 			remote =
-				(await this.deps.storage.root()).kind === "nas" ||
+				kind !== "local" ||
 				row.declaredSize > (this.deps.inlineCommitBytes ?? INLINE_COMMIT_BYTES);
 		} catch (error) {
 			this.busy.delete(id);
@@ -645,7 +648,9 @@ export class DropUploads {
 					entry.error =
 						error instanceof DropError
 							? error.message
-							: "The copy to the NAS failed";
+							: nas
+								? "The copy to the NAS failed"
+								: "The upload could not be saved";
 				},
 			)
 			.finally(() => this.busy.delete(id))

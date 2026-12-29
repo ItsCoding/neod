@@ -7,12 +7,16 @@ import { DeleteStackDialog } from "./DeleteStackDialog";
 
 const mocks = vi.hoisted(() => ({
 	del: vi.fn(),
+	data: vi.fn(),
 	jobWatch: vi.fn(),
 	logTail: vi.fn(),
 }));
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
-		stacks: { delete: { mutate: mocks.del } },
+		stacks: {
+			delete: { mutate: mocks.del },
+			data: { get: { query: mocks.data } },
+		},
 		jobs: {
 			watch: { subscribe: mocks.jobWatch },
 			logTail: { subscribe: mocks.logTail },
@@ -42,6 +46,7 @@ function renderDialog(
 
 beforeEach(() => {
 	mocks.del.mockReset().mockResolvedValue({ jobId: "job-1" });
+	mocks.data.mockReset().mockResolvedValue({ old: [] });
 	mocks.jobWatch.mockReset().mockReturnValue({ unsubscribe: () => {} });
 	mocks.logTail.mockReset().mockReturnValue({ unsubscribe: () => {} });
 });
@@ -84,5 +89,78 @@ describe("DeleteStackDialog: the project folder", () => {
 		renderDialog("directory", true);
 		await user.click(screen.getByText("Also delete the project folder"));
 		expect((await confirmDelete(user)).removeProjectDir).toBe(true);
+	});
+});
+
+describe("DeleteStackDialog: the old copies of its data", () => {
+	const old = (over: object) => ({
+		id: "aaaaaaaaaaaa",
+		name: "db",
+		place: "system",
+		placeName: "System disk",
+		bytes: 40e9,
+		at: 1,
+		why: "moved",
+		gone: false,
+		last: false,
+		held: null,
+		...over,
+	});
+
+	it("are named with their size, and what becomes of them follows the ticks", async () => {
+		const user = userEvent.setup();
+		mocks.data.mockResolvedValue({
+			old: [
+				old({}),
+				old({
+					id: "bbbbbbbbbbbb",
+					name: "./files",
+					placeName: "Films",
+					place: "disk1",
+					bytes: null,
+					gone: true,
+				}),
+			],
+		});
+		renderDialog("inline");
+		expect(await screen.findByText(/Its old copies are kept\./)).toBeTruthy();
+		expect(
+			screen.getByText(/on System disk · 4\d(\.\d)? GB|on System disk · 37/),
+		).toBeTruthy();
+		expect(screen.getByText(/does not know this disk any more/)).toBeTruthy();
+		await user.click(
+			screen.getByRole("checkbox", { name: /Also delete the project folder/ }),
+		);
+		expect(screen.getByText(/except those in the project folder/)).toBeTruthy();
+		await user.click(
+			screen.getByRole("checkbox", { name: /Also delete its volumes/ }),
+		);
+		expect(screen.getByText(/Its old copies are deleted too/)).toBeTruthy();
+	});
+
+	it("nothing is said when there are none", async () => {
+		renderDialog("inline");
+		await waitFor(() => expect(mocks.data).toHaveBeenCalled());
+		expect(screen.queryByText(/old copies/)).toBeNull();
+	});
+
+	it("the last copies one can reach stay, and so does the folder that holds one", async () => {
+		const user = userEvent.setup();
+		mocks.data.mockResolvedValue({
+			old: [
+				old({ last: true }),
+				old({ id: "cccccccccccc", name: "./files", last: true }),
+			],
+		});
+		renderDialog("inline");
+		expect(await screen.findByText(/They stay in any case/)).toBeTruthy();
+		await user.click(
+			screen.getByRole("checkbox", { name: /Also delete its volumes/ }),
+		);
+		expect(screen.queryByText(/old copies are deleted too/)).toBeNull();
+		const folder = tick() as HTMLInputElement;
+		expect(folder.disabled).toBe(true);
+		expect(screen.getByText(/It holds the old copy of \.\/files/)).toBeTruthy();
+		expect((await confirmDelete(user)).removeProjectDir).toBe(false);
 	});
 });

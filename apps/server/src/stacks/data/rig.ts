@@ -1,9 +1,11 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type {
 	ContainerRecord,
 	DockerDriver,
 	HelperClient,
 	MockDocker,
+	RunOnceSpec,
 } from "@neo/host";
 import {
 	DATA_FOLDER_THERE,
@@ -13,6 +15,7 @@ import {
 } from "@neo/shared";
 import { parse } from "yaml";
 import type { DataDisks } from "../../disk/data-disks/service.js";
+import { DataDiskStore } from "../../disk/data-disks/store.js";
 import { createStackDataMoveJob } from "../../jobs/kinds/stack-data-move.js";
 import type { JobImpl } from "../../jobs/service.js";
 import {
@@ -35,6 +38,8 @@ import { DataMoves, hasMounted } from "./move.js";
 // An app with data, two data disks that come and go, and the move over the mock Docker. Nothing of it touches a real folder of a disk.
 
 export const APP = "shop";
+/** Not a folder of the machine the tests run on. */
+export const DOCKER_ROOT = "/srv/no-docker-here";
 /** A database in a volume, a folder of the stack's own with files, and one service without data. */
 export const APP_COMPOSE = `services:
   db:
@@ -56,6 +61,7 @@ volumes:
 export type Front = (
 	name: string,
 	next: () => Promise<unknown>,
+	args: unknown[],
 ) => Promise<unknown>;
 
 export interface DataServer {
@@ -71,11 +77,16 @@ export interface DataRig extends DataServer {
 	said: string[];
 	errors: string[];
 	space: { free: number };
+	mounted: string[];
+	waiting: Set<string>;
+	/** The owner makes neod forget a disk: it is away, and no row tells of it. */
+	forget(slot: "disk1" | "disk2"): void;
 	/** Whether containers of the app ever ran on the old and on the new copy at one time. */
 	both: () => boolean;
 	again(front?: Front): DataServer;
 	row(): StackRow;
-	deploy(on?: DataServer): Promise<string>;
+	/** `allow`: the owner says yes to what the file asks for. */
+	deploy(on?: DataServer, allow?: boolean): Promise<string>;
 	move(
 		over?: Partial<MoveStackDataInput>,
 		on?: DataServer,
@@ -112,7 +123,7 @@ const through = <T extends object>(target: T, front: Front, of = ""): T =>
 			if (typeof value !== "function") return value;
 			if (!CALLS.includes(`${of}${String(key)}`)) return value.bind(on);
 			return (...args: unknown[]) =>
-				front(`${of}${String(key)}`, async () => value.apply(on, args));
+				front(`${of}${String(key)}`, async () => value.apply(on, args), args);
 		},
 	});
 
@@ -123,6 +134,12 @@ export interface DataWorld {
 	said: string[];
 	errors: string[];
 	space: { free: number };
+	/** Other mounts of the host. */
+	mounted: string[];
+	/** The apps handed to the storage gate. */
+	waiting: Set<string>;
+	/** The disks the owner made neod forget. */
+	forgotten: Set<string>;
 	helper: HelperClient;
 	moved?: ConstructorParameters<typeof DataMoves>[0]["moved"];
 }
@@ -147,7 +164,17 @@ export function dataWorld(): DataWorld {
 		},
 	} as unknown as HelperClient;
 
-	return { disks, made, said: [], errors: [], space: { free: 500e9 }, helper };
+	return {
+		disks,
+		made,
+		said: [],
+		errors: [],
+		space: { free: 500e9 },
+		mounted: [],
+		waiting: new Set(),
+		forgotten: new Set(),
+		helper,
+	};
 }
 
 /** The moves of the apps of a harness. The caller registers their job. */
@@ -158,6 +185,23 @@ export function movesOf(
 ): DataMoves {
 	const { helper, disks, said, errors, space } = world;
 	h.host.helper = helper;
+	const known = new DataDiskStore(h.db);
+	for (const [slot, name] of [
+		["disk1", "Films"],
+		["disk2", "Games"],
+	] as const)
+		if (!known.get(slot) && !world.forgotten.has(slot))
+			known.add({
+				slot,
+				name,
+				diskId: slot.slice(-1).repeat(32),
+				fsType: "ext4",
+				fsUuid: `0f0f0f0f-0000-4000-8000-00000000000${slot.slice(-1)}`,
+				driveId: `ata-SPARE-${slot.slice(-1)}`,
+				removable: false,
+				origin: "kept",
+				createdAt: 1,
+			});
 	const real = h.host.docker as MockDocker;
 	const docker = (front ? through(real, front) : real) as DockerDriver;
 	const moves = new DataMoves({
@@ -176,18 +220,19 @@ export function movesOf(
 			}),
 			reservePercent: () => 10,
 		},
-		dockerRoot: "/var/lib/docker",
+		dockerRoot: DOCKER_ROOT,
 		moved: (id, items) => world.moved?.(id, items),
+		waits: (row) => world.waiting.add(row.name),
+		mountinfo: async () =>
+			world.mounted
+				.map((path, i) => `${i + 1} 0 0:${i + 40} / ${path} rw - nfs nas:/x rw`)
+				.join("\n"),
 		say: (_stack, message) => said.push(message),
 		onError: (what) => errors.push(what),
 		watchMs: 0,
 		waitMs: 0,
 	});
-	h.service.openMoves = () =>
-		moves.notes
-			.list()
-			.filter((n) => n.phase !== "clean")
-			.map((n) => ({ stack: n.stack, since: n.since }));
+	h.service.openMoves = () => moves.open();
 	return moves;
 }
 
@@ -221,17 +266,31 @@ export async function dataRig(
 	const servers = [first];
 	const row = () => h.service.store.byName(APP) as StackRow;
 	const containers = () => docker.containers({ project: APP, all: true });
-	const deploy = async (on: DataServer = first) => {
-		const { jobId } = await on.h.service.deploy({
-			name: APP,
-			opId: opId(),
-			acknowledge: [],
-		} as never);
-		await on.h.jobs.ended(jobId);
-		const job = on.h.jobs.get(jobId);
-		if (job?.state !== "succeeded") throw new Error(job?.message);
-		await waitFor(() => !on.h.service.busyByName().has(APP), "the app is idle");
-		return jobId;
+	const deploy = async (
+		on: DataServer = first,
+		allow = false,
+	): Promise<string> => {
+		const start = async (more: object) => {
+			const { jobId } = await on.h.service.deploy({
+				name: APP,
+				opId: opId(),
+				acknowledge: [],
+				...more,
+			} as never);
+			await on.h.jobs.ended(jobId);
+			const job = on.h.jobs.get(jobId);
+			if (job?.state !== "succeeded") throw new Error(job?.message);
+			await waitFor(
+				() => !on.h.service.busyByName().has(APP),
+				"the app is idle",
+			);
+			return { jobId, result: job.result as Record<string, unknown> | null };
+		};
+		const { jobId, result } = await start({});
+		if (result?.result !== "needs-approval") return jobId;
+		if (!allow) throw new Error("the deploy waits for the owner");
+		const { risks: acknowledge, riskKeys: shown } = result;
+		return (await start({ acknowledge, shown })).jobId;
 	};
 	const request = (
 		over: Partial<MoveStackDataInput> = {},
@@ -277,6 +336,13 @@ export async function dataRig(
 		said,
 		errors,
 		space,
+		mounted: world.mounted,
+		waiting: world.waiting,
+		forget(slot) {
+			disks[slot].state = "missing";
+			world.forgotten.add(slot);
+			new DataDiskStore(h.db).remove(slot);
+		},
 		both: () => twoCopies,
 		again(front) {
 			const next = make(front, h);
@@ -333,4 +399,69 @@ export function fill(rig: DataRig, places: Record<string, string>): void {
 			bytes: content.length * 1000,
 			content,
 		});
+}
+
+/** Containers of somebody else on the same Docker, made from this compose file. */
+export async function startOther(rig: DataRig, text: string): Promise<void> {
+	const file = join(rig.h.dirs.base, "other.yaml");
+	writeFileSync(file, text);
+	await rig.docker.compose.up(
+		{
+			name: "other",
+			files: [file],
+			directory: rig.h.dirs.base,
+			envFiles: [],
+		} as never,
+		{
+			pull: "never",
+			build: false,
+			wait: false,
+			waitTimeoutS: 1,
+			onLine: () => {},
+		},
+	);
+}
+
+/**
+ * Watches from outside which copies were whole at some time: both sides of each comparison that ended well. `lost` tells which of them
+ * are gone, or lie there with no app on them and on no list.
+ */
+export function wholeCopies(rig: DataRig) {
+	const whole = new Set<string>();
+	const watch: Front = async (name, next, args) => {
+		const answer = await next();
+		const spec = args[0] as RunOnceSpec | undefined;
+		if (name === "runOnce" && spec?.args?.includes("compare"))
+			for (const m of spec.mounts ?? [])
+				whole.add(m.type === "volume" ? `volume:${m.source}` : m.source);
+		return answer;
+	};
+	const lost = async (): Promise<string[]> => {
+		const there = rig.docker.dataTrees.places();
+		const { store } = rig.moves;
+		const listed = store.olds().map((o) => o.path ?? `volume:${o.volume}`);
+		// what an open move has made is known by its note until the move is over
+		for (const note of rig.moves.notes.list())
+			for (const { to } of note.items)
+				if (to) listed.push(to.path ?? `volume:${to.volume}`);
+		const used: string[] = [];
+		for (const c of await rig.containers())
+			for (const m of c.mounts ?? []) {
+				const volume = (await rig.docker.volumes()).find(
+					(v) => v.name === m.volume,
+				);
+				used.push(
+					m.volume === null
+						? m.source
+						: (volume?.options.device ?? `volume:${m.volume}`),
+				);
+			}
+		for (const r of store.allRows())
+			if (r.volume !== null) used.push(r.path ?? `volume:${r.volume}`);
+		return [...whole].filter(
+			(at) =>
+				!there.includes(at) || !(listed.includes(at) || used.includes(at)),
+		);
+	};
+	return { whole, watch, lost };
 }

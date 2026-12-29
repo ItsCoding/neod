@@ -10,6 +10,7 @@ import {
 	noControl,
 	StackId,
 	StackName,
+	stackDataVolumeHash,
 	VolumeName,
 } from "@neo/shared";
 import { z } from "zod";
@@ -136,11 +137,15 @@ export function createVolumeRestoreJob(getDeps: () => BackupJobDeps) {
 					? `/data/${p.from ?? p.item.name}`
 					: "/data/_project";
 			// Docker would make a volume that is gone anew: an unnamed one must be there before anything is restored into it
-			if (p.item.kind === "volume" && p.from && inPlace) {
+			if (
+				p.item.kind === "volume" &&
+				inPlace &&
+				(p.from || stackDataVolumeHash(p.item.name) !== null)
+			) {
 				const name = p.item.name;
 				if (!(await ctx.host.docker.volumes()).some((v) => v.name === name))
 					throw new Error(
-						`${p.at ? "the unnamed volume" : "the volume of"} ${p.label ?? ""} changed while the restore was starting; nothing was touched, start it again`,
+						`${p.at ? "the unnamed volume" : "the volume of"} ${p.label ?? name} changed while the restore was starting; nothing was touched, start it again`,
 					);
 			}
 			if (p.item.kind === "projectDir") {
@@ -267,6 +272,9 @@ export function createVolumeRestoreJob(getDeps: () => BackupJobDeps) {
 					ctx.log(`The copy is the volume ${source}, on the system disk`);
 					if (source.length > 64)
 						throw new Error("the name of the copy would be too long");
+					// Docker would answer as if it had made it, and the backup would go into what is there
+					if ((await ctx.host.docker.volumes()).some((v) => v.name === source))
+						throw new Error(`there is a volume ${source} already`);
 					await ctx.host.docker.createVolume({
 						name: source,
 						driver: "local",

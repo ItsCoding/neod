@@ -201,9 +201,13 @@ import {
 	registerWallpaperRoutes,
 	WallpaperStore,
 } from "./desktop/wallpaper.js";
-import { dataDiskAttention } from "./disk/data-disks/attention.js";
+import {
+	dataDiskAttention,
+	dataDiskKeyAttention,
+} from "./disk/data-disks/attention.js";
+import { dropDiskUse, dropOnDisks } from "./disk/data-disks/drop.js";
 import { createBlockGate } from "./disk/data-disks/gate.js";
-import type { DataDisks, DiskUse } from "./disk/data-disks/service.js";
+import type { DataDisks, DiskUser } from "./disk/data-disks/service.js";
 import type { DockerStore } from "./disk/docker-store/service.js";
 import { createDockerStore } from "./disk/docker-store/wiring.js";
 import { createDriveHealth } from "./disk/health/wire.js";
@@ -1336,7 +1340,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	let stackMounts = deps.services?.stackMounts;
 	// A message when storage a stack needs is not ready (the same gate deploys and starts use); the backups ask it too.
 	let stackStorageGate: ((row: StackRow) => Promise<string | null>) | undefined;
-	let stackDiskUse: DiskUse | undefined;
+	let stackDiskUse: DiskUser | undefined;
 	let storageWatch: NasWatch | undefined;
 	if (stacks && dockerServices && !stackMounts && !deps.services?.stacks) {
 		const docker = dockerServices;
@@ -1387,6 +1391,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		const wanted = new NasWanted(deps.db, deps.clock);
 		// a data disk is not taken out of use under a stack that runs on it, or waits for it
 		stackDiskUse = {
+			kind: "app",
 			usedBy: async (slot) => [
 				...new Set([
 					...(await mounts.usersOfDisk(slot, (id) => wanted.has(id))),
@@ -1434,6 +1439,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			depsOf: (row) => mounts.depsOf(row, gates),
 			nextDepsOf: (row, next) => mounts.nextDepsOf(row, gates, next),
 			refused: (row, bad) => watch.refused(row.id, bad),
+			wanted: (row) => wanted.mark(row.id),
 			stopped: (row) => wanted.stopped(row.id, stacks.store.maxRev(row.id)),
 			waiting: (row) => watch.waitingFor(row.id),
 		});
@@ -3973,7 +3979,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			dataDisks?.seenNow() ?? [],
 			storageWatch?.waitingByDisk() ?? new Map(),
 		);
-	attentionSources.push(dataDiskItems);
+	attentionSources.push(dataDiskItems, () =>
+		dataDiskKeyAttention(dataDisks?.seenNow() ?? []),
+	);
 	const diskNotify = attachDiskNotify({
 		items: () => [...driveHealth.attention(), ...dataDiskItems()],
 		notify,
@@ -3992,6 +4000,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		onDownloaded: (link) => void tellDownloaded(link),
 		auth: deps.auth,
 		storage,
+		disks: dropOnDisks({
+			disks: () => dataDisks,
+			helper: deps.host.helper,
+			clock: deps.clock,
+			mockRoot: deps.drop?.mockDisks,
+		}),
 		clock: deps.clock,
 		secrets,
 		root: deps.drop?.dir ?? join(tmpdir(), `neo-drop-${process.pid}`),
@@ -4006,6 +4020,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		held: restartHolds,
 		log: (message, detail) => app.log.error(detail, message),
 	});
+	dataDisks?.registerUser(
+		dropDiskUse({
+			target: () => readDropSettings(deps.db).target,
+			letGo: () => drop.storage.letGo(),
+		}),
+	);
 	// The hourly clean-up of Drop (expired guest items, stale uploads): one run at start, then every hour.
 	app.addHook("onReady", async () => {
 		drop.cleanup.start();
@@ -4027,6 +4047,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			uploads: drop.uploads,
 			storage: drop.storage,
 			settings: () => readDropSettings(deps.db),
+			away: () => {
+				const { target } = readDropSettings(deps.db);
+				if (target.kind !== "disk") return false;
+				const state = dataDisks?.about(target.disk)?.state;
+				return state !== "ready" && state !== null;
+			},
 			clock: deps.clock,
 		});
 		// A socket that cannot be made (the runtime folder is missing and /run is read-only) costs the public side of Drop
@@ -4204,6 +4230,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		});
 		wireStackIcons(stacks, stackIcons);
 	}
+	// It stays on a data disk, and out of what neod keeps on one.
+	deps.files?.fenceDisks(() => dataDisks?.fences() ?? []);
 	// The file browser leaves a share that does not answer alone, whatever asks it (files/places.ts).
 	if (storage) deps.files?.avoidFrom(() => silentFolders(storage.known()));
 	// What "Where things are" reads: the settings, the shares, the stack folders, the login user's home and the machines' disks.

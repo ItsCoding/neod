@@ -92,7 +92,7 @@ export const StackDataItem = z.strictObject({
 	/** The volume's name in the compose file, or `./folder`. */
 	name: z.string(),
 	place: StackDataPlace,
-	/** Where the app has it: the service, and the path in its container. */
+	/** Where the app has it: the service, and the path in its container. Empty: the compose file does not use it now. */
 	uses: z.array(z.strictObject({ service: z.string(), target: z.string() })),
 	/** It lies where the compose file has it; else neod has given it another place, once or more often. */
 	home: z.boolean(),
@@ -120,10 +120,17 @@ export const StackDataOld = z.strictObject({
 	bytes: z.number().nonnegative().nullable(),
 	at: z.number(),
 	/**
-	 * `moved`: the app uses a newer copy. `kept`: the app was deleted and its data was not. `tried`: a move went back after the app had
-	 * started on this copy, so what it wrote there meanwhile is nowhere else.
+	 * `moved`: the app uses a newer copy. `kept`: the app was deleted and its data was not. `unused`: whole, made by a move that went back
+	 * before the app wrote to it. `tried`: of a move that was ended in the middle; the app may have written here last. `unfinished`: a
+	 * part of the data at most.
 	 */
-	why: z.enum(["moved", "kept", "tried"]),
+	why: z.enum(["moved", "kept", "unused", "tried", "unfinished"]),
+	/** neod does not know its disk any more: it can only be taken off the list. */
+	gone: z.boolean(),
+	/** The disk with the data the app uses now is away: this may be the last copy that can be reached. */
+	last: z.boolean(),
+	/** Why neod does not delete it now, or null: the place in use is not shown to have the data. */
+	held: z.string().nullable(),
 });
 export type StackDataOld = z.infer<typeof StackDataOld>;
 
@@ -146,6 +153,8 @@ export const StackDataView = z.strictObject({
 	jobId: z.string().nullable(),
 	/** Why nothing can be moved now, or null. */
 	blocked: z.string().nullable(),
+	/** A move is not over and nothing works on it: the owner can end it. */
+	openMove: z.boolean(),
 });
 export type StackDataView = z.infer<typeof StackDataView>;
 

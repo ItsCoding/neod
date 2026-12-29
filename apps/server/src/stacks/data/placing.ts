@@ -1,4 +1,5 @@
 import { readdirSync } from "node:fs";
+import { join } from "node:path";
 import type { ComposeModel, DockerDriver, HelperClient } from "@neo/host";
 import {
 	DATA_FOLDER_THERE,
@@ -8,11 +9,14 @@ import {
 	type StackDataFolder,
 	type StackDataId,
 	type StackDataPlace,
+	stackDataId,
 	stackDataPath,
 	stackDataRoot,
 	stackDataVolume,
 } from "@neo/shared";
+import { isInside } from "../layout.js";
 import {
+	type DataOf,
 	type DataPiece,
 	type DataSource,
 	dataOf,
@@ -20,7 +24,7 @@ import {
 	pieceName,
 } from "./items.js";
 import type { PlacedData } from "./override.js";
-import type { PlacedRow, StackDataStore } from "./store.js";
+import type { OldRow, PlacedRow, StackDataStore } from "./store.js";
 
 // What a deploy does about the places of an app's data: what neod has placed stays there, whatever the compose file of the revision says,
 // and data that is new goes where the app's data goes. Data that is there already is never replaced by an empty place.
@@ -104,10 +108,28 @@ const asPlaced = (piece: DataPiece, row: PlacedRow): PlacedData | null =>
 				path: row.path,
 			};
 
-/** Why this model must not run while the app's data lies where the rows say, or null. */
+/** What of the compose file reaches a place besides the piece neod itself puts elsewhere: a folder in it, around it, or a file read from it. */
+export const reaches = (
+	found: Pick<DataOf, "binds" | "reads">,
+	path: string,
+	skip: string | null = null,
+): string | null =>
+	found.binds.find(
+		(b) => b !== skip && (b === path || isInside(path, b) || isInside(b, path)),
+	) ??
+	found.reads.find((r) => r === path || isInside(path, r)) ??
+	null;
+
+/**
+ * Why this model must not run while the app's data lies where the rows say, or null. Also when it would lead back into an old copy: the app
+ * would go on from a state it has left behind, and the old copy would not be one any more.
+ */
 export function placeProblem(
-	found: ReturnType<typeof dataOf>,
+	found: DataOf,
 	rows: readonly PlacedRow[],
+	olds: readonly OldRow[] = [],
+	/** The folder the names of the app's own folders start from. */
+	dir = "",
 ): string | null {
 	for (const row of rows) {
 		if (row.volume === null || found.pieces.some((p) => p.id === row.item))
@@ -117,6 +139,25 @@ export function placeProblem(
 		// a piece the file does not name any more is not mounted by anything: its data waits
 		if (now)
 			return `The data of ${name} lies on ${placeWord(row.place)}, where neod put it, and the compose file now gives it another place. (${now.reason}) Undo that in the file, or move the data back first and then change it`;
+	}
+	const isPlaced = (id: string) =>
+		rows.some((r) => r.item === id && r.volume !== null);
+	const left = [
+		...rows.filter((r) => r.kind === "folder" && r.volume !== null),
+		...olds.filter((o) => o.kind === "folder" && o.volume === null),
+	];
+	for (const { key } of left) {
+		const path = join(dir, key);
+		const own = found.pieces.find((p) => p.source === path);
+		const by = reaches(found, path, own && isPlaced(own.id) ? path : null);
+		if (by)
+			return `The compose file uses ${by === dir ? "the app's whole folder" : by.startsWith(`${dir}/`) ? `./${by.slice(dir.length + 1)}` : by}, and the data of ./${key} was moved away from there: what is there now is the old copy. Name ./${key} itself in the file, as before, or use a folder of another name`;
+	}
+	for (const { key, volume } of found.volumes) {
+		if (isPlaced(stackDataId("volume", key))) continue;
+		const old = olds.find((o) => o.volume === volume && o.why !== "kept");
+		if (old)
+			return `The compose file calls the volume ${volume} "${key}", and that is an old copy of ${pieceName(old)}. Use the name ${pieceName(old)} in the file, as before`;
 	}
 	return null;
 }
@@ -134,7 +175,12 @@ export async function placeForDeploy(
 	const { stack, log } = o;
 	const found = dataOf({ ...o.model, name: stack.name }, o.source);
 	const rows = d.store.rows(stack.id);
-	const problem = placeProblem(found, rows);
+	const problem = placeProblem(
+		found,
+		rows,
+		d.store.olds().filter((old) => old.stackId === stack.id),
+		o.source.projectDir ?? o.source.baseDir,
+	);
 	if (problem) throw new NeoError("INVALID", problem);
 	const place = d.store.place(stack.id);
 	const out: PlacedData[] = [];
@@ -176,8 +222,8 @@ export async function placeForDeploy(
 }
 
 /**
- * The folders on data disks a deploy of this compose file needs: those of the data the text still names, and the disk new data goes on.
- * Told from the text alone, so rather one too many: the app then waits for a disk it does not need.
+ * The folders on data disks a deploy of this compose file needs: those of all the app's data, and the disk new data goes on. What the text
+ * names only Compose knows (a variable, another file), so rather one too many: the app then waits for a disk it does not need.
  */
 export function dataPathsFor(
 	store: StackDataStore,
@@ -186,9 +232,7 @@ export function dataPathsFor(
 ): string[] {
 	const paths = store
 		.rows(stackId)
-		.flatMap((r) =>
-			r.path !== null && composeText.includes(r.key) ? [r.path] : [],
-		);
+		.flatMap((r) => (r.path !== null ? [r.path] : []));
 	const place = store.place(stackId);
 	if (place !== "system" && /\bvolumes\b/.test(composeText))
 		paths.push(stackDataRoot(place));

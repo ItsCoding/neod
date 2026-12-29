@@ -5,6 +5,7 @@ import {
 	DataDiskUnlockArgs,
 	DataFsUuid,
 	DataSlot,
+	dataDiskBindProblem,
 	dataDiskPath,
 	dataDiskUnit,
 	erasePhrase,
@@ -50,6 +51,40 @@ describe("data disk shapes", () => {
 		expect(
 			erasePhrase({ path: "/dev/nvme1n1", table: null, partitions: [] }),
 		).toBe("nvme1n1");
+	});
+});
+
+describe("the folders of a data disk an app may have", () => {
+	it("a folder of the owner's, also one whose name only begins like neod's", () => {
+		for (const path of [
+			"/srv/disks/disk1/films",
+			"/srv/disks/disk8/a/neod/b",
+			"/srv/disks/disk1/neod-old",
+			"/srv/disksy",
+			"/srv/data",
+		])
+			expect(dataDiskBindProblem(path), path).toBeNull();
+	});
+
+	it("never the whole disk, the folder of the disks, the marker or what neod keeps there", () => {
+		for (const path of [
+			"/srv/disks",
+			"/srv/disks/",
+			"/srv/disks/disk1",
+			"/srv/disks/disk1/",
+			"/srv/disks/disk1/films/..",
+			"//srv//disks/./disk2",
+		])
+			expect(dataDiskBindProblem(path), path).toMatch(/not the whole disk/);
+		for (const path of [
+			"/srv/disks/disk1/neod",
+			"/srv/disks/disk1/neod/apps/blog/vol-db-01234567.1",
+			"/srv/disks/disk3/films/../neod/drop",
+			"/srv/disks/disk1/.neod-disk",
+		])
+			expect(dataDiskBindProblem(path), path).toMatch(/keeps its own things/);
+		for (const path of ["/srv/disks/disk9/x", "/srv/disks/other"])
+			expect(dataDiskBindProblem(path), path).toMatch(/no data disk/);
 	});
 });
 

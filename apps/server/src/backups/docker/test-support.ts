@@ -182,6 +182,8 @@ export async function dockerBackupRig(
 		data: {
 			targetOf: (row, name) => apps.data?.targetOf(row, name) ?? null,
 			movedFolders: (row) => apps.data?.movedFolders(row) ?? [],
+			leftFolders: (row) => apps.data?.leftFolders(row) ?? [],
+			readyFor: async (row, name) => apps.data?.readyFor(row, name),
 		},
 		docker: h.host.docker,
 		dumps: {

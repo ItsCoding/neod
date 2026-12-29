@@ -1,13 +1,16 @@
 import { randomBytes } from "node:crypto";
 import type { HelperClient } from "@neo/host";
 import {
+	DATA_DISK_FOLDER,
 	DATA_DISK_FS,
+	DATA_DISK_MARKER,
 	DATA_SLOTS,
 	type DataDiskAttachInput,
 	DataDiskAttachResult,
 	type DataDiskEjectArgs,
 	type DataDiskFits,
 	DataDiskFs,
+	type DataDiskKeyInput,
 	type DataDiskList,
 	DataDiskName,
 	type DataDiskRenameInput,
@@ -16,6 +19,8 @@ import {
 	type DataDiskState,
 	DataDiskStatus,
 	DataDiskUnlockResult,
+	type DataDiskUser,
+	type DataDiskUses,
 	type DataDiskView,
 	type DataSlot,
 	DRIVE_CHANGED_MESSAGE,
@@ -28,6 +33,7 @@ import {
 	type MountName,
 	NeoError,
 } from "@neo/shared";
+import type { DiskFence } from "../../files/protocol.js";
 import type { JobService } from "../../jobs/service.js";
 import { UNSEEN_MACHINES } from "../../machines/places.js";
 import { listDrives } from "../drives.js";
@@ -45,6 +51,14 @@ export interface DiskUse {
 	usedBy(slot: DataSlot): Promise<string[]>;
 	/** What does not use the disk now and still needs it: a machine or an app that is off with files there. */
 	keptOn?(slot: DataSlot): Promise<string[]>;
+}
+
+/** The same as the data disks know it. */
+export interface DiskUser extends DiskUse {
+	/** What it is, for the line on the disk's card. */
+	readonly kind: DataDiskUser["kind"];
+	/** The disk at `slot` left, or is about to be taken out of use: what still has it open closes it. */
+	letGo?(slot: DataSlot): Promise<void>;
 }
 
 /** Whether the id of a drive is its own for good: not made of the kernel's name, and no other drive answers to it. */
@@ -80,6 +94,8 @@ export interface DiskNow {
 	removable: boolean;
 	/** Something of neod keeps things on it, as far as asked: asked while the disk is not ready. */
 	used: boolean;
+	/** It is encrypted and nobody has said yet that its recovery key is written down. */
+	keyOpen: boolean;
 	/** Since when it has been ready without a break, as far as neod looked; null while it is not. */
 	readyAt: number | null;
 }
@@ -123,7 +139,7 @@ export interface DataDisksDeps {
 }
 
 export class DataDisks {
-	private readonly users = new Set<DiskUse>();
+	private readonly users = new Set<DiskUser>();
 	private held = 0;
 	/** The places a stop or an eject runs for, and when each was last taken out of use (a count, not a time). */
 	private readonly stopping = new Set<DataSlot>();
@@ -132,6 +148,12 @@ export class DataDisks {
 	private timer: ReturnType<typeof setInterval> | null = null;
 	/** Each disk as the last look found it. */
 	private readonly found = new Map<DataSlot, DiskNow>();
+	/** The state somebody was told last: `found` is the loop's own, which goes by what changed between two of its looks. */
+	private readonly latest = new Map<DataSlot, DataDiskState>();
+	/** The places the system had a unit for at the last look, also of disks neod has no record of. */
+	private units: readonly DataSlot[] = [];
+	/** The places the helper is asked to connect now, with how often. */
+	private readonly connecting = new Map<DataSlot, number>();
 	/** A look of the loop is under way: one that connects a disk can take long. */
 	private looking = false;
 
@@ -197,6 +219,16 @@ export class DataDisks {
 		try {
 			const before = this.stops;
 			let status = await this.status();
+			// a disk that left cannot be connected again while something still has it open
+			for (const row of rows) {
+				const state = this.stateOf(
+					row,
+					status.slots.find((s) => s.slot === row.slot),
+					status.unreadable.includes(row.slot),
+				);
+				if (state !== "ready" && state !== "read-only")
+					await this.closedBy(row.slot);
+			}
 			if (await this.reconnect(rows, status, before))
 				status = await this.status();
 			this.seen(rows, status.slots, before);
@@ -229,17 +261,56 @@ export class DataDisks {
 				state === "failed" && this.found.get(slot)?.state !== "failed";
 			if (!came && !(state === "missing" && at.mounted)) continue;
 			asked = true;
-			await this.deps.helper.call("datadisk.start", { slot }).catch(() => {
+			await this.connect(slot).catch(() => {
 				if (came) this.deps.log(`data disks: ${slot} did not connect`);
 			});
 		}
 		return asked;
 	}
 
+	private async connect(slot: DataSlot): Promise<void> {
+		this.connecting.set(slot, (this.connecting.get(slot) ?? 0) + 1);
+		try {
+			await this.deps.helper.call("datadisk.start", { slot });
+		} finally {
+			this.connecting.set(slot, (this.connecting.get(slot) ?? 1) - 1);
+		}
+	}
+
+	/** Has everything of neod close what it has open on the disk of a place. One that cannot does not stop the others. */
+	private async closedBy(slot: DataSlot): Promise<void> {
+		for (const user of this.users)
+			await user
+				.letGo?.(slot)
+				.catch((error) =>
+					this.deps.onError(`the disk at ${slot} is still open`, error),
+				);
+	}
+
 	private async noteUsed(slot: DataSlot): Promise<void> {
 		const used = (await this.usersOf(slot)).length > 0;
 		const now = this.found.get(slot);
 		if (now) this.found.set(slot, { ...now, used });
+	}
+
+	/** What keeps things on each disk, also what is off now. */
+	async uses(): Promise<DataDiskUses> {
+		return Promise.all(
+			this.deps.store.list().map(async ({ slot }) => {
+				const users = await Promise.all(
+					[...this.users].map(async (u): Promise<DataDiskUser[]> => {
+						const now = await u.usedBy(slot);
+						const kept = (await u.keptOn?.(slot)) ?? [];
+						return [...new Set([...now, ...kept])].map((name) => ({
+							kind: u.kind,
+							name,
+							now: now.includes(name),
+						}));
+					}),
+				);
+				return { slot, users: users.flat() };
+			}),
+		);
 	}
 
 	private async usersOf(slot: DataSlot): Promise<string[]> {
@@ -263,20 +334,50 @@ export class DataDisks {
 			state,
 			removable: row.removable,
 			used: this.found.get(row.slot)?.used ?? false,
+			keyOpen: this.keyOpen(row),
 			readyAt:
 				state === "ready"
 					? (this.found.get(row.slot)?.readyAt ?? this.deps.clock())
 					: null,
 		};
 		this.found.set(row.slot, now);
+		this.latest.set(row.slot, state);
 		return now;
 	}
 
-	/** The disks as the last look found them. */
+	private keyOpen(row: DataDiskRow): boolean {
+		return (
+			row.finished &&
+			row.encrypted &&
+			this.deps.store.keyWrittenAt(row.slot) === null
+		);
+	}
+
+	/** The disks as the last look found them; whether a recovery key is still to be written down is as of now. */
 	seenNow(): DiskNow[] {
 		return [...this.found.values()]
-			.filter((d) => this.deps.store.get(d.slot))
+			.flatMap((d) => {
+				const row = this.deps.store.get(d.slot);
+				return row ? [{ ...d, keyOpen: this.keyOpen(row) }] : [];
+			})
 			.sort((a, b) => a.slot.localeCompare(b.slot));
+	}
+
+	/** What neod knows of the disk of a place without asking anybody; null when it has none there. */
+	about(slot: DataSlot): {
+		name: string;
+		encrypted: boolean;
+		state: DataDiskState | null;
+		readyAt: number | null;
+	} | null {
+		const row = this.deps.store.get(slot);
+		if (!row?.finished) return null;
+		return {
+			name: row.name,
+			encrypted: row.encrypted,
+			state: this.latest.get(slot) ?? null,
+			readyAt: this.found.get(slot)?.readyAt ?? null,
+		};
 	}
 
 	/** How the disk of a place is now; null when neod has none there. */
@@ -314,13 +415,42 @@ export class DataDisks {
 		);
 		if (!answer.success)
 			throw new NeoError("UNAVAILABLE", "The helper gave no readable answer");
+		this.units = [
+			...answer.data.slots.map((s) => s.slot),
+			...answer.data.unreadable,
+		];
 		return answer.data;
 	}
 
-	private preparing(): DiskAttachParams[] {
+	/**
+	 * The places of data disks for the file browser: what neod keeps there for itself, and why a disk cannot be opened now, by
+	 * the last look. None on a system without a data disk.
+	 */
+	fences(): DiskFence[] {
+		const rows = this.deps.store.list();
+		if (rows.length === 0 && this.units.length === 0) return [];
+		return DATA_SLOTS.map((slot) => {
+			const path = dataDiskPath(slot);
+			const row = rows.find((r) => r.slot === slot);
+			const state = this.latest.get(slot);
+			return {
+				path,
+				own: [`${path}/${DATA_DISK_FOLDER}`, `${path}/${DATA_DISK_MARKER}`],
+				away: !row
+					? "neod has no data disk there"
+					: state === "ready" || state === "read-only"
+						? null
+						: state === undefined
+							? `neod has not looked at the disk ${row.name} yet`
+							: unusable(row.name, slot, state),
+			};
+		});
+	}
+
+	private preparing(): (DiskAttachParams & { jobId: string })[] {
 		return this.deps.jobs.activeParams("disk.attach").flatMap((job) => {
 			const params = DiskAttachParams.safeParse(job.params);
-			return params.success ? [params.data] : [];
+			return params.success ? [{ ...params.data, jobId: job.id }] : [];
 		});
 	}
 
@@ -371,6 +501,16 @@ export class DataDisks {
 							row.headerShare === this.deps.headerShare(),
 					}
 				: null,
+			recoveryKey:
+				row.encrypted && row.finished
+					? { confirmedAt: this.deps.store.keyWrittenAt(row.slot) }
+					: null,
+			jobId: under?.jobId ?? null,
+			connecting:
+				state !== "ready" &&
+				at?.present === true &&
+				at.uuid === row.fsUuid &&
+				(at.unit === "activating" || (this.connecting.get(row.slot) ?? 0) > 0),
 			removable: row.removable,
 			driveId: !row.finished
 				? unreadable
@@ -387,13 +527,15 @@ export class DataDisks {
 
 	async list(): Promise<DataDiskList> {
 		const { slots, unreadable } = await this.status();
-		const disks = this.deps.store.list().map((row) =>
-			this.viewOf(
+		const disks = this.deps.store.list().map((row) => {
+			const view = this.viewOf(
 				row,
 				slots.find((s) => s.slot === row.slot),
 				unreadable.includes(row.slot),
-			),
-		);
+			);
+			this.latest.set(row.slot, view.state);
+			return view;
+		});
 		const known = new Set(disks.map((d) => d.slot));
 		return {
 			disks,
@@ -422,7 +564,7 @@ export class DataDisks {
 		};
 		let found = await look();
 		if (found === "failed") {
-			await this.deps.helper.call("datadisk.start", { slot });
+			await this.connect(slot);
 			found = await look();
 		}
 		// a disk on its way out takes nothing new, even while it is still mounted
@@ -432,7 +574,7 @@ export class DataDisks {
 		return dataDiskPath(slot);
 	}
 
-	registerUser(use: DiskUse): () => void {
+	registerUser(use: DiskUser): () => void {
 		this.users.add(use);
 		return () => void this.users.delete(use);
 	}
@@ -633,6 +775,14 @@ export class DataDisks {
 		this.deps.store.update(slot, { name });
 	}
 
+	/** The owner's word that the recovery key is written down, or that it is not. The key itself is never asked for here. */
+	recoveryKey({ slot, written }: DataDiskKeyInput, by: string): void {
+		if (!this.finishedRow(slot).encrypted)
+			throw new NeoError("INVALID", "That disk is not encrypted");
+		if (written) this.deps.store.keyWritten(slot, this.deps.clock(), by);
+		else this.deps.store.keyOpen(slot);
+	}
+
 	/**
 	 * Refused when the unit at the place of a disk cannot be read or names another file system: nothing of neod acts on that
 	 * one.
@@ -651,8 +801,11 @@ export class DataDisks {
 
 	async retry(slot: DataSlot): Promise<void> {
 		await this.requireOwnUnit(this.finishedRow(slot));
-		await this.deps.helper.call("datadisk.start", { slot });
+		const now = await this.lookAt(slot);
+		if (now?.state !== "ready") await this.closedBy(slot);
+		await this.connect(slot);
 		this.deps.store.update(slot, { ejected: false });
+		await this.lookAt(slot);
 	}
 
 	private async requireUnused(
@@ -682,6 +835,7 @@ export class DataDisks {
 		let asked = false;
 		try {
 			await this.requireOwnUnit(row);
+			await this.closedBy(slot);
 			asked = true;
 			return await work();
 		} catch (error) {
@@ -731,7 +885,7 @@ export class DataDisks {
 		let at = await look();
 		if (!at) throw new NeoError("NOT_FOUND", "There is no disk there");
 		if (!at.mounted && at.present) {
-			await this.deps.helper.call("datadisk.start", { slot });
+			await this.connect(slot);
 			at = await look();
 		}
 		if (!at?.mounted || !mayTakeBack(at) || !at.markerDiskId)

@@ -3,7 +3,7 @@ import { request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CHUNK_MAX_BYTES } from "@neo/shared";
+import { CHUNK_MAX_BYTES, NeoError } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -1160,6 +1160,74 @@ describe("the socket", () => {
 		} finally {
 			await app.close();
 			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("the disk with Drop's files is away", () => {
+	const NAME = "Holiday-Archive";
+	const calls = (grant: string, itemId: string, uploadGrant: string) => [
+		{ method: "GET" as const, url: `/item/${itemId}/content`, grant },
+		{ method: "GET" as const, url: `/item/${itemId}/zip`, grant },
+		{
+			method: "POST" as const,
+			url: "/upload/begin",
+			grant: uploadGrant,
+			payload: { name: "a.txt", size: 3, kind: "file" },
+		},
+		{ method: "GET" as const, url: "/nothing-of-this-name", grant },
+	];
+
+	test("a guest gets the same answer as for an unknown link, with no word of the disk", async () => {
+		const { grant, item, url } = await downloadLink("a.txt", "abc");
+		const upload = await uploadLink();
+		const unknown = await app.inject({
+			method: "POST",
+			url: "/resolve",
+			headers: { [IP_HEADER]: IP },
+			payload: { token: "x".repeat(43) },
+		});
+		expect(unknown.statusCode).toBe(404);
+		// neod knows it is away, or finds out only when it asks for a file
+		for (const known of [true, false]) {
+			const spies = (["files", "root"] as const).map((method) =>
+				vi
+					.spyOn(h.storage, method)
+					.mockRejectedValue(
+						new NeoError("UNAVAILABLE", `The disk ${NAME} is not connected`),
+					),
+			);
+			const guests = createInternalApi({
+				db: h.db,
+				links: h.links,
+				uploads: h.uploads,
+				storage: h.storage,
+				settings: () => h.settings,
+				away: () => known,
+				clock: () => h.now.value,
+				key: KEY,
+			});
+			for (const { grant: with_, ...call } of calls(
+				grant,
+				item.id,
+				upload.grant,
+			)) {
+				const res = await guests.inject({ ...call, headers: withGrant(with_) });
+				expect(res.statusCode, `${call.url} ${known}`).toBe(404);
+				expect(res.body, call.url).toBe(unknown.body);
+				expect(JSON.stringify(res.headers)).not.toContain(NAME);
+			}
+			if (known) {
+				const res = await guests.inject({
+					method: "POST",
+					url: "/resolve",
+					headers: { [IP_HEADER]: IP },
+					payload: { token: tokenOf(url) },
+				});
+				expect(res.body).toBe(unknown.body);
+			}
+			await guests.close();
+			for (const spy of spies) spy.mockRestore();
 		}
 	});
 });

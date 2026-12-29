@@ -59,6 +59,7 @@ async function world() {
 		depsOf: async () => [],
 		nextDepsOf: async () => [],
 		refused: () => {},
+		wanted: () => {},
 		stopped: () => {},
 		waiting: (row) => (row.name === "nas" ? "nas" : null),
 	});
