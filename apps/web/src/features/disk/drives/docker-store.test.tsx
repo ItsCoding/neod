@@ -1,4 +1,4 @@
-import type { DockerStoreView } from "@neo/shared";
+import { DOCKER_OLD_COPY_FIRST, type DockerStoreView } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -136,6 +136,22 @@ describe("Docker's images on the disk page", () => {
 		expect(api.disk.docker.move.mutate).not.toHaveBeenCalled();
 	});
 
+	it("back on the system disk with the old copy still there: no move, the reason, and the button that ends it", async () => {
+		show({
+			...VIEW,
+			copies: MOVED.copies,
+			refused: DOCKER_OLD_COPY_FIRST,
+		});
+		const move = await screen.findByRole("button", { name: "Move…" });
+		expect(move.getAttribute("aria-disabled")).toBe("true");
+		expect(
+			screen.getByRole("button", {
+				name: "Delete the old copy on System disk",
+			}),
+		).toBeTruthy();
+		expect(DOCKER_OLD_COPY_FIRST).toContain("Delete the old copy");
+	});
+
 	it("shows how far a move is, and offers no second one", async () => {
 		show({ ...VIEW, jobId: "j1", held: "being moved" });
 		expect(
@@ -186,6 +202,12 @@ describe("Docker's images on the disk page", () => {
 			/Images built on this server, such as app:dev/,
 		);
 		expect(dialog.textContent).toMatch(/no stack: scratch/);
+		expect(dialog.textContent).toMatch(
+			/images can be newer than the ones your apps ran with.*may change an app's data/,
+		);
+		expect(dialog.textContent).toMatch(
+			/volume without a name stays with the app of a stack/,
+		);
 		api.disk.docker.useSystem.mutate.mockResolvedValue({
 			used: "empty",
 			stacks: 2,
@@ -210,6 +232,7 @@ describe("Docker's images on the disk page", () => {
 		const dialog = await screen.findByRole("dialog");
 		expect(dialog.textContent).toMatch(/The copy from before the move/);
 		expect(dialog.textContent).toMatch(/since the move/);
+		expect(dialog.textContent).not.toMatch(/can be newer|without a name/);
 	});
 
 	it("rounds a guess up", () => {

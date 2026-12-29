@@ -361,7 +361,19 @@ function LeaveDialog({
 						? "The copy from before the move is still on the system disk and fits your apps. Docker starts with it."
 						: "Docker starts with no images on the system disk. neod fetches the images of your stacks again and makes their apps from their files. That needs the internet and can take a while."}
 				</p>
-				<p>Volumes and the folders of your stacks are not touched.</p>
+				<p>
+					Volumes and the folders of your stacks are not touched.
+					{loss.oldCopy
+						? null
+						: " A volume without a name stays with the app of a stack; a container you make again by hand starts with a new, empty one."}
+				</p>
+				{loss.oldCopy ? null : (
+					<p>
+						Fetched images can be newer than the ones your apps ran with (a name
+						such as :latest or postgres:17 moves on), and a newer one may change
+						an app's data.
+					</p>
+				)}
 				<div>
 					<b>What is lost</b>
 					<ul className="dsk-points">
