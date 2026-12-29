@@ -77,6 +77,7 @@ export function placeIcon(place: FilePlace): IconName {
 		return place.id === "home"
 			? "home"
 			: (FOLDER_ICONS[baseName(place.path)] ?? "folder");
+	if (place.group === "disks") return "hard-drive";
 	if (place.id.startsWith("share:")) return "database";
 	if (place.id.startsWith("drive:")) return "usb";
 	return GROUP_ICONS[place.id] ?? "folder";
@@ -84,6 +85,7 @@ export function placeIcon(place: FilePlace): IconName {
 
 const GROUPS: { id: FilePlace["group"]; title: string }[] = [
 	{ id: "favorites", title: "Favorites" },
+	{ id: "disks", title: "Disks" },
 	{ id: "locations", title: "Locations" },
 	{ id: "apps", title: "Apps" },
 	{ id: "system", title: "System" },

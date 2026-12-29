@@ -5,6 +5,7 @@ const KEY = "neo.files.groups.open";
 
 export type GroupId =
 	| "favorites"
+	| "disks"
 	| "locations"
 	| "apps"
 	| "volumes"
@@ -15,6 +16,7 @@ export type GroupId =
 /** Apps, Volumes and System are folded until they were opened once. */
 const FIRST: Record<GroupId, boolean> = {
 	favorites: true,
+	disks: true,
 	locations: true,
 	apps: false,
 	volumes: false,

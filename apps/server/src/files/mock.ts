@@ -1,7 +1,14 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { mkdir, readdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { FILES, HOME_FOLDERS, MachineUuid } from "@neo/shared";
+import {
+	DATA_DISK_FOLDER,
+	DATA_SLOTS,
+	dataDiskPath,
+	FILES,
+	HOME_FOLDERS,
+	MachineUuid,
+} from "@neo/shared";
 import type { Db } from "../db/open.js";
 import { TerminalTargets } from "../terminal/targets.js";
 import {
@@ -131,6 +138,17 @@ export async function seedMockFiles(root: string): Promise<void> {
 		await mkdir(join(root, "mnt", "neo", name), { recursive: true });
 	// Where the mock helper puts a mounted drive (Disk > Drives).
 	await mkdir(join(root, "media", "neo"), { recursive: true });
+	// The places of data disks: what the mock helper says is on its spare drive (packages/host/src/mock/data-disks.ts).
+	for (const slot of DATA_SLOTS)
+		await mkdir(join(root, dataDiskPath(slot), DATA_DISK_FOLDER), {
+			recursive: true,
+		});
+	for (const name of ["documents", "movies", "photos"])
+		await mkdir(join(root, dataDiskPath("disk1"), name), { recursive: true });
+	await writeFile(
+		join(root, dataDiskPath("disk1"), "photos", "list.txt"),
+		"beach\nmountains\n",
+	);
 	await mkdir(join(root, "srv", "stacks", "demo"), { recursive: true });
 	await writeFile(
 		join(root, "srv", "stacks", "demo", "compose.yaml"),

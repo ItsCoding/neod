@@ -4210,6 +4210,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		});
 		wireStackIcons(stacks, stackIcons);
 	}
+	// It stays on a data disk, and out of what neod keeps on one.
+	deps.files?.fenceDisks(() => dataDisks?.fences() ?? []);
 	// The file browser leaves a share that does not answer alone, whatever asks it (files/places.ts).
 	if (storage) deps.files?.avoidFrom(() => silentFolders(storage.known()));
 	// What "Where things are" reads: the settings, the shares, the stack folders, the login user's home and the machines' disks.

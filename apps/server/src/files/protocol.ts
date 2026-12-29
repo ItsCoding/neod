@@ -58,7 +58,38 @@ export interface Avoidance {
 	avoid?: string[];
 }
 
-export type HelperRequest = HelperOp & Confinement & Avoidance;
+/** A data disk of this server (Disk > Drives), and what of it the file browser leaves alone. */
+export interface DiskFence {
+	/** Where the disk is mounted. */
+	path: string;
+	/** What neod keeps there for itself: its folder and its small marker file. */
+	own: string[];
+	/** Why nothing of the disk can be opened now, as a sentence; null while it can. */
+	away: string | null;
+}
+
+/**
+ * The data disks. A path on one stays on it: a link that leads off the disk is not followed (a disk may come from another
+ * computer). What neod keeps there is not opened, changed, copied or searched, whatever way a path takes to it. The place of a
+ * disk that is away is an empty folder, which is not shown as if it were the disk.
+ */
+export interface DiskFences {
+	disks?: DiskFence[];
+}
+
+export type HelperRequest = HelperOp & Confinement & Avoidance & DiskFences;
+
+/** The paths a request names. */
+export const pathsOf = (request: HelperRequest): string[] =>
+	request.op === "home"
+		? []
+		: request.op === "resolve"
+			? request.paths
+			: request.op === "rename" || request.op === "copy"
+				? [request.from, request.to]
+				: request.op === "upload" || request.op === "archive"
+					? [request.dir]
+					: [request.path];
 
 type HelperOp =
 	| { op: "home" }
