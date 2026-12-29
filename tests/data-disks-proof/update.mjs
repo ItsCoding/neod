@@ -97,7 +97,7 @@ export function update(group) {
 	/** What nobody asked to change, line by line. */
 	const untouched = () =>
 		vm.sh(`for m in alpha beta; do echo "$m $(virsh dumpxml --inactive $m | sha256sum) pid $(cat /run/libvirt/qemu/$m.pid) autostart $(virsh dominfo $m | grep Autostart)"; done
-docker inspect pg-db-1 --format 'container {{.Id}} {{.State.StartedAt}} {{json .Mounts}}'
+docker inspect pg-db-1 only-only-1 --format 'container {{.Id}} {{.State.StartedAt}} {{json .Mounts}}'
 docker volume ls -q | sort | tr '\\n' ' '; echo
 find /srv/old-machines /mnt/disks /home/user /srv/mine -printf '%p %i %m %u:%g %y\\n' | sort
 sha256sum /etc/fstab /etc/exports /srv/mine/* $(find /etc/network /etc/netplan /etc/systemd/network -type f 2>/dev/null | sort)
@@ -118,6 +118,9 @@ virsh pool-list --all --name | sort | tr '\\n' ' '; echo; virsh net-list --all -
 			has[name] = content(vm, file);
 		}
 		stack(vm, "pg", PG);
+		// the copy of the database that goes back is from before the update: it has to know this app
+		stack(vm, "only", ONLY);
+		vm.sh("docker exec only-only-1 sh -c 'echo mine >/data/mine; sync'");
 		waitDocker(vm);
 		vm.until(
 			"the database answers",
@@ -222,9 +225,10 @@ virsh pool-list --all --name | sort | tr '\\n' ' '; echo; virsh net-list --all -
 				done("backups.machine.run", { name, target: TARGET });
 			}
 			const items = vm.neod("query", "backups.items.list");
-			done("backups.items.runNow", {
-				id: items.find((o) => o.kind === "stack" && o.name === "pg").id,
-			});
+			for (const name of ["pg", "only"])
+				done("backups.items.runNow", {
+					id: items.find((o) => o.kind === "stack" && o.name === name).id,
+				});
 			const r = vm.try(
 				`bash /root/neo/install/tools/system-move/move.sh check --from /dev/${vm.dev("sys")} --to /dev/${vm.dev("ssd")} --plain 2>&1`,
 				{ timeoutS: 400 },
@@ -258,8 +262,6 @@ virsh pool-list --all --name | sort | tr '\\n' ' '; echo; virsh net-list --all -
 			assert.equal(rows(), held);
 			add(5000, "on the disk");
 			held = rows();
-			stack(vm, "only", ONLY);
-			vm.sh("docker exec only-only-1 sh -c 'echo mine >/data/mine; sync'");
 			done("stacks.data.move", {
 				opId: "auto",
 				name: "only",
@@ -355,7 +357,7 @@ virsh pool-list --all --name | sort | tr '\\n' ' '; echo; virsh net-list --all -
 			assert.equal(state().runningVersion, version);
 			pause(60_000);
 			const all = () =>
-				`${seen()}; rows: ${count()}\ndisks: ${JSON.stringify(vm.neod("query", "disk.data.list"))}\npg: ${JSON.stringify(vm.neod("query", "stacks.data.get", { name: "pg" }))}\nonly: ${JSON.stringify(vm.neod("query", "stacks.data.get", { name: "only" }))}\n${vm.sh("docker volume ls; ls -la /srv/disks/disk1/neod/apps/* 2>&1 || true")}`;
+				`${seen()}; rows: ${count()}\ndisks: ${JSON.stringify(vm.neod("query", "disk.data.list"))}\npg: ${JSON.stringify(vm.neodTry("query", "stacks.data.get", { name: "pg" }))}\nonly: ${JSON.stringify(vm.neodTry("query", "stacks.data.get", { name: "only" }))}\n${vm.sh("docker volume ls; ls -la /srv/disks/disk1/neod/apps/* 2>&1 || true")}`;
 			group.note(`forward again: ${all()}`);
 			deploy();
 			group.note(`and deployed there: ${all()}`);
