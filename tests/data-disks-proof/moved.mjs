@@ -28,6 +28,62 @@ function unlocker(vm) {
 	};
 }
 
+/** The plain image as a system neod's tool can move: UEFI with a boot entry, UUIDs, few images, a repository on a share. */
+export function source(vm, group, { plain = false } = {}) {
+	vm.start();
+	vm.waitSsh(300);
+	vm.waitNeod();
+	// the move reads everything several times: the less there is, the better
+	vm.sh(
+		"until docker info >/dev/null 2>&1; do sleep 1; done; docker rmi postgres:17-alpine debian:trixie-slim >/dev/null; apt-get clean",
+	);
+	// Debian's cloud image starts by the fallback path and names its disk by PARTUUID; an installed Debian has a boot entry and UUIDs
+	vm.sh(
+		`export DEBIAN_FRONTEND=noninteractive
+apt-get install -y -qq cryptsetup-bin efibootmgr dosfstools grub-efi-amd64-bin >/dev/null
+root="$(findmnt -no SOURCE /)"; esp="$(findmnt -no SOURCE /boot/efi)"
+printf 'UUID=%s / ext4 defaults,errors=remount-ro 0 1\\nUUID=%s /boot/efi vfat umask=0077 0 1\\n' "$(blkid -s UUID -o value "$root")" "$(blkid -s UUID -o value "$esp")" >/etc/fstab
+printf 'GRUB_DISABLE_LINUX_UUID=false\\nGRUB_DISABLE_LINUX_PARTUUID=true\\n' >/etc/default/grub.d/99-proof.cfg
+grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=debian 2>&1 | tail -n 1
+update-grub 2>&1 | tail -n 1; systemctl daemon-reload`,
+		{ timeoutS: 400 },
+	);
+	vm.reboot();
+	vm.waitNeod();
+	group.note(vm.sh("efibootmgr; cat /proc/cmdline"));
+	if (!plain) {
+		vm.put(
+			join(ROOT, "install/tools/state-lock/qemu/guest/fake-cert.sh"),
+			"/root/proof/fake-cert.sh",
+		);
+		vm.sh(
+			"bash /root/proof/fake-cert.sh neo.example.com; neo-preboot prepare --tailscale off",
+			{ timeoutS: 400 },
+		);
+	}
+	// the move wants a backup repository on a network share: one this machine exports to itself
+	vm.sh(`mkdir -p /srv/proof-export; chmod 0777 /srv/proof-export
+echo '/srv/proof-export 10.0.2.15(rw,sync,no_root_squash,no_subtree_check)' >/etc/exports
+systemctl enable --now nfs-server; exportfs -ra`);
+	// the preparation has started neod again
+	vm.waitNeod();
+	vm.neod("mutate", "storage.mounts.add", {
+		spec: {
+			name: "proofshare",
+			server: "10.0.2.15",
+			export: "/srv/proof-export",
+			version: "4.2",
+			readOnly: false,
+		},
+		purposes: ["backups"],
+	});
+	vm.sh("ls /mnt/neo/proofshare; findmnt -t nfs4 /mnt/neo/proofshare");
+	vm.neod("mutate", "backups.docker.update", {
+		target: { mount: "proofshare", folder: "neo-backups/docker" },
+	});
+	vm.neod("mutate", "backups.docker.initRepository", {});
+}
+
 export function moved(group) {
 	const target = {
 		id: "new",
@@ -65,56 +121,7 @@ export function moved(group) {
 		"S3.0",
 		"the system is moved to an encrypted disk by neod's own tool",
 		() => {
-			vm.start();
-			vm.waitSsh(300);
-			vm.waitNeod();
-			// the move reads everything several times: the less there is, the better
-			vm.sh(
-				"until docker info >/dev/null 2>&1; do sleep 1; done; docker rmi postgres:17-alpine debian:trixie-slim >/dev/null; apt-get clean",
-			);
-			// Debian's cloud image starts by the fallback path and names its disk by PARTUUID; an installed Debian has a boot entry and UUIDs
-			vm.sh(
-				`export DEBIAN_FRONTEND=noninteractive
-apt-get install -y -qq cryptsetup-bin efibootmgr dosfstools grub-efi-amd64-bin >/dev/null
-root="$(findmnt -no SOURCE /)"; esp="$(findmnt -no SOURCE /boot/efi)"
-printf 'UUID=%s / ext4 defaults,errors=remount-ro 0 1\\nUUID=%s /boot/efi vfat umask=0077 0 1\\n' "$(blkid -s UUID -o value "$root")" "$(blkid -s UUID -o value "$esp")" >/etc/fstab
-printf 'GRUB_DISABLE_LINUX_UUID=false\\nGRUB_DISABLE_LINUX_PARTUUID=true\\n' >/etc/default/grub.d/99-proof.cfg
-grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=debian 2>&1 | tail -n 1
-update-grub 2>&1 | tail -n 1; systemctl daemon-reload`,
-				{ timeoutS: 400 },
-			);
-			vm.reboot();
-			vm.waitNeod();
-			group.note(vm.sh("efibootmgr; cat /proc/cmdline"));
-			vm.put(
-				join(ROOT, "install/tools/state-lock/qemu/guest/fake-cert.sh"),
-				"/root/proof/fake-cert.sh",
-			);
-			vm.sh(
-				"bash /root/proof/fake-cert.sh neo.example.com; neo-preboot prepare --tailscale off",
-				{ timeoutS: 400 },
-			);
-			// the move wants a backup repository on a network share: one this machine exports to itself
-			vm.sh(`mkdir -p /srv/proof-export; chmod 0777 /srv/proof-export
-echo '/srv/proof-export 10.0.2.15(rw,sync,no_root_squash,no_subtree_check)' >/etc/exports
-systemctl enable --now nfs-server; exportfs -ra`);
-			// the preparation has started neod again
-			vm.waitNeod();
-			vm.neod("mutate", "storage.mounts.add", {
-				spec: {
-					name: "proofshare",
-					server: "10.0.2.15",
-					export: "/srv/proof-export",
-					version: "4.2",
-					readOnly: false,
-				},
-				purposes: ["backups"],
-			});
-			vm.sh("ls /mnt/neo/proofshare; findmnt -t nfs4 /mnt/neo/proofshare");
-			vm.neod("mutate", "backups.docker.update", {
-				target: { mount: "proofshare", folder: "neo-backups/docker" },
-			});
-			vm.neod("mutate", "backups.docker.initRepository", {});
+			source(vm, group);
 			setUp(vm, "two", "Data two");
 			vm.sh(`echo theirs >${PLACE}/theirs.txt; sync`);
 			vm.neod("mutate", "disk.data.stop", { slot: "disk1" });

@@ -13,6 +13,8 @@ const GROUPS = {
 	"enc-setup": ["./enc.mjs", "encSetup"],
 	"enc-slow": ["./enc.mjs", "encSlow"],
 	moved: ["./moved.mjs", "moved"],
+	"moved-ssd": ["./way.mjs", "movedSsd"],
+	"moved-trap": ["./way.mjs", "movedTrap"],
 	locked: ["./locked.mjs", "locked"],
 	docker: ["./docker.mjs", "docker"],
 	"docker-enc": ["./docker.mjs", "dockerEnc"],

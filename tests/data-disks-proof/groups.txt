@@ -4,8 +4,9 @@ dev-target
 plain
 drop
 drop-enc
-apps
+swap
 apps-cut-name
 docker-cut-home
-enc-again
-enc
+rest
+moved-ssd
+moved-trap
