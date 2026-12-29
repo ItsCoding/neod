@@ -476,6 +476,11 @@ function cuts(group, kill, sort = "") {
 		memory: 5120,
 	});
 	let override = "";
+	let strangers = "";
+	const theirs = () =>
+		vm.sh(
+			"docker inspect pg-once other-never other-stopped --format '{{.Name}} {{.Id}} {{.State.Status}} {{.State.StartedAt}}'",
+		);
 	group.case(`${letter}.0`, "PostgreSQL on the system disk", () => {
 		boot(vm);
 		waitDocker(vm);
@@ -490,6 +495,14 @@ function cuts(group, kill, sort = "") {
 			"find / -xdev -name override.yaml -path '*neo*' 2>/dev/null | head -n 1",
 		);
 		assert.notEqual(override, "");
+		if (sort === "n") {
+			// nobody's business but the owner's: one of this app that ran and ended, one of another project that never ran, one that was stopped
+			vm.sh(`docker run --name pg-once --label com.docker.compose.project=pg --label com.docker.compose.service=once --label com.docker.compose.oneoff=True busybox:1.37 true
+docker create --name other-never --label com.docker.compose.project=other --label com.docker.compose.service=never busybox:1.37 true
+docker run -d --name other-stopped --label com.docker.compose.project=other --label com.docker.compose.service=stopped busybox:1.37 sleep 86400; docker stop -t 0 other-stopped; sync`);
+			strangers = theirs();
+			group.note(strangers);
+		}
 		vm.snap("system");
 		const job = move(vm, "disk1");
 		assert.equal(job.state, "succeeded", JSON.stringify(job));
@@ -529,8 +542,8 @@ function cuts(group, kill, sort = "") {
 		]);
 	// Compose has removed the old container, and the new one still has the name of the time between (F7)
 	const names = (to) =>
-		["db", "writer"].flatMap((service) =>
-			[1].map((n) => [
+		Object.entries({ db: 1, writer: 5 }).flatMap(([service, times]) =>
+			Array.from({ length: times }, (_, i) => i + 1).map((n) => [
 				`the new ${service} has no name of its own yet (${n})`,
 				`${switched(to)} and container('[0-9a-f]{12}_pg-${service}-1') and not container('pg-${service}-1')`,
 				0,
@@ -605,6 +618,12 @@ function cuts(group, kill, sort = "") {
 						group.note(
 							`${Math.round((Date.now() - from) / 1000)} s after the start: blocked ${view(vm).blocked}; ${vm.sh("docker ps -a --format '{{.Names}} {{.Status}}'").replaceAll("\n", "; ")}`,
 						);
+					}
+					if (sort === "n") {
+						group.note(
+							`what Docker lost: ${vm.sh("journalctl -b -u docker --no-pager | grep -o 'RW layer for container [0-9a-f]*\\|RWLayer of container [0-9a-f]*' | sort -u || true") || "nothing"}`,
+						);
+						assert.equal(theirs(), strangers, "no other container is touched");
 					}
 					const up = () =>
 						vm.sh(
