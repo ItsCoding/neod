@@ -16,7 +16,10 @@ export const HINT_AFTER_MS = 5 * 60_000;
 /** A server on its way down may take a connection and never answer. */
 const ANSWER_MS = 5000;
 
-const reloadPage = () => window.location.reload();
+/** Opens this page again, or another one of this address in its place. */
+type Reload = (to?: string) => void;
+const reloadPage: Reload = (to) =>
+	to ? window.location.replace(to) : window.location.reload();
 
 /**
  * Who answers at this address now. `same`: the neod that is about to go. `new`: one that was started since. `locked`: the unlock page
@@ -88,7 +91,7 @@ export function HostPowerOverlay({
 	reload = reloadPage,
 }: {
 	followed: Followed;
-	reload?: () => void;
+	reload?: Reload;
 }) {
 	const { name, action, instance, where, unlock } = followed;
 	const off = action === "poweroff";
@@ -114,7 +117,9 @@ export function HostPowerOverlay({
 				setAway(true);
 			} else if (who !== "same") {
 				done = true;
-				reload();
+				// the unlock page is at the root and nowhere else
+				if (who === "locked") reload("/");
+				else reload();
 			}
 		};
 		// until it is gone, a switch-off is looked at as often: the page says when it is off
@@ -182,11 +187,7 @@ export function HostPowerOverlay({
 }
 
 /** Once in the whole page, beside the apps: shows the cover when a followed run has told this server to stop. */
-export function HostPowerWatch({
-	reload = reloadPage,
-}: {
-	reload?: () => void;
-}) {
+export function HostPowerWatch({ reload = reloadPage }: { reload?: Reload }) {
 	const followed = useFollowed();
 	return followed ? (
 		<Watching key={followed.id} followed={followed} reload={reload} />
@@ -198,7 +199,7 @@ function Watching({
 	reload,
 }: {
 	followed: Followed;
-	reload: () => void;
+	reload: Reload;
 }) {
 	const toast = useToast();
 	const status = usePowerStatus({ always: true });

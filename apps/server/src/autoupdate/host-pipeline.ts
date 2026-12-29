@@ -38,6 +38,9 @@ const CHECK_MS = 20 * 60_000;
 const INSTALL_MS = 2 * 3_600_000;
 const NEEDRESTART_MS = 10 * 60_000;
 const RESTART_MS = 30 * 60_000;
+/** Debian's own package run is looked at so often, for half an hour at most. */
+const PACKAGE_RUN_POLL_MS = 30_000;
+const PACKAGE_RUN_LOOKS = 60;
 /** After `reboot()` was accepted the host goes down within seconds; this long without it is a failed reboot. */
 const REBOOT_WAIT_MS = 10 * 60_000;
 const KEEP_BUNDLES = 5;
@@ -70,6 +73,8 @@ export interface HostPipelineDeps {
 	 * machine is stopped.
 	 */
 	rebootBlocker(): Promise<string | null>;
+	/** Debian's own daily package run, while it is at work: the root helper refuses a reboot then. It is waited for. */
+	packageRun?(): Promise<string | null>;
 	waitStopped(
 		name: string,
 		timeoutMs: number,
@@ -658,6 +663,15 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 				rebootWaiting: true,
 			};
 		};
+		// Debian's own run is over in minutes, and nobody is up to try again: it is waited for while every machine is still on
+		for (let looks = 0; ; looks++) {
+			const run = (await d.packageRun?.()) ?? null;
+			if (run === null) break;
+			if (looks >= PACKAGE_RUN_LOOKS) return rebootWaits(run);
+			if (looks === 0) rec.log(`${run}; the reboot waits for it`);
+			await d.sleep(PACKAGE_RUN_POLL_MS, signal);
+			if (signal.aborted) return rebootWaits("the run was cancelled");
+		}
 		const blocker = await d.rebootBlocker();
 		if (blocker !== null) return rebootWaits(blocker);
 
@@ -748,7 +762,8 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 		if (signal.aborted) return await cancelled();
 
 		// The machines took up to three minutes to stop: a backup or a build may have started meanwhile, and would be cut off.
-		const blockerNow = await d.rebootBlocker();
+		const blockerNow =
+			((await d.packageRun?.()) ?? null) || (await d.rebootBlocker());
 		if (signal.aborted) return await cancelled();
 		// so may a kernel installed by hand, half done perhaps: the hold is asked again too
 		const holdNow = d.kernelHold();

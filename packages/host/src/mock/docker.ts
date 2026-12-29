@@ -1106,6 +1106,12 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 				for (const c of more) removeContainer(c);
 				const skipped = more.length > 0;
 				if (found && upToDate(found)) {
+					// Compose asks Docker to start such a one, also with `--no-start`, and Docker refuses: the `up` ends there
+					if (found.state === "paused")
+						throw new NeoError(
+							"CONFLICT",
+							"cannot start a paused container, try unpause instead",
+						);
 					if (found.state !== "running" && !skipped && !opts.createOnly)
 						startContainer(found);
 					opts.onLine(` Container ${found.name}  Running`);

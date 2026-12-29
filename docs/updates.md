@@ -117,7 +117,8 @@ page and Home then say not to deploy, update or change apps whose data was moved
 
 **Roll back** on the page goes back to the release the last update left, and asks you to type the version. Going back to
 v0.1.0-beta.2 or older: first set every box and saved ssh server to one of the eight colours that release knows (see "Names and
-colours" in `second-box.md`).
+colours" in `second-box.md`). Before you go back to v0.1.0-beta.12 or older, let new machines finish their first start: an older neod does
+not know the CD with the hash of their password and leaves it in the machine until the next update.
 
 ## Debian security kernels
 

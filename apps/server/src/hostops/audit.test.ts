@@ -1,5 +1,5 @@
 import { type AppId, AUDIT_CATEGORIES, auditCategoryOf } from "@neo/shared";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { writeAudit } from "../auth/audit.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
@@ -310,6 +310,50 @@ describe("how long it is kept", () => {
 		p.set({ days: 90 });
 		write("login.success", {}, NOW - DAY);
 		expect(await pruner().prune()).toBe(1);
+	});
+
+	test("the first clean-up waits a week, and says from when on how many go", async () => {
+		vi.useFakeTimers();
+		try {
+			let now = NOW;
+			const clock = () => now;
+			const pass = async (ms: number) => {
+				now += ms;
+				await vi.advanceTimersByTimeAsync(ms);
+			};
+			for (let i = 0; i < 4; i++) write("login.success", {}, NOW - 400 * DAY);
+			const p = pruner({ clock });
+			p.start();
+			expect(p.state()).toEqual({ days: 365, from: NOW + 7 * DAY, due: 3 });
+			await pass(2 * DAY);
+			expect(left()).toHaveLength(4);
+			p.stop();
+			// a start later does not begin the week anew
+			const again = pruner({ clock });
+			again.start();
+			expect(again.state().from).toBe(NOW + 7 * DAY);
+			// keeping them longer: nothing is due then
+			again.set({ days: 730 });
+			expect(again.state()).toMatchObject({ days: 730, due: 0 });
+			for (let day = 0; day < 6; day++) await pass(DAY);
+			expect(left()).toHaveLength(4);
+			expect(again.state().from).toBeNull();
+			// less, by the owner's own word, needs no week
+			again.set({ days: 365 });
+			await pass(DAY);
+			expect(left()).toEqual(["login.success", "audit.pruned"]);
+			again.stop();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	test("the owner who chooses less does not wait for the week", () => {
+		const p = pruner();
+		p.start();
+		p.set({ days: 90 });
+		expect(p.state().from).toBeNull();
+		p.stop();
 	});
 
 	test("no more rows than the limit, the oldest go", async () => {

@@ -3,6 +3,7 @@ import {
 	AuditExport,
 	AuditExportInput,
 	AuditFilter,
+	AuditKept,
 	AuditListInput,
 	AuditPage,
 	AuditRetention,
@@ -48,13 +49,13 @@ export const auditRouter = router({
 
 	retention: router({
 		get: ownerProcedure
-			.output(AuditRetention)
-			.query(({ ctx }) => opsOf(ctx).retention.get()),
+			.output(AuditKept)
+			.query(({ ctx }) => opsOf(ctx).retention.state()),
 
 		/** Keeping less deletes what others may want to know: that takes the password. */
 		set: ownerProcedure
 			.input(AuditRetention)
-			.output(AuditRetention)
+			.output(AuditKept)
 			.mutation(({ ctx, input }) => {
 				const { retention } = opsOf(ctx);
 				const before = retention.get();
@@ -65,7 +66,7 @@ export const auditRouter = router({
 						before: before.days,
 					});
 				}
-				return input;
+				return retention.state();
 			}),
 	}),
 });

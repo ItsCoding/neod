@@ -42,6 +42,9 @@ import { type LockFacts, type PowerNetwork, powerRules } from "./rules.js";
 
 /** How long a backup has to end after it was cancelled (one of a machine merges its disk back first). */
 const JOBS_MS = 2 * 60_000;
+/** So long is waited for a short piece of work on a machine that has just gone off (the CD of its first start is taken out). */
+const WORK_MS = 20_000;
+const WORK_POLL_MS = 500;
 /** After the helper took it the host is gone within seconds. This long without: it did not happen. */
 const GONE_MS = 10 * 60_000;
 /** A box that was restarted is back by then, or something is wrong. */
@@ -98,6 +101,8 @@ export interface PowerDeps {
 	containers(box: BoxId): Promise<number | null>;
 	/** What else is under way on a computer that a stop would cut, a sentence each. `again`: right before the host is told. */
 	work(box: BoxId, sees: Sees, again: boolean): string[];
+	/** An operation on a machine there. Many are over in a moment, so the run waits a little for it at the end. */
+	machineWork(box: BoxId, sees: Sees): string | null;
 	/** This server only. */
 	lock(): Promise<LockFacts | null>;
 	unlockProblem(): Promise<string | null>;
@@ -105,7 +110,10 @@ export interface PowerDeps {
 	expect: BoxExpectations;
 	onError(what: string, error: unknown): void;
 	timing?: Partial<
-		Record<"jobsMs" | "goneMs" | "backMs" | "unknownMs" | "pollMs", number>
+		Record<
+			"jobsMs" | "workMs" | "goneMs" | "backMs" | "unknownMs" | "pollMs",
+			number
+		>
 	>;
 }
 
@@ -188,6 +196,20 @@ export class PowerService {
 			(this.run?.state === "running" && this.run.box === box) ||
 			this.d.expect.get(box) !== null
 		);
+	}
+
+	/**
+	 * Why nothing is started on a box now: its machines are being shut down, or it was told to go. While jobs still end there, a backup
+	 * may have to start its machine again. On this server the gate holds every change back.
+	 */
+	goingDown(box: BoxId): string | null {
+		const { run } = this;
+		return run?.state === "running" &&
+			run.box === box &&
+			box !== "local" &&
+			run.phase !== "jobs"
+			? `${run.name} is about to be restarted or switched off`
+			: null;
 	}
 
 	private boxOf(id: BoxId): BoxView {
@@ -277,6 +299,8 @@ export class PowerService {
 		for (const run of facts?.runs ?? [])
 			block(`${run.text}. Wait until it is over`);
 		for (const text of this.d.work(box, who.sees, false)) block(text);
+		const onMachine = this.d.machineWork(box, who.sees);
+		if (onMachine) block(onMachine);
 		// named only where nothing above says it in better words
 		const busy = atWork.find((work) => !work.stuck);
 		if (busy && blockers.length === 0)
@@ -529,8 +553,21 @@ export class PowerService {
 			this.note(run, "forced", { machines: forced.length });
 	}
 
+	private async endMachineWork(run: Run): Promise<void> {
+		const work = () => this.d.machineWork(run.box, () => false);
+		const end = Date.now() + this.ms("workMs", WORK_MS);
+		while (work() && Date.now() < end) {
+			run.text = "Waiting until the work on a machine is over.";
+			await this.wait(this.ms("pollMs", WORK_POLL_MS), run.cancel.signal);
+			if (run.cancel.signal.aborted) throw new Cancelled();
+		}
+		const left = work();
+		if (left) throw new NeoError("CONFLICT", left);
+	}
+
 	/** The machines took minutes: what may have begun meanwhile is looked for again. */
 	private async lastLook(run: Run): Promise<void> {
+		await this.endMachineWork(run);
 		const jobs = hostStopOf(this.jobsOf(run.box));
 		const [job] = [...jobs.forbid, ...jobs.stopFirst];
 		if (job)

@@ -62,8 +62,16 @@ beforeEach(() => {
 	api.boxes.list.query.mockImplementation(async () => boxes);
 	audit.list.query.mockResolvedValue({ entries: [entry()], more: false });
 	audit.count.query.mockResolvedValue({ count: 1, more: false });
-	audit.retention.get.query.mockResolvedValue({ days: 365 });
-	audit.retention.set.mutate.mockImplementation(async (input) => input);
+	audit.retention.get.query.mockResolvedValue({
+		days: 365,
+		from: null,
+		due: 0,
+	});
+	audit.retention.set.mutate.mockImplementation(async (input) => ({
+		...input,
+		from: null,
+		due: 0,
+	}));
 });
 
 const open = () => draw("/", () => <AuditCard />);
@@ -252,6 +260,30 @@ describe("a copy", () => {
 describe("how long entries are kept", () => {
 	const kept = () => screen.findByLabelText("Entries are kept for");
 
+	it("says from when on what is deleted, as long as that is ahead", async () => {
+		const from = Date.UTC(2027, 0, 5, 12);
+		audit.retention.get.query.mockResolvedValue({ days: 365, from, due: 1234 });
+		audit.retention.set.mutate.mockResolvedValue({ days: 730, from, due: 0 });
+		open();
+		expect(
+			await screen.findByText(
+				"From Jan 5, 2027 on, neod deletes what is older: 1,234 entries at first. To keep them, choose a longer time before that.",
+			),
+		).toBeTruthy();
+		await user.selectOptions(await kept(), "730");
+		expect(
+			await screen.findByText(
+				"From Jan 5, 2027 on, neod deletes what is older.",
+			),
+		).toBeTruthy();
+	});
+
+	it("says nothing of it once that has been", async () => {
+		open();
+		await kept();
+		expect(screen.queryByText(/neod deletes what is older/)).toBeNull();
+	});
+
 	it("longer is saved at once", async () => {
 		open();
 		await user.selectOptions(await kept(), "730");
@@ -263,7 +295,7 @@ describe("how long entries are kept", () => {
 	it("shorter says what is deleted, and takes the password", async () => {
 		audit.retention.set.mutate
 			.mockRejectedValueOnce(confirmRequiredError())
-			.mockResolvedValue({ days: 90 });
+			.mockResolvedValue({ days: 90, from: null, due: 0 });
 		open();
 		await user.selectOptions(await kept(), "90");
 		const dialog = await screen.findByRole("dialog", {

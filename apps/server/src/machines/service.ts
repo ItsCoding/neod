@@ -63,6 +63,8 @@ export interface MachineServiceOptions {
 	reservePercent?: () => number;
 	/** A reason a machine may not start right now (a hardware check holds most of the memory and disk), or null. */
 	startBlocked?: () => string | null;
+	/** Why nothing is started on a computer now: it is about to be restarted or switched off. */
+	goingDown?: (box: BoxId) => string | null;
 	/** neo-helper, for the RAM size of internal snapshots (2c.2). Without it those sizes are unknown. */
 	helper?: HelperClient;
 	/** How long a snapshot list waits for sizes (default 2 s). */
@@ -163,6 +165,7 @@ export class MachineService {
 	private readonly look: LookStore;
 	private readonly reservePercent?: () => number;
 	private readonly startBlocked?: () => string | null;
+	private readonly goingDown?: (box: BoxId) => string | null;
 	private readonly snapshotSizes: SnapshotSizes;
 	readonly events = new EventEmitter<{ change: [MachinesEvent] }>();
 
@@ -224,6 +227,7 @@ export class MachineService {
 		this.look = new LookStore(opts.db, opts.clock);
 		this.reservePercent = opts.reservePercent;
 		this.startBlocked = opts.startBlocked;
+		this.goingDown = opts.goingDown;
 		this.snapshotSizes = new SnapshotSizes({
 			driver: opts.driver,
 			helper: opts.helper,
@@ -388,8 +392,14 @@ export class MachineService {
 		op: MachineOp,
 		opId: string,
 		fn: () => Promise<T>,
-		opts: { quiet?: boolean } = {},
+		opts: { quiet?: boolean; byRestart?: boolean } = {},
 	): Promise<T> {
+		// going back to a snapshot may start the machine too
+		const down =
+			(op === "start" || op === "revert") && !opts.byRestart
+				? this.goingDown?.(this.boxOf(name))
+				: null;
+		if (down) return Promise.reject(new NeoError("CONFLICT", down));
 		const held = this.holds.get(name);
 		// A machine that is being created is not the owner's to start or change yet (the job would undo it under them).
 		if (op !== "create" && this.reserved.has(name)) {
@@ -528,12 +538,12 @@ export class MachineService {
 		return this.reserved.has(name) || this.originals.nameReserved(name);
 	}
 
-	/** `quiet`: a failure is the caller's to log. */
+	/** `quiet`: a failure is the caller's to log. `byRestart`: the restart of the computer puts on again what it stopped. */
 	async power(
 		name: string,
 		action: PowerAction,
 		opId: string,
-		opts: { quiet?: boolean } = {},
+		opts: { quiet?: boolean; byRestart?: boolean } = {},
 	): Promise<void> {
 		if (action === "start") {
 			const blocked = this.startBlocked?.();
@@ -611,11 +621,13 @@ export class MachineService {
 		);
 	}
 
-	/** A machine an operation is under way on (running, held, being created or waited for), if there is one. */
-	busyWith(): string | null {
+	/** A machine an operation is under way on (running, held, being created or waited for), if there is one; with `box`, one of that computer. */
+	busyWith(box?: BoxId): string | null {
+		const there = (name: string) =>
+			box === undefined || this.boxOf(name) === box;
 		for (const names of [this.holds, this.waits, this.reserved])
-			for (const name of names.keys()) return name;
-		return this.queue.active();
+			for (const name of names.keys()) if (there(name)) return name;
+		return this.queue.active(there);
 	}
 
 	// ---- internals ----

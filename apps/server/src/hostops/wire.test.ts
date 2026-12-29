@@ -149,6 +149,35 @@ test("a kernel that would not start is the first thing said, in red and with its
 	expect(notes.find((n) => n.text.includes("6.12.2"))?.tone).toBe("warn");
 });
 
+test("work on a machine holds back the restart of the computer the machine is on", async () => {
+	let busy: Record<string, string> = { [TWO]: "maple" };
+	const { ops } = rig({
+		machines: {
+			list: () => [],
+			power: async () => {},
+			// this server's restart ends neod, and with it what neod does anywhere
+			busyWith: (box) =>
+				box === "local"
+					? (Object.values(busy)[0] ?? null)
+					: (busy[box] ?? null),
+			originals: { list: () => [] },
+		},
+	});
+	const texts = async (box: string, sees = who.sees) =>
+		(await ops.power.impact(box, "reboot", { ...who, sees })).blockers.map(
+			(b) => b.text,
+		);
+	expect(await texts(TWO)).toEqual([
+		"A machine is being worked on (maple). Wait until that is done.",
+	]);
+	expect(await texts(TWO, () => false)).toEqual([
+		"A machine is being worked on. Wait until that is done.",
+	]);
+	expect(await texts("local")).toHaveLength(1);
+	busy = { local: "birch" };
+	expect(await texts(TWO)).toEqual([]);
+});
+
 test("what is under way on each computer is in the way of that one", async () => {
 	const { ops, gate } = rig({
 		work: [() => "A stack or an image is being worked on"],
@@ -159,6 +188,7 @@ test("what is under way on each computer is in the way of that one", async () =>
 		machines: {
 			list: () => [],
 			power: async () => {},
+			busyWith: () => null,
 			originals: {
 				list: () => [
 					{ fromBox: "local", toBox: TWO, state: "moving" },

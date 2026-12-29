@@ -21,7 +21,11 @@ import {
 } from "@neo/shared";
 import { writeAudit } from "../auth/audit.js";
 import type { Db } from "../db/open.js";
-import type { RestartGate, RestartSource } from "../host-settings/gate.js";
+import {
+	machineWorkText,
+	type RestartGate,
+	type RestartSource,
+} from "../host-settings/gate.js";
 import type { JobService } from "../jobs/service.js";
 import { stopMachinesOf } from "../machines/stop-all.js";
 import { AuditPruner } from "./audit-prune.js";
@@ -47,6 +51,8 @@ const LIBVIRT_MS = 10_000;
 
 type MachineSource = Parameters<typeof stopMachinesOf>[0] & {
 	originals: { list(): { fromBox: string; toBox: string; state: string }[] };
+	/** A machine something is done on: for this server one on any computer, as neod does it; for a box one there. */
+	busyWith(box: BoxId): string | null;
 };
 
 export interface HostOpsParts {
@@ -65,7 +71,7 @@ export interface HostOpsParts {
 	expect: BoxExpectations;
 	jobs: JobService;
 	gate: RestartGate;
-	/** What a stop would cut that is no job (`workSources`). */
+	/** What a stop would cut that is no job (`workSources`), without the machines. */
 	work: readonly RestartSource[];
 	assistantAnswers(): boolean;
 	aptBusy(): boolean;
@@ -199,6 +205,11 @@ export function createHostOps(p: HostOpsParts): HostOps {
 		return found.flatMap((text) => text ?? []);
 	};
 
+	const machineWork: PowerDeps["machineWork"] = (box, sees) => {
+		const machine = p.machines?.busyWith(box);
+		return machine ? machineWorkText(machine, sees) : null;
+	};
+
 	const notes: PowerDeps["notes"] = async (action) => {
 		const out: PowerNote[] = [];
 		for (const text of await p.rebootNotes().catch(() => []))
@@ -244,6 +255,7 @@ export function createHostOps(p: HostOpsParts): HostOps {
 			return driver ? (await driver.containers()).length : null;
 		},
 		work,
+		machineWork,
 		lock: () => lockOf(p),
 		unlockProblem: p.unlockProblem,
 		notes,

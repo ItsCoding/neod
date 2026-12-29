@@ -88,6 +88,10 @@ function rig(over: Partial<PowerDeps> = {}) {
 		/** Machines that do not react to being asked. */
 		deaf: new Set<string>(),
 		work: [] as string[],
+		/** A machine something is done on. */
+		machineWork: null as string | null,
+		/** When a machine is asked to shut down. */
+		asked: () => {},
 		atWork: [] as { op: "drive.format"; since: number; stuck: boolean }[],
 		unlockProblem: null as string | null,
 		lock: null as Awaited<ReturnType<PowerDeps["lock"]>>,
@@ -148,6 +152,7 @@ function rig(over: Partial<PowerDeps> = {}) {
 			running: () => [...state.on],
 			power: async (name, action) => {
 				calls.push(`${action} ${name}`);
+				if (action === "shutdown") state.asked();
 				if (action === "start") state.on.push(name);
 				else if (action === "forceOff" || !state.deaf.has(name))
 					state.on = state.on.filter((n) => n !== name);
@@ -163,12 +168,20 @@ function rig(over: Partial<PowerDeps> = {}) {
 		}),
 		containers: async () => 7,
 		work: () => state.work,
+		machineWork: () => state.machineWork,
 		lock: async () => state.lock,
 		unlockProblem: async () => state.unlockProblem,
 		notes: async () => [],
 		expect: expected,
 		onError: () => {},
-		timing: { jobsMs: 30, goneMs: 30, backMs: 80, unknownMs: 40, pollMs: 5 },
+		timing: {
+			jobsMs: 30,
+			workMs: 60,
+			goneMs: 30,
+			backMs: 80,
+			unknownMs: 40,
+			pollMs: 5,
+		},
 		...over,
 	};
 	const who: PowerWho = {
@@ -397,6 +410,45 @@ describe("this server", () => {
 		await vi.waitFor(() => expect(r.calls).toContain("local:system.poweroff"));
 	});
 
+	test("a short piece of work on a machine that has just gone off is waited for", async () => {
+		const r = rig({ timing: { workMs: 5000, goneMs: 60_000, pollMs: 5 } });
+		// the CD of a first start is taken out as soon as the machine is off
+		r.state.asked = () => {
+			r.state.machineWork = "A machine is being worked on (maple)";
+		};
+		await r.start();
+		await vi.waitFor(() => expect(r.state.on).toEqual([]));
+		await new Promise((done) => setTimeout(done, 40));
+		expect(r.calls).not.toContain("local:system.reboot");
+		expect(r.run()).toMatchObject({ state: "running", canCancel: true });
+		r.state.machineWork = null;
+		await vi.waitFor(() => expect(r.calls).toContain("local:system.reboot"));
+		expect(r.calls.filter((call) => call.startsWith("start"))).toEqual([]);
+	});
+
+	test("work on a machine that goes on ends the run after a while, and the machines are back", async () => {
+		const r = rig();
+		r.state.asked = () => {
+			r.state.machineWork = "A machine is being worked on (maple)";
+		};
+		await r.start();
+		const end = await r.over();
+		expect(end.state).toBe("failed");
+		expect(end.text).toMatch(
+			/^A machine is being worked on.*2 machines started again\.$/,
+		);
+		expect(r.calls).not.toContain("local:system.reboot");
+	});
+
+	test("a machine that is worked on forbids the restart at first", async () => {
+		const r = rig();
+		r.state.machineWork = "A machine is being worked on (maple)";
+		const impact = await r.power.impact("local", "reboot", r.who);
+		expect(impact.blockers.map((b) => b.text)).toEqual([
+			"A machine is being worked on (maple).",
+		]);
+	});
+
 	test("what began while the machines went down ends the run", async () => {
 		const r = rig();
 		r.state.deaf.add("birch");
@@ -508,6 +560,18 @@ describe("what is refused before the password is asked for", () => {
 });
 
 describe("a second box", () => {
+	test("no machine is started there from when the machines are shut down, and this server's may", async () => {
+		const r = rig();
+		expect(r.power.goingDown(OTHER)).toBeNull();
+		r.state.deaf.add("maple");
+		await r.start(TWO);
+		await vi.waitFor(() => expect(r.calls).toContain("shutdown maple"));
+		expect(r.power.goingDown(OTHER)).toBe(
+			"box-2 is about to be restarted or switched off",
+		);
+		expect(r.power.goingDown("local")).toBeNull();
+	});
+
 	test("a job there forbids it, the same job here does not", async () => {
 		const r = rig();
 		r.state.jobs.local = [job("vm.restore")];

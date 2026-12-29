@@ -195,31 +195,182 @@ describe("the system's log", () => {
 		expect(screen.getByText("That is all of it for this time.")).toBeTruthy();
 	});
 
-	it("a search says how far it looked back and goes on from there", async () => {
-		open();
-		await list();
-		journal.read.query.mockResolvedValue(
-			page([], {
-				more: true,
-				stopped: "rows",
-				lookedTo: Date.UTC(2026, 11, 28, 9),
-				older: "o9",
-			}),
-		);
-		await user.type(screen.getByLabelText("Search"), "certificate{Enter}");
-		await waitFor(() => expect(asked()).toMatchObject({ grep: "certificate" }));
-		expect(
-			await screen.findByText(/Nothing found yet\. Looked back to/),
-		).toBeTruthy();
-		// not "nothing there": it has not been looked everywhere
-		expect(screen.queryByText("No lines match")).toBeNull();
-		await user.click(screen.getByRole("button", { name: "Go on looking" }));
-		await waitFor(() =>
-			expect(asked()).toMatchObject({
-				grep: "certificate",
-				beforeCursor: "o9",
-			}),
-		);
+	describe("a search that takes more than one reading", () => {
+		type Step = {
+			answer: (entries: JournalEntry[], more?: Partial<JournalPage>) => void;
+			fail: (why: string) => void;
+			signal: AbortSignal;
+			from: string | undefined;
+		};
+		let steps: Step[];
+		let cursor = 0;
+		/** Every reading waits until the test answers it; without more said, it ended early and there is more. */
+		const held = () => {
+			steps = [];
+			journal.read.query.mockImplementation(
+				({ read }, { signal }) =>
+					new Promise((resolve, reject) => {
+						steps.push({
+							answer: (entries, more) => {
+								cursor += 1;
+								resolve(
+									page(entries, {
+										more: true,
+										stopped: "rows",
+										lookedTo: Date.UTC(2026, 11, 28, 9) - cursor * 3_600_000,
+										older: `s${cursor}`,
+										...more,
+									}),
+								);
+							},
+							fail: (why) => reject(new Error(why)),
+							signal,
+							from: read.beforeCursor,
+						});
+					}),
+			);
+		};
+		const search = async () => {
+			cursor = 0;
+			const drawn = open();
+			await list();
+			held();
+			await user.type(screen.getByLabelText("Search"), "certificate{Enter}");
+			await waitFor(() => expect(steps).toHaveLength(1));
+			return drawn;
+		};
+		const step = async (nth: number, ...args: Parameters<Step["answer"]>) => {
+			await waitFor(() => expect(steps).toHaveLength(nth));
+			await act(async () => steps[nth - 1]?.answer(...args));
+		};
+		const many = (count: number) =>
+			Array.from({ length: count }, () => entry());
+		const goOn = () => screen.queryByRole("button", { name: "Go on looking" });
+		const stop = () => screen.queryByRole("button", { name: "Stop" });
+
+		it("goes on by itself, one after the other, says how far it is, and shows what it finds at once", async () => {
+			await search();
+			await step(1, []);
+			await waitFor(() => expect(steps).toHaveLength(2));
+			expect(steps[1]?.from).toBe("s1");
+			expect(
+				screen.getByText(
+					/^Nothing found yet\. Looked back to .+ Still looking\.$/,
+				),
+			).toBeTruthy();
+			// not "nothing there": it has not been looked everywhere
+			expect(screen.queryByText("No lines match")).toBeNull();
+			expect(stop()).toBeTruthy();
+			expect(goOn()).toBeNull();
+			await pass(5000);
+			expect(steps).toHaveLength(2);
+			await step(2, [entry({ message: "certificate expired" })]);
+			expect(await screen.findByText("certificate expired")).toBeTruthy();
+			await waitFor(() => expect(steps).toHaveLength(3));
+			expect(steps[2]?.from).toBe("s2");
+			// the end of the time that was asked for
+			await step(3, [], { more: false, stopped: null });
+			expect(
+				await screen.findByText("That is all of it for this time."),
+			).toBeTruthy();
+			expect(stop()).toBeNull();
+			await pass(1000);
+			expect(steps).toHaveLength(3);
+		});
+
+		it("Stop ends the reading, and Go on looking takes it up from there", async () => {
+			await search();
+			await step(1, []);
+			await waitFor(() => expect(steps).toHaveLength(2));
+			await user.click(stop() as HTMLElement);
+			await waitFor(() => expect(steps[1]?.signal.aborted).toBe(true));
+			expect(
+				await screen.findByText(/^Nothing found yet\. Looked back to/),
+			).toBeTruthy();
+			expect(screen.queryByText(/Still looking/)).toBeNull();
+			await pass(1000);
+			expect(steps).toHaveLength(2);
+			await user.click(goOn() as HTMLElement);
+			await waitFor(() => expect(steps).toHaveLength(3));
+			expect(steps[2]?.from).toBe("s1");
+			await step(3, []);
+			await waitFor(() => expect(steps).toHaveLength(4));
+		});
+
+		it("stops when the first page of hits is full, and then at the next one", async () => {
+			await search();
+			await step(1, many(150));
+			await step(2, many(60));
+			expect(await screen.findByText("210 lines, newest first")).toBeTruthy();
+			await pass(1000);
+			expect(steps).toHaveLength(2);
+			await user.click(goOn() as HTMLElement);
+			await step(3, many(150));
+			await step(4, many(40));
+			await waitFor(() => expect(goOn()).toBeTruthy());
+			expect(steps).toHaveLength(4);
+		});
+
+		it("stops after three minutes", async () => {
+			await search();
+			await step(1, []);
+			for (let nth = 2; nth <= 5; nth++) {
+				await waitFor(() => expect(steps).toHaveLength(nth));
+				await pass(50_000);
+				await step(nth, []);
+			}
+			await waitFor(() => expect(goOn()).toBeTruthy());
+			await pass(1000);
+			expect(steps).toHaveLength(5);
+		});
+
+		it("stops when the page is hidden, and does not begin again by itself", async () => {
+			await search();
+			await step(1, []);
+			await waitFor(() => expect(steps).toHaveLength(2));
+			const seen = vi
+				.spyOn(document, "visibilityState", "get")
+				.mockReturnValue("hidden");
+			act(() => void document.dispatchEvent(new Event("visibilitychange")));
+			await waitFor(() => expect(steps[1]?.signal.aborted).toBe(true));
+			seen.mockReturnValue("visible");
+			act(() => void document.dispatchEvent(new Event("visibilitychange")));
+			await waitFor(() => expect(goOn()).toBeTruthy());
+			await pass(1000);
+			expect(steps).toHaveLength(2);
+			seen.mockRestore();
+		});
+
+		it("ends with its filter, and with the page", async () => {
+			const { unmount } = await search();
+			await step(1, []);
+			await waitFor(() => expect(steps).toHaveLength(2));
+			await user.selectOptions(screen.getByLabelText("How serious"), "3");
+			await waitFor(() => expect(steps).toHaveLength(3));
+			expect(steps[1]?.signal.aborted).toBe(true);
+			expect(asked()).toMatchObject({ priority: 3, grep: "certificate" });
+			expect(steps[2]?.from).toBeUndefined();
+			// the new one goes on by itself too
+			await step(3, []);
+			await waitFor(() => expect(steps).toHaveLength(4));
+			unmount();
+			await waitFor(() => expect(steps[3]?.signal.aborted).toBe(true));
+		});
+
+		it("says why it did not get further, and can be told to go on", async () => {
+			await search();
+			await step(1, []);
+			await waitFor(() => expect(steps).toHaveLength(2));
+			await act(async () => steps[1]?.fail("The root helper does not answer"));
+			expect(
+				await screen.findByText("The root helper does not answer"),
+			).toBeTruthy();
+			await pass(1000);
+			expect(steps).toHaveLength(2);
+			await user.click(goOn() as HTMLElement);
+			await waitFor(() => expect(steps).toHaveLength(3));
+			expect(screen.queryByText("The root helper does not answer")).toBeNull();
+		});
 	});
 
 	it("gives up a reading as soon as something else is asked for, or the page is left", async () => {

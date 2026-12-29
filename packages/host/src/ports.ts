@@ -1574,6 +1574,8 @@ export interface ComposeRunner {
 			 * running or not, and one that is too many goes. It waits for nothing.
 			 */
 			createOnly?: boolean;
+			/** With `services`: those alone, not also the ones they depend on (`--no-deps`). */
+			noDeps?: boolean;
 			/** Every container is made anew, also one that is as the model says (its layers are gone). Anonymous volumes go over. */
 			recreate?: boolean;
 			onLine(line: string): void;

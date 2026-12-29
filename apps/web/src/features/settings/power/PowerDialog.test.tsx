@@ -121,7 +121,7 @@ describe("what the dialog says", () => {
 		);
 		for (const line of [
 			"14 containers stop.",
-			"Ended cleanly first: Backup of a machine: demo (42 %). It runs again another time.",
+			"Ended cleanly first: Backup of a machine: demo (42 %). What is scheduled, such as a backup, runs again at its next time; start anything else again yourself.",
 			"Also ends: Looking for known holes, Downloading an ISO (5 %).",
 			"3 open terminals end.",
 			/come back by themselves/,

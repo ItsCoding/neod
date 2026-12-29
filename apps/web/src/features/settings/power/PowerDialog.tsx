@@ -57,7 +57,7 @@ function whatStops(impact: PowerImpact, own: boolean): string[] {
 	];
 	if (stopFirst.length > 0)
 		lines.push(
-			`Ended cleanly first: ${listed(stopFirst)}. ${stopFirst.length === 1 ? "It runs" : "They run"} again another time.`,
+			`Ended cleanly first: ${listed(stopFirst)}. What is scheduled, such as a backup, runs again at its next time; start anything else again yourself.`,
 		);
 	if (cut.length > 0) lines.push(`Also ends: ${listed(cut)}.`);
 	if (terminals)

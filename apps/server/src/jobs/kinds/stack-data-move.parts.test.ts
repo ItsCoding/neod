@@ -9,6 +9,7 @@ import {
 	dataRig,
 	fill,
 } from "../../stacks/data/rig.js";
+import { composeProjectOf } from "../../stacks/layout.js";
 import { opId } from "../../stacks/test-support.js";
 
 // What a power cut leaves of the containers a move makes. Compose replaces a container in steps: the new one is made as
@@ -177,10 +178,12 @@ describe("two containers of one service, and every other one in its place", () =
 			const o = args[1] as {
 				createOnly?: boolean;
 				noStart?: boolean;
+				noDeps?: boolean;
 				pull: string;
 				services?: string[];
 			};
-			const how = o.createOnly ? "create" : o.noStart ? "anew" : "up";
+			const create = o.noDeps ? "create alone" : "create";
+			const how = o.createOnly ? create : o.noStart ? "anew" : "up";
 			asked.push([how, o.pull, ...(o.services ?? [])].join(" "));
 			if (fails && o.createOnly) throw new Error("Docker is busy");
 			return go();
@@ -230,8 +233,7 @@ describe("two containers of one service, and every other one in its place", () =
 		});
 		const [web] = await service("web");
 		expect(await look()).toEqual([
-			"create never db",
-			"create never worker",
+			"create never",
 			"up never db",
 			"up never worker",
 		]);
@@ -239,6 +241,114 @@ describe("two containers of one service, and every other one in its place", () =
 		expect((await service("web")).map((c) => [c.id, c.startedAt])).toEqual([
 			[web?.id, null],
 		]);
+	});
+
+	test("when the first pass fails for the whole app, it is made for the services that ran", async () => {
+		await cut(false, async () => {
+			const [web] = await service("web");
+			await rig.docker.containerAction(web?.id ?? "", "stop");
+		});
+		expect(await look(true)).toEqual([
+			"create never",
+			"create alone never db",
+			"create alone never worker",
+			"up never db",
+			"up never worker",
+		]);
+		expect(rig.moves.notes.list()).toEqual([]);
+	});
+
+	const stop = async (...services: string[]) => {
+		for (const c of await rig.containers())
+			if (services.includes(c.service ?? ""))
+				await rig.docker.containerAction(c.id, "stop");
+	};
+	const allMade = async () => {
+		expect(await services()).toEqual(["db", "web", "worker"]);
+		expect(rig.moves.notes.list()).toEqual([]);
+		expect(rig.h.service.busyByName().has(APP)).toBe(false);
+	};
+
+	for (const others of ["down", "running again"])
+		test(`the service that was off is the one there twice, the others are ${others}: the old one goes, and nothing starts it`, async () => {
+			await cut(false, () => stop("worker"));
+			if (others === "running again")
+				for (const c of await rig.containers())
+					if (c.service !== "worker")
+						await rig.docker.containerAction(c.id, "start");
+			expect(await look()).toEqual([
+				"create never",
+				"up never db",
+				"up never web",
+			]);
+			await allMade();
+			expect(await running()).toEqual(["db", "web"]);
+			expect((await service("worker"))[0]?.startedAt).toBeNull();
+		});
+
+	test("an app that was off, on the way there: only the first pass, nothing starts, and Start brings all of it up", async () => {
+		await cut(false, () => stop("db", "web", "worker"));
+		expect(await look()).toEqual(["create never"]);
+		await allMade();
+		expect((await rig.containers()).map((c) => c.startedAt)).toEqual([
+			null,
+			null,
+			null,
+		]);
+		expect((await act("start"))?.state).toBe("succeeded");
+		expect(await running()).toEqual(["db", "web", "worker"]);
+		expect(await rig.contentOf("db", DB)).toBe("rows");
+	});
+
+	for (const state of ["paused", "dead"] as const)
+		test(`a service whose container is ${state} is left out of the first pass, for Compose would start it`, async () => {
+			await cut(false, () => stop("db", "web", "worker"));
+			const [web] = await service("web");
+			await rig.docker.containerAction(web?.id ?? "", "start");
+			await rig.docker.compose.action(
+				composeProjectOf(APP, rig.h.service.layoutOf(rig.row())),
+				"pause",
+				{ services: ["web"], onLine: () => {} },
+			);
+			const list = rig.docker.containers;
+			rig.docker.containers = async (o) =>
+				(await list.call(rig.docker, o)).map((c) =>
+					c.state === "paused" ? { ...c, state } : c,
+				);
+			expect(await look()).toEqual(["create alone never db worker"]);
+			await allMade();
+			expect(
+				(await rig.containers()).map((c) => [c.service, c.state]).sort(),
+			).toEqual([
+				["db", "created"],
+				["web", state],
+				["worker", "created"],
+			]);
+			expect((await service("web"))[0]?.id).toBe(web?.id);
+		});
+
+	test("an app that was off, on the way back: the same", async () => {
+		expect(
+			await cutAt("rename db, up 1", false, {
+				compose: LAST,
+				before: () => stop("db", "web", "worker"),
+			}),
+		).not.toBeNull();
+		// neod is cut a second time, while it puts the app back
+		await new Promise<void>((cutAgain) => {
+			rig.docker.replacing.at = (step, name) => {
+				if (`${step} ${name}` !== "create worker") return Promise.resolve();
+				cutAgain();
+				return new Promise(() => {});
+			};
+			void settle();
+		});
+		rig.docker.replacing.at = null;
+		expect(await services()).toEqual(["db", "web", "worker", "worker"]);
+		expect(await look()).toEqual(["create never"]);
+		await allMade();
+		expect(await running()).toEqual([]);
+		expect(await rig.mountOf("db", DB)).toBe(`${APP}_data`);
 	});
 
 	test("when the first pass fails, the second is made all the same, and Start brings up what is still down", async () => {
@@ -259,6 +369,35 @@ describe("two containers of one service, and every other one in its place", () =
 });
 
 describe("a move that cannot be settled", () => {
+	test("tries do not count while Docker does not answer", async () => {
+		await cutAt(3, false);
+		const db = (await rig.containers()).find((c) => c.service === "db");
+		await rig.docker.containerAction(db?.id ?? "", "start");
+		await rig.docker.containerAction(db?.id ?? "", "stop");
+		let docker = false;
+		const next = rig.again(async (name, go) => {
+			if (!docker && !name.startsWith("helper."))
+				throw new Error("Docker does not answer");
+			if (name === "compose.up") throw new Error("Compose does not do it");
+			return go();
+		});
+		await next.h.jobs.startup();
+		const look = async (times: number) => {
+			for (let i = 0; i < times; i += 1) {
+				await next.moves.recover();
+				rig.h.now.value += 60_000;
+			}
+		};
+		await look(8);
+		expect(rig.moves.notes.list()).toHaveLength(1);
+		docker = true;
+		await look(4);
+		expect(rig.moves.notes.list()).toHaveLength(1);
+		await look(1);
+		expect(rig.moves.notes.list()).toEqual([]);
+		expect(rig.said.join()).toContain("was ended");
+	});
+
 	test("when Compose leaves the containers down, it ends after one look on its new place, and Start brings the app up", async () => {
 		// all are made for the new place, none has run
 		await cutAt(9, false);
@@ -279,6 +418,25 @@ describe("a move that cannot be settled", () => {
 		expect(await rig.contentOf("db", DB)).toBe("rows");
 		expect(await rig.contentOf("web", "/srv/files")).toBe("pictures");
 		expect(rig.docker.dataTrees.get(`${APP}_data`)?.content).toBe("rows");
+	});
+
+	test("ended with its containers on the old place: it stays there, as Start would run it, and the copies say that it ran on them", async () => {
+		await cutAt(1, false);
+		for (const c of await rig.containers())
+			if (/^[0-9a-f]{12}_/.test(c.name))
+				await rig.docker.containerAction(c.id, "remove");
+		const [note] = rig.moves.notes.list();
+		if (!note) throw new Error("no open move");
+		rig.moves.notes.put({ ...note, ran: true, fresh: [] });
+		const next = rig.again();
+		await next.h.jobs.startup();
+		expect((await next.moves.endOpen(rig.row())).uses).toEqual(["system"]);
+		expect(rig.moves.store.olds().map((o) => [o.place, o.ran])).toEqual([
+			["disk1", "here"],
+			["disk1", "here"],
+		]);
+		expect((await act("start"))?.state).toBe("succeeded");
+		expect(await rig.mountOf("db", DB)).toBe(`${APP}_data`);
 	});
 
 	test("does not hold the app for ever: it ends, both copies stay on the list or in use, and the app can be used", async () => {
@@ -308,7 +466,11 @@ describe("a move that cannot be settled", () => {
 			rig.docker.dataTrees.get(`/srv/disks/disk1/neod/apps/${APP}/${DATA}.1`)
 				?.content,
 		).toBe("rows");
-		expect(rig.moves.store.olds()).toHaveLength(2);
+		// the database ran on its new place, where the app is now
+		expect(rig.moves.store.olds().map((o) => [o.place, o.ran])).toEqual([
+			["system", "inUse"],
+			["system", "inUse"],
+		]);
 
 		for (const action of ["stop", "up"])
 			expect((await act(action))?.state, action).toBe("succeeded");

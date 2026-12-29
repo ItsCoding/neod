@@ -767,6 +767,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					vmMetrics,
 					reservePercent,
 					startBlocked: hwcheckBlocks,
+					goingDown: (box) => services.ops?.power.goingDown(box) ?? null,
 					helper: deps.host.helper,
 					onError: failed("machine refresh failed"),
 				})
@@ -3416,6 +3417,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 							}
 						: {}),
 					helper: deps.host.helper,
+					packageRun: async () => {
+						const facts = await deps.host.opsFacts?.();
+						return (
+							facts?.runs?.find((run) => run.unit.startsWith("apt-daily"))
+								?.text ?? null
+						);
+					},
 					// Auto-update never reboots by itself on an encrypted host (it waits for the password), nor while an encryption of the
 					// system disk is armed or the split of /boot is half done. Asked every time, so neither needs a restart of neod.
 					...(deps.services?.statelock || deps.services?.preboot
@@ -4664,9 +4672,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			jobs,
 			gate: restartGate,
 			// a check of the hardware is asked for per computer
+			// a machine that is worked on, too
 			work: workSources({
 				...cut,
 				hwcheck: undefined,
+				machines: undefined,
 				disks: { busy: diskWork },
 			}),
 			assistantAnswers,
@@ -4675,8 +4685,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			hwcheck: (box) => hwcheck?.isRunning(box) ?? false,
 			machines: machines && {
 				list: () => machines.list(),
-				power: (name, action) => machines.power(name, action, randomUUID()),
+				power: (name, action) =>
+					machines.power(name, action, randomUUID(), { byRestart: true }),
 				originals: machines.originals,
+				busyWith: (box) => machines.busyWith(box === "local" ? undefined : box),
 			},
 			docker: config.features.includes("docker"),
 			encryption: async () => {
