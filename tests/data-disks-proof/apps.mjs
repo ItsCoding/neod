@@ -120,7 +120,17 @@ export function move(vm, to, name = "pg") {
 		to,
 		stop: true,
 	});
-	return vm.neod("job", r.jobId);
+	const job = vm.neod("job", r.jobId);
+	noStreamLeft(vm);
+	return job;
+}
+/** neod listens to `docker events` while it switches an app (packages/host/src/docker/follow.ts); nothing of that is left after the move. */
+export function noStreamLeft(vm) {
+	vm.until(
+		"neod's live look at Docker's events has ended",
+		"! pgrep -f -- 'events --since 1970' >/dev/null",
+		15,
+	);
 }
 /** What Docker has of the app's data: every volume with its device and labels, what is mounted, what lies in each folder. */
 const facts = (vm, name = "pg") =>

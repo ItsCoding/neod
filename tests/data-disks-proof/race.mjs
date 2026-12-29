@@ -3,7 +3,15 @@
 
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { move, PG, startWith, view, volumeNow, written } from "./apps.mjs";
+import {
+	move,
+	noStreamLeft,
+	PG,
+	startWith,
+	view,
+	volumeNow,
+	written,
+} from "./apps.mjs";
 import { action, listed, stack, waitDocker, waitState } from "./apps-kit.mjs";
 import { HERE, pause } from "./vm.mjs";
 
@@ -337,11 +345,15 @@ cat >/root/proof/start-old.sh <<'PROOF'
 # the moment neod calls Compose to make the containers anew
 until pgrep -f -- ' --no-start' >/dev/null; do sleep 0.01; done
 touch /run/proof-busy; trap 'rm -f /run/proof-busy' EXIT
-echo "$(date +%s.%N) started: $(docker start pg-db-1 2>&1)"
+if [ "\${1:-}" = restart ]; then
+	echo "$(date +%s.%N) started: $(systemctl restart docker 2>&1) by Docker's restart"
+else
+	echo "$(date +%s.%N) started: $(docker start pg-db-1 2>&1)"
+fi
 for _ in $(seq 300); do
 	if id="$(docker exec pg-db-1 psql -U postgres -Atqc "insert into t (pad) values ('proof-b') returning id" 2>/dev/null)"; then
 		echo "$(date +%s.%N) wrote row $id"
-		[ -z "\${1:-}" ] || python3 -I /root/proof/many.py
+		[ "\${1:-}" != many ] || python3 -I /root/proof/many.py
 		exit 0
 	fi
 	sleep 0.02
@@ -356,6 +368,7 @@ PROOF`);
 		[true, ""],
 		[false, "gives no events"],
 		[false, "has forgotten the start"],
+		[false, "is restarted and starts it"],
 	])
 		for (const to of ["system", "disk1"])
 			group.case(
@@ -368,12 +381,16 @@ PROOF`);
 					vm.waitNeod();
 					waitDocker(vm);
 					action(vm, "pg", "stop");
+					// Docker starts such a one at its own start, also when it was stopped
+					if (answer === "is restarted and starts it")
+						vm.sh("docker update --restart always pg-db-1");
 					const old = volumeNow(vm);
 					const oldId = vm.sh("docker inspect pg-db-1 --format '{{.Id}}'");
 					const watch = () =>
 						vm.sh(
 							"rm -f /run/proof-old.log; systemctl reset-failed proof-old 2>/dev/null || true; systemd-run --quiet --unit=proof-old -p StandardOutput=file:/run/proof-old.log bash /root/proof/start-old.sh" +
-								(answer === "has forgotten the start" ? " many" : ""),
+								(answer === "has forgotten the start" ? " many" : "") +
+								(answer === "is restarted and starts it" ? " restart" : ""),
 						);
 					if (cut) {
 						hold(vm);
@@ -415,11 +432,12 @@ PROOF`);
 						`docker events --since ${Number(startedAt) - 1} --until $(date +%s) --filter type=container --filter label=com.docker.compose.project=pg --format '{{.TimeNano}} {{.Action}} {{.Actor.ID}} {{index .Actor.Attributes "name"}}' | grep -vE ' (exec_|health_status)' || true`,
 					);
 					group.note(`Docker's events since then:\n${events}`);
-					assert.equal(
-						events.split("\n").some((l) => l.includes(` start ${oldId} `)),
-						answer !== "has forgotten the start",
-						"whether Docker's events name the start by hand",
-					);
+					if (answer !== "is restarted and starts it")
+						assert.equal(
+							events.split("\n").some((l) => l.includes(` start ${oldId} `)),
+							answer !== "has forgotten the start",
+							"whether Docker's events name the start by hand",
+						);
 					group.note(
 						`the old container now: ${vm.try(`docker inspect ${oldId} --format '{{.Name}} {{.State.Status}}'`).out || "gone"}`,
 					);
@@ -433,16 +451,53 @@ PROOF`);
 					);
 					assert.equal(has, "1", "what was written is in the app");
 					assert.equal(volumeNow(vm), old, "it keeps its old place");
-					if (job && !answer) {
+					if (job) {
 						assert.equal(job.state, "failed", "the move is given up");
-						assert.match(
-							`${job.message} ${JSON.stringify(job.log)}`,
-							/pg was started (meanwhile|while it was switched to its new place)/,
-						);
+						const live = /pg was started (meanwhile|while it was switched)/;
+						const compared = /pg wrote to its old place/;
+						if (answer === "gives no events")
+							assert.match(job.message, compared);
+						else if (answer === "is restarted and starts it")
+							assert(live.test(job.message) || compared.test(job.message));
+						else assert.match(job.message, live);
 					}
+					noStreamLeft(vm);
 				},
 				{ needs: ["A17.0"] },
 			);
+	for (const to of ["system", "disk1"])
+		group.case(
+			`A17.${++n}`,
+			`nothing is written on the way to ${to}, and Docker gives no events: the move succeeds after a comparison`,
+			() => {
+				const { vm } = ctx;
+				vm.back(to === "disk1" ? "system" : "disk1");
+				vm.waitNeod();
+				waitDocker(vm);
+				action(vm, "pg", "stop");
+				const old = volumeNow(vm);
+				vm.sh(": >/run/proof-no-events");
+				const { jobId } = begin(vm, to);
+				const job = vm.neod("job", jobId);
+				vm.sh("rm /run/proof-no-events");
+				group.note(
+					`the job: ${job.state}: ${job.message}\n${job.log.slice(-25).join("\n").slice(0, 2500)}`,
+				);
+				const { place, old: olds } = view(vm);
+				group.note(JSON.stringify(olds));
+				assert.equal(job.state, "succeeded");
+				assert.equal(place, to);
+				assert.notEqual(volumeNow(vm), old);
+				assert.deepEqual(
+					olds.map((o) => o.why),
+					["moved"],
+					"it knows that the left copy is not the newer one",
+				);
+				up(vm, group);
+				noStreamLeft(vm);
+			},
+			{ needs: ["A17.0"] },
+		);
 }
 
 /**
