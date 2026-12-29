@@ -214,6 +214,8 @@ mkfs.ext4 -q /dev/mapper/neo-root
 t=/mnt/enc; mkdir -p $t; mount /dev/mapper/neo-root $t; mkdir $t/boot; mount "\${d}2" $t/boot
 rsync -aHAXSx --numeric-ids --exclude=/mnt/enc / $t/
 rsync -aHAXSx --numeric-ids /boot/ $t/boot/ --exclude=/efi
+# rsync does not carry it; neod's own move sets it again too (system-move/cutover.sh)
+chattr +i $t/srv/disks/disk*
 cp -a /etc/proof-root $t/etc/
 cat >$t/etc/fstab <<EOT
 /dev/mapper/neo-root / ext4 defaults,errors=remount-ro 0 1

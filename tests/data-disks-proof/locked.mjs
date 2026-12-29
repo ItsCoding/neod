@@ -73,7 +73,11 @@ while read -r kind path _; do
 done < <(grep -E '^(dir|file) ' /root/release/neo/install/state-lock/binds.list)
 printf '{"version":1,"partUuid":"%s","mapper":"neo-state","mountPoint":"/srv/neo-state"}\\n' "$(blkid -s PARTUUID -o value "\${d}1")" >/etc/neo/state-lock.conf
 chmod 0644 /etc/neo/state-lock.conf
-NEO_BIND_LIST=/root/release/neo/install/state-lock/binds.list bash /root/release/neo/install/state-lock/binds.sh up`,
+mkdir -p /usr/local/lib/neo/state-lock
+cp /root/release/neo/install/state-lock/{binds.sh,binds.list,units.list,dropin.conf,rewire.sh} /usr/local/lib/neo/state-lock/
+chmod 0755 /usr/local/lib/neo/state-lock/*.sh
+/usr/local/lib/neo/state-lock/binds.sh up
+/usr/local/lib/neo/state-lock/binds.sh check`,
 				{ timeoutS: 900 },
 			);
 			group.note(
