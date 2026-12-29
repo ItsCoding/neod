@@ -30,10 +30,14 @@ export const imagesKey = ["docker", "images"] as const;
 export const volumesKey = ["docker", "volumes"] as const;
 /** The volumes by app that Files lists. Apart from `volumesKey`: what is under that one is rewritten as lists of volumes. */
 export const volumePlacesKey = ["docker", "volume-places"] as const;
-/** After what makes or removes a volume, or changes which container uses one: both lists of volumes are read again. */
+/** The Storage tab of every stack: it lists the stack's volumes. */
+const storageKey = ["docker", "storage"] as const;
+export const stackStorageKey = (name: string) => [...storageKey, name] as const;
+/** After what makes or removes a volume, or changes which container uses one: every list of volumes is read again. */
 export const refreshVolumes = (client: QueryClient) => {
 	void client.invalidateQueries({ queryKey: volumesKey });
 	void client.invalidateQueries({ queryKey: volumePlacesKey });
+	void client.invalidateQueries({ queryKey: storageKey });
 };
 export const networksKey = ["docker", "networks"] as const;
 export const registriesKey = ["docker", "registries"] as const;

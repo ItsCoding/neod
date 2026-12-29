@@ -28,6 +28,7 @@ import { VolumeBrowserDialog } from "@/features/docker/lists/VolumeBrowserDialog
 import {
 	refreshVolumes,
 	stackDetailKey,
+	stackStorageKey,
 	useDockerFeatures,
 } from "@/features/docker/queries";
 import { AddMountDialog } from "@/features/docker/stack/AddMountDialog";
@@ -39,8 +40,6 @@ import { dockerStackKey } from "@/features/settings/backups/dockerQueries";
 import { copyText } from "@/lib/hooks";
 import { useHostInfo } from "@/lib/host";
 import { trpcClient } from "@/lib/trpc";
-
-const storageKey = (name: string) => ["docker", "storage", name] as const;
 
 type MountState = {
 	kind: "ok" | "info" | "warn" | "bad";
@@ -110,7 +109,7 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 	const queryClient = useQueryClient();
 	const timeZone = useHostInfo().data?.timeZone;
 	const storage = useQuery({
-		queryKey: storageKey(stack.name),
+		queryKey: stackStorageKey(stack.name),
 		queryFn: () => trpcClient.stacks.storage.list.query({ name: stack.name }),
 	});
 	const backup = useQuery({
@@ -132,7 +131,9 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 	const [redeploy, setRedeploy] = useState(false);
 
 	const refresh = () => {
-		void queryClient.invalidateQueries({ queryKey: storageKey(stack.name) });
+		void queryClient.invalidateQueries({
+			queryKey: stackStorageKey(stack.name),
+		});
 		void queryClient.invalidateQueries({
 			queryKey: stackDetailKey(stack.name),
 		});

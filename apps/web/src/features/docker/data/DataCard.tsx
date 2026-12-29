@@ -73,7 +73,7 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 					) : null}
 				</div>
 				{old.map((copy) => (
-					<div className="lrow" key={copy.id}>
+					<div className="lrow data-old" key={copy.id}>
 						<Tile icon="archive" />
 						<div className="name-2">
 							<b>

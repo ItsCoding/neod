@@ -177,8 +177,9 @@ export function MoveDataDialog({
 							<details className="data-more">
 								<summary>More</summary>
 								<div className="stack-12">
-									{items.length > 1
-										? items.map((i) => (
+									{items.length > 1 ? (
+										<div className="data-pick">
+											{items.map((i) => (
 												<Checkbox
 													key={i.id}
 													label={i.name}
@@ -199,8 +200,9 @@ export function MoveDataDialog({
 														setLeft(next);
 													}}
 												/>
-											))
-										: null}
+											))}
+										</div>
+									) : null}
 									{view.fixed.length > 0 ? (
 										<div>
 											<b>Stays where it is</b>

@@ -4148,6 +4148,26 @@ div > .dkr-diffcap + .dkr-diff {
 	cursor: pointer;
 	font-weight: 600;
 }
+.data-pick {
+	display: grid;
+	gap: 12px;
+	justify-items: start;
+}
+/* An old copy: its name, size and date are read whole, on a phone with the button below */
+.data-old {
+	flex-wrap: wrap;
+}
+.data-old .name-2 {
+	flex: 1 1 200px;
+}
+.data-old .name-2 b,
+.data-old .name-2 span {
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+.data-old .btn {
+	margin-left: auto;
+}
 .data-fixed {
 	display: grid;
 	gap: 8px;
