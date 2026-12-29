@@ -44,6 +44,21 @@ const PG_IDLE = PG.replace(
     stop_grace_period: 1s
 volumes: { db: {} }`,
 );
+/** And with a service that was stopped on purpose, and one that ran once and ended. */
+const PG_STOPPED = PG_IDLE.replace(
+	"volumes: { db: {} }",
+	`  halt:
+    image: busybox:1.37
+    restart: unless-stopped
+    command: sleep 86400
+    stop_grace_period: 1s
+  task:
+    image: busybox:1.37
+    restart: "no"
+    labels: { neo.oneshot: "1" }
+    command: "true"
+volumes: { db: {} }`,
+);
 const FILES = `services:
   files:
     image: busybox:1.37
@@ -502,7 +517,8 @@ function cuts(
 		memory: 5120,
 	});
 	let override = "";
-	const named = sort === "n" || sort === "i";
+	const stopped = sort === "s";
+	const named = sort === "n" || sort === "i" || stopped;
 	const services = named ? "3" : "2";
 	let strangers = "";
 	/** What lies in the writer's volume without a name: Compose hands it on from container to container. */
@@ -515,6 +531,13 @@ function cuts(
 		vm.sh(
 			"docker ps -aq -f label=com.docker.compose.project=pg -f label=com.docker.compose.service=writer | xargs -r docker inspect --format '{{range .Mounts}}{{.Name}}{{end}}'",
 		);
+	/** The two that do not run, and shall not: the same containers, not started again. */
+	const resting = () =>
+		stopped
+			? vm.sh(
+					"docker inspect pg-halt-1 pg-task-1 --format '{{.Name}} {{.Id}} {{.State.Status}} {{.State.StartedAt}}'",
+				)
+			: "";
 	const theirs = () =>
 		vm.sh(
 			"docker inspect pg-once other-never other-stopped --format '{{.Name}} {{.Id}} {{.State.Status}} {{.State.StartedAt}}'",
@@ -523,7 +546,7 @@ function cuts(
 		boot(vm);
 		waitDocker(vm);
 		setUp(vm, "one", "Data one");
-		stack(vm, "pg", named ? PG_IDLE : PG);
+		stack(vm, "pg", stopped ? PG_STOPPED : named ? PG_IDLE : PG);
 		vm.sh(
 			'docker exec pg-db-1 psql -h localhost -U postgres -c "insert into t (pad) select repeat(md5(g::text), 40) from generate_series(1, 150000) g"',
 			{ timeoutS: 300 },
@@ -554,8 +577,15 @@ f="$(ls /opt/neo/releases/*/app/dist/stacks/data/move.js)"
 sed -i 's/const log = opts.log ?? (() => { });/const log = opts.log ?? ((line) => console.error("settle:", line));/' "$f"; grep -q '"settle:"' "$f"
 ${old ? `sed -i 's/^\\( *async dropUnstarted(note, log) {\\)$/\\1 return { note, anew: false };/' "$f"; grep -q 'dropUnstarted(note, log) { return' "$f"` : ""}
 ${twice ? `sed -i 's/^\\( *const signal = AbortSignal.timeout(forMs);\\)$/\\1 await this.remake(row, log).catch((e) => log(String(e)));/' "$f"; grep -q 'forMs); await this.remake' "$f"` : ""}
+${
+	// neod's watch starts a whole app on a data disk again when a part of it is down, on purpose or not; here only the settling is looked at
+	stopped
+		? `f="$(ls /opt/neo/releases/*/app/dist/stacks/nas-watch.js)"; sed -i 's/if (!bad && total > running)$/if (false)/' "$f"; grep -q 'if (false)' "$f"; docker stop pg-halt-1`
+		: ""
+}
 systemctl restart neo; sync`);
 			vm.waitNeod();
+			group.note(resting());
 		}
 		vm.snap("system");
 		const job = move(vm, "disk1");
@@ -615,13 +645,13 @@ systemctl restart neo; sync`);
 	/** Every container of the app but the one that ran and ended before: each service once, running, under its right name. */
 	const containers = () =>
 		vm.sh(
-			"docker ps -a --filter label=com.docker.compose.project=pg --format '{{.Names}} {{.State}}' | grep -v '^pg-once ' | sort",
+			"docker ps -a --filter label=com.docker.compose.project=pg --format '{{.Names}} {{.State}}' | grep -v '^pg-once \\|^pg-task-1 \\|^pg-halt-1 ' | sort",
 		);
 	const right = () =>
 		["db", ...(named ? ["idle"] : []), "writer"]
 			.map((service) => `pg-${service}-1 running`)
 			.join("\n");
-	const all = { "": points, f: closer, n: names, i: names }[sort];
+	const all = { "": points, f: closer, n: names, i: names, s: names }[sort];
 	let n = 0;
 	for (const to of dirs ?? (sort ? ["system", "disk1"] : ["disk1", "system"]))
 		for (const i of all(to).keys()) {
@@ -637,6 +667,7 @@ systemctl restart neo; sync`);
 					waitDocker(vm);
 					const before = grows(vm, 150_000);
 					const volumeBefore = named ? volumeOf() : "";
+					const restingBefore = resting();
 					const begin = () =>
 						vm.neod("mutate", "stacks.data.move", {
 							opId: "auto",
@@ -677,6 +708,12 @@ systemctl restart neo; sync`);
 							`what Docker lost: ${vm.sh("journalctl -b -u docker --no-pager | grep -o 'RW layer for container [0-9a-f]*\\|RWLayer of container [0-9a-f]*' | sort -u || true") || "nothing"}`,
 						);
 						assert.equal(theirs(), strangers, "no other container is touched");
+						group.note(`${restingBefore}\n->\n${resting()}`);
+						assert.equal(
+							resting(),
+							restingBefore,
+							"what does not run is neither started nor made anew",
+						);
 						const neod = vm.sh(
 							"journalctl -b -u neo --no-pager -o short-precise | grep -i 'settle\\|never ran\\|cut off\\|the move' | grep -v 'incoming request\\|request completed' | cut -c8-420 | head -n 60 || true",
 						);
@@ -751,6 +788,8 @@ export const appsCutName = (group) =>
 export const appsCutNameBack = (group) =>
 	cuts(group, false, "n", { dirs: ["disk1"] });
 export const appsCutIdle = (group) => cuts(group, false, "i");
+export const appsCutStopped = (group) =>
+	cuts(group, false, "s", { times: { made: 1, db: 1, writer: 4 } });
 const OLD = { times: { made: 1, db: 1, writer: 3, idle: 2 }, old: true };
 export const appsOldName = (group) =>
 	cuts(group, false, "n", { ...OLD, dirs: ["system"] });
@@ -762,4 +801,9 @@ export const appsTwiceName = (group) =>
 	cuts(group, false, "n", { ...TWICE, dirs: ["system"] });
 export const appsTwiceNameBack = (group) =>
 	cuts(group, false, "n", { ...TWICE, dirs: ["disk1"] });
+export const appsTwiceStopped = (group) =>
+	cuts(group, false, "s", {
+		...TWICE,
+		times: { made: 1, db: 1, writer: 4 },
+	});
 export const appsTwiceIdle = (group) => cuts(group, false, "i", TWICE);
