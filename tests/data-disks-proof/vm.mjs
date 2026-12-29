@@ -70,7 +70,8 @@ export class Vm {
 	}
 
 	drive(d) {
-		return `if=none,id=${d.id},file=${d.file},format=qcow2,discard=unmap${d.iops ? `,throttling.iops-total=${d.iops}` : ""}`;
+		// `fast`: its flushes are not waited for, for a disk nobody pulls the power of
+		return `if=none,id=${d.id},file=${d.file},format=qcow2,discard=unmap${d.fast ? ",cache=unsafe" : ""}${d.iops ? `,throttling.iops-total=${d.iops}` : ""}`;
 	}
 	device(d) {
 		const serial = `NEOPROOF${d.id.toUpperCase()}`;

@@ -29,11 +29,16 @@ function unlocker(vm) {
 }
 
 export function moved(group) {
-	const target = { id: "new", file: disk("moved-new", { gib: 80 }) };
+	const target = {
+		id: "new",
+		file: disk("moved-new", { gib: 80 }),
+		fast: true,
+	};
 	const data = { id: "one", file: disk("moved-one", { gib: 8 }) };
 	const old = {
 		id: "sys",
 		file: disk("moved-sys", { on: join(IMAGES, "plain.qcow2") }),
+		fast: true,
 	};
 	const vm = new Vm("moved", {
 		disks: [old, target],
@@ -61,6 +66,10 @@ export function moved(group) {
 			vm.start();
 			vm.waitSsh(300);
 			vm.waitNeod();
+			// the move reads everything several times: the less there is, the better
+			vm.sh(
+				"until docker info >/dev/null 2>&1; do sleep 1; done; docker rmi postgres:17-alpine debian:trixie-slim >/dev/null; apt-get clean",
+			);
 			// Debian's cloud image starts by the fallback path and names its disk by PARTUUID; an installed Debian has a boot entry and UUIDs
 			vm.sh(
 				`export DEBIAN_FRONTEND=noninteractive
