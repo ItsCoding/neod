@@ -3,10 +3,13 @@
     cut-when.py CONDITION [SECONDS [kill]]     looks every millisecond; SECONDS: how long after that the power goes;
                                                kill: only neod is killed, the guest goes on
 
-A condition is an expression over: there(path), says(path, text), bytes_in(path), runs(text of a command line), and on(unit).
+A condition is an expression over: there(path), says(path, text), bytes_in(path), runs(text of a command line), on(unit),
+and container(pattern of a name).
 """
 
+import glob
 import os
+import re
 import subprocess
 import sys
 import time
@@ -56,6 +59,18 @@ def on(unit):
             return f.read().strip() != ""
     except OSError:
         return False
+
+
+def container(pattern):
+    """Docker has a container of that name, as it wrote it down."""
+    for path in glob.glob("/var/lib/docker/containers/*/config.v2.json"):
+        try:
+            with open(path, errors="replace") as f:
+                if re.search('"Name":"/' + pattern + '"', f.read()):
+                    return True
+        except OSError:
+            pass
+    return False
 
 
 was = False

@@ -469,8 +469,8 @@ export const apps = (group) => everyday(group, "plain");
 export const appsEnc = (group) => everyday(group, "encrypted");
 
 /** A3 and A4: the power, or neod, goes at each step of the move, both ways. */
-function cuts(group, kill, fine = false) {
-	const letter = `${kill ? "A4" : "A3"}${fine ? "f" : ""}`;
+function cuts(group, kill, sort = "") {
+	const letter = `${kill ? "A4" : "A3"}${sort}`;
 	const { vm } = machine(group, group.name, "plain", {
 		gib: 4,
 		memory: 5120,
@@ -527,9 +527,19 @@ function cuts(group, kill, fine = false) {
 			delayS,
 			null,
 		]);
-	const all = fine ? closer : points;
+	// Compose has removed the old container, and the new one still has the name of the time between (F7)
+	const names = (to) =>
+		["db", "writer"].flatMap((service) =>
+			[1, 2].map((n) => [
+				`the new ${service} has no name of its own yet (${n})`,
+				`${switched(to)} and container('[0-9a-f]{12}_pg-${service}-1') and not container('pg-${service}-1')`,
+				0,
+				null,
+			]),
+		);
+	const all = { "": points, f: closer, n: names }[sort];
 	let n = 0;
-	for (const to of fine ? ["system", "disk1"] : ["disk1", "system"])
+	for (const to of sort ? ["system", "disk1"] : ["disk1", "system"])
 		for (const i of all(to).keys()) {
 			n++;
 			const what = all(to)[i][0];
@@ -556,7 +566,9 @@ function cuts(group, kill, fine = false) {
 					vm.waitNeod();
 					waitDocker(vm);
 					const now = grows(vm, before, 240);
-					const end = Date.now() + 180_000;
+					// neod waits up to five minutes for an app to come up
+					const from = Date.now();
+					const end = from + 420_000;
 					let v = view(vm);
 					while ((v.jobId || v.blocked) && Date.now() < end) {
 						pause(3000);
@@ -571,8 +583,28 @@ function cuts(group, kill, fine = false) {
 					group.note(
 						`${before} rows, now ${now}; at ${at}; blocked ${v.blocked}; old copies ${JSON.stringify(v.old)}`,
 					);
+					group.note(
+						`settled after ${Math.round((Date.now() - from) / 1000)} s`,
+					);
 					assert.equal(v.blocked, null);
 					assert.equal(v.place, at);
+					const up = () =>
+						vm.sh(
+							"docker ps -q -f label=com.docker.compose.project=pg | wc -l",
+						);
+					if (up() !== "2") {
+						const r = vm.neodTry("mutate", "stacks.action", {
+							name: "pg",
+							action: "up",
+							opId: "auto",
+						});
+						const job = r.answer?.jobId ? vm.neod("job", r.answer.jobId) : r;
+						group.note(`the app is not whole; Start: ${JSON.stringify(job)}`);
+						pause(20_000);
+						assert.fail(
+							`a part of the app did not come up by itself; after Start ${up()} of 2 run`,
+						);
+					}
 					if (side) assert.equal(at === to, side === "new");
 					// it goes on, and can be moved again
 					const job = move(vm, at === "disk1" ? "system" : "disk1");
@@ -585,4 +617,5 @@ function cuts(group, kill, fine = false) {
 }
 export const appsCut = (group) => cuts(group, false);
 export const appsKill = (group) => cuts(group, true);
-export const appsCutFine = (group) => cuts(group, false, true);
+export const appsCutFine = (group) => cuts(group, false, "f");
+export const appsCutName = (group) => cuts(group, false, "n");
