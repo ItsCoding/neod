@@ -606,25 +606,39 @@ function cuts(group, kill, sort = "") {
 							`${Math.round((Date.now() - from) / 1000)} s after the start: blocked ${view(vm).blocked}; ${vm.sh("docker ps -a --format '{{.Names}} {{.Status}}'").replaceAll("\n", "; ")}`,
 						);
 					}
-					assert.equal(v.blocked, null);
-					assert.equal(v.place, at);
 					const up = () =>
 						vm.sh(
 							"docker ps -q -f label=com.docker.compose.project=pg | wc -l",
 						);
 					if (up() !== "2") {
-						const r = vm.neodTry("mutate", "stacks.action", {
-							name: "pg",
-							action: "up",
-							opId: "auto",
-						});
-						const job = r.answer?.jobId ? vm.neod("job", r.answer.jobId) : r;
-						group.note(`the app is not whole; Start: ${JSON.stringify(job)}`);
-						pause(20_000);
+						const start = () => {
+							const r = vm.neodTry("mutate", "stacks.action", {
+								name: "pg",
+								action: "up",
+								opId: "auto",
+							});
+							const job = r.answer?.jobId
+								? vm.neod("job", r.answer.jobId, "500")
+								: r;
+							group.note(
+								`Start: ${JSON.stringify(job).slice(0, 2500)}\n${up()} of 2 run`,
+							);
+						};
+						start();
+						group.note(
+							vm.try(
+								"docker ps -aq --filter status=created --filter label=com.docker.compose.project=pg | xargs -r docker rm 2>&1",
+							).out,
+						);
+						group.note("the containers that never ran are removed by hand");
+						start();
+						grows(vm, now);
 						assert.fail(
-							`a part of the app did not come up by itself; after Start ${up()} of 2 run`,
+							`a part of the app did not come up by itself; by hand ${up()} of 2 run`,
 						);
 					}
+					assert.equal(v.blocked, null);
+					assert.equal(v.place, at);
 					if (side) assert.equal(at === to, side === "new");
 					// it goes on, and can be moved again
 					const job = move(vm, at === "disk1" ? "system" : "disk1");
