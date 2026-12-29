@@ -96,11 +96,12 @@ function osOf(parsed: ParsedDomain): { family: OsFamily; label: string } {
 			.filter(Boolean)
 			.map((part) => part.charAt(0).toUpperCase() + part.slice(1))
 			.join(" ");
-		const family: OsFamily = host.includes("microsoft.com")
-			? "windows"
-			: LINUX_VENDORS.some((v) => host.endsWith(v))
-				? "linux"
-				: "other";
+		const family: OsFamily =
+			host === "microsoft.com" || host.endsWith(".microsoft.com")
+				? "windows"
+				: LINUX_VENDORS.some((v) => host.endsWith(v))
+					? "linux"
+					: "other";
 		return { family, label };
 	}
 	return { family: "other", label: "Unknown OS" };

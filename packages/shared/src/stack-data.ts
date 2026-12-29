@@ -39,7 +39,8 @@ export function stackDataId(kind: StackDataKind, key: string): StackDataId {
 		.toLowerCase()
 		.replace(/[^a-z0-9]+/g, "-")
 		.slice(-32)
-		.replace(/^-+|-+$/g, "");
+		// one hyphen at each end is all there can be
+		.replace(/^-|-$/g, "");
 	const what = kind === "volume" ? "vol" : "dir";
 	return `${what}-${slug === "" ? "data" : slug}-${fnv1a(`${kind}:${key}`)}`;
 }
