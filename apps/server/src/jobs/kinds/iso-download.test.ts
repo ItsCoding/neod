@@ -26,7 +26,7 @@ const writes =
 	async (_url, file, opts) => {
 		writeFileSync(file, Buffer.alloc(size, 1));
 		opts.onProgress(size, size);
-		return { bytes: size, sha256 };
+		return { bytes: size, sha256, lastModified: null };
 	};
 
 const params = (over: Record<string, unknown> = {}) => ({
@@ -98,7 +98,7 @@ describe("iso.download job", () => {
 		expect(seen?.[2]).toMatchObject({
 			allowLan: true,
 			maxBytes: 5000,
-			expectedSha256: "b".repeat(64),
+			expected: { algo: "sha256", hex: "b".repeat(64) },
 		});
 	});
 
@@ -175,7 +175,7 @@ describe("iso.download job", () => {
 			// only now: the job is cancelled while the download runs, however slow the machine is
 			controller.abort();
 			await stopped;
-			return { bytes: 0, sha256: "" };
+			return { bytes: 0, sha256: "", lastModified: null };
 		};
 		const { result, controller } = run(slow);
 		await expect(result).rejects.toThrow("cancelled");

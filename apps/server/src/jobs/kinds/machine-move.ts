@@ -86,6 +86,8 @@ export interface MoveJobDeps {
 	/** Cancels a job (the backup of a move that is cancelled). */
 	cancelJob?(jobId: string): Promise<void>;
 	boxLabel(box: BoxId): string;
+	/** The machine is defined on its new box and not started yet: its first-start CD is made there (`machines/first-start.ts`). */
+	arrived?(machine: { uuid: string; name: string }, box: BoxId): Promise<void>;
 	/** Remembers the speed that was measured, for the estimate of the next move. */
 	rememberSpeed(from: BoxId, to: BoxId, bytesPerSecond: number): void;
 	awayWait?: AwayWait;
@@ -638,6 +640,13 @@ async function moveMachine(
 	// ---- 5. start ----
 	const warnings: string[] = [];
 	let address: string | null = null;
+	await deps
+		.arrived?.({ uuid: p.uuid, name: p.name }, p.to)
+		.catch((error: unknown) =>
+			ctx.log(
+				`The CD of its first start could not be put into its drive on ${to.label}: ${error instanceof Error ? error.message : "?"}`,
+			),
+		);
 	if (wasRunning) {
 		step("Start", "running");
 		ctx.progress(97, `Starting ${p.name} on ${to.label}`);

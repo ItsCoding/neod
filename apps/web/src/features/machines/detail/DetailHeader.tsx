@@ -177,6 +177,11 @@ export function DetailHeader({
 		...phonePower,
 		{ label: "Rename…", icon: "list", onSelect: () => openDialog("rename") },
 		{ label: "Clone…", icon: "copy", onSelect: () => openDialog("clone") },
+		{
+			label: "Make an image…",
+			icon: "layers",
+			onSelect: () => openDialog("image"),
+		},
 		...moreActions,
 		...(features.includes("machines.export")
 			? [

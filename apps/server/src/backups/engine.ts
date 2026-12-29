@@ -937,6 +937,7 @@ export class BackupService {
 				"UNAVAILABLE",
 				`${input.name} is on ${where}, which is away right now; the backup can be made when it is back`,
 			);
+		await machines.assertSettled?.(input.name, "a backup");
 		const settings = this.store.settings(detail.id);
 		// With a ready repository the backup is a snapshot there (the share of the machine's schedule is not used); without one
 		// the plain folder, unless the state lock forbids it (see `destination`).

@@ -207,6 +207,12 @@ export class MachineService {
 		return this.hasLoaded;
 	}
 
+	/**
+	 * Refuses `what` while a first set-up is still in the drive of a machine (`first-start.ts`, which sets it). Whoever keeps or copies a
+	 * machine asks, before the operation is queued: it may take the CD out itself, which is an operation too.
+	 */
+	assertSettled: (name: string, what: string) => Promise<void> = async () => {};
+
 	constructor(opts: MachineServiceOptions) {
 		// One listener per open `machines.watch` (tabs, a phone): more than ten is normal.
 		this.events.setMaxListeners(0);

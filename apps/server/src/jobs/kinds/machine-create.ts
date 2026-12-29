@@ -6,6 +6,7 @@ import {
 	mkdirSync,
 	openSync,
 	rmSync,
+	statfsSync,
 	statSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
@@ -14,15 +15,21 @@ import { NVRAM_DIR } from "@neo/host";
 import {
 	BoxId,
 	CreateMachineInput,
+	FirstStartUser,
 	formatSize,
 	ImageRef,
 	ISO_UPLOAD,
 	isVmDiskPool,
 	NeoError,
 	poolOfPlace,
+	SshPublicKey,
 	type VmPoolName,
 } from "@neo/shared";
 import { z } from "zod";
+import { qemuFormat, readImageHead } from "../../images/heads.js";
+import { convertLimit } from "../../images/room.js";
+import { firstSeed, identitySeed, quietSeed } from "../../images/seed.js";
+import { putSeed, seedImage, seedName } from "../../images/seed-volumes.js";
 import { keepFirmware, keptText } from "../../machines/firmware-kept.js";
 import { copyImage, imageSha256 } from "../../machines/image-copy.js";
 import {
@@ -30,6 +37,8 @@ import {
 	specFor,
 	VIRTIO_WIN_ISO,
 } from "../../machines/presets.js";
+import { FIRST_USER_FILE } from "../files.js";
+import { takeHandedOver } from "../hand-over.js";
 import { defineJob } from "../service.js";
 import {
 	boxesOf,
@@ -73,13 +82,33 @@ export function copiedBytes(copies: ImageToCopy[], percent: number): number {
 	return written;
 }
 
-/** The request without its `opId`, plus the uuid the new machine gets (known to the router before the job starts). */
+/** What `FIRST_USER_FILE` holds (`jobs/hand-over.ts`). */
+export const FirstUserHandedOver = z.strictObject({
+	user: FirstStartUser,
+	sshKey: SshPublicKey.optional(),
+	passwordHash: z.string().max(256).optional(),
+	guestAgent: z.boolean(),
+	copy: z.boolean().optional(),
+});
+
+/**
+ * The request without its `opId` and without what the first start gives (a job's parameters are kept), plus the uuid the new machine gets
+ * (known to the router before the job starts).
+ */
 export const MachineCreateParams = CreateMachineInput.omit({
 	opId: true,
+	firstStart: true,
+	ownIdentity: true,
 }).extend({
 	uuid: z.uuid(),
+	/** The CD neod makes for the first start: a new user, an identity of its own, or (`quiet`) nothing to do. */
+	seed: z.enum(["first", "identity", "quiet"]).optional(),
+	/** The machine whose instance id a quiet CD keeps; its own UUID when absent. */
+	seedInstance: z.uuid().optional(),
 	/** The room the disk guard reserved for this job; a restart of neo takes the same reservation again. */
 	reserveBytes: z.number().int().nonnegative().optional(),
+	/** What of it was kept for the converted file of an import (`images/room.ts`). */
+	convertBytes: z.number().int().nonnegative().optional(),
 	/** The images to bring to the box first (server-built, never from a request): the install image, the Windows drivers. */
 	copies: z.array(ImageToCopy).max(2).optional(),
 	/** What the owner calls the box the machine is made on, for the words of the steps. */
@@ -175,22 +204,11 @@ async function bringImages(
 	}
 }
 
-/** Formats `qemu-img convert` may read from an image of unknown origin (never anything else). */
-const READABLE = new Set(["qcow2", "raw", "vmdk", "vpc", "vhdx"]);
 /** The only VMDK layouts that keep everything in the one file (the others name extent files next to it). */
 const VMDK_SELF_CONTAINED = new Set(["monolithicSparse", "streamOptimized"]);
 /** How long the undo waits for libvirt to finish a volume it is still building, and how often it asks. */
 const UNDO_WAIT_MS = 5 * 60_000;
 const UNDO_POLL_MS = 2_000;
-const EXTENSION_FORMAT: Record<string, string> = {
-	qcow2: "qcow2",
-	img: "raw",
-	raw: "raw",
-	vmdk: "vmdk",
-	vhd: "vpc",
-	vhdx: "vhdx",
-};
-
 /** Runs a program with an argument list (never a shell). A seam so tests need no `xz` or `qemu-img`. */
 export type RunTool = (
 	file: string,
@@ -205,8 +223,13 @@ export type RunTool = (
 		maxMemoryBytes?: number;
 		/** CPU-time limit in seconds (`prlimit --cpu`). */
 		maxCpuSeconds?: number;
+		/** The largest file it may write (`prlimit --fsize`); `FileTooLarge` when it wanted more. */
+		maxFileBytes?: number;
 	},
 ) => Promise<string>;
+
+/** A program was stopped because a file it wrote reached `maxFileBytes`. */
+export class FileTooLarge extends Error {}
 
 /**
  * Limits for `qemu-img` on an image of unknown origin. `info` only reads a header, so a crafted one that makes it spin
@@ -228,11 +251,16 @@ export const DECOMPRESS_LIMITS = { timeoutMs: 2 * 3_600_000 };
 export function limitedCommand(
 	file: string,
 	args: string[],
-	opts: Pick<Parameters<RunTool>[2], "maxMemoryBytes" | "maxCpuSeconds">,
+	opts: Pick<
+		Parameters<RunTool>[2],
+		"maxMemoryBytes" | "maxCpuSeconds" | "maxFileBytes"
+	>,
 ): { file: string; args: string[] } {
 	const limits = [
 		...(opts.maxMemoryBytes ? [`--as=${opts.maxMemoryBytes}`] : []),
 		...(opts.maxCpuSeconds ? [`--cpu=${opts.maxCpuSeconds}`] : []),
+		// the program is stopped by a signal then, which would leave a core dump
+		...(opts.maxFileBytes ? [`--fsize=${opts.maxFileBytes}`, "--core=0"] : []),
 	];
 	return limits.length === 0
 		? { file, args }
@@ -290,6 +318,11 @@ export const defaultRunTool: RunTool = (fileIn, argsIn, opts) =>
 			done();
 			if (code === 0) resolve(stdout);
 			else if (opts.signal.aborted) reject(new Error("cancelled"));
+			else if (
+				opts.maxFileBytes &&
+				(signal === "SIGXFSZ" || /File too large/i.test(stderr))
+			)
+				reject(new FileTooLarge(`${fileIn} wrote more than it may`));
 			else if (timedOut)
 				reject(
 					new Error(
@@ -305,10 +338,19 @@ export const defaultRunTool: RunTool = (fileIn, argsIn, opts) =>
 		});
 	});
 
+/** The programs of a job on this host: the mock host answers for `qemu-img` itself, so that it works where none is installed. */
+export const toolsOf = ({ qemuImg }: Pick<HostDrivers, "qemuImg">): RunTool =>
+	qemuImg
+		? (file, args, opts) =>
+				file === "qemu-img" ? qemuImg(args) : defaultRunTool(file, args, opts)
+		: defaultRunTool;
+
 export interface MachineCreateDeps {
 	runTool?: RunTool;
 	/** Where staged images live: `<dir>/<jobId>`. */
 	stagingDir?: string;
+	/** The free room of the file system a folder is on. */
+	freeBytes?: (dir: string) => number;
 	/** Whether a file exists on the host libvirt runs on (a test runs the job away from it). */
 	fileExists?: (path: string) => boolean;
 	/** A pause after each step, so the progress of a mock machine can be seen. */
@@ -323,14 +365,11 @@ export interface MachineCreateDeps {
 	};
 }
 
+const freeOn = (dir: string): number => {
+	const { bavail, bsize } = statfsSync(dir);
+	return bavail * bsize;
+};
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
-
-/** Format of an image from its file name: `a.qcow2.xz` and `a.vmdk` say what is inside. */
-export function formatFromName(name: string): string | null {
-	const base = name.replace(/\.xz$/i, "");
-	const ext = /\.([A-Za-z0-9]+)$/.exec(base)?.[1]?.toLowerCase();
-	return ext ? (EXTENSION_FORMAT[ext] ?? null) : null;
-}
 
 class Cancelled extends Error {
 	constructor() {
@@ -343,7 +382,6 @@ class Cancelled extends Error {
  * a defined machine is deleted with its disks, volumes made so far are deleted. The one failing step names the cause.
  */
 export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
-	const runTool = deps.runTool ?? defaultRunTool;
 	const fileExists = deps.fileExists ?? existsSync;
 	const undoWait = deps.undoWait ?? {
 		maxMs: UNDO_WAIT_MS,
@@ -374,6 +412,7 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 		// A cancel waits for the undo; a volume that libvirt is still building is waited for (see `deleteVolumeWhenFree`).
 		stopTimeoutSec: 600,
 		async run(ctx) {
+			const runTool = deps.runTool ?? toolsOf(ctx.host);
 			const p = ctx.params;
 			const vm = vmOfJob(ctx.host, p.box);
 			// where every disk of the machine goes; the server made the place ready before it started the job
@@ -395,6 +434,15 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 			// is away, or because this process was killed, is removed by the server when the box is back.
 			const left = leftoverNotes(ctx, p.box);
 			const created: string[] = [];
+			// the CDs for the first start, in the library of the box
+			const seeds: string[] = [];
+			const makeSeed = async (file: string, content: Buffer) => {
+				const volume = { kind: "volume" as const, pool: "neo-iso", name: file };
+				seeds.push(file);
+				left.note(volume);
+				await putSeed(vm, file, content);
+				await left.mark(volume, vm);
+			};
 			const make = async (volume: string, create: () => Promise<void>) => {
 				created.push(volume);
 				left.note({ kind: "volume", pool, name: volume });
@@ -434,6 +482,22 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 			let staging: string | null = null;
 
 			try {
+				// taken at once: it is in no file any longer than it has to be
+				const firstUser =
+					p.seed === "first"
+						? FirstUserHandedOver.parse(
+								JSON.parse(
+									await takeHandedOver(
+										ctx.dir ?? "",
+										FIRST_USER_FILE,
+										"the user of the new machine",
+										undefined,
+										ctx.signal,
+									),
+								),
+							)
+						: null;
+				check();
 				if (p.copies?.length) {
 					await bringImages(ctx.host, p, ctx, left, (index, state) => {
 						step = index;
@@ -556,6 +620,10 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 						diskBytes,
 						make,
 						(made) => left.mark({ kind: "volume", pool, name: made }, vm),
+						{
+							reserved: p.convertBytes ?? 0,
+							free: deps.freeBytes ?? freeOn,
+						},
 						deps.stagingDir,
 					);
 				} else if (p.source.kind !== "clone") {
@@ -592,6 +660,26 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 					p.preset === "windows11" &&
 					p.drivers !== false &&
 					(await vm.volumes("neo-iso")).some((v) => v.name === VIRTIO_WIN_ISO);
+				if (p.seed) {
+					ctx.progress(null, "Making the CD for the first start");
+					const self = { uuid: p.uuid, name: p.name };
+					await makeSeed(
+						seedName(p.uuid),
+						p.seed === "identity"
+							? identitySeed(self)
+							: quietSeed({
+									uuid: p.seedInstance ?? p.uuid,
+									// a copy that stays who it is keeps the host name too
+									name:
+										p.seed === "quiet" && p.source.kind === "clone"
+											? p.source.from
+											: p.name,
+								}),
+					);
+					if (firstUser)
+						await makeSeed(seedName(p.uuid, true), firstSeed(self, firstUser));
+					check();
+				}
 				// asked again right before the define: making the disks takes a while
 				if (uefi) await assertUefiFileFree();
 				left.note({ kind: "machine", name: p.name, uuid: p.uuid });
@@ -606,6 +694,9 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 							{
 								...extras,
 								virtioWin,
+								...(p.seed
+									? { seed: seedImage(p.uuid, p.seed === "first") }
+									: {}),
 							},
 						),
 					);
@@ -644,6 +735,8 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 				left.clear({ kind: "machine", name: p.name });
 				for (const made of created)
 					left.clear({ kind: "volume", pool, name: made });
+				for (const made of seeds)
+					left.clear({ kind: "volume", pool: "neo-iso", name: made });
 				return { name: p.name, uuid: p.uuid };
 			} catch (error) {
 				if (!(error instanceof Cancelled)) ctx.step(step, "failed");
@@ -680,6 +773,15 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 						`could not undo everything: ${undoError instanceof Error ? undoError.message : "unknown error"}`,
 					),
 				);
+				// deleting a machine leaves the files in its CD drives alone
+				for (const file of seeds)
+					await deleteVolumeWhenFree(vm, "neo-iso", file, undoWait, onBox).then(
+						() => left.clear({ kind: "volume", pool: "neo-iso", name: file }),
+						(undoError: unknown) =>
+							ctx.log(
+								`${file} could not be deleted: ${undoError instanceof Error ? undoError.message : "unknown error"}`,
+							),
+					);
 				throw error;
 			} finally {
 				if (staging) rmSync(staging, { recursive: true, force: true });
@@ -743,7 +845,7 @@ async function undo(
  */
 async function deleteVolumeWhenFree(
 	vm: VmDriver,
-	pool: VmPoolName,
+	pool: ImageRef["pool"] | VmPoolName,
 	volume: string,
 	wait: NonNullable<MachineCreateDeps["undoWait"]>,
 	onBox = false,
@@ -839,8 +941,8 @@ export function assertSelfContained(
 
 /**
  * Brings a disk image of the library into the pool of the new disk as qcow2, always through a staging directory owned by neo: the
- * bytes of the one file are copied out (`vol-download`), looked at (`qemu-img info`, refused if the image points at
- * other files), converted by `qemu-img` as neo (the format named, never guessed) and uploaded into a fresh volume.
+ * bytes of the one file are copied out (`vol-download`), looked at (by neod itself, then by `qemu-img info`; refused if the image points
+ * at other files), converted by `qemu-img` as neo (the format named, never guessed) and uploaded into a fresh volume.
  * libvirtd never runs `qemu-img` on an image of unknown origin: it runs as root and would read any file on the host.
  * Returns the staging directory (the caller removes it).
  */
@@ -862,6 +964,7 @@ async function importImage(
 	make: (volume: string, create: () => Promise<void>) => Promise<void>,
 	/** Called when the volume holds the whole disk. */
 	written: (volume: string) => Promise<void>,
+	room: { reserved: number; free: (dir: string) => number },
 	stagingRoot = process.env.NEO_STAGING_DIR ?? "/var/lib/neo/staging",
 ): Promise<string | null> {
 	const info = (await library.volumes(image.pool)).find(
@@ -888,19 +991,10 @@ async function importImage(
 			});
 			rmSync(src, { force: true });
 		}
-		// The format is named, never guessed from the content of an untrusted file: from the name, else probed once and checked.
-		let format = formatFromName(image.volume);
-		if (!format) {
-			const probe = parseInfo(
-				await runTool("qemu-img", ["info", "--output=json", "--", file], {
-					signal: ctx.signal,
-					...INFO_LIMITS,
-				}),
-			);
-			format = typeof probe.format === "string" ? probe.format : null;
-		}
-		if (!format || !READABLE.has(format))
-			throw new NeoError("INVALID", "That image format is not supported");
+		// neod reads the head itself before any tool opens the file. This look is the one that counts: the image may lie on a NAS, be older
+		// than the check of the library, or have been changed since. An image that names another file ends here, and the format is
+		// named to the tools from now on (never guessed by one of them).
+		const format = qemuFormat((await readImageHead(file, image.volume)).format);
 		const described: unknown = parseInfo(
 			await runTool(
 				"qemu-img",
@@ -920,11 +1014,24 @@ async function importImage(
 			);
 		ctx.progress(null, "Converting the image");
 		const out = join(dir, "out.qcow2");
+		const fileBytes = statSync(file).size;
+		const maxFileBytes = convertLimit({
+			virtualBytes: virtual,
+			fileBytes,
+			reserved: room.reserved,
+			free: room.free(dir),
+		});
 		await runTool(
 			"qemu-img",
 			["convert", "-f", format, "-O", "qcow2", "--", file, out],
-			{ signal: ctx.signal, ...CONVERT_LIMITS },
-		);
+			{ signal: ctx.signal, ...CONVERT_LIMITS, maxFileBytes },
+		).catch((error: unknown) => {
+			if (!(error instanceof FileTooLarge)) throw error;
+			throw new NeoError(
+				"CONFLICT",
+				`${image.volume} holds more than ${formatSize(maxFileBytes)}, which is what neod kept free for a file of ${formatSize(fileBytes)}. If you trust the image, convert it to an uncompressed QCOW2 file yourself and add that one`,
+			);
+		});
 		rmSync(file, { force: true });
 		// A bigger disk than the image is asked for: the header of our own file says so (no data is written).
 		if (diskBytes > virtual)

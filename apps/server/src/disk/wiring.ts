@@ -98,7 +98,8 @@ export function createDisk(deps: DiskWiringDeps): DiskWiring {
 				box,
 				docker: deps.features.docker ? dockerOf(deps.host, box) : undefined,
 				dockerRoot: deps.roots.dockerRoot,
-				dockerStores: deps.dockerStores,
+				// only this server can have Docker's images on a data disk
+				dockerStores: box === "local" ? deps.dockerStores : undefined,
 				stacks: deps.stacks,
 				stacksRoot: deps.roots.stacks,
 				vm: deps.features.machines ? vmOn(deps.host.vm, box) : undefined,

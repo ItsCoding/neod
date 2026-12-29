@@ -19,7 +19,7 @@ import {
 	test,
 	vi,
 } from "vitest";
-import { checkRedirect, fetchToFile } from "./download.js";
+import { ChecksumError, checkRedirect, fetchToFile } from "./download.js";
 import { isSafeAddress, safeLookup } from "./ssrf.js";
 
 const fixture = (name: string) =>
@@ -90,7 +90,11 @@ describe("fetchToFile", () => {
 			...baseOpts(),
 			onProgress: (sent, total) => seen.push([sent, total]),
 		});
-		expect(result).toEqual({ bytes: body.length, sha256: sha(body) });
+		expect(result).toEqual({
+			bytes: body.length,
+			sha256: sha(body),
+			lastModified: null,
+		});
 		expect(readFileSync(file).equals(body)).toBe(true);
 		expect(seen.at(-1)).toEqual([body.length, body.length]);
 	});
@@ -102,9 +106,56 @@ describe("fetchToFile", () => {
 		await expect(
 			fetchToFile(new URL(`${base}/x`), file, {
 				...baseOpts(),
-				expectedSha256: sha(body).toUpperCase(),
+				expected: { algo: "sha256", hex: sha(body).toUpperCase() },
 			}),
 		).resolves.toMatchObject({ bytes: body.length });
+	});
+
+	test("a SHA-512 is compared too, and the SHA-256 is still told, with the time the server gives", async () => {
+		const body = Buffer.from("hello neod");
+		handler = (_req, res) => {
+			res.setHeader("last-modified", "Tue, 29 Dec 2026 01:02:03 GMT");
+			res.end(body);
+		};
+		const hex = createHash("sha512").update(body).digest("hex");
+		await expect(
+			fetchToFile(new URL(`${base}/x`), target(), {
+				...baseOpts(),
+				expected: { algo: "sha512", hex },
+			}),
+		).resolves.toEqual({
+			bytes: body.length,
+			sha256: sha(body),
+			lastModified: Date.UTC(2026, 11, 29, 1, 2, 3),
+		});
+		const file = target();
+		await expect(
+			fetchToFile(new URL(`${base}/x`), file, {
+				...baseOpts(),
+				expected: { algo: "sha512", hex: "0".repeat(128) },
+			}),
+		).rejects.toBeInstanceOf(ChecksumError);
+		expect(existsSync(file)).toBe(false);
+	});
+
+	test("with the hosts named, a redirect to any other one is not followed", async () => {
+		const asked: string[] = [];
+		handler = (req, res) => {
+			asked.push(String(req.url));
+			res.writeHead(302, {
+				location: `${base.replace("127.0.0.1", "localhost")}/other`,
+			});
+			res.end();
+		};
+		await expect(
+			fetchToFile(new URL(`${base}/x`), target(), {
+				...baseOpts(),
+				hosts: ["127.0.0.1"],
+			}),
+		).rejects.toThrow(
+			"The server redirects to localhost, which is not allowed",
+		);
+		expect(asked).toEqual(["/x"]);
 	});
 
 	test("checksum mismatch fails with both values and leaves no staging file", async () => {
@@ -114,7 +165,7 @@ describe("fetchToFile", () => {
 		await expect(
 			fetchToFile(new URL(`${base}/x`), file, {
 				...baseOpts(),
-				expectedSha256: "0".repeat(64),
+				expected: { algo: "sha256", hex: "0".repeat(64) },
 			}),
 		).rejects.toThrow(
 			`Checksum mismatch: expected ${"0".repeat(64)}, got ${sha(body)}`,

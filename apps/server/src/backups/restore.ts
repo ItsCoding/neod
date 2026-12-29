@@ -10,6 +10,8 @@ import {
 	RestoreInput,
 	type VmPoolName,
 } from "@neo/shared";
+import { eq } from "drizzle-orm";
+import { machineFirstStart } from "../db/schema.js";
 import { FIRMWARE_KEY_FILE } from "../jobs/kinds/vm-backup.js";
 import { isFinal } from "../jobs/store.js";
 import { holdUntilEnded } from "../machines/create-claims.js";
@@ -290,6 +292,15 @@ export async function startRestore(
 				);
 			throw error;
 		}
+		// what the cloud-init of the machine calls itself, when neod knows (its CD in the backup says it too, but for a copy of a copy)
+		const instance =
+			input.mode === "new"
+				? engine.deps.db
+						.select({ instance: machineFirstStart.instance })
+						.from(machineFirstStart)
+						.where(eq(machineFirstStart.machineUuid, manifest.machine.uuid))
+						.get()?.instance
+				: undefined;
 		const job = await jobs.start("vm.restore", {
 			backupId: input.backupId,
 			...(restic
@@ -300,6 +311,10 @@ export async function startRestore(
 			name,
 			uuid,
 			startAfter: input.mode === "new" ? input.startAfter : false,
+			...(input.mode === "new" && input.ownIdentity
+				? { ownIdentity: true }
+				: {}),
+			...(instance ? { seedInstance: instance } : {}),
 			firmware: input.firmware,
 			keepOldDisks,
 			// said for each disk when one goes elsewhere than to the system disk: the server knows from it what is written to

@@ -211,6 +211,7 @@ describe("no NVMe disks (libvirt 11 cannot attach them)", () => {
 			{ ...detailOf(DEBIAN), disks: [nvme] },
 			"copy",
 			"00000000-0000-4000-8000-000000000002",
+			true,
 		);
 		expect(input.diskBus).toBe("virtio");
 	});
@@ -234,6 +235,7 @@ describe("clone input", () => {
 			detail,
 			"dev-debian-01-clone",
 			"00000000-0000-4000-8000-000000000001",
+			true,
 		);
 		expect(input).toMatchObject({
 			name: "dev-debian-01-clone",
@@ -243,6 +245,7 @@ describe("clone input", () => {
 			memoryMiB: 8192,
 			diskGiB: 100,
 			startAfter: false,
+			ownIdentity: true,
 		});
 	});
 });

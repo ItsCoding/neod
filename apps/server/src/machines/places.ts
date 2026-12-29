@@ -102,6 +102,9 @@ export function diskWorkOf(jobs: Pick<JobService, "activeParams">): DiskWork[] {
 			.activeParams("disk.export")
 			.flatMap(({ params }) => reads(params, "name", "box")),
 		...jobs
+			.activeParams("image.from-disk")
+			.flatMap(({ params }) => reads(params, "machine", "machineBox")),
+		...jobs
 			.activeParams("machine.move")
 			.flatMap(({ params }) => reads(params, "name", "from")),
 		...jobs.activeParams("machine.create").flatMap(({ params }) => {

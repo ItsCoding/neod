@@ -973,6 +973,7 @@ const INPUT: Record<string, () => unknown> = {
 	"imageProjects.exists": image,
 	"imageProjects.builds": image,
 	"imageProjects.filesStatus": image,
+	"iso.fromDiskPlan": () => ({ machine: machine().name }),
 	"iso.upload.status": () => ({ uploadId: ids.upload }),
 	"iso.nas.browse": () => ({ name: "media", rel: "" }),
 	"jobs.list": () => ({}),

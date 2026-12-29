@@ -27,6 +27,11 @@ export interface SpecExtras {
 		disks: { target: string; bus: DiskBus; format?: "qcow2" | "raw" }[];
 		volumes: string[];
 	};
+	/**
+	 * The CD neod made for the first start (`images/seed.ts`). It gets a drive of its own behind a free one: the owner's drive is the first
+	 * of a machine, and an ISO file put into that one must not push neod's CD out.
+	 */
+	seed?: ImageRef;
 }
 
 const invalid = (message: string): never => {
@@ -145,6 +150,11 @@ export function specFor(
 				image: { pool: "neo-iso", volume: VIRTIO_WIN_ISO },
 			});
 	}
+	if (extras.seed)
+		cdroms.push(
+			{ target: nextDrive("sd", used), image: null },
+			{ target: nextDrive("sd", used), image: extras.seed },
+		);
 
 	const bootOrder: BootDevice[] =
 		input.source.kind === "iso" ? ["cdrom", "disk"] : ["disk"];

@@ -17,6 +17,8 @@ import { CloneDialog } from "@/features/machines/detail/CloneDialog";
 import { DeleteDialog } from "@/features/machines/detail/DeleteDialog";
 import { DetailHeader } from "@/features/machines/detail/DetailHeader";
 import { ExportDialog } from "@/features/machines/detail/ExportDialog";
+import { FirstStartNotice } from "@/features/machines/detail/FirstStartNotice";
+import { MakeImageDialog } from "@/features/machines/detail/MakeImageDialog";
 import {
 	useFeatureIds,
 	useMachineDetail,
@@ -56,7 +58,7 @@ export type DetailTab = {
 	feature?: FeatureId;
 };
 
-export type DialogKind = "rename" | "clone" | "delete" | "export";
+export type DialogKind = "rename" | "clone" | "image" | "delete" | "export";
 
 const DetailActions = createContext<{ openDialog: (kind: DialogKind) => void }>(
 	{
@@ -203,6 +205,7 @@ function DetailView({
 				boxes={moves.boxes}
 			/>
 			<MoveNotices moves={moves} settle={settle} machine={m} />
+			<FirstStartNotice m={m} />
 			<Tabs
 				label="Machine sections"
 				className={clsx("mch-tabs tabs-flush", !wide && "is-pills")}
@@ -223,6 +226,9 @@ function DetailView({
 			) : null}
 			{dialog === "clone" ? (
 				<CloneDialog machine={m} onClose={() => setDialog(null)} />
+			) : null}
+			{dialog === "image" ? (
+				<MakeImageDialog machine={m} onClose={() => setDialog(null)} />
 			) : null}
 			{dialog === "export" ? (
 				<ExportDialog machine={m} onClose={() => setDialog(null)} />

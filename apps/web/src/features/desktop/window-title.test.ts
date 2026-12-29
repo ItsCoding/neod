@@ -60,7 +60,7 @@ describe("pageLabelOf", () => {
 
 	it("a page inside a section keeps the section's name", () => {
 		expect(pageLabelOf("machines", "/machines/library/new")).toBe(
-			"ISO library",
+			"Disk image library",
 		);
 	});
 

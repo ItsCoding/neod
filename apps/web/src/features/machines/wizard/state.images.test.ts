@@ -1,6 +1,6 @@
 import type { IsoImage } from "@neo/shared";
 import { describe, expect, it } from "vitest";
-import { imageFor } from "./state";
+import { imageFor, initialState, smallestDiskGiB } from "./state";
 
 // Where the image of a new machine is taken from when several places hold one of that name.
 
@@ -44,5 +44,34 @@ describe("imageFor", () => {
 			image: { pool: NAS, volume: "debian.iso" },
 			from: "local",
 		});
+	});
+});
+
+describe("smallestDiskGiB", () => {
+	const smallest = (gib: number) =>
+		smallestDiskGiB(
+			{
+				...initialState({
+					source: "import",
+					taken: [],
+					isos: [],
+					machines: [],
+					bridged: true,
+					natAvailable: true,
+				}),
+				image: "big.img",
+			},
+			[
+				image({
+					name: "big.img",
+					kind: "disk-image",
+					virtualBytes: gib * 1024 ** 3,
+				}),
+			],
+		);
+
+	it("goes up in steps, and never over what the server makes", () => {
+		expect(smallest(12)).toBe(15);
+		expect(smallest(4096)).toBe(4096);
 	});
 });

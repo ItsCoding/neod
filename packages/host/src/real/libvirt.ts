@@ -2,6 +2,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	DisplayName,
+	type ImageRef,
 	isVmDiskPool,
 	type MachineDetail,
 	NeoError,
@@ -18,6 +19,7 @@ import {
 } from "../libvirt/backup-layer.js";
 import { createBackupSnapshot } from "../libvirt/backup-snapshot.js";
 import { createConsole } from "../libvirt/console.js";
+import { type DiscLookHooks, refuseLinkedDiscs } from "../libvirt/disc-look.js";
 import { diskFactsOf } from "../libvirt/disk-facts.js";
 import { createDomains, domainRef, toDetail } from "../libvirt/domains.js";
 import { createEventStream, type EventStream } from "../libvirt/events.js";
@@ -230,7 +232,7 @@ export function createRealVm(
 			inputDelayMs: options.inputDelayMs,
 		},
 	);
-	const storage = createStorage(virsh, domains, spawn);
+	const storage = createStorage(virsh, domains, spawn, options.images);
 	const hardware = createHardware({ virsh, domains, storage, capabilities });
 	const returnFreedMemory = createFreedMemory({ virsh, domains, capabilities });
 	const statsMethods = createStats(virsh, domains);
@@ -287,6 +289,15 @@ export function createRealVm(
 		return { now, next: saved.freedMemory === "on", resumes: true };
 	}
 
+	let discHooks: DiscLookHooks = {};
+
+	/** No new machine gets a disc that is a link (`lookAtImage`). */
+	const lookAtDiscs = async (
+		images: readonly (ImageRef | null)[],
+	): Promise<void> => {
+		for (const image of images) if (image) await storage.lookAtImage(image);
+	};
+
 	const api: VmDriver & VmKeptDefinitions & VmLayerFacts = {
 		capabilities,
 
@@ -333,7 +344,25 @@ export function createRealVm(
 			}
 		},
 
-		power: (name, action) => exclusive(name, () => domains.power(name, action)),
+		power: (name, action) =>
+			exclusive(name, async () => {
+				// A disc that was a file when it was inserted may be a link by now: whoever writes to the share decides that.
+				if (action === "start")
+					await refuseLinkedDiscs({
+						machine: name,
+						discs: async () =>
+							(await domains.getDomain(name))?.parsed.cdroms.map(
+								(c) => c.image,
+							) ?? [],
+						look: storage.seeImage,
+						hooks: discHooks,
+					});
+				return domains.power(name, action);
+			}),
+
+		onDiscLook(hooks) {
+			discHooks = hooks;
+		},
 
 		watch(listener) {
 			listeners.add(listener);
@@ -350,6 +379,7 @@ export function createRealVm(
 		async define(spec) {
 			// Refuses an invalid spec (INVALID) before libvirt is asked anything.
 			const xml = buildDomainXml(spec);
+			await lookAtDiscs(spec.cdroms.map((c) => c.image));
 			const existing = await virsh.raw(["domstate", "--domain", spec.name]);
 			if (existing.code === 0)
 				throw new NeoError(

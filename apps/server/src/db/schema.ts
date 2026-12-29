@@ -2,8 +2,11 @@ import type {
 	AutoUpdateOverrides,
 	CatalogApp,
 	CatalogSource,
+	FirstStart,
 	HeldPart,
 	HistoryNas,
+	ImageFormat,
+	ImageOrigin,
 	LanDeviceKind,
 	MapKind,
 	MemoryAnswer,
@@ -4618,4 +4621,84 @@ export const stackDataOld = sqliteTable("stack_data_old", {
 	at: integer("at").notNull(),
 	/** `moved` or `kept`. */
 	why: text("why").notNull(),
+});
+
+// Disk images of the library, machines made from them, first starts (0171, `images/records.ts`, `machines/first-start.ts`).
+/** What neod's own check found in a disk image. It counts only while the file has the size and time it had then. */
+export const diskImage = sqliteTable(
+	"disk_image",
+	{
+		box: text("box").notNull(),
+		name: text("name").notNull(),
+		/** Null for a compressed one whose name does not say what is in it. */
+		format: text("format").$type<ImageFormat>(),
+		/** An `.xz`: what is in it is checked when it is used, and its size is unknown. */
+		compressed: integer("compressed", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		virtualBytes: integer("virtual_bytes"),
+		fileBytes: integer("file_bytes").notNull(),
+		sha256: text("sha256"),
+		origin: text("origin").$type<ImageOrigin["kind"]>().notNull(),
+		/** The ready system's id or the machine's name, never an address (it can carry a token). */
+		originRef: text("origin_ref"),
+		makerDate: text("maker_date"),
+		checkedAt: integer("checked_at").notNull(),
+		/** The size and time of the volume as libvirt told them right after. */
+		seenBytes: integer("seen_bytes").notNull(),
+		seenMtime: integer("seen_mtime"),
+	},
+	(t) => [primaryKey({ columns: [t.box, t.name] })],
+);
+
+/** The image a machine was made from. The machine is a full copy: this says where it comes from and holds nothing back. */
+export const machineOrigin = sqliteTable("machine_origin", {
+	machineUuid: text("machine_uuid").primaryKey(),
+	imageBox: text("image_box").notNull(),
+	imagePool: text("image_pool").notNull(),
+	imageName: text("image_name").notNull(),
+	madeAt: integer("made_at").notNull(),
+});
+
+/** The newest list of checksums of a ready system that was used: an older one is not taken again. */
+export const readyList = sqliteTable(
+	"ready_list",
+	{
+		system: text("system").notNull(),
+		arch: text("arch").notNull(),
+		/** When the maker signed it (epoch ms). */
+		listAt: integer("list_at").notNull(),
+	},
+	(t) => [primaryKey({ columns: [t.system, t.arch] })],
+);
+
+/** How far the first start of a machine is that neod gave a name, a user or an identity. No key and no password. */
+export const machineFirstStart = sqliteTable("machine_first_start", {
+	machineUuid: text("machine_uuid").primaryKey(),
+	box: text("box").notNull(),
+	/** `first`: a new system got its user. `identity`: a copy gets a name, a machine ID and host keys of its own. */
+	kind: text("kind").$type<FirstStart["kind"]>().notNull(),
+	way: text("way").$type<FirstStart["way"]>().notNull(),
+	state: text("state").$type<FirstStart["state"]>().notNull(),
+	/** What the machine is a copy of, for the words of the owner's page. */
+	source: text("source"),
+	/** `first`: the name to sign in with, for the owner's page. The key and the password are not kept. */
+	user: text("user"),
+	/** The UUID its cloud-init instance id is made from: its own, or that of the machine whose system it goes on with (a restore). */
+	instance: text("instance").notNull(),
+	createdAt: integer("created_at").notNull(),
+	/** `first`: when it was first seen running with the set-up. `identity`: when neod's script was through. */
+	givenAt: integer("given_at"),
+	doneAt: integer("done_at"),
+	reason: text("reason"),
+	/** How long the run that is on now was seen running; 0 when none is. Time that neod did not see is not in it. */
+	ranMs: integer("ran_ms").notNull().default(0),
+	/** How often it was seen starting while its first start was waiting. */
+	runs: integer("runs").notNull().default(0),
+	/** When neod restarted it for its new machine ID: written down before it is asked for, as it is asked for once only. */
+	restartedAt: integer("restarted_at"),
+	/** A restore could not put neod's CD into its drive: it is made and put in later. */
+	cdMissing: integer("cd_missing", { mode: "boolean" })
+		.notNull()
+		.default(false),
 });

@@ -274,6 +274,7 @@ import {
 	hwcheckJobGuard,
 	scheduleGate,
 } from "./hwcheck/wire.js";
+import { recordAfterJob } from "./images/records.js";
 import { createIngressApp } from "./ingress/app.js";
 import { ingressOf } from "./ingress/mark.js";
 import { NasService } from "./iso/nas.js";
@@ -290,6 +291,7 @@ import { DiskMoves } from "./machines/disk-move.js";
 import { MachineEventLog } from "./machines/event-log.js";
 import { registerExportDownload } from "./machines/exports.js";
 import { keepFirmware } from "./machines/firmware-kept.js";
+import { FirstStarts } from "./machines/first-start.js";
 import { FreedMemory, heldElsewhere } from "./machines/freed-memory.js";
 import { createDiskGuard, permissiveGuard } from "./machines/guard.js";
 import { imagesAfterJob } from "./machines/image-copies.js";
@@ -771,6 +773,33 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			);
 	});
 	app.addHook("onClose", async () => machines?.stop());
+	// The first starts neod set up: the CD with the hash of a password goes as soon as it can, a copy gets an identity of its own.
+	const firstStarts = machines
+		? new FirstStarts({
+				db: deps.db,
+				clock: deps.clock,
+				machines,
+				boxes: () => boxStore.list().map((box) => box.id),
+				working: () =>
+					["machine.create", "vm.restore", "machine.move"].some(
+						(kind) => jobs.activeParams(kind as never).length > 0,
+					),
+				onError: (what, error) => failed(what)(error),
+			})
+		: undefined;
+	if (machines && firstStarts) {
+		machines.assertSettled = (name, what) =>
+			firstStarts.assertSettled(name, what);
+		jobs.onSettled((view, params) => {
+			try {
+				firstStarts.afterJob(view, params);
+			} catch (error) {
+				app.log.warn({ error }, "the first start of a machine was not noted");
+			}
+		});
+		app.addHook("onReady", async () => firstStarts.start());
+		app.addHook("onClose", async () => firstStarts.stop());
+	}
 	// ISO uploads: staged under the uploads directory; stale ones are swept every hour.
 	const uploads =
 		deps.services?.uploads ??
@@ -887,6 +916,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					onError: (what, error) => failed(what)(error),
 				})
 			: undefined);
+	// A machine that starts does not wait for a share that is known to be silent, and its discs are looked at as far as they can be.
+	deps.host.vm.onDiscLook?.({
+		shareSilent: () => nas?.unavailable() ?? false,
+		log: (text) => app.log.warn(text),
+	});
 	// The ISO folder on a share keeps the share mounted while it is in use and keeps the NAS pools in step with it.
 	app.addHook("onReady", async () => nas?.start());
 	app.addHook("onClose", async () => nas?.stop());
@@ -3782,8 +3816,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		log: (message) => app.log.warn({}, message),
 	});
 	jobs.onSettled((view) => leftovers.collect(view.id));
-	// what is known about half-written library images is settled when a job ends
+	// what is known about half-written library images is settled when a job ends, and what a job found in an image is kept
 	jobs.onSettled((view, params) => {
+		try {
+			recordAfterJob(deps.db, view, params, deps.clock());
+		} catch (error) {
+			app.log.warn({ error }, "what was found in an image was not kept");
+		}
 		void imagesAfterJob(
 			deps.db,
 			jobs,
@@ -3799,6 +3838,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		);
 	});
 	attentionSources.push(() => leftovers.attention());
+	if (firstStarts) attentionSources.push(() => firstStarts.attention());
 	// Moving a machine to the other box: the two job kinds, what the router needs, and the recovery of a move whose job is gone (a
 	// restart of the panel, a box that was away). Looked at after the jobs have settled their rows.
 	const moves: Moves | undefined =
@@ -3812,6 +3852,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					jobs,
 					boxes,
 					backups,
+					firstStarts,
 					log: (message) => app.log.warn({}, message),
 				}))
 			: undefined;
@@ -4464,6 +4505,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		machines,
 		moves,
 		diskMoves,
+		firstStarts,
 		stackData,
 		uploads,
 		nas,

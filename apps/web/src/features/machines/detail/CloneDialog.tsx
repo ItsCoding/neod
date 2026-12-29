@@ -12,9 +12,11 @@ import { Dialog } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/fields";
 import { useToast } from "@/components/ui/toast";
 import { messageOf } from "@/features/machines/detail/queries";
+import { IdentityChoice } from "@/features/machines/IdentityChoice";
 import { hasChoice, usePlaces } from "@/features/machines/places";
 import { refreshCapacity } from "@/features/machines/queries";
 import { useMachines } from "@/features/machines/useMachines";
+import { ownIdentityByDefault } from "@/features/machines/wizard/first-start";
 import { nameError } from "@/features/machines/wizard/validate";
 import { trpcClient } from "@/lib/trpc";
 
@@ -25,6 +27,7 @@ export function cloneInput(
 	machine: MachineDetail,
 	name: string,
 	opId: string,
+	ownIdentity: boolean,
 ): CreateMachineInput {
 	const bus = machine.disks[0]?.bus;
 	const nic = machine.nics[0];
@@ -43,6 +46,7 @@ export function cloneInput(
 				? { kind: "bridge", bridge: "br0" }
 				: { kind: "nat" },
 		startAfter: false,
+		ownIdentity,
 	};
 }
 
@@ -58,6 +62,9 @@ export function CloneDialog({
 	const queryClient = useQueryClient();
 	const { machines } = useMachines();
 	const [name, setName] = useState(`${machine.name}-clone`);
+	const [ownIdentity, setOwnIdentity] = useState(
+		ownIdentityByDefault(machine.os.family),
+	);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const places = usePlaces(machine.box === "local").data;
@@ -73,7 +80,7 @@ export function CloneDialog({
 		setError(null);
 		try {
 			await trpcClient.machines.create.mutate(
-				cloneInput(machine, name, crypto.randomUUID()),
+				cloneInput(machine, name, crypto.randomUUID(), ownIdentity),
 			);
 			void refreshCapacity(queryClient);
 			toast(`Cloning ${machine.name} to ${name}…`, { kind: "busy" });
@@ -123,6 +130,14 @@ export function CloneDialog({
 					onChange={(event) => setName(event.target.value)}
 				/>
 			</Field>
+			<div className="mt16">
+				<IdentityChoice
+					source={machine.name}
+					family={machine.os.family}
+					checked={ownIdentity}
+					onChange={setOwnIdentity}
+				/>
+			</div>
 			{hasChoice(places) ? (
 				<p className="help mt8">
 					The disks of the copy lie on the system disk. Move disk, on its

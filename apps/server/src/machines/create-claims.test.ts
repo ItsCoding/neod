@@ -35,9 +35,14 @@ function rig(guard: DiskGuard = permissiveGuard) {
 	});
 	let active: Array<{ id: string; params: unknown }> = [];
 	let exporting: Array<{ id: string; params: unknown }> = [];
+	let imaging: Array<{ id: string; params: unknown }> = [];
 	const jobs = {
 		activeParams: (kind: string) =>
-			kind === "disk.export" ? exporting : active,
+			kind === "disk.export"
+				? exporting
+				: kind === "image.from-disk"
+					? imaging
+					: active,
 		watch: (_id: string, listener: (view: { state: string }) => void) => {
 			listeners.push(listener);
 			listener({ state: "running" });
@@ -55,6 +60,9 @@ function rig(guard: DiskGuard = permissiveGuard) {
 		},
 		setExporting: (rows: typeof active) => {
 			exporting = rows;
+		},
+		setImaging: (rows: typeof active) => {
+			imaging = rows;
 		},
 	};
 }
@@ -289,6 +297,48 @@ describe("restoreCreateClaims takes the disk room of running jobs again (2c.0)",
 		r.end();
 		await flush();
 		expect(g.released()).toBe(1);
+	});
+
+	test("a job that makes an image of a disk holds its machine and takes both rooms again", async () => {
+		const g = recordingGuard();
+		const r = rig(g.guard);
+		await r.service.start();
+		r.setImaging([
+			{
+				id: "abcdef012351",
+				params: {
+					name: "base.qcow2",
+					origin: { kind: "machine", ref: "haos" },
+					machine: "haos",
+					target: "vda",
+					pool: "neo-vms",
+					volume: "haos-disk0.qcow2",
+					sourceFormat: "qcow2",
+					stagingDir: "/nonexistent/neo/staging",
+					reserveBytes: 2_000_000,
+					imageBytes: 1_000_000,
+				},
+			},
+		]);
+		await restoreCreateClaims(r.jobs, r.service);
+		expect(g.restored).toEqual([
+			{
+				purpose: "export",
+				bytes: 2_000_000,
+				writtenBytes: 0,
+				staging: "/nonexistent/neo/staging",
+				output: "/nonexistent/neo/staging",
+			},
+			{ purpose: "image", bytes: 1_000_000, writtenBytes: 0 },
+		]);
+		await expect(
+			r.service.hold("haos", "export", "local"),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		for (const l of r.listeners) l({ state: "succeeded" });
+		r.end();
+		await flush();
+		expect(g.released()).toBe(2);
+		(await r.service.hold("haos", "export", "local"))();
 	});
 
 	test("an export of a running machine also takes the room of its copy in the machine pool, and keeps the whole export room whatever the progress", async () => {

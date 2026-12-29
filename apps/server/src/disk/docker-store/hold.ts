@@ -55,6 +55,7 @@ const NEEDS_DOCKER: Record<JobKind, boolean> = {
 	"iso.upload": false,
 	"iso.download": false,
 	"disk.export": false,
+	"image.from-disk": false,
 	"machine.move": false,
 	"machine.moveback": false,
 	"machine.disk-move": false,

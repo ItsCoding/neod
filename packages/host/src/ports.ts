@@ -48,6 +48,8 @@ import type {
 	WallState,
 } from "./docker/wall.js";
 import type { LanDriver } from "./lan.js";
+import type { DiscLookHooks } from "./libvirt/disc-look.js";
+import type { ImagePlaces } from "./libvirt/plain-image.js";
 import type { PasteStored, PasteStoreOptions } from "./paste.js";
 import type { NeoUnit } from "./real/units.js";
 import type {
@@ -680,6 +682,8 @@ export interface RealVmOptions {
 	connectConsole?: (socketPath: string) => Duplex;
 	/** Milliseconds between two input messages sent to a screen (default 5). */
 	inputDelayMs?: number;
+	/** Where the images of the drives are looked at, and by what (tests). */
+	images?: ImagePlaces;
 }
 
 export interface VmCapabilities {
@@ -934,6 +938,11 @@ export interface VmDriver {
 	list(): Promise<Machine[]>;
 	get(name: string): Promise<MachineDetail | null>;
 	power(name: string, action: PowerAction): Promise<void>;
+	/**
+	 * What the look at the discs of a machine that starts asks and tells (this server only). A start is refused for a disc that is a link,
+	 * never for one that cannot be looked at: that goes to `log`.
+	 */
+	onDiscLook?(hooks: DiscLookHooks): void;
 	watch(listener: (e: VmEvent) => void): () => void;
 	define(spec: DomainSpec): Promise<void>;
 	/** A machine that runs is forced off first; with `onlyOff` it is refused instead (CONFLICT) and nothing is changed. */
@@ -2062,6 +2071,8 @@ export interface HostDrivers {
 	addresses: HostAddresses;
 	/** The clock, the zone and the name. Both hosts have it. */
 	time?: HostTime;
+	/** Answers the `qemu-img` calls of a job. Only the mock host has it: on the real one the job starts the program, with its limits. */
+	qemuImg?: (args: readonly string[]) => Promise<string>;
 	/** The Network tab's capture source. */
 	netflows: NetflowsDriver;
 	/** The Network app's LAN devices: ARP and route tables, interfaces, UDP (sweep, Wake-on-LAN, name queries). */

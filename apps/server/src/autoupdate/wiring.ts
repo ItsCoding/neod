@@ -150,6 +150,7 @@ const REBOOT_BLOCKING_JOBS = new Set([
 	"machine.disk-move",
 	"docker.images-move",
 	"disk.export",
+	"image.from-disk",
 	"maintenance.vm.upgrade",
 ]);
 

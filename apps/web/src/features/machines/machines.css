@@ -2940,6 +2940,18 @@
 .mch-wiz > .dlg-steps {
 	padding-top: 16px;
 }
+/* An image has up to eight steps (Guest OS, First start, Where): they stay in one line in a window and on a phone. */
+@container app (max-width: 1171.98px) {
+	.mch-wiz > .dlg-steps {
+		gap: 4px;
+	}
+	.mch-wiz > .dlg-steps .bar {
+		min-width: 4px;
+	}
+	.mch-wiz > .dlg-steps:has(> :nth-child(15)) .st:not(.is-active) span {
+		display: none;
+	}
+}
 
 /* A machine that is not running shows its card on a shorter stage (the click dummy: at most 440 px, 360 px on a phone). */
 .mch-vnc.is-off {
@@ -3379,4 +3391,116 @@
 }
 .mch-where-side .nv-h {
 	padding-inline: 10px;
+}
+
+/* ---- the library's tabs, the ready systems, and the first start of a machine ---------------------------- */
+.mch-libtabs .tabs {
+	margin-bottom: 0;
+}
+/* the format stands under the name: the three short columns fit into a window beside it */
+@container app (min-width: 640px) and (max-width: 1171.98px) {
+	.mch-lib.is-images .tbl th:nth-child(3),
+	.mch-lib.is-images .tbl td:nth-child(3),
+	.mch-lib.is-images .tbl th:nth-child(4),
+	.mch-lib.is-images .tbl td:nth-child(4) {
+		display: table-cell;
+	}
+}
+/* on a phone what an image is stands in lines under its name, whole: only the name itself is cut */
+.mch-lib.is-images .lrow .name-2 > span {
+	white-space: normal;
+}
+.mch-ready-more {
+	color: var(--fg-2);
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+.mch-ready-list,
+.mch-ready-facts {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+/* below the choice of a server */
+.field + .mch-ready-list {
+	margin-top: 16px;
+}
+.mch-ready {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 16px 0;
+	border-top: 1px solid var(--line);
+}
+.mch-ready:first-child {
+	border-top: 0;
+	padding-top: 0;
+}
+.mch-ready-top {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+}
+.mch-ready h2 {
+	font-size: 14px;
+	font-weight: 500;
+}
+.mch-ready-act {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.mch-ready-facts {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+.mch-ready-facts li {
+	display: flex;
+	gap: 8px;
+	line-height: 1.5;
+}
+.mch-ready-facts .i {
+	flex: none;
+	margin-top: 2px;
+	color: var(--fg-3);
+}
+.mch-ready-facts .mono {
+	overflow-wrap: anywhere;
+}
+@container app (max-width: 639.98px) {
+	.mch-ready-top {
+		flex-wrap: wrap;
+	}
+	.mch-ready-act {
+		width: 100%;
+	}
+	.mch-ready-act .btn {
+		flex: 1;
+	}
+}
+.mch-first {
+	display: flex;
+	gap: 12px;
+	margin-block: 16px;
+	padding: 14px 16px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--surface-2);
+	font-size: 13px;
+	line-height: 1.5;
+}
+.mch-first > .i {
+	flex: none;
+	margin-top: 2px;
+	color: var(--accent);
+}
+.mch-first.is-open > .i {
+	color: var(--warn);
+}
+.mch-first h2 {
+	font-size: 14px;
+	font-weight: 500;
 }

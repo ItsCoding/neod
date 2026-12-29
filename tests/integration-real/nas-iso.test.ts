@@ -251,6 +251,112 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			onServer(["rm", "-f", `${ISOS}/escape`]);
 		});
 
+		it(
+			"an image that is a link on the share is never read: not for a machine, not as a disc, not below a folder that became a link",
+			async () => {
+				// what a link must not lead to: a file only root may read, and a folder of such files, on neod's own computer
+				const PRIVATE = "/root/neo-ct-private";
+				const MARK = "neo-ct-private-mark";
+				sh(
+					`install -d -m 0700 ${PRIVATE} && truncate -s 1M ${PRIVATE}/x.img && printf ${MARK} | dd of=${PRIVATE}/x.img conv=notrunc status=none && cp ${PRIVATE}/x.img ${PRIVATE}/swap.img && chmod 0600 ${PRIVATE}/*`,
+				);
+				onServer([
+					"bash",
+					"-c",
+					`mkdir -p ${ISOS}/links && truncate -s 1M ${ISOS}/links/plain.img ${ISOS}/links/swap.img && chmod -R a+rX ${ISOS}/links && ln -s ${PRIVATE}/x.img ${ISOS}/links/x.img`,
+				]);
+				const poolOf = (name: string) =>
+					nasImages().find((i) => i.name === name)?.pool;
+				const create = async (name: string, pool: string, volume: string) => {
+					const answer = host.api.mutate("machines.create", {
+						opId: host.api.opId(),
+						name,
+						preset: "linux",
+						source: { kind: "import", image: { pool, volume } },
+						vcpus: 1,
+						memoryMiB: 256,
+						diskGiB: 1,
+						diskBus: "virtio",
+						network: { kind: "nat" },
+						startAfter: false,
+					});
+					// refused before there is a job: as good
+					if (answer.error)
+						return { state: "failed", message: JSON.stringify(answer.error) };
+					const jobId = String(answer.result?.data.jobId);
+					return waitFor(
+						`the job for ${name} to end`,
+						() => {
+							const job = host.api.query<{ state: string; message: string }>(
+								"jobs.get",
+								{ id: jobId },
+							);
+							return job.state === "queued" || job.state === "running"
+								? null
+								: job;
+						},
+						180_000,
+						1000,
+					);
+				};
+				const attach = (pool: string, volume: string) =>
+					host.api.mutate("machines.cdrom.set", {
+						name: scratch,
+						image: { pool, volume },
+						opId: host.api.opId(),
+					});
+				const disks = () => rootVirsh(["vol-list", "--pool", "neo-vms"]).out;
+				try {
+					host.api.do("iso.nas.refresh", {});
+					const pool = poolOf("plain.img") as string;
+					expect(pool).toMatch(/^neo-nas-/);
+
+					// an ordinary file is still used, read by neod itself
+					const plain = contractName("nasplain");
+					expect(await create(plain, pool, "plain.img")).toMatchObject({
+						state: "succeeded",
+					});
+
+					const linked = contractName("naslinked");
+					const job = await create(linked, pool, "x.img");
+					expect(job.state).toBe("failed");
+					expect(job.message).toContain("x.img is a link");
+					expect(disks()).not.toContain(linked);
+					expect(
+						run(["grep", "-rlsa", MARK, "/var/lib/neo/staging"]).out.trim(),
+					).toBe("");
+					expect(codeOf(attach(pool, "x.img"))).toBe("INVALID");
+
+					// the folder itself becomes a link while its pool runs
+					onServer([
+						"bash",
+						"-c",
+						`mv ${ISOS}/links ${ISOS}/.links && ln -s ${PRIVATE} ${ISOS}/links`,
+					]);
+					const swapped = contractName("nasswapped");
+					// the share's attributes are cached for some seconds
+					await waitFor(
+						"the link to be seen here",
+						() => run(["test", "-L", "/mnt/neo/nas/isos/links"]).status === 0,
+						120_000,
+						1000,
+					);
+					const after = await create(swapped, pool, "swap.img");
+					expect(after.state).toBe("failed");
+					expect(disks()).not.toContain(swapped);
+					expect(attach(pool, "swap.img").error).toBeDefined();
+					expect(
+						rootVirsh(["dumpxml", "--domain", scratch, "--inactive"]).out,
+					).not.toContain("swap.img");
+				} finally {
+					onServer(["rm", "-rf", `${ISOS}/links`, `${ISOS}/.links`]);
+					sh(`rm -rf ${PRIVATE}`);
+					host.api.do("iso.nas.refresh", {});
+				}
+			},
+			10 * 60_000,
+		);
+
 		it("an explicit refresh follows the share: a new subfolder gets its pool, a removed one loses it, files stay", () => {
 			onServer([
 				"bash",

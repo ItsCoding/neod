@@ -223,6 +223,7 @@ export function createMachineDriver(d: MachineDriverDeps): ItemKindDriver {
 							...(where.box ? { box: where.box } : {}),
 							startAfter: where.start,
 							firmware: where.firmware ?? "restore",
+							...(where.ownIdentity ? { ownIdentity: true } : {}),
 							...(diskPool ? { diskPool } : {}),
 							opId,
 						} as never)

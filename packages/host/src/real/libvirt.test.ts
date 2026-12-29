@@ -1,9 +1,23 @@
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+	chmod,
+	mkdir,
+	mkdtemp,
+	realpath,
+	rm,
+	symlink,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, describe, expect, test } from "vitest";
+import { NeoError } from "@neo/shared";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import {
+	type ImageFiles,
+	type ImagePlaces,
+	imageFiles,
+} from "../libvirt/plain-image.js";
 import { buildDomainXml } from "../libvirt/xml/build.js";
 import { BASE_SPEC } from "../libvirt/xml/golden-specs.js";
 import type { HostExec, SpawnStream, VmEvent } from "../ports.js";
@@ -514,5 +528,180 @@ describe("freed memory of a machine that is off", () => {
 		});
 		// one that cannot be read promises nothing
 		expect(await get("yes")).toEqual({ now: false, next: true, resumes: true });
+	});
+});
+
+describe("the look at the discs when a machine starts", () => {
+	const cd = (pool: string, volume: string, target: string) =>
+		`<disk type='volume' device='cdrom'><driver name='qemu' type='raw'/><source pool='${pool}' volume='${volume}'/><target dev='${target}' bus='sata'/><readonly/></disk>`;
+
+	/** A machine that is off, with discs from a real folder that stands for the share, or for the library. */
+	async function rig(
+		discs: string[] = [cd("neo-nas", "a.iso", "sda")],
+		images: ImagePlaces = {},
+	) {
+		const share = await realpath(await mkdtemp(join(tmpdir(), "neo-share-")));
+		cleanup.push(share);
+		const { exec, calls } = scripted({
+			"domstate --domain dev-01 --reason": { stdout: "shut off (shutdown)\n" },
+			"dominfo --domain dev-01": { stdout: "Autostart:      disable\n" },
+			"dumpxml --domain dev-01": {
+				stdout: `<domain type='kvm'><name>dev-01</name><uuid>0f1e2d3c-4b5a-4968-8777-665544332211</uuid><memory unit='KiB'>1048576</memory><vcpu>1</vcpu><os><type arch='x86_64' machine='q35'>hvm</type></os><devices>${discs.join("")}</devices></domain>`,
+			},
+			"pool-dumpxml --pool neo-nas": {
+				stdout: `<pool type='dir'><name>neo-nas</name><target><path>${join(share, "isos")}</path></target></pool>`,
+			},
+			"start --domain dev-01": {},
+		});
+		await mkdir(join(share, "isos"));
+		const vm = createRealVm({
+			exec,
+			images: { libraryDir: join(share, "library"), ...images },
+		});
+		const log: string[] = [];
+		vm.onDiscLook?.({ log: (text) => log.push(text) });
+		return {
+			share,
+			vm,
+			log,
+			start: () => vm.power("dev-01", "start"),
+			started: () => calls.filter((c) => c.args.includes("start")).length,
+		};
+	}
+	const saying = (
+		code: "UNAVAILABLE" | "INVALID",
+		text: string,
+	): ImageFiles => {
+		const fail = async (): Promise<never> => {
+			throw new NeoError(code, text);
+		};
+		return { isLink: async () => false, look: fail, open: fail };
+	};
+
+	test("a disc that became a link keeps the machine off, until it is a file again", async () => {
+		const r = await rig();
+		const disc = join(r.share, "isos", "a.iso");
+		await symlink("/etc/hostname", disc);
+		await expect(r.start()).rejects.toMatchObject({
+			code: "INVALID",
+			message: expect.stringContaining("a.iso is a link"),
+		});
+		expect(r.started()).toBe(0);
+		await rm(disc);
+		await writeFile(disc, "disc");
+		await r.start();
+		expect(r.started()).toBe(1);
+		expect(r.log).toEqual([]);
+	});
+
+	test("a folder that became a link keeps it off too", async () => {
+		const r = await rig();
+		await rm(join(r.share, "isos"), { recursive: true });
+		await mkdir(join(r.share, "elsewhere"));
+		await writeFile(join(r.share, "elsewhere", "a.iso"), "disc");
+		await symlink("elsewhere", join(r.share, "isos"));
+		await expect(r.start()).rejects.toMatchObject({ code: "INVALID" });
+		expect(r.started()).toBe(0);
+	});
+
+	test.skipIf(process.getuid?.() === 0)(
+		"a folder neod may not enter does not keep it off: libvirt has rights of its own",
+		async () => {
+			const r = await rig();
+			const dir = join(r.share, "isos");
+			await writeFile(join(dir, "a.iso"), "disc");
+			await chmod(dir, 0o000);
+			try {
+				await r.start();
+			} finally {
+				await chmod(dir, 0o700);
+			}
+			expect(r.started()).toBe(1);
+			expect(r.log.join()).toContain("not allowed to look into the folder");
+		},
+	);
+
+	test.each([
+		["EIO or ESTALE", saying("UNAVAILABLE", "a.iso could not be opened")],
+		[
+			"something that is no file",
+			saying("INVALID", "a.iso is not an ordinary file"),
+		],
+	])("%s is written to the log and the machine starts", async (_, files) => {
+		const r = await rig(undefined, { files });
+		await r.start();
+		expect(r.started()).toBe(1);
+		expect(r.log).toHaveLength(1);
+		expect(r.log[0]).toContain("dev-01");
+		expect(r.log[0]).toContain("a.iso");
+	});
+
+	test("a look that never answers holds the start up for five seconds, however many drives there are", async () => {
+		const never = () => new Promise<never>(() => {});
+		const r = await rig(
+			[
+				cd("neo-nas", "a.iso", "sda"),
+				cd("neo-nas", "b.iso", "sdb"),
+				cd("neo-nas", "c.iso", "sdc"),
+			],
+			{ files: { isLink: never, look: never, open: never } },
+		);
+		vi.useFakeTimers();
+		try {
+			const done = r.start();
+			await vi.advanceTimersByTimeAsync(4900);
+			expect(r.started()).toBe(0);
+			await vi.advanceTimersByTimeAsync(200);
+			await done;
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(r.started()).toBe(1);
+		expect(r.log.join()).toContain("within 5 seconds");
+	});
+
+	test("a link in one drive is found while another drive's share does not answer", async () => {
+		const files: ImageFiles = {
+			isLink: async () => false,
+			look: (dir, name) =>
+				name === "a.iso" ? new Promise(() => {}) : imageFiles.look(dir, name),
+			open: imageFiles.open,
+		};
+		const r = await rig(
+			[cd("neo-nas", "a.iso", "sda"), cd("neo-nas", "b.iso", "sdb")],
+			{ files },
+		);
+		await symlink("/etc/hostname", join(r.share, "isos", "b.iso"));
+		await expect(r.start()).rejects.toMatchObject({ code: "INVALID" });
+		expect(r.started()).toBe(0);
+	});
+
+	test("a share that is known to be silent is not looked at", async () => {
+		const look = vi.fn(async () => "1:1");
+		const r = await rig(undefined, {
+			files: { isLink: async () => false, look, open: imageFiles.open },
+		});
+		r.vm.onDiscLook?.({
+			log: (text) => r.log.push(text),
+			shareSilent: async () => true,
+		});
+		await r.start();
+		expect(r.started()).toBe(1);
+		expect(look).not.toHaveBeenCalled();
+		expect(r.log.join()).toContain("does not answer");
+	});
+
+	test("the library's own folder may be a link; a disc in it that is one is still refused", async () => {
+		const r = await rig([cd("neo-iso", "a.iso", "sda")]);
+		await mkdir(join(r.share, "big-disk"));
+		await symlink("big-disk", join(r.share, "library"));
+		const disc = join(r.share, "big-disk", "a.iso");
+		await writeFile(disc, "disc");
+		await r.start();
+		expect(r.started()).toBe(1);
+		await rm(disc);
+		await symlink("/etc/hostname", disc);
+		await expect(r.start()).rejects.toMatchObject({ code: "INVALID" });
+		expect(r.started()).toBe(1);
 	});
 });

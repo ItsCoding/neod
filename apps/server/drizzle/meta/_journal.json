@@ -848,6 +848,13 @@
 			"when": 1793500169000,
 			"tag": "0169_disk_scan_box",
 			"breakpoints": true
+		},
+		{
+			"idx": 121,
+			"version": "6",
+			"when": 1793500171000,
+			"tag": "0171_disk_images",
+			"breakpoints": true
 		}
 	]
 }

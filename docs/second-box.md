@@ -327,7 +327,7 @@ addresses, sleep, hooks, LAN access and automatic updates; backups; a seccomp pr
 ## One image library for both boxes
 
 Each box keeps its images on its own disk; the panel shows them as one library. With a second box, every row says which box the
-image is on, and **Add image** asks which box it goes to (an upload or a download from a web address; a download from your home
+image is on (also under **Disk images**; [Images and ready systems](images-and-ready-systems.md)), and **Add image** asks which box it goes to (an upload or a download from a web address; a download from your home
 network still needs the tick "Allow a LAN address"). The NAS shares belong to the first box. A box that is offline, or on
 another release, shows no images until it is back. A box whose library cannot be read is named above the list; the images
 of the other boxes stay.

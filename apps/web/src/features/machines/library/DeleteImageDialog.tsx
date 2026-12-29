@@ -43,6 +43,14 @@ export function DeleteImageDialog({
 		}
 	}
 
+	const names = (how: "attached" | "source") =>
+		image.usedBy
+			.filter((u) => u.how === how)
+			.map((u) => u.machine)
+			.join(", ");
+	const attached = names("attached");
+	const madeFrom = names("source");
+
 	return (
 		<Dialog
 			open
@@ -69,10 +77,15 @@ export function DeleteImageDialog({
 		>
 			{error ? <Banner kind="error">{error}</Banner> : null}
 			<p className="dim">
-				{image.usedBy.length
-					? `Used by ${image.usedBy.map((u) => u.machine).join(", ")}. Eject it there first if a machine is running.`
+				{attached
+					? `Used by ${attached}. Eject it there first if a machine is running.`
 					: "Nothing uses this image."}
 			</p>
+			{madeFrom ? (
+				<p className="dim">
+					Made from it: {madeFrom}. They are copies and keep working.
+				</p>
+			) : null}
 		</Dialog>
 	);
 }

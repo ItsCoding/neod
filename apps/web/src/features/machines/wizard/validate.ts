@@ -8,7 +8,14 @@ const GIB = 1024 ** 3;
 export const HEADROOM_MIB = 2048;
 
 export type Step =
-	"source" | "os" | "hardware" | "disk" | "where" | "network" | "review";
+	| "source"
+	| "os"
+	| "hardware"
+	| "start"
+	| "disk"
+	| "where"
+	| "network"
+	| "review";
 
 /** The name rules are `MachineName` (what neo creates), plus "not taken yet". */
 export function nameError(
@@ -61,6 +68,8 @@ export function stepError(
 		 * and the Where step decides whether the machine fits the box that was chosen.
 		 */
 		checkFit?: boolean;
+		/** What is wrong with the user of the first start; the wizard knows the password, this state does not. */
+		firstStart?: string | null;
 	},
 ): string | null {
 	const checkFit = ctx.checkFit ?? true;
@@ -71,6 +80,9 @@ export function stepError(
 			}
 			if (state.source === "import" && !state.image) {
 				return "Choose a disk image from the library.";
+			}
+			if (state.source === "ready" && !state.image) {
+				return "Download the ready system first. It is used as soon as it is in the library.";
 			}
 			if (state.source === "clone" && !state.cloneOf) {
 				return "Choose a machine to clone.";
@@ -87,6 +99,8 @@ export function stepError(
 			}
 			return null;
 		}
+		case "start":
+			return ctx.firstStart ?? null;
 		case "disk":
 			return !checkFit || diskFits(state.diskGiB, ctx.capacity)
 				? null

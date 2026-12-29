@@ -1,7 +1,13 @@
-import type { Machine, MachineDetail, MachinesEvent } from "@neo/shared";
+import type {
+	FirstStart,
+	Machine,
+	MachineDetail,
+	MachinesEvent,
+} from "@neo/shared";
 import { type QueryClient, useQuery } from "@tanstack/react-query";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
+import { useInFront } from "@/lib/visible-interval";
 
 export const detailKey = (name: string) =>
 	["machines", "detail", name] as const;
@@ -13,14 +19,35 @@ export const snapshotsKey = (name: string) =>
 export const terminalAccessKey = (name: string) =>
 	["machines", "terminal", name] as const;
 
-/** `machines.get` for one machine. Live fields come from `machines.watch` through `mergeIntoDetails`. */
+const FIRST_START_REFRESH_MS = 10_000;
+const FIRST_START_LATER_MS = 60_000;
+
+/**
+ * How soon the state of a first start is to be read again. One that was given or failed can still change: neod looks at it for a day more
+ * (a machine that restarts slowly, a guest agent that comes later).
+ */
+function firstStartRefresh(first: FirstStart | undefined): number | false {
+	if (first?.state === "waiting") return FIRST_START_REFRESH_MS;
+	return first?.state === "failed" ||
+		(first?.state === "given" && first.way !== "by-hand")
+		? FIRST_START_LATER_MS
+		: false;
+}
+
+/**
+ * `machines.get` for one machine. Live fields come from `machines.watch` through `mergeIntoDetails`; how far a first start is does not, so
+ * it is asked for while that may change.
+ */
 export function useMachineDetail(name: string) {
+	const front = useInFront();
 	return useQuery({
 		queryKey: detailKey(name),
 		queryFn: (): Promise<MachineDetail> =>
 			trpcClient.machines.get.query({ name }),
 		// A machine that was never there is a 404 answer, not a retry case.
 		retry: false,
+		refetchInterval: (query) =>
+			front ? firstStartRefresh(query.state.data?.firstStart) : false,
 	});
 }
 

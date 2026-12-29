@@ -476,6 +476,8 @@ const RestoreWhere = z.union([
 		box: BoxId.optional(),
 		start: z.boolean(),
 		firmware: z.enum(["restore", "fresh"]).optional(),
+		/** The first machine is still there: the new one gets a name, a machine ID and SSH host keys of its own (`RestoreInput`). */
+		ownIdentity: z.boolean().optional(),
 		pool: PoolName.optional(),
 	}),
 	z.strictObject({

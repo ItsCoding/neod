@@ -294,7 +294,7 @@ describe("WindowRouterHost: a native app is one window with a sidebar", () => {
 			within(sidebar).getByRole("link", { name: "Machines" }),
 		).toBeTruthy();
 		expect(
-			within(sidebar).getByRole("link", { name: "ISO library" }),
+			within(sidebar).getByRole("link", { name: "Disk image library" }),
 		).toBeTruthy();
 	});
 
@@ -305,7 +305,8 @@ describe("WindowRouterHost: a native app is one window with a sidebar", () => {
 			name: "Machines sections",
 		});
 		expect(
-			within(sidebar).getByRole("link", { name: /ISO library/ }).textContent,
+			within(sidebar).getByRole("link", { name: /Disk image library/ })
+				.textContent,
 		).toContain("7");
 		expect(
 			within(sidebar).getByRole("link", { name: "Machines" }).textContent,
@@ -322,7 +323,7 @@ describe("WindowRouterHost: a native app is one window with a sidebar", () => {
 			name: "Machines sections",
 		});
 		await user.click(
-			within(sidebar).getByRole("link", { name: "ISO library" }),
+			within(sidebar).getByRole("link", { name: "Disk image library" }),
 		);
 		await waitFor(() =>
 			expect(controller.store.getState().windows[id]?.href).toBe(
@@ -334,7 +335,7 @@ describe("WindowRouterHost: a native app is one window with a sidebar", () => {
 			within(
 				await screen.findByRole("navigation", { name: "Machines sections" }),
 			)
-				.getByRole("link", { name: "ISO library" })
+				.getByRole("link", { name: "Disk image library" })
 				.getAttribute("aria-current"),
 		).toBe("page");
 	});

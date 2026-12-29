@@ -490,7 +490,7 @@ export class UploadStore {
 			if (m?.[1] && !known.has(m[1]))
 				await rm(join(this.dir, entry), { force: true });
 			// A download job that was killed leaves its file behind; no download takes a day.
-			if (/^dl-[a-z0-9]{12}\.part$/.test(entry)) {
+			if (/^dl-[a-z0-9]{12}(\.[a-z]+)?\.part$/.test(entry)) {
 				const old = await stat(join(this.dir, entry)).then(
 					(st) => now - st.mtimeMs > DOWNLOAD_LEFTOVER_MS,
 					() => false,

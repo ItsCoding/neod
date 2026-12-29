@@ -6,6 +6,7 @@ import {
 	DataSlot,
 	dataDiskPath,
 } from "./data-disks.js";
+import { FirstStart, FirstStartInput } from "./first-start.js";
 import { BoxId, ResourceName } from "./ids.js";
 import {
 	CONTROL_MESSAGE,
@@ -433,6 +434,8 @@ export const MachineDetail = Machine.extend({
 	snapshots: SnapshotSupport,
 	/** How many snapshots the machine has (the badge on the Snapshots tab). */
 	snapshotCount: count,
+	/** How far the first start is that neod set up; left out when it set none up. */
+	firstStart: FirstStart.optional(),
 });
 export type MachineDetail = z.infer<typeof MachineDetail>;
 
@@ -521,6 +524,13 @@ export const CreateMachineInput = z.object({
 	box: BoxId.optional(),
 	/** Where the machine's disks lie on this server; absent means the system disk. */
 	place: MachinePlace.optional(),
+	/** The user a new Linux system from a disk image gets at its first start (cloud-init in the image reads it). */
+	firstStart: FirstStartInput.optional(),
+	/**
+	 * Whether a copy gets a name, a machine ID and SSH host keys of its own at its first start. Absent: a copy of a Linux machine of neod
+	 * does (a clone, an image made from a machine), any other image does not.
+	 */
+	ownIdentity: z.boolean().optional(),
 });
 export type CreateMachineInput = z.infer<typeof CreateMachineInput>;
 

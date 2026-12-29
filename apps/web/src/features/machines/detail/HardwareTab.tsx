@@ -5,6 +5,7 @@ import {
 	type HardwareField,
 	type HardwarePatch,
 	type HardwareResult,
+	isSeedName,
 	type Keymap,
 	type MachineDetail,
 	networkName,
@@ -456,22 +457,39 @@ function DisksCard({ m }: { m: MachineDetail }) {
 	);
 }
 
+/** A drive with the CD neod made for the first start; it is neod's to change. */
+const holdsNeodCd = (cd: Cdrom): boolean =>
+	cd.image !== null && isSeedName(cd.image.volume);
+
 function CdCard({ m }: { m: MachineDetail }) {
 	const [changing, setChanging] = useState<Cdrom | null>(null);
 	return (
 		<HwCard title="CD / DVD" icon="cd">
 			{m.cdroms.length === 0 ? <p className="dim">No drive.</p> : null}
-			{m.cdroms.map((cd) => (
-				<div key={cd.target} className="row between">
-					<span>
+			{m.cdroms.map((cd) =>
+				holdsNeodCd(cd) ? (
+					<div key={cd.target}>
 						<b className="mono">{cd.target}</b>{" "}
-						<span className="dim">{cd.image ? cd.image.volume : "Empty"}</span>
-					</span>
-					<Button size="sm" onClick={() => setChanging(cd)}>
-						Change
-					</Button>
-				</div>
-			))}
+						<span className="dim">CD of neod for the first start</span>
+						<p className="help">
+							Leave it in: without it some systems take themselves for new ones
+							and make new SSH keys.
+						</p>
+					</div>
+				) : (
+					<div key={cd.target} className="row between">
+						<span>
+							<b className="mono">{cd.target}</b>{" "}
+							<span className="dim">
+								{cd.image ? cd.image.volume : "Empty"}
+							</span>
+						</span>
+						<Button size="sm" onClick={() => setChanging(cd)}>
+							Change
+						</Button>
+					</div>
+				),
+			)}
 			{changing ? (
 				<CdromDialog
 					machine={m}
@@ -504,7 +522,8 @@ function BootCard({
 	};
 	// A disc that is still in the drive and still first keeps starting the installer.
 	const discFirst =
-		order[0] === "cdrom" && m.cdroms.some((cd) => cd.image !== null);
+		order[0] === "cdrom" &&
+		m.cdroms.some((cd) => cd.image !== null && !holdsNeodCd(cd));
 	return (
 		<HwCard title="Boot order" icon="arrows-up-down">
 			{discFirst ? (

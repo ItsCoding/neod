@@ -525,6 +525,7 @@ export function createCompositeVm(o: {
 				await assertNoTwin((await resolve(name)) ?? "local", name, "start");
 			await byName(name, (d) => d.power(name, action));
 		},
+		onDiscLook: (hooks) => local.onDiscLook?.(hooks),
 		watch(listener) {
 			listeners.add(listener);
 			subscriptions.set(listener, new Map());

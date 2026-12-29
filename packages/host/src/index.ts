@@ -19,6 +19,7 @@ import { createMockLan, type MockLanOptions } from "./mock/lan.js";
 import { createMockMetrics } from "./mock/metrics.js";
 import { createMockNetflows, type MockFlowOptions } from "./mock/netflows.js";
 import { createProcessScenario } from "./mock/process-scenario.js";
+import { mockQemuImg } from "./mock/qemu-img.js";
 import { createMockRemote } from "./mock/remote-server.js";
 import { createMockSshServers } from "./mock/ssh-servers.js";
 import {
@@ -653,6 +654,7 @@ export function createHost(
 		units: createMockUnits(),
 		addresses: createMockAddresses({ tailscale }),
 		time: createMockTime(hostSettings),
+		qemuImg: mockQemuImg,
 		netflows: createMockNetflows(options.mockNetflows),
 		lan: createMockLan(options.mockLan),
 		remote: createMockRemote(),

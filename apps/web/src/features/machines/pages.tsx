@@ -2,7 +2,10 @@ import { type AnyPageDef, definePage } from "@/page-def";
 import { ConsoleWindow } from "./console/ConsoleWindow";
 import { MachineDetailPage, resolveTab } from "./detail/MachineDetailPage";
 import { DETAIL_TABS } from "./detail/tabs";
-import { IsoLibraryPage } from "./library/IsoLibraryPage";
+import {
+	IsoLibraryPage,
+	validateLibrarySearch,
+} from "./library/IsoLibraryPage";
 import { MachinesPage } from "./MachinesPage";
 import {
 	NewMachineWizard,
@@ -27,13 +30,14 @@ export const machinesPages: AnyPageDef[] = [
 		parent: () => "/machines",
 		render: ({ search }) => <NewMachineWizard search={search} />,
 	}),
-	/** The ISO library. Static, so it wins over `/machines/$name`. */
+	/** The library; `?show=` picks its tab. Static, so it wins over `/machines/$name`. */
 	definePage({
 		path: "/machines/library",
 		app: "machines",
+		validateSearch: validateLibrarySearch,
 		windowKey: () => "machines/library",
-		title: () => "ISO library",
-		render: () => <IsoLibraryPage />,
+		title: () => "Disk image library",
+		render: ({ search }) => <IsoLibraryPage {...search} />,
 	}),
 	/** `/machines/<name>`: the Overview tab. */
 	definePage({

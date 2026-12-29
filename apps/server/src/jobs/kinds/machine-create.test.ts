@@ -3,6 +3,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,11 +12,13 @@ import { Readable } from "node:stream";
 import { createMockVm, type HostDrivers, type VmDriver } from "@neo/host";
 import { type JobStep, NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { qcow2, vhd, vhdx, vmdk } from "../../../test/made-images.js";
+import { formatFromName } from "../../images/heads.js";
 import {
 	assertSelfContained,
 	createMachineCreateJob,
 	defaultRunTool,
-	formatFromName,
+	FileTooLarge,
 	limitedCommand,
 	type MachineCreateDeps,
 	MachineCreateParams,
@@ -34,6 +37,28 @@ afterEach(() => {
 });
 
 type Params = Record<string, unknown>;
+
+/** The content of an image of that name: a head that names nothing else, as the job looks at it before any tool does. */
+const imageNamed = (name: string): Buffer =>
+	({
+		qcow2: qcow2(),
+		vmdk: vmdk(),
+		vhdx: vhdx(),
+		vhd: vhd(),
+		raw: Buffer.alloc(512),
+	})[formatFromName(name) ?? "raw"];
+/** The library image the job copied out last: what the fake `xz` unpacks. */
+let copiedOut = "";
+/** The mock holds no data of the images a test makes: the library gives each one the content its name says. */
+const withImages = (vm: VmDriver): VmDriver => ({
+	...vm,
+	downloadVolume: async (pool, name, file) => {
+		if (pool !== "neo-iso") return vm.downloadVolume(pool, name, file);
+		await vm.downloadVolume(pool, name, file);
+		copiedOut = name;
+		if (statSync(file).size === 0) writeFileSync(file, imageNamed(name));
+	},
+});
 
 function params(over: Params = {}) {
 	return MachineCreateParams.parse({
@@ -85,7 +110,7 @@ function harness(
 		job.run({
 			id: "abcdef012345",
 			params: p,
-			host: { vm, helper } as unknown as HostDrivers,
+			host: { vm: withImages(vm), helper } as unknown as HostDrivers,
 			signal: controller.signal,
 			progress: (_percent: number | null, message: string) => {
 				progress.push(message);
@@ -463,7 +488,7 @@ describe("machine.create job", () => {
 		const runTool: RunTool = async (file, args, opts) => {
 			seen.push([file, ...args]);
 			if (file === "xz" && opts.stdoutFile)
-				writeFileSync(opts.stdoutFile, "decompressed");
+				writeFileSync(opts.stdoutFile, imageNamed(copiedOut));
 			if (file === "qemu-img" && args[0] === "info")
 				return JSON.stringify(info(args.at(-1) as string));
 			if (file === "qemu-img" && args[0] === "convert")
@@ -576,6 +601,33 @@ describe("machine.create job", () => {
 		expect(by("qemu-img convert")?.maxMemoryBytes).toBeGreaterThan(0);
 		expect(by("qemu-img resize")?.maxMemoryBytes).toBeGreaterThan(0);
 		expect(by("xz -dc")?.timeoutMs).toBeGreaterThan(0);
+	});
+
+	test("an image that unpacks to more than was kept free is stopped, and the owner reads why", async () => {
+		const mock = createMockVm();
+		await mock.createVolume("neo-iso", "bomb.qcow2", 1024, "raw");
+		let limit: number | undefined;
+		const inner = fakeTools(() => ({
+			...INFO.qcow2,
+			"virtual-size": 4096 * GIB,
+		}));
+		const runTool: RunTool = async (file, args, opts) => {
+			if (args[0] === "convert") {
+				limit = opts.maxFileBytes;
+				throw new FileTooLarge("too large");
+			}
+			return inner.runTool(file, args, opts);
+		};
+		await expect(
+			harness(mock, runTool).run(importParams("bomb.qcow2")),
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringMatching(
+				/bomb\.qcow2 holds more than .* kept free/,
+			),
+		});
+		expect(limit).toBeLessThan(2 * GIB);
+		expect(readdirSync(staging)).toEqual([]);
 	});
 
 	test.each([
@@ -768,6 +820,32 @@ describe("machine.create job", () => {
 		expect(readdirSync(staging)).toEqual([]);
 	});
 
+	/** A driver whose library holds one real file: what the job downloads is `content`. */
+	const holding = (mock: VmDriver, content: Buffer): VmDriver => ({
+		...mock,
+		downloadVolume: async (_pool, _name, file) => writeFileSync(file, content),
+	});
+
+	test.each([
+		["a .img that is a qcow2 image is read as one", "noble.img", true],
+		["a .img of anything else is raw", "disk.img", false],
+	])("%s", async (_what, name, isQcow2) => {
+		const mock = createMockVm();
+		await mock.createVolume("neo-iso", name, 65_536, "raw");
+		const head = isQcow2 ? qcow2() : Buffer.alloc(65_536);
+		const format = isQcow2 ? "qcow2" : "raw";
+		const tools = fakeTools(() => ({
+			...INFO.qcow2,
+			format,
+			"virtual-size": 6 * GIB,
+		}));
+		await harness(holding(mock, head), tools.runTool).run(importParams(name));
+		expect(tools.seen.map((c) => c.slice(1, 5))).toEqual([
+			["info", "--output=json", "-f", format],
+			["convert", "-f", format, "-O"],
+		]);
+	});
+
 	test("a failing conversion removes the staging directory and the volume", async () => {
 		const mock = createMockVm();
 		await mock.createVolume("neo-iso", "disk.vhdx.xz", 1024, "raw");
@@ -792,52 +870,62 @@ describe("machine.create job", () => {
 		expect(await volumeNames(mock)).not.toContain("new-box-disk0.qcow2");
 	});
 
-	test("an image of a format that is not on the list is refused before it is converted", async () => {
-		const mock = createMockVm();
-		await mock.createVolume("neo-iso", "mystery.img.xz", 1024, "raw");
-		const runTool: RunTool = async (_file, args) => {
-			if (args[0] === "info")
-				return JSON.stringify(
-					args.includes("-f")
-						? { "virtual-size": GIB, format: "raw" }
-						: { format: "luks" },
-				);
-			if (args[0] === "convert")
-				writeFileSync(args.at(-1) as string, "converted");
-			return "";
-		};
-		const h = harness(mock, runTool);
-		await expect(
-			h.run(
-				params({
-					source: {
-						kind: "import",
-						image: { pool: "neo-iso", volume: "mystery.img.xz" },
-					},
-					startAfter: false,
-				}),
-			),
-		).resolves.toBeDefined();
-		// .img names the format (raw); only an unnamed one is probed
-		await mock.createVolume("neo-iso", "mystery.bin.xz", 1024, "raw");
-		const h2 = harness(mock, runTool);
-		await expect(
-			h2.run(
-				params({
-					name: "other-box",
-					source: {
-						kind: "import",
-						image: { pool: "neo-iso", volume: "mystery.bin.xz" },
-					},
-					startAfter: false,
-				}),
-			),
-		).rejects.toMatchObject({
-			code: "INVALID",
-			message: "That image format is not supported",
-		});
-		expect(await volumeNames(mock)).not.toContain("other-box-disk0.qcow2");
+	test("a name that says nothing is not probed by a tool: neod's own look decides, and raw is what is left", async () => {
+		for (const [name, content, format] of [
+			["mystery.bin.xz", Buffer.alloc(512), "raw"],
+			["mystery.xz", qcow2(), "qcow2"],
+		] as const) {
+			const mock = createMockVm();
+			await mock.createVolume("neo-iso", name, 1024, "raw");
+			const seen: string[][] = [];
+			const runTool: RunTool = async (file, args, opts) => {
+				if (file === "xz") writeFileSync(opts.stdoutFile as string, content);
+				else seen.push(args);
+				if (args[0] === "convert")
+					writeFileSync(args.at(-1) as string, "converted");
+				return JSON.stringify({ "virtual-size": GIB, format });
+			};
+			await harness(mock, runTool).run(importParams(name));
+			expect(seen[0]?.slice(0, 4)).toEqual([
+				"info",
+				"--output=json",
+				"-f",
+				format,
+			]);
+			expect(seen[1]?.slice(0, 3)).toEqual(["convert", "-f", format]);
+		}
 	});
+
+	test.each([
+		["qcow2", "evil.qcow2", qcow2({ backing: "/etc/passwd" })],
+		["qcow2 called .img", "evil.img", qcow2({ backing: "/etc/passwd" })],
+		["qcow2 data file", "evil.qcow2", qcow2({ dataFile: "/etc/passwd" })],
+		["vmdk", "evil.vmdk", vmdk({ extents: ['RW 16384 FLAT "/etc/passwd" 0'] })],
+		["vmdk of size 0", "evil.vmdk", vmdk({ capacityBytes: 0 })],
+		["vhdx", "evil.vhdx", vhdx({ parent: "/etc/passwd" })],
+		["vhd", "evil.vhd", vhd({ type: 4 })],
+		["raw that is a qcow2", "evil.raw", qcow2()],
+	])(
+		"an image that names another file never reaches qemu-img: %s",
+		async (_what, name, content) => {
+			for (const volume of [name, `${name}.xz`]) {
+				const mock = createMockVm();
+				await mock.createVolume("neo-iso", volume, 1024, "raw");
+				const seen: string[] = [];
+				const runTool: RunTool = async (file, _args, opts) => {
+					seen.push(file);
+					if (opts.stdoutFile) writeFileSync(opts.stdoutFile, content);
+					return "{}";
+				};
+				await expect(
+					harness(holding(mock, content), runTool).run(importParams(volume)),
+				).rejects.toMatchObject({ code: "INVALID" });
+				expect(seen).toEqual(volume === name ? [] : ["xz"]);
+				expect(readdirSync(staging)).toEqual([]);
+				expect(await mock.get("new-box")).toBeNull();
+			}
+		},
+	);
 
 	describe("volumes the job may leave behind (I-3)", () => {
 		test("a volume is written down before the call that makes it: a clone that died with the job is still deleted", async () => {
@@ -1087,22 +1175,6 @@ describe("machine.create job", () => {
 	});
 
 	test.each([
-		["debian.qcow2", "qcow2"],
-		["a.img", "raw"],
-		["a.raw", "raw"],
-		["a.vmdk", "vmdk"],
-		["a.vhd", "vpc"],
-		["a.VHDX", "vhdx"],
-		["haos_ova-14.0.qcow2.xz", "qcow2"],
-		["disk.img.xz", "raw"],
-		["mystery.xz", null],
-		["noext", null],
-		["a.iso", null],
-	])("the format of %s is %s", (name, format) => {
-		expect(formatFromName(name)).toBe(format);
-	});
-
-	test.each([
 		{ name: "-x" },
 		{ name: "a b" },
 		{ uuid: "not-a-uuid" },
@@ -1145,6 +1217,18 @@ describe("limits on a program that reads an untrusted image", () => {
 			file: "xz",
 			args: ["-dc"],
 		});
+	});
+
+	test("a program that writes a larger file than it may is stopped, and the file stays below the limit", async () => {
+		const file = join(staging, "large");
+		await expect(
+			defaultRunTool(
+				"dd",
+				["if=/dev/zero", `of=${file}`, "bs=64k", "count=64"],
+				{ signal: new AbortController().signal, maxFileBytes: 1_000_000 },
+			),
+		).rejects.toBeInstanceOf(FileTooLarge);
+		expect(statSync(file).size).toBeLessThanOrEqual(1_000_000);
 	});
 
 	test("a program that runs past its wall-clock limit is killed and reported", async () => {

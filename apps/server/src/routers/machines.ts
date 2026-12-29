@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { assertNameFreeOn, helperOn, type VmDriver, vmOn } from "@neo/host";
+import {
+	assertNameFreeOn,
+	helperOn,
+	type VmDriver,
+	type VolumeInfo,
+	vmOn,
+} from "@neo/host";
 import {
 	AddDiskInput,
 	BoxId,
@@ -19,7 +25,6 @@ import {
 	HostnameTestInput,
 	HostnameTestResult,
 	HostnameUpdateInput,
-	ISO_UPLOAD,
 	isVmDiskPool,
 	JobId,
 	Machine,
@@ -72,12 +77,24 @@ import { guestsWithAccess } from "../app-login/guest-access.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { CloudflareService } from "../cloudflare/service.js";
 import type { Context } from "../context.js";
+import {
+	forgetMachineOrigin,
+	imageRecord,
+	importRoom,
+} from "../images/records.js";
+import { assertNoSeed } from "../images/seed-volumes.js";
 import { guessKind } from "../iso/library.js";
+import { FIRST_USER_FILE } from "../jobs/files.js";
+import { handOver } from "../jobs/hand-over.js";
 import { copiedBytes } from "../jobs/kinds/machine-create.js";
 import { newJobId } from "../jobs/service.js";
 import { holdUntilEnded, reportWritten } from "../machines/create-claims.js";
 import { planImages } from "../machines/create-image.js";
 import { deleteExport, listExports } from "../machines/exports.js";
+import {
+	assertDriveFree,
+	planFirstStart,
+} from "../machines/first-start-plan.js";
 import { boxNeed, poolNeed, type Release } from "../machines/guard.js";
 import {
 	boxNameOf,
@@ -328,6 +345,11 @@ async function startCreate(
 	input: CreateMachineInput,
 ): Promise<{ jobId: string }> {
 	const { name } = input;
+	if (
+		(input.source.kind === "iso" || input.source.kind === "import") &&
+		input.source.image.pool === "neo-iso"
+	)
+		assertNoSeed(input.source.image.volume);
 	// The box the machine is made on: a clone is made where its source is, because the copy never leaves the box.
 	const cloneName =
 		input.source.kind === "clone" ? input.source.from : undefined;
@@ -347,10 +369,11 @@ async function startCreate(
 	if (machines.list().some((m) => m.name === name) || machines.isReserved(name))
 		throw new NeoError("CONFLICT", `A machine named ${name} already exists`);
 	const unreserve = machines.reserveName(name);
+	let started: Awaited<ReturnType<typeof startCreateClaimed>>;
 	try {
 		// Box 2 is asked too, and a box that cannot be asked is judged by its last list; an unknown one refuses.
 		await assertNameFreeOn(machines.driver, name, box);
-		return await startCreateClaimed(ctx, machines, input, {
+		started = await startCreateClaimed(ctx, machines, input, {
 			box,
 			driver,
 			unreserve,
@@ -359,6 +382,11 @@ async function startCreate(
 		unreserve();
 		throw error;
 	}
+	// From here on the claims are the job's. What cannot be handed over cancels it, and its undo gives them back.
+	const { jobId, firstUser } = started;
+	if (firstUser)
+		await handOver(ctx.services.jobs, jobId, FIRST_USER_FILE, () => firstUser);
+	return { jobId };
 }
 
 /** The rest of `startCreate`, once the name is claimed; the claim is the job's from the moment it has started. */
@@ -367,7 +395,7 @@ async function startCreateClaimed(
 	machines: MachineService,
 	input: CreateMachineInput,
 	claimed: { box: BoxId; driver: VmDriver; unreserve: () => void },
-): Promise<{ jobId: string }> {
+): Promise<{ jobId: string; firstUser?: string | undefined }> {
 	const { name } = input;
 	const { box, driver, unreserve } = claimed;
 	assertPlaceOnBox(input.place, box);
@@ -423,27 +451,44 @@ async function startCreateClaimed(
 		box,
 	);
 
+	if (input.source.kind === "clone")
+		await machines.assertSettled(input.source.from, "a copy of it");
+	const { firstStarts } = ctx.services;
+	if (!firstStarts && input.firstStart)
+		throw new NeoError("UNAVAILABLE", "First starts are not set up here");
+	const firstStart = firstStarts
+		? await planFirstStart(
+				{ db: ctx.deps.db, starts: firstStarts, machines: machines.list() },
+				input,
+				box,
+				plan.image,
+			)
+		: null;
+
 	// How much room the machine needs: its disk, or the disks it is copied from.
 	let bytes = input.diskGiB * GIB;
 	let release: (() => void) | null = null;
 	// an import is unpacked on the system disk, also when the machine's disk goes to another
 	let stagingBytes = 0;
+	let convertBytes: number | undefined;
 	try {
 		if (input.source.kind === "iso" || input.source.kind === "import") {
 			const { image } = input.source;
-			const found = plan.image as { capacityBytes: number };
+			const found = plan.image as VolumeInfo;
 			if (input.source.kind === "import") {
 				if (guessKind(image.volume) !== "disk-image")
 					throw new NeoError("INVALID", "That file is not a disk image");
-				// The staging area holds the copy of the image, the decompressed image (an .xz grows a lot), the converted
-				// file, and then the volume in the pool is made: several times the size of the image.
-				const xz = /\.xz$/i.test(image.volume);
-				const unpacked = Math.min(
-					found.capacityBytes * (xz ? 8 : 3),
-					2 * ISO_UPLOAD.MAX_BYTES,
+				// The staging area holds the copy of the image, the decompressed image (an .xz grows a lot) and the converted file, and
+				// then the volume in the pool is made: several times the size of the image.
+				const room = importRoom(
+					found,
+					image.pool === "neo-iso"
+						? imageRecord(ctx.deps.db, input.source.from ?? box, found)
+						: null,
 				);
-				if (pool === "neo-vms") bytes = Math.max(bytes, unpacked);
-				else stagingBytes = unpacked;
+				convertBytes = Math.ceil(room.converted);
+				if (pool === "neo-vms") bytes = Math.max(bytes, room.all);
+				else stagingBytes = room.staging;
 			}
 		} else if (input.source.kind === "clone") {
 			const from = input.source.from;
@@ -505,19 +550,25 @@ async function startCreateClaimed(
 			unstage();
 			unimage();
 		};
-		const { opId: _opId, ...rest } = input;
+		// a job's parameters are kept: what the machine is given at its first start is not among them
+		const { opId: _, firstStart: __, ownIdentity: ___, ...rest } = input;
+		const uuid = randomUUID();
 		// What the job writes and reads is written down before it starts: a server that stops right after the start knows it.
 		const id = newJobId();
 		try {
 			noteImageCopies(ctx.deps.db, plan.records(id), ctx.deps.clock());
+			if (firstStart)
+				firstStarts?.expect({ machineUuid: uuid, box, ...firstStart.row });
 			const job = await ctx.services.jobs.start(
 				"machine.create",
 				{
 					...rest,
 					source: plan.source,
 					...boxNeed(box),
-					uuid: randomUUID(),
+					uuid,
+					...firstStart?.params,
 					reserveBytes: Math.ceil(bytes),
+					...(convertBytes !== undefined ? { convertBytes } : {}),
 					...(plan.copies.length > 0
 						? {
 								copies: plan.copies.map((c) =>
@@ -551,9 +602,10 @@ async function startCreateClaimed(
 				held?.();
 			});
 			release = null;
-			return { jobId: job.id };
+			return { jobId: job.id, firstUser: firstStart?.handOver };
 		} catch (error) {
 			dropImageCopies(ctx.deps.db, id, ctx.deps.clock());
+			firstStarts?.unexpect(uuid);
 			unreserve();
 			unspace();
 			throw error;
@@ -622,9 +674,12 @@ export const machinesRouter = router({
 			const machines = machinesOf(ctx);
 			const detail = await machines.get(input.name);
 			// a page that cannot tell that there is a second box still warns before the only copy is deleted
-			return machines.originals.get(detail.id)
-				? { ...detail, keptOriginal: true }
-				: detail;
+			const firstStart = ctx.services.firstStarts?.view(detail);
+			return {
+				...detail,
+				...(machines.originals.get(detail.id) ? { keptOriginal: true } : {}),
+				...(firstStart ? { firstStart } : {}),
+			};
 		}),
 
 	capacity: authedProcedure
@@ -671,6 +726,7 @@ export const machinesRouter = router({
 				.list({ active: true })
 				.find((j) => j.kind === "machine.move" && j.target === input.name);
 			if (running) return { jobId: running.id };
+			await machinesOf(ctx).assertSettled(input.name, "a move");
 			const started = await startMove(moves.deps, {
 				name: input.name,
 				to: input.to,
@@ -834,6 +890,19 @@ export const machinesRouter = router({
 			return machine;
 		}),
 
+	firstStart: router({
+		/** The owner ends the first start: the commands were run or are not wanted, or the machine does not get past it. */
+		done: authedProcedure
+			.input(MachineRefInput)
+			.output(Ok)
+			.mutation(async ({ ctx, input }) => {
+				const machine = await machinesOf(ctx).get(input.name);
+				await ctx.services.firstStarts?.done(machine);
+				auditMachine(ctx, "machine.first-start.done", input.name);
+				return { ok: true as const };
+			}),
+	}),
+
 	/** The colour of a machine, by its UUID, so a rename or a move keeps it. */
 	colour: router({
 		set: authedProcedure
@@ -910,6 +979,11 @@ export const machinesRouter = router({
 						`The web address of ${input.name} could not be removed (${error instanceof Error ? error.name : "error"})`,
 					);
 				}
+			}
+			// The CDs of its first start go with it, and what was known about where it came from.
+			if (gone) {
+				await ctx.services.firstStarts?.gone(gone);
+				forgetMachineOrigin(ctx.deps.db, gone.id);
 			}
 			// Its charts go with it (a machine made again with this UUID must not inherit them).
 			if (gone) ctx.services.vmMetrics?.forget(gone.id);
@@ -1098,8 +1172,17 @@ export const machinesRouter = router({
 			.output(Ok)
 			.mutation(async ({ ctx, input }) => {
 				const machines = machinesOf(ctx);
-				if (input.image)
+				if (input.image) {
+					if (input.image.pool === "neo-iso") assertNoSeed(input.image.volume);
 					await ctx.services.nas?.assertImageAvailable(input.image.pool);
+				}
+				if (ctx.services.firstStarts)
+					await assertDriveFree(
+						machines,
+						ctx.services.firstStarts,
+						input.name,
+						input.target ?? null,
+					);
 				// a file that is not whole on the machine's box is not put into a drive
 				if (input.image?.pool === "neo-iso") {
 					const box =
@@ -1143,6 +1226,7 @@ export const machinesRouter = router({
 			.output(Snapshot)
 			.mutation(async ({ ctx, input }) => {
 				const machines = machinesOf(ctx);
+				await machines.assertSettled(input.name, "a snapshot");
 				const snapshot = await machines.run(
 					input.name,
 					"snapshot",
@@ -1166,6 +1250,8 @@ export const machinesRouter = router({
 			.output(Ok)
 			.mutation(async ({ ctx, input }) => {
 				const machines = machinesOf(ctx);
+				if (input.safetySnapshot)
+					await machines.assertSettled(input.name, "a snapshot");
 				await machines.run(input.name, "revert", input.opId, async () => {
 					// a snapshot may bring a running machine back: like a start, not for the copy of an open move
 					const current = await machines.driver.get(input.name);

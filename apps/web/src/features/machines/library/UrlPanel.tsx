@@ -44,7 +44,7 @@ export function UrlPanel({
 }: {
 	/** The box whose library the file goes into; none means this server. */
 	box?: string;
-	onDone: () => void;
+	onDone: (name: string) => void;
 }) {
 	const [url, setUrl] = useState("");
 	const [name, setName] = useState("");
@@ -60,7 +60,7 @@ export function UrlPanel({
 	const { job } = useWatchJob(jobId, {
 		invalidate: [isoListKey],
 		onDone: (ended) => {
-			if (ended.state === "succeeded") onDone();
+			if (ended.state === "succeeded") onDone(name);
 		},
 	});
 

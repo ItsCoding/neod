@@ -2,10 +2,15 @@ import { randomUUID } from "node:crypto";
 import { vmOn } from "@neo/host";
 import {
 	type BoxId,
+	ImageFromDiskInput,
+	ImageFromDiskPlan,
+	ImageFromDiskPlanInput,
+	ImageFromDiskStarted,
 	ISO_UPLOAD,
 	IsoDownloadInput,
 	IsoImage,
 	IsoListInput,
+	IsoName,
 	IsoNameInput,
 	IsoUploadBeginInput,
 	IsoUploadBeginResult,
@@ -18,10 +23,29 @@ import {
 	NasMount,
 	NasSetting,
 	NeoError,
+	READY_SYSTEMS,
+	ReadyArch,
+	ReadyGetInput,
+	ReadyListInput,
+	type ReadySystemId,
+	ReadySystemView,
+	readyCheckText,
+	readyImageName,
 	StorageBrowseInput,
 } from "@neo/shared";
 import { z } from "zod";
 import type { Context } from "../context.js";
+import { imageFromDiskPlan } from "../images/identity.js";
+import { readySystem } from "../images/ready.js";
+import {
+	describeImage,
+	forgetImageRecord,
+	imageRecord,
+	machinesFromImages,
+	newestList,
+} from "../images/records.js";
+import { assertNoSeed } from "../images/seed-volumes.js";
+import { startImageFromDisk } from "../images/start-from-disk.js";
 import { vetDownloadUrl } from "../iso/download.js";
 import { listIsos } from "../iso/library.js";
 import { newJobId } from "../jobs/service.js";
@@ -52,7 +76,7 @@ function uploadsOf(ctx: Context) {
  */
 async function startAdd(
 	ctx: Context,
-	kind: "iso.upload" | "iso.download",
+	kind: "iso.upload" | "iso.download" | "image.from-disk",
 	params: Record<string, unknown>,
 	place: { box: BoxId; name: string },
 ) {
@@ -74,6 +98,58 @@ function assertNameFree(ctx: Context, box: BoxId, name: string): void {
 		throw imageRefusal(use, name, boxNameOf(ctx.services.boxes, box));
 }
 
+/** Refuses a name that the library has, or that a job is writing; what was said about an earlier file of that name is over then. */
+async function claimName(
+	ctx: Context,
+	{ box, name }: { box: BoxId; name: string },
+): Promise<void> {
+	assertNoSeed(name);
+	const taken =
+		(await vmOn(machinesOf(ctx).driver, box).volumes("neo-iso")).some(
+			(v) => v.name === name,
+		) ||
+		(["iso.download", "image.from-disk"] as const).some((kind) =>
+			ctx.services.jobs
+				.list({ active: true, kind })
+				.some((j) => j.target === name),
+		);
+	if (taken) throw new NeoError("CONFLICT", imageNameTaken(name));
+	assertNameFree(ctx, box, name);
+	forgetImage(ctx.deps.db, ctx.services.jobs, { box, name }, ctx.deps.clock());
+}
+
+/** Starts the job that fetches a file into the library as `name`; `what` says which file, and is the job's. */
+async function startDownload(
+	ctx: Context,
+	{ name, box = "local" }: { name: string; box?: BoxId | undefined },
+	what: Record<string, unknown>,
+) {
+	const machines = machinesOf(ctx);
+	const uploads = uploadsOf(ctx);
+	await claimName(ctx, { box, name });
+	// The file may not be larger than the library allows or than the disk has room for (staging plus the copy).
+	const room = (await machines.guard.headroom?.(box)) ?? ISO_UPLOAD.MAX_BYTES;
+	const maxBytes = Math.min(ISO_UPLOAD.MAX_BYTES, room);
+	if (maxBytes < 1)
+		throw new NeoError("CONFLICT", "Not enough free disk space for a download");
+	return startAdd(
+		ctx,
+		"iso.download",
+		{ ...what, dir: uploads.stagingDir, maxBytes },
+		{ box, name },
+	);
+}
+
+/** The processor of a box, as the ready systems know it. */
+async function readyArchOf(
+	ctx: Context,
+	box: BoxId,
+): Promise<ReadyArch | null> {
+	const { arch } = await vmOn(machinesOf(ctx).driver, box).capabilities();
+	const parsed = ReadyArch.safeParse(arch);
+	return parsed.success ? parsed.data : null;
+}
+
 function nasOf(ctx: Context) {
 	featureOn(ctx, "machines.iso-nas");
 	machinesOf(ctx);
@@ -90,6 +166,7 @@ export const isoRouter = router({
 		.output(z.array(IsoImage))
 		.query(async ({ ctx, input }) => {
 			const machines = machinesOf(ctx);
+			const madeFrom = machinesFromImages(ctx.deps.db, machines.list());
 			const libraryOf = async (box: BoxId): Promise<IsoImage[]> => {
 				const images =
 					// The library of a second box has no NAS images (the NAS stays on box 1 for now).
@@ -104,8 +181,21 @@ export const isoRouter = router({
 								machines.list().filter((m) => m.box === "local"),
 								await ctx.services.nas?.listOptions(),
 							);
-				// an image that is not whole says so
-				return images.map((image) => {
+				// what neod found in it, which machines came from it, and whether it is whole
+				return images.map((found) => {
+					const image = {
+						...describeImage(
+							found,
+							found.pool === "neo-iso"
+								? imageRecord(ctx.deps.db, box, {
+										name: found.name,
+										capacityBytes: found.sizeBytes,
+										mtime: found.addedAt,
+									})
+								: null,
+						),
+						usedBy: [...found.usedBy, ...madeFrom(box, found)],
+					};
 					if (image.pool !== "neo-iso") return image;
 					const use = imageUse(ctx.deps.db, ctx.services.jobs, {
 						box,
@@ -154,6 +244,7 @@ export const isoRouter = router({
 			.output(IsoUploadBeginResult)
 			.mutation(async ({ ctx, input }) => {
 				const box = input.box ?? "local";
+				assertNoSeed(input.name);
 				assertNameFree(ctx, box, input.name);
 				const result = await uploadsOf(ctx).begin(input);
 				// the name was free: what was said about an earlier copy of that name is over
@@ -229,6 +320,7 @@ export const isoRouter = router({
 					"INVALID",
 					"Images on the NAS are removed on the NAS",
 				);
+			assertNoSeed(input.name);
 			const box = input.box ?? "local";
 			const library = vmOn(machines.driver, box);
 			const use = imageUse(ctx.deps.db, ctx.services.jobs, {
@@ -277,6 +369,7 @@ export const isoRouter = router({
 				{ box, name: input.name },
 				ctx.deps.clock(),
 			);
+			forgetImageRecord(ctx.deps.db, { box, name: input.name });
 			auditMachine(ctx, "iso.delete", input.name);
 			return { ok: true as const };
 		}),
@@ -286,45 +379,117 @@ export const isoRouter = router({
 		.output(IsoUploadFinishResult)
 		.mutation(async ({ ctx, input }) => {
 			featureOn(ctx, "machines.iso-url");
-			const machines = machinesOf(ctx);
-			const uploads = uploadsOf(ctx);
+			machinesOf(ctx);
 			// An address the filter would refuse is refused now, with the reason; the job judges it again when it connects.
 			await vetDownloadUrl(input.url, input.allowLan);
-			const box = input.box ?? "local";
-			const taken =
-				(await vmOn(machines.driver, box).volumes("neo-iso")).some(
-					(v) => v.name === input.name,
-				) ||
-				ctx.services.jobs
-					.list({ active: true, kind: "iso.download" })
-					.some((j) => j.target === input.name);
-			if (taken) throw new NeoError("CONFLICT", imageNameTaken(input.name));
-			assertNameFree(ctx, box, input.name);
-			forgetImage(
-				ctx.deps.db,
-				ctx.services.jobs,
-				{ box, name: input.name },
-				ctx.deps.clock(),
-			);
-			// The file may not be larger than the library allows or than the disk has room for (staging plus the copy).
-			const room =
-				(await machines.guard.headroom?.(box)) ?? ISO_UPLOAD.MAX_BYTES;
-			const maxBytes = Math.min(ISO_UPLOAD.MAX_BYTES, room);
-			if (maxBytes < 1)
-				throw new NeoError(
-					"CONFLICT",
-					"Not enough free disk space for a download",
-				);
-			const job = await startAdd(
-				ctx,
-				"iso.download",
-				{ ...input, dir: uploads.stagingDir, maxBytes },
-				{ box, name: input.name },
-			);
+			const job = await startDownload(ctx, input, { ...input });
 			// The address can carry a token: only the image name goes into the audit trail.
 			auditMachine(ctx, "iso.download", input.name);
 			return { jobId: job.id };
 		}),
+
+	/** An image from a disk of a machine that is off. The disk itself stays as it is. */
+	/** What an image of this machine's disk holds, and what to run before it is made. */
+	fromDiskPlan: authedProcedure
+		.input(ImageFromDiskPlanInput)
+		.output(ImageFromDiskPlan)
+		.query(async ({ ctx, input }) => {
+			const { name, os } = await machinesOf(ctx).get(input.machine);
+			return imageFromDiskPlan(name, os.family);
+		}),
+	fromDisk: authedProcedure
+		.input(ImageFromDiskInput)
+		.output(ImageFromDiskStarted)
+		.mutation(async ({ ctx, input }) => {
+			const result = await startImageFromDisk(
+				ctx,
+				machinesOf(ctx),
+				input,
+				async (params, place) => {
+					await claimName(ctx, place);
+					return startAdd(ctx, "image.from-disk", params, place);
+				},
+			);
+			auditMachine(
+				ctx,
+				"iso.from-disk",
+				`${input.name} from ${input.machine} ${input.target}`,
+			);
+			return result;
+		}),
+
+	/** Ready systems: cloud images from their makers' servers. */
+	ready: router({
+		/** What the box can run; nothing is asked of a maker's server. */
+		list: authedProcedure
+			.input(ReadyListInput)
+			.output(z.array(ReadySystemView))
+			.query(async ({ ctx, input }) => {
+				featureOn(ctx, "machines.iso-url");
+				const box = input?.box ?? "local";
+				const arch = await readyArchOf(ctx, box);
+				if (!arch) return [];
+				const listDate = (system: ReadySystemId) => {
+					const at = newestList(ctx.deps.db, { system, arch });
+					return at === undefined
+						? null
+						: new Date(at).toISOString().slice(0, 10);
+				};
+				const volumes = await vmOn(machinesOf(ctx).driver, box).volumes(
+					"neo-iso",
+				);
+				const fetched = volumes
+					.flatMap((volume) => {
+						const record = imageRecord(ctx.deps.db, box, volume);
+						return record?.origin === "ready" ? [record] : [];
+					})
+					.sort((a, b) => b.checkedAt - a.checkedAt);
+				return READY_SYSTEMS.map((system) => ({
+					id: system.id,
+					label: system.label,
+					host: new URL(system.folder).hostname,
+					signed: system.signature !== null,
+					check: readyCheckText(system),
+					listDate: listDate(system.id),
+					have: fetched
+						.filter((record) => record.originRef === system.id)
+						.map(({ name, makerDate }) => ({ name, makerDate })),
+				}));
+			}),
+		/** Fetches the newest build into the library, under a name with today's day. */
+		get: authedProcedure
+			.input(ReadyGetInput)
+			.output(IsoUploadFinishResult.extend({ name: IsoName }))
+			.mutation(async ({ ctx, input }) => {
+				featureOn(ctx, "machines.iso-url");
+				const box = input.box ?? "local";
+				const arch = await readyArchOf(ctx, box);
+				if (!arch)
+					throw new NeoError(
+						"INVALID",
+						"There are no ready systems for the processor of this computer",
+					);
+				const day = new Date(ctx.deps.clock())
+					.toISOString()
+					.slice(0, 10)
+					.replaceAll("-", "");
+				const name = readyImageName(readySystem(input.id), arch, day);
+				const job = await startDownload(
+					ctx,
+					{ name, box },
+					{
+						ready: input.id,
+						arch,
+						name,
+						newest: newestList(ctx.deps.db, { system: input.id, arch }),
+						...(box === "local" ? {} : { box }),
+						origin: { kind: "ready", ref: input.id },
+					},
+				);
+				auditMachine(ctx, "iso.ready.get", name);
+				return { jobId: job.id, name };
+			}),
+	}),
 
 	nas: router({
 		get: authedProcedure

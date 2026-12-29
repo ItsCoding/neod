@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Machine, NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { startRig } from "../../test/start-rig.js";
 import { createVmSafety, type VmSafetyDeps } from "./vm-safety.js";
 
 const UUID = "6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a61";
@@ -610,3 +611,50 @@ describe("release", () => {
 		expect(r.log).toEqual([]);
 	});
 });
+
+describe.each([
+	["a snapshot", {}],
+	[
+		"a backup",
+		{ support: { ok: false, reason: "a raw disk" }, hasTarget: true },
+	],
+] as const)(
+	"going back to %s starts a machine with a disc from a share",
+	(_, over) => {
+		const back = async (disc: "closed" | "link") => {
+			const host = await startRig("web-vm", disc);
+			const r = rig(over as Parameters<typeof rig>[0]);
+			const { power } = r.deps.machines;
+			r.deps.machines.power = async (name, action, id) => {
+				if (action === "start") await host.vm.power(name, action);
+				await power(name, action, id);
+			};
+			const ref = await r.safety.take(machine(), RUN, signal);
+			const error = await r.safety.revert(machine(), ref, signal).then(
+				() => null,
+				(e: unknown) => e,
+			);
+			await host.done();
+			return { error, host };
+		};
+
+		test.skipIf(process.getuid?.() === 0)(
+			"whose folder neod may not look into",
+			async () => {
+				const { error, host } = await back("closed");
+				expect(error).toBeNull();
+				expect(host.starts()).toBe(1);
+				expect(host.log).toHaveLength(1);
+			},
+		);
+
+		test("but not one that is a link", async () => {
+			const { error, host } = await back("link");
+			expect(error).toMatchObject({
+				code: "INVALID",
+				message: expect.stringContaining("a.iso is a link"),
+			});
+			expect(host.starts()).toBe(0);
+		});
+	},
+);

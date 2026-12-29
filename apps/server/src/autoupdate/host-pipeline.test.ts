@@ -14,6 +14,7 @@ import {
 	workloadReason,
 } from "@neo/shared";
 import { describe, expect, test, vi } from "vitest";
+import { startRig } from "../../test/start-rig.js";
 import { underKernelHold } from "./attention.js";
 import {
 	createHostPipeline,
@@ -2181,5 +2182,44 @@ describe("security kernels", () => {
 			summary: `The host restarted, but it still runs kernel ${OLD}, not the new ${NEW}`,
 			level: "warn",
 		});
+	});
+});
+
+describe("a machine with a disc from a share is started again after the updates", () => {
+	const again = async (disc: "closed" | "link") => {
+		const host = await startRig("dev-debian-01", disc);
+		const t = rig({
+			rebootRequired: true,
+			overrides: { allowReboot: true },
+			running: ["dev-debian-01"],
+			abortDuringStop: true,
+		});
+		const { power } = t.deps.machines;
+		t.deps.machines.power = async (name, action) => {
+			if (action === "start") await host.vm.power(name, action);
+			await power(name, action);
+		};
+		try {
+			return { out: await t.go(), host };
+		} finally {
+			await host.done();
+		}
+	};
+
+	test.skipIf(process.getuid?.() === 0)(
+		"a disc that cannot be looked at does not leave it off",
+		async () => {
+			const { out, host } = await again("closed");
+			expect(host.starts()).toBe(1);
+			expect(host.log).toHaveLength(1);
+			expect(out.summary).toMatch(/started again: dev-debian-01/);
+		},
+	);
+
+	test("a disc that is a link does, and the run says so", async () => {
+		const { out, host } = await again("link");
+		expect(host.starts()).toBe(0);
+		expect(out.summary).not.toMatch(/started again: dev-debian-01/);
+		expect(out.summary).toContain("dev-debian-01");
 	});
 });
