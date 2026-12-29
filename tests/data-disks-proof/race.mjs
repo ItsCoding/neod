@@ -554,6 +554,20 @@ dmesg | grep -iE '${dev}|ext4' | tail -n 8`),
 		assert(!r.error);
 		waitState(ctx.vm, "stopped");
 	};
+	/** After an error and Stop using: the kernel refuses each mount until the restart, and so Use again fails. */
+	const failsAgain = () => {
+		const { vm } = ctx;
+		broken();
+		const dev = device();
+		stopUsing();
+		// held by another program: the drive is there with its file system
+		vm.sh(
+			`systemd-run --quiet --unit=proof-held python3 -I -c 'import os, time; os.open("/dev/${dev}", os.O_RDONLY | os.O_EXCL); print("held", flush=True); time.sleep(86400)'; for i in $(seq 50); do journalctl -u proof-held -o cat | grep -qx held && exit 0; sleep 0.1; done; exit 1`,
+		);
+		const r = vm.neodTry("mutate", "disk.data.retry", { slot: "disk1" });
+		group.note(`Use again: ${JSON.stringify(r)}`);
+		assert(r.error);
+	};
 	group.case("A18.0", "a data disk with files", () => {
 		Object.assign(ctx, startWith(group, "read-only", "plain"));
 		ctx.vm.sh(
@@ -596,15 +610,7 @@ dmesg | grep -iE '${dev}|ext4' | tail -n 8`),
 		"after an error and Stop using, Use again fails, for the drive takes no mount: it is shown as not connected, and comes by itself after a restart",
 		() => {
 			const { vm } = ctx;
-			broken();
-			const dev = device();
-			stopUsing();
-			// held by another program: the drive is there with its file system, and the kernel refuses each mount until the restart
-			vm.sh(
-				`systemd-run --quiet --unit=proof-held python3 -I -c 'import os, time; os.open("/dev/${dev}", os.O_RDONLY | os.O_EXCL); print("held", flush=True); time.sleep(86400)'; for i in $(seq 50); do journalctl -u proof-held -o cat | grep -qx held && exit 0; sleep 0.1; done; exit 1`,
-			);
-			const r = vm.neodTry("mutate", "disk.data.retry", { slot: "disk1" });
-			group.note(`Use again: ${JSON.stringify(r)}`);
+			failsAgain();
 			pause(5000);
 			const disk = listed(vm);
 			group.note(`neod: ${JSON.stringify(disk).slice(0, 500)}`);
@@ -625,6 +631,29 @@ dmesg | grep -iE '${dev}|ext4' | tail -n 8`),
 			assert.equal(unit.trim(), "enabled", "the system connects it again");
 			assert.equal(after, "ready", "it comes by itself after a restart");
 			works("after a restart");
+		},
+		{ needs: ["A18.0"] },
+	);
+	group.case(
+		"A18.4",
+		"Stop using a disk that is not connected: a restart leaves it alone, and Use again brings it back",
+		() => {
+			const { vm } = ctx;
+			failsAgain();
+			waitState(vm, "failed");
+			stopUsing();
+			vm.reboot();
+			vm.waitNeod();
+			pause(45_000);
+			const state = listed(vm).state;
+			group.note(`after a restart, with the drive fine: ${state}`);
+			assert.equal(state, "stopped", "a restart leaves it alone");
+			assert.notEqual(vm.try(`mountpoint -q ${PLACE}`).code, 0, "not mounted");
+			vm.neod("mutate", "disk.data.retry", { slot: "disk1" });
+			works("after Use again");
+			vm.reboot();
+			vm.waitNeod();
+			works("and after one more restart");
 		},
 		{ needs: ["A18.0"] },
 	);
