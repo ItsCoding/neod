@@ -427,7 +427,7 @@ describe("a move that cannot be settled", () => {
 				await rig.docker.containerAction(c.id, "remove");
 		const [note] = rig.moves.notes.list();
 		if (!note) throw new Error("no open move");
-		rig.moves.notes.put({ ...note, ran: true, fresh: [] });
+		rig.moves.notes.put({ ...note, ran: true, fresh: [], unsure: false });
 		const next = rig.again();
 		await next.h.jobs.startup();
 		expect((await next.moves.endOpen(rig.row())).uses).toEqual(["system"]);
@@ -442,6 +442,9 @@ describe("a move that cannot be settled", () => {
 	test("does not hold the app for ever: it ends, both copies stay on the list or in use, and the app can be used", async () => {
 		// the database ran on its new place, so the other containers have to follow, and Compose does not do it
 		await cutAt(3, false);
+		// as if neod had still seen that no old container was started meanwhile
+		const [note] = rig.moves.notes.list();
+		if (note) rig.moves.notes.put({ ...note, unsure: false });
 		const db = (await rig.containers()).find((c) => c.service === "db");
 		await rig.docker.containerAction(db?.id ?? "", "start");
 		await rig.docker.containerAction(db?.id ?? "", "stop");

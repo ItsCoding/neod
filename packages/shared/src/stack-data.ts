@@ -166,6 +166,15 @@ export const StackDataView = z.strictObject({
 	openMove: z.boolean(),
 	/** New data was to go to a disk neod does not have any more: a place has to be chosen again. */
 	placeGone: z.boolean(),
+	/** Why the data the app uses now is not at hand, or null: the app waits for that disk. */
+	away: z.string().nullable(),
+	/**
+	 * While it is away: the other copy the app can go on with when the owner wants that (`useOther`), and since when that one is left as it
+	 * is. `older`: neod knows that it is the older one. Null when there is none that can be reached for each piece.
+	 */
+	other: z
+		.object({ placeName: z.string(), at: z.number(), older: z.boolean() })
+		.nullable(),
 });
 export type StackDataView = z.infer<typeof StackDataView>;
 

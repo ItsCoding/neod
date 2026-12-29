@@ -18,6 +18,7 @@ import {
 	UNUSED,
 	useStackData,
 } from "@/features/docker/data/queries";
+import { UseOtherDialog } from "@/features/docker/data/UseOtherDialog";
 import { formatSize, formatWhen } from "@/features/docker/format";
 import { hasChoice, placeText } from "@/features/machines/places";
 import { useHostInfo } from "@/lib/host";
@@ -40,6 +41,7 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 	});
 	const [moving, setMoving] = useState(asked);
 	const [ending, setEnding] = useState(false);
+	const [goingOn, setGoingOn] = useState(false);
 	const [deleting, setDeleting] = useState<OldCopy | null>(null);
 	const [job, setJob] = useState<{ id: string; copy: string } | null>(null);
 	useCopyDeletion(job?.id ?? null, () => setJob(null));
@@ -87,6 +89,9 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 						<span>{where}</span>
 						{later ? <span>{later}</span> : null}
 						{lost && !view.openMove ? <span>{view.blocked}</span> : null}
+						{view.away && !lost && !view.openMove ? (
+							<span>{`${stack.name} waits for its data: ${view.away}`}</span>
+						) : null}
 					</div>
 					{hasChoice(places) ? (
 						<div className="lrow-trail">
@@ -110,6 +115,28 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 						</div>
 						<Button size="sm" onClick={() => setEnding(true)}>
 							End the open move…
+						</Button>
+					</div>
+				) : null}
+				{view.other && !view.openMove ? (
+					<div className="lrow data-old">
+						<Tile icon="archive" />
+						<div className="name-2">
+							<b>There is another copy</b>
+							<span>
+								{`On ${view.other.placeName}${view.other.older ? ", older than the data the app waits for" : ", which may be older"}`}
+							</span>
+						</div>
+						<Button
+							size="sm"
+							disabledReason={
+								view.running
+									? `${stack.name} is running. Stop it first`
+									: undefined
+							}
+							onClick={() => setGoingOn(true)}
+						>
+							Go on with it…
 						</Button>
 					</div>
 				) : null}
@@ -144,7 +171,9 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 										: placeText(copy.place, places),
 									copy.bytes === null ? null : formatSize(copy.bytes),
 									`${COPY_WORDS[copy.why].past} ${formatWhen(copy.at, Date.now(), timeZone)}`,
-									copy.ran && RAN_WORDS[copy.ran].line,
+									copy.ran
+										? RAN_WORDS[copy.ran].line
+										: copy.why === "tried" && "this copy may be the newer one",
 								]
 									.filter(Boolean)
 									.join(" · ")}
@@ -178,6 +207,14 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 			</div>
 			{ending ? (
 				<EndMoveDialog name={stack.name} onClose={() => setEnding(false)} />
+			) : null}
+			{goingOn && view.other ? (
+				<UseOtherDialog
+					name={stack.name}
+					other={view.other}
+					timeZone={timeZone}
+					onClose={() => setGoingOn(false)}
+				/>
 			) : null}
 			{moving ? (
 				<MoveDataDialog

@@ -72,6 +72,14 @@ When the app has run on its new place and Docker then has another volume by that
 the app and keeps both copies; the job or neod's log names the volume. Remove the app's containers and that volume. neod tries again by
 itself, five times a minute apart; after that the move is ended (see below), and you deploy the app.
 
+**Docker can start an app that is off.** A container with `restart: always` that was stopped is started by Docker itself when Docker starts:
+after a power cut, a restart of the server or an update of Docker. That also goes for an app you had stopped, or neod for a move. Until the
+switch is done only the old place can be written to that way, and neod looks at Docker's start times: when the app ran there in between, the
+move is given up and the app keeps its old place, also when the disk of that place is away then. When Docker cannot tell, or the power went
+during the switch, neod compares both copies once more. The app is off for that, about as long as the first check took. Are they not the
+same, or can they not be compared, it goes back to the old place. Only when the disk of the old place is away by then does the app stay on
+the new one without that check: the job, neod's log and the Storage tab then say that the copy left there may be the newer one.
+
 **After a power cut** neod looks at the move when it starts, starts what ran before and waits up to five minutes for it. When the cut came
 while Docker was replacing a container of the app, its container may keep a name with 12 characters in front, like `0123456789ab_app-db-1`.
 The app runs with its data, and the next deploy that makes the container again gives it its usual name. Should a service stay down, press
@@ -111,6 +119,13 @@ has it. A copy on a disk neod does not know any more can only be **taken off the
 The app does not start and says which disk it waits for; it starts when the disk is back. Docker makes no empty folder in its place. While
 the app runs or waits, the disk cannot be stopped, ejected or forgotten. Forgetting a disk with data of an app that is off names the app
 and asks for `--yes`.
+
+The Storage tab says what the app waits for. When there is another whole copy of all its data on a disk that can be reached, **Go on with
+it…** lets the app use that one. neod says whether it is the older one. Nothing is deleted: the data on the disk that is away stays on the
+list, as what may be newer. **There is no way back from this**: neod cannot switch the app to that data again, also when the disk is back
+five minutes later, and does not bring the two together. If the disk may come back, wait for it. The parts of the app can be copies of
+different days, when you moved them one by one; the day neod names is the oldest. A folder that still lies in the project folder is not
+offered that way, nor is a copy that may be half made.
 
 If the disk is **broken for good**, the app goes on waiting: neod does not start it empty. The way out is to delete it and restore it:
 

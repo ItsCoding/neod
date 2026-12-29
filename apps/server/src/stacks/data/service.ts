@@ -128,6 +128,73 @@ export class StackData {
 		return this.moves.endOpen(this.row(name));
 	}
 
+	/**
+	 * What the app waits for, and the copies it can go on with instead: one that can be reached for each piece that is away, the newest, and
+	 * all at one place. Not a folder in the project folder: the compose file names that one itself. And not one that may be half made: of a
+	 * move that was ended in the middle only a copy neod knows the app to have run on, or to have run after.
+	 */
+	private async otherOf(
+		row: StackRow,
+		at: Situation | null,
+	): Promise<{ away: string | null; copies: OldRow[] }> {
+		let away: string | null = null;
+		const copies: OldRow[] = [];
+		const volumes = at ? await this.moves.deps.docker.volumes() : [];
+		const reach = async (o: OldRow) => {
+			if (o.volume === null) return false;
+			if (
+				o.why !== "moved" &&
+				o.why !== "unused" &&
+				(o.why !== "tried" || o.ran === null)
+			)
+				return false;
+			if (!this.moves.knows(o) || (await this.moves.awayText([o])) !== null)
+				return false;
+			if (o.path !== null) return (await this.moves.onDisk(o.path)) !== false;
+			const there = volumes.find((v) => v.name === o.volume);
+			return there ? isRight(there, { path: null, project: row.name }) : false;
+		};
+		let all = true;
+		for (const { piece, at: end } of at?.pieces ?? []) {
+			const why = await this.moves.awayText([end]);
+			if (why === null) continue;
+			away ??= why;
+			const olds = this.store
+				.olds()
+				.filter((o) => o.stackId === row.id && o.item === piece.id)
+				.sort((a, b) => b.at - a.at);
+			let found: OldRow | null = null;
+			for (const o of olds)
+				if (!found && (await reach(o)) && !(await this.usedStill(o))) found = o;
+			if (found) copies.push(found);
+			else all = false;
+		}
+		const one = copies.every(
+			(o) => o.place === copies[0]?.place && o.disk === copies[0]?.disk,
+		);
+		return { away, copies: all && one ? copies : [] };
+	}
+
+	/** The owner lets the app go on with the other copy while the disk with its data is away. Nothing is deleted, and nothing is started. */
+	async useOther(name: string): Promise<{ place: StackDataPlace }> {
+		const row = this.row(name);
+		const at = isElsewhere(row) ? null : this.moves.situation(row);
+		const { away, copies } = await this.otherOf(row, at);
+		const [first] = copies;
+		if (!at || away === null)
+			throw new NeoError(
+				"CONFLICT",
+				`The data ${row.name} uses now can be reached, so it stays on it`,
+			);
+		if (!first)
+			throw new NeoError(
+				"CONFLICT",
+				`There is no other copy of all data of ${row.name} that neod can reach`,
+			);
+		await this.moves.useOther(row, at, copies);
+		return { place: first.place };
+	}
+
 	/** For each old copy of an app: whether it may be the last one that can be reached, and why neod does not delete it now. */
 	private async standing(
 		row: StackRow,
@@ -190,6 +257,10 @@ export class StackData {
 		const open = this.moves.unsettled(row.id);
 		const standing = await this.standing(row);
 		const lost = this.otherDisk(row);
+		const { away, copies } = await this.otherOf(row, open ? null : at).catch(
+			() => ({ away: null, copies: [] as OldRow[] }),
+		);
+		const [first] = copies;
 		return {
 			place: this.store.place(row.id),
 			places: isElsewhere(row) ? [] : places,
@@ -227,6 +298,14 @@ export class StackData {
 						: null,
 			openMove: open !== null && !busy?.jobId,
 			placeGone: !this.moves.knows(this.store.newData(row.id)),
+			away,
+			other: first
+				? {
+						placeName: this.moves.nameOf(first.place, first.disk),
+						at: Math.min(...copies.map((o) => o.at)),
+						older: copies.every((o) => o.why !== "tried" || o.ran === "inUse"),
+					}
+				: null,
 		};
 	}
 
