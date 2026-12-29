@@ -87,6 +87,8 @@ update-grub 2>&1 | tail -n 1; systemctl daemon-reload`,
 			vm.sh(`mkdir -p /srv/proof-export; chmod 0777 /srv/proof-export
 echo '/srv/proof-export 10.0.2.15(rw,sync,no_root_squash,no_subtree_check)' >/etc/exports
 systemctl enable --now nfs-server; exportfs -ra`);
+			// the preparation has started neod again
+			vm.waitNeod();
 			vm.neod("mutate", "storage.mounts.add", {
 				spec: {
 					name: "proofshare",
