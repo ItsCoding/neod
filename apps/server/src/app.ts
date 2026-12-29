@@ -1408,7 +1408,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					...(data?.usedBy(slot) ?? []),
 				]),
 			],
-			keptOn: async (slot) => (await data?.keptOn(slot)) ?? [],
+			// also those that are off and have a folder of the owner's own there
+			keptOn: async (slot) => [
+				...new Set([
+					...(await mounts.usersOfDisk(slot, () => true)),
+					...((await data?.keptOn(slot)) ?? []),
+				]),
+			],
 		};
 		const watch = new NasWatch({
 			gates,
