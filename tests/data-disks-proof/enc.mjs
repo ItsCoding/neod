@@ -736,6 +736,9 @@ echo '/export 10.0.2.15(rw,sync,root_squash,no_subtree_check)' >/etc/exports; sy
 				"the copy on the share is encrypted",
 			);
 			// docs/disk.md, "Putting the header of a disk back", with nothing left on this system
+			// this disk still opens, so neod would connect it again under the stop by hand: it is told first
+			vm.neod("mutate", "disk.data.stop", { slot: "disk1" });
+			waitState(vm, "stopped");
 			vm.sh(`systemctl stop srv-disks-disk1.mount neo-data-disk-open@disk1.service
 dd if=/dev/urandom of=${part} bs=1M count=16 conv=fsync,notrunc status=none
 rm ${KEYS}/disk1.header; sudo -u neo cp '${copy}' /tmp/copy`);
@@ -748,6 +751,8 @@ rm ${KEYS}/disk1.header; sudo -u neo cp '${copy}' /tmp/copy`);
 			vm.sh(
 				`cryptsetup luksHeaderRestore --batch-mode ${part} --header-backup-file /root/disk1.header; systemctl start srv-disks-disk1.mount`,
 			);
+			if (listed(vm).state !== "ready")
+				vm.neod("mutate", "disk.data.retry", { slot: "disk1" });
 			waitState(vm, "ready");
 			assert.equal(vm.sh(`cat ${PLACE}/proof.txt`), "of the owner");
 			const again = vm.ssh("sudo neo disks header-backup disk1", { ok: true });
