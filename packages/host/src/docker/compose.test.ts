@@ -261,6 +261,33 @@ describe("the runner", () => {
 		]);
 	});
 
+	test("up can do what comes before the start alone: nothing is made anew that is as it should be, and it waits for nothing", async () => {
+		const calls: string[][] = [];
+		const { spawn } = streamingSpawn(calls, 0);
+		const r = createComposeRunner(
+			createDockerCli(async () => ({ code: 0, stdout: "", stderr: "" }), spawn),
+		);
+		await r.up(project, {
+			pull: "never",
+			build: false,
+			createOnly: true,
+			wait: true,
+			waitTimeoutS: 90,
+			services: ["web"],
+			onLine: () => {},
+		});
+		expect(calls[0]?.slice(calls[0].indexOf("up"))).toEqual([
+			"up",
+			"--detach",
+			"--remove-orphans",
+			"--pull",
+			"never",
+			"--no-start",
+			"--",
+			"web",
+		]);
+	});
+
 	test("up makes every container again when their layers are gone, started or not", async () => {
 		const calls: string[][] = [];
 		const { spawn } = streamingSpawn(calls, 0);

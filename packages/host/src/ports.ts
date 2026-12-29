@@ -1548,6 +1548,11 @@ export interface ComposeRunner {
 			noBuild?: boolean;
 			/** Every container is made anew and none is started (`--no-start --force-recreate`). It waits for nothing. */
 			noStart?: boolean;
+			/**
+			 * What `up` does before it starts anything, and no more (`--no-start`): a container that is as the model says stays as it is,
+			 * running or not, and one that is too many goes. It waits for nothing.
+			 */
+			createOnly?: boolean;
 			/** Every container is made anew, also one that is as the model says (its layers are gone). Anonymous volumes go over. */
 			recreate?: boolean;
 			onLine(line: string): void;
@@ -1714,10 +1719,9 @@ export interface DockerDriver {
 		partial?: boolean;
 	}): Promise<ContainerRecord[]>;
 	container(id: string): Promise<ContainerRecord | null>;
-	/** `discard` is a `remove` without force: it fails for one that runs. Neither takes the unnamed volumes with it. */
 	containerAction(
 		id: string,
-		action: "start" | "stop" | "restart" | "kill" | "remove" | "discard",
+		action: "start" | "stop" | "restart" | "kill" | "remove",
 	): Promise<void>;
 	stats(): Promise<ContainerStats[]>;
 	images(): Promise<ImageRecord[]>;

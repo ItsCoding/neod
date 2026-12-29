@@ -4,16 +4,17 @@ import { stackDataId } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
 import {
 	APP,
+	APP_COMPOSE,
 	type DataRig,
 	dataRig,
 	fill,
-	startOther,
 } from "../../stacks/data/rig.js";
 import { opId } from "../../stacks/test-support.js";
 
-// What a power cut leaves of the containers a move makes. Docker may keep the description of a new one and lose its writable layer: it
-// cannot be started then. And Compose replaces a container in steps: the new one is made as `<12 hex>_<name>`, the old one is removed, the new one gets the name. A
-// power cut between two of them leaves two containers of one service, or one with an odd name, and Compose itself does not put that right.
+// What a power cut leaves of the containers a move makes. Compose replaces a container in steps: the new one is made as
+// `<first 12 of the old one's id>_<name>`, the old one is removed, the new one gets the name. A cut between two of them leaves two
+// containers of one service, the old one half removed perhaps, or one with an odd name. Compose removes the old one of two, but does not
+// start the new one in the same `up`: neod has it do what comes before the start first. neod itself removes none of them.
 
 const DATA = stackDataId("volume", "data");
 const FILES = stackDataId("folder", "files");
@@ -28,8 +29,8 @@ afterEach(async () => {
 });
 const folder = () =>
 	join(rig.h.service.layoutOf(rig.row()).projectDir, "files");
-async function app() {
-	rig = await dataRig();
+async function app(compose = APP_COMPOSE) {
+	rig = await dataRig({ compose });
 	mkdirSync(folder(), { recursive: true });
 	writeFileSync(join(folder(), "a.txt"), "a");
 	fill(rig, { [`${APP}_data`]: "rows", [folder()]: "pictures" });
@@ -46,9 +47,14 @@ const act = async (action: string) => {
 	return rig.h.jobs.get(jobId);
 };
 
-/** Cuts the server and Compose after the `n`th step by which a container is replaced. Null when there were fewer. */
-async function cutAt(n: number, falls: boolean): Promise<string | null> {
-	await app();
+/** Cuts the server and Compose after the `n`th step by which a container is replaced, or after that one. Null when there is none. */
+async function cutAt(
+	n: number | string,
+	falls: boolean,
+	{ compose, before }: { compose?: string; before?: () => Promise<void> } = {},
+): Promise<string | null> {
+	await app(compose);
+	await before?.();
 	let steps = 0;
 	let ups = 0;
 	let dead = false;
@@ -71,8 +77,9 @@ async function cutAt(n: number, falls: boolean): Promise<string | null> {
 		return answer;
 	});
 	rig.docker.replacing.at = (step, service) => {
-		if (++steps !== n) return Promise.resolve();
-		where = `${step} ${service}, up ${ups}`;
+		const now = `${step} ${service}, up ${ups}`;
+		if (++steps !== n && now !== n) return Promise.resolve();
+		where = now;
 		dead = true;
 		over();
 		return never;
@@ -89,22 +96,36 @@ const settle = async () => {
 	return next;
 };
 
+/** The services that run, by name: a container may keep the odd name. */
+const running = async () =>
+	(await rig.containers())
+		.filter((c) => c.state === "running")
+		.map((c) => c.service)
+		.sort();
+
 describe("a cut while Compose replaces a container", () => {
 	for (const falls of [false, true])
-		test(`${falls ? "on the way back too" : "on the way there"}: after one look the app runs with all of its containers and data`, async () => {
+		test(`${falls ? "on the way back too" : "on the way there"}: after two looks at most the app runs with all of its containers and data`, async () => {
 			const seen: string[] = [];
 			for (let n = 1; ; n += 1) {
 				const where = await cutAt(n, falls);
 				if (where === null) break;
 				seen.push(where);
-				await settle();
-				expect(rig.moves.notes.list(), where).toEqual([]);
-				expect(await names(), where).toEqual(RUNNING);
+				const next = await settle();
+				let looks = 1;
+				while (rig.moves.notes.list().length > 0 && looks < 5) {
+					rig.h.now.value += 60_000;
+					await next.moves.recover();
+					looks += 1;
+				}
+				expect(looks, where).toBeLessThanOrEqual(2);
+				expect(rig.h.service.busyByName().has(APP), where).toBe(false);
+				expect(await running(), where).toEqual(["db", "idle", "web"]);
+				expect(await rig.containers(), where).toHaveLength(3);
 				expect(await rig.contentOf("db", DB), where).toBe("rows");
 				expect(await rig.contentOf("web", "/srv/files"), where).toBe(
 					"pictures",
 				);
-				expect(rig.h.service.busyByName().has(APP), where).toBe(false);
 				expect(rig.both(), where).toBe(false);
 				await rig.dispose();
 			}
@@ -114,7 +135,7 @@ describe("a cut while Compose replaces a container", () => {
 
 	test("one that ran on the new place under the odd name: the rest follows it, and what the app wrote stays", async () => {
 		await cutAt(2, false);
-		// Compose started what was left, as a neod without this did
+		// someone started what was left
 		const layout = rig.h.service.layoutOf(rig.row());
 		expect(layout.override).toBeTruthy();
 		for (const c of await rig.containers())
@@ -131,149 +152,135 @@ describe("a cut while Compose replaces a container", () => {
 	});
 });
 
-describe("a new container whose writable layer the cut took", () => {
-	const lost = async (...services: string[]) => {
-		for (const c of await rig.containers())
-			if (services.includes(c.service ?? "") && c.state === "created")
-				rig.docker.layerless.add(c.id);
+// What real cuts leave: the last container Compose replaces is there twice, and all others are on their places already. Nothing has to be
+// made anew then, and the `up` that removes the old one of the two does not start the new one.
+describe("two containers of one service, and every other one in its place", () => {
+	const LAST = APP_COMPOSE.replace("  idle:", "  worker:").replace(
+		"\nvolumes:",
+		"\n    volumes:\n      - /cache\nvolumes:",
+	);
+	const cut = async (back: boolean, before?: () => Promise<void>) => {
+		const at = `create worker, up ${back ? 3 : 1}`;
+		expect(await cutAt(at, back, { compose: LAST, before })).toBe(at);
+		expect(await services()).toEqual(["db", "web", "worker", "worker"]);
 	};
-	/** The server is cut as soon as the app is to start on its new place (`back`: on its old one again). */
-	const cutBeforeStart = async (back: boolean) => {
-		await app();
-		let ups = 0;
-		let dead = false;
-		let over: () => void = () => {};
-		const isOver = new Promise<void>((r) => {
-			over = r;
+	const services = async () =>
+		(await rig.containers()).map((c) => c.service).sort();
+	const service = async (name: string) =>
+		(await rig.containers()).filter((c) => c.service === name);
+	/** One look, and what it asked of Compose and of the containers. */
+	const look = async (fails = false) => {
+		const asked: string[] = [];
+		const next = rig.again(async (name, go, args) => {
+			if (name === "containerAction") asked.push(String(args[1]));
+			if (name !== "compose.up") return go();
+			const o = args[1] as {
+				createOnly?: boolean;
+				noStart?: boolean;
+				pull: string;
+				services?: string[];
+			};
+			const how = o.createOnly ? "create" : o.noStart ? "anew" : "up";
+			asked.push([how, o.pull, ...(o.services ?? [])].join(" "));
+			if (fails && o.createOnly) throw new Error("Docker is busy");
+			return go();
 		});
-		const server = rig.again(async (name, next) => {
-			if (dead) return new Promise(() => {});
-			if (name === "compose.up" && ++ups === (back ? 4 : 2)) {
-				dead = true;
-				over();
-				return new Promise(() => {});
-			}
-			const answer = await next();
-			if (back && name === "compose.up" && ups === 2) {
-				const db = (await rig.containers()).find((c) => c.service === "db");
-				await rig.docker.containerAction(db?.id ?? "", "stop");
-			}
-			return answer;
-		});
-		void rig.move({}, server);
-		await isOver;
-		expect(await names()).toEqual(
-			RUNNING.map((x) => x.replace("running", "created")),
-		);
+		await next.h.jobs.startup();
+		await next.moves.recover();
+		return asked;
 	};
 
 	for (const back of [false, true])
-		for (const which of [["web"], ["db", "web", "idle"]])
-			test(`${which.join(", ")} on the ${back ? "old" : "new"} place: made anew, and the app runs`, async () => {
-				await cutBeforeStart(back);
-				await lost(...which);
-				await settle();
-				expect(rig.moves.notes.list()).toEqual([]);
-				expect(await names()).toEqual(RUNNING);
-				expect(await rig.contentOf("db", DB)).toBe("rows");
-				expect(await rig.mountOf("db", DB)).toBe(
-					back
-						? `${APP}_data`
-						: rig.moves.store.rows(rig.row().id).find((r) => r.item === DATA)
-								?.volume,
-				);
+		test(`on the way ${back ? "back" : "there"}: after one look all of them run, and the unnamed volume is the same one`, async () => {
+			let cache: string | null = null;
+			await cut(back, async () => {
+				cache = await rig.mountOf("worker", "/cache");
+				rig.docker.dataTrees.set(cache ?? "", {
+					files: 1,
+					bytes: 3,
+					content: "warm",
+				});
 			});
-
-	test("one that runs and one that had run stay as they are, and so does one of another project", async () => {
-		await startOtherCreated();
-		const other = (await rig.docker.containers({ project: "other", all: true }))
-			.map((c) => c.id)
-			.sort();
-		const [db, idle] = await Promise.all(
-			["db", "idle"].map(async (service) => {
-				const c = (await rig.containers()).find((x) => x.service === service);
-				await rig.docker.containerAction(c?.id ?? "", "start");
-				return c?.id;
-			}),
-		);
-		await rig.docker.containerAction(idle ?? "", "stop");
-		await lost("web");
-		await settle();
-		const now = await rig.containers();
-		expect(now.map((c) => c.id)).toEqual(expect.arrayContaining([db, idle]));
-		expect(await names()).toEqual(RUNNING);
-		expect(
-			(await rig.docker.containers({ project: "other", all: true }))
-				.map((c) => `${c.id} ${c.state}`)
-				.sort(),
-		).toEqual(other.map((id) => `${id} created`));
-	});
-	const startOtherCreated = async () => {
-		await cutBeforeStart(false);
-		await startOther(rig, "services:\n  x:\n    image: busybox:1.36\n", true);
-	};
-
-	test("one that starts between the look and the removal is not removed, and nothing else is touched", async () => {
-		await cutBeforeStart(false);
-		const web = (await rig.containers()).find((c) => c.service === "web")?.id;
-		const calls: string[] = [];
-		const next = rig.again(async (name, go, args) => {
-			if (name === "containerAction") {
-				calls.push(String(args[1]));
-				if (args[0] === web)
-					await rig.docker.containerAction(web ?? "", "start");
-			}
-			return go();
+			const left = (await rig.containers()).map((c) => c.id);
+			const asked = await look();
+			expect(rig.moves.notes.list()).toEqual([]);
+			expect(rig.h.service.busyByName().has(APP)).toBe(false);
+			expect(await running()).toEqual(["db", "web", "worker"]);
+			// neod itself removes and starts none, and nothing is made anew: only the old one of the two is gone
+			expect(asked).toEqual(["create never", "up never"]);
+			const now = (await rig.containers()).map((c) => c.id);
+			expect(now).toHaveLength(3);
+			expect(left).toEqual(expect.arrayContaining(now));
+			// the new one was kept, under the name Compose gave it for the time between
+			expect((await service("worker")).map((c) => c.name)).toEqual([
+				expect.stringMatching(/^[0-9a-f]{12}_shop-worker-1$/),
+			]);
+			expect(cache).toMatch(/^[0-9a-f]{64}$/);
+			expect(await rig.mountOf("worker", "/cache")).toBe(cache);
+			expect(await rig.contentOf("worker", "/cache")).toBe("warm");
+			expect(await rig.contentOf("db", DB)).toBe("rows");
+			expect(await rig.contentOf("web", "/srv/files")).toBe("pictures");
+			expect(rig.both()).toBe(false);
 		});
-		await next.h.jobs.startup();
-		await next.moves.recover();
-		// never the removal with force
-		expect(new Set(calls)).toEqual(new Set(["discard"]));
-		expect((await rig.containers()).some((c) => c.id === web)).toBe(true);
-		expect(rig.errors.join()).toContain("was not removed");
+
+	test("a service that was off is neither started nor made again, and only those that ran are asked for", async () => {
+		await cut(false, async () => {
+			const [web] = await service("web");
+			await rig.docker.containerAction(web?.id ?? "", "stop");
+		});
+		const [web] = await service("web");
+		expect(await look()).toEqual([
+			"create never db",
+			"create never worker",
+			"up never db",
+			"up never worker",
+		]);
+		expect(await running()).toEqual(["db", "worker"]);
+		expect((await service("web")).map((c) => [c.id, c.startedAt])).toEqual([
+			[web?.id, null],
+		]);
+	});
+
+	test("when the first pass fails, the second is made all the same, and Start brings up what is still down", async () => {
+		await cut(false);
+		expect(await look(true)).toEqual(["create never", "up never"]);
+		expect(rig.errors.join()).toContain("before the start");
 		expect(rig.moves.notes.list()).toEqual([]);
-		expect(await names()).toEqual(RUNNING);
+		expect(await running()).toEqual(["db", "web"]);
+		expect((await act("start"))?.state).toBe("succeeded");
+		expect(await running()).toEqual(["db", "web", "worker"]);
 	});
 
-	test("one that alone has the unnamed volume of the container it replaced is made anew by Compose, which hands it on", async () => {
-		await cutBeforeStart(false);
-		const web = (await rig.containers()).find((c) => c.service === "web");
-		const unnamed = "a".repeat(64);
-		const { containers, container } = rig.docker;
-		const withIt = <T extends { id: string } | null>(c: T): T =>
-			c && c.id === web?.id
-				? {
-						...c,
-						mounts: [
-							...(web?.mounts ?? []),
-							{
-								type: "volume",
-								source: "/x",
-								target: "/cache",
-								rw: true,
-								volume: unnamed,
-							},
-						],
-					}
-				: c;
-		rig.docker.containers = async (o) =>
-			(await containers.call(rig.docker, o)).map(withIt);
-		rig.docker.container = async (id) =>
-			withIt(await container.call(rig.docker, id));
-		await lost("web");
-		const removed: unknown[] = [];
-		const next = rig.again(async (name, go, args) => {
-			if (name === "containerAction") removed.push(args[0]);
-			return go();
-		});
-		await next.h.jobs.startup();
-		await next.moves.recover();
-		expect(removed).not.toContain(web?.id);
+	test("when neod has just had all of them made anew, there is no first pass", async () => {
+		await cutAt("rename idle, up 1", false);
+		expect(await look()).toEqual(["anew never", "up never"]);
 		expect(await names()).toEqual(RUNNING);
 	});
 });
 
 describe("a move that cannot be settled", () => {
+	test("when Compose leaves the containers down, it ends after one look on its new place, and Start brings the app up", async () => {
+		// all are made for the new place, none has run
+		await cutAt(9, false);
+		expect(await names()).toEqual(
+			RUNNING.map((x) => x.replace("running", "created")),
+		);
+		const next = rig.again(async (name, go) =>
+			name === "compose.up" ? undefined : go(),
+		);
+		await next.h.jobs.startup();
+		await next.moves.recover();
+		expect(rig.moves.notes.list()).toEqual([]);
+		expect(await running()).toEqual([]);
+		expect(rig.said.join()).toContain("did not come up as before");
+		expect(rig.h.service.busyByName().has(APP)).toBe(false);
+		expect((await act("start"))?.state).toBe("succeeded");
+		expect(await names()).toEqual(RUNNING);
+		expect(await rig.contentOf("db", DB)).toBe("rows");
+		expect(await rig.contentOf("web", "/srv/files")).toBe("pictures");
+		expect(rig.docker.dataTrees.get(`${APP}_data`)?.content).toBe("rows");
+	});
+
 	test("does not hold the app for ever: it ends, both copies stay on the list or in use, and the app can be used", async () => {
 		// the database ran on its new place, so the other containers have to follow, and Compose does not do it
 		await cutAt(3, false);
