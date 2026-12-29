@@ -66,6 +66,7 @@ const setup = (
 	blocked: () => string | null = () => null,
 	/** The host of an earlier neod over the same database: what a restart finds. */
 	mock = createMockHelper({ usbStick: true, dataStepMs: 0 }),
+	closeMs?: number,
 ) => {
 	const calls: string[] = [];
 	const helper = {
@@ -96,6 +97,7 @@ const setup = (
 		log: (line) => lines.push(line),
 		onError: (what, error) => lines.push(`${what}: ${String(error)}`),
 		blocked,
+		closeMs,
 	});
 	return { disks, jobs, helper, mock, calls };
 };
@@ -1611,11 +1613,12 @@ describe("a disk that goes and comes back", () => {
 		const letGo = vi.fn(async (slot: string) => {
 			s.calls.push(`letGo ${slot}`);
 		});
+		let closes = false;
 		s.disks.registerUser({
 			kind: "app",
 			usedBy: async () => [],
 			letGo: async () => {
-				throw new Error("does not close");
+				if (!closes) throw new Error("does not close");
 			},
 		});
 		s.disks.registerUser({ kind: "app", usedBy: async () => [], letGo });
@@ -1630,6 +1633,7 @@ describe("a disk that goes and comes back", () => {
 		);
 		expect(lines.join()).toContain("the disk at disk1 is still open");
 		f.as = null;
+		closes = true;
 		s.calls.length = 0;
 		await s.disks.stop("disk1");
 		expect(s.calls.indexOf("letGo disk1")).toBeLessThan(
@@ -1969,6 +1973,81 @@ describe("taking a disk out of use", () => {
 		expect(await stateOf(s)).toBe("stopped");
 		await s.disks.refresh();
 		expect(dataDiskAttention(s.disks.seenNow(), new Map())).toEqual([]);
+	});
+
+	describe("something of neod does not close what it has open", () => {
+		const OPEN =
+			/may still have something open on the disk Archive, so nothing was changed/;
+		const held = async (
+			encryptedSystem: boolean,
+			letGo: () => Promise<void>,
+		) => {
+			const s = setup(
+				{},
+				undefined,
+				createMockHelper({ usbStick: true, dataStepMs: 0, encryptedSystem }),
+				30,
+			);
+			await done(s, await erase(s, STICK, "Archive"));
+			const user = { letGo };
+			s.disks.registerUser({
+				kind: "drop",
+				usedBy: async () => [],
+				letGo: () => user.letGo(),
+			});
+			const drive = await driveOf(s, STICK);
+			s.calls.length = 0;
+			return {
+				s,
+				user,
+				eject: () =>
+					s.disks.eject({
+						slot: "disk1",
+						driveId: STICK,
+						expect: driveLayoutDigest(drive),
+					}),
+			};
+		};
+		const never = () => new Promise<void>(() => {});
+
+		test.each([
+			["never ends", never],
+			["fails", () => Promise.reject(new Error("does not close"))],
+		])(
+			"it %s: a disk that is not encrypted stays connected, and can be stopped later",
+			async (_how, letGo) => {
+				const { s, user, eject } = await held(false, letGo);
+				// the unmount would work all the same: a process with a view of its own keeps the files open unseen
+				await expect(s.disks.stop("disk1")).rejects.toThrow(OPEN);
+				await expect(eject()).rejects.toThrow(OPEN);
+				expect(s.calls).not.toContain("datadisk.stop");
+				expect(s.calls).not.toContain("datadisk.eject");
+				expect(await stateOf(s)).toBe("ready");
+				await s.disks.retry("disk1");
+				user.letGo = async () => {};
+				await s.disks.stop("disk1");
+				expect(await stateOf(s)).toBe("stopped");
+			},
+		);
+
+		test("an encrypted disk is asked for all the same: it cannot be closed while anything has it open", async () => {
+			const { s } = await held(true, never);
+			await s.disks.stop("disk1");
+			expect(await stateOf(s)).toBe("stopped");
+			// and it is used again without an end of that wait
+			await s.disks.retry("disk1");
+			expect(await stateOf(s)).toBe("ready");
+			expect(lines.join()).toContain("the disk at disk1 is still open");
+		});
+
+		test("the loop goes on too", async () => {
+			const { s } = await held(false, never);
+			await s.mock.call("datadisk.stop", { slot: "disk1" });
+			await s.disks.refresh();
+			s.calls.length = 0;
+			await s.disks.refresh();
+			expect(s.calls).toContain("datadisk.status");
+		});
 	});
 
 	test("a stop that did not work leaves the disk as it was", async () => {

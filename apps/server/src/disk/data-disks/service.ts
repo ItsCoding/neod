@@ -137,6 +137,8 @@ const NO_DISK = "There is no disk there";
 const UNFINISHED = "neod has not finished setting up this disk";
 /** How often the state of the disks is read. */
 const LOOK_MS = 30_000;
+/** How long what has a disk open may take to close it. */
+const CLOSE_MS = 30_000;
 
 export interface DataDisksDeps {
 	store: DataDiskStore;
@@ -149,6 +151,8 @@ export interface DataDisksDeps {
 	blocked?: () => string | null;
 	/** The share that gets a copy of the header of an encrypted disk, or null. */
 	headerShare: () => MountName | null;
+	/** Default `CLOSE_MS`. */
+	closeMs?: number;
 }
 
 export class DataDisks {
@@ -293,14 +297,35 @@ export class DataDisks {
 		}
 	}
 
-	/** Has everything of neod close what it has open on the disk of a place. One that cannot does not stop the others. */
-	private async closedBy(slot: DataSlot): Promise<void> {
-		for (const user of this.users)
-			await user
-				.letGo?.(slot)
-				.catch((error) =>
-					this.deps.onError(`the disk at ${slot} is still open`, error),
-				);
+	/**
+	 * Has everything of neod close what it has open on the disk of a place, and waits for that only so long. One that cannot does not
+	 * stop the others. False: one of them may still have the disk open.
+	 */
+	private async closedBy(slot: DataSlot): Promise<boolean> {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const late = new Promise<never>((_, reject) => {
+			timer = setTimeout(
+				() => reject(new Error("it did not close in time")),
+				this.deps.closeMs ?? CLOSE_MS,
+			);
+		});
+		late.catch(() => {});
+		try {
+			const closed = await Promise.all(
+				[...this.users].map((user) =>
+					Promise.race([user.letGo?.(slot), late]).then(
+						() => true,
+						(error) => {
+							this.deps.onError(`the disk at ${slot} is still open`, error);
+							return false;
+						},
+					),
+				),
+			);
+			return closed.every(Boolean);
+		} finally {
+			clearTimeout(timer);
+		}
 	}
 
 	private async noteUsed(slot: DataSlot): Promise<void> {
@@ -1000,7 +1025,13 @@ export class DataDisks {
 		let wasMounted = false;
 		try {
 			const at = await this.requireOwnUnit(row);
-			await this.closedBy(slot);
+			// The helper sees that an encrypted disk is still open: its volume does not close then. It does not see it of any other: Drop's
+			// file process has a view of its own of the folder, so the unmount works and the drive would be switched off under it.
+			if (!(await this.closedBy(slot)) && !row.encrypted)
+				throw new NeoError(
+					"CONFLICT",
+					`neod may still have something open on the disk ${row.name}, so nothing was changed. Try again in a few minutes`,
+				);
 			wasMounted = at?.mounted === true;
 			return await work();
 		} catch (error) {
