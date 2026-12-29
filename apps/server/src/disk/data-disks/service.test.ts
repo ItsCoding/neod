@@ -620,8 +620,11 @@ describe("an encrypted disk", () => {
 		await done(s, await erase(s, SPARE, "Archive"));
 		const part = (await driveOf(s, SPARE)).partitions[0]?.path ?? "";
 		db.delete(dataDisk).run();
-		for (const again of [s.disks.mayUseAgain, s.disks.useAgain])
-			await expect(again.call(s.disks, "disk1", part)).rejects.toThrow(
+		for (const again of [
+			() => s.disks.mayUseAgain("disk1", part),
+			() => s.disks.useAgain("disk1", part),
+		])
+			await expect(again()).rejects.toThrow(
 				"neod has no record of. sudo neo disks list says",
 			);
 		expect((await s.disks.list()).leftovers).toEqual([

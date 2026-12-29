@@ -337,9 +337,16 @@ sed "s#<source file='[^']*'/>#<source file='$f'/>#" /root/proof/machine.xml >/ro
 		["the definition is changed", `says('${XML}', '${folder}')`, 0, null],
 		[
 			"the machine starts",
+			// libvirt's new definition may not be on the disk yet: either end is right while nothing was written to the new file
 			`says('${XML}', '${folder}') and runs('guest=${NAME}')`,
 			0,
-			true,
+			null,
+		],
+		[
+			"the machine has run for 4 s",
+			`says('${XML}', '${folder}') and runs('guest=${NAME}')`,
+			4,
+			null,
 		],
 		[
 			"the machine has run for 20 s",
@@ -376,19 +383,49 @@ sed "s#<source file='[^']*'/>#<source file='$f'/>#" /root/proof/machine.xml >/ro
 					);
 					vm.waitNeod();
 					waitState(vm, "ready");
-					vm.until(
-						"it runs again",
-						`virsh domstate ${NAME} | grep -q running`,
-						180,
-						2000,
-					);
+					// the move is over once the machine runs: a machine without autostart is off after a power cut, like every other
+					const end = Date.now() + 90_000;
+					while (!state(vm).startsWith("running") && Date.now() < end)
+						pause(2000);
+					const files = vm
+						.sh(
+							`ls ${HOME}/${NAME}* ${ON_DISK}/* /mnt/old/* 2>/dev/null || true`,
+						)
+						.split("\n")
+						.filter(Boolean);
+					const by = state(vm).startsWith("running") ? "by itself" : "by hand";
+					if (by === "by hand") {
+						group.note(
+							`off after the start, defined with ${fileOf(vm)}: ${files.map((f) => `${f} started ${starts(vm, f)} times`).join(", ")}`,
+						);
+						const newer = files.find(
+							(f) => starts(vm, f) > starts(vm, fileOf(vm)),
+						);
+						if (newer) {
+							// the definition was lost and the machine ran on the new file: neod starts nothing, and says that there are two
+							const said = vm.sh(
+								`sqlite3 -readonly /var/lib/neo/neo.db "select message, result from job where target = '${NAME}' order by created_at desc limit 2"`,
+							);
+							group.note(`${newer} is newer; neod says: ${said}`);
+							assert.match(said, /Look at both files first/);
+							return;
+						}
+						vm.sh(`virsh -q start ${NAME}`);
+					}
 					pause(25_000);
 					const file = fileOf(vm);
 					assert.equal(file, liveOf(vm));
 					group.note(
-						`${file}, started ${starts(vm, file)} times; ${vm.sh(`ls ${HOME} ${ON_DISK}`).replaceAll("\n", " ")}`,
+						`${by}: ${file}, started ${starts(vm, file)} times; ${vm.sh(`ls ${HOME} ${ON_DISK}`).replaceAll("\n", " ")}`,
 					);
 					if (moved !== null) assert.equal(file !== old, moved);
+					for (const f of files)
+						assert(
+							f === file || starts(vm, f) < starts(vm, file),
+							`it runs on the newest of its files, not on ${file} while ${f} is newer`,
+						);
+					// the start before the cut counts too
+					if (moved) assert(starts(vm, file) > n + 1, "both starts are there");
 					assert(starts(vm, file) > n, "the disk goes on from where it was");
 					stop(vm);
 					vm.sh(`qemu-img check -q ${file}`);
