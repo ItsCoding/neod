@@ -421,6 +421,7 @@ function uploadsOnly() {
 	const files = {
 		maxUploadBytes: 1_000,
 		avoidFrom: () => {},
+		fenceDisks: () => {},
 		upload: async (input: { stream: Readable; name: string }) => {
 			reached.release();
 			let size = 0;
