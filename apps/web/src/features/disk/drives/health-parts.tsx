@@ -1,4 +1,5 @@
 import {
+	BOX_AWAY_WORDS,
 	DRIVE_HEALTH_LABEL,
 	type DriveHealth,
 	type DriveHealthList,
@@ -275,7 +276,7 @@ export function DriveTiles({
 					<em>
 						{away.why === "offline"
 							? "the box is off"
-							: "the box is being updated"}
+							: `the box is ${BOX_AWAY_WORDS[away.why]}`}
 					</em>
 				) : readAt !== null ? (
 					<em>{`last read ${whenText(readAt, timeZone).replace(/^on /, "")}`}</em>

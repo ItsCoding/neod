@@ -1,4 +1,4 @@
-import { type DriveHealthView, diskUseHref } from "@neo/shared";
+import { BOX_AWAY_WORDS, type DriveHealthView, diskUseHref } from "@neo/shared";
 import { type MouseEvent, useState } from "react";
 import { Icon } from "@/components/icons";
 import { isPlainClick, NavLink } from "@/components/shell/nav";
@@ -100,7 +100,7 @@ export function DriveSheet({
 	const leaving = (event: MouseEvent) => {
 		if (isPlainClick(event)) onLeave();
 	};
-	const offline = `${box.name} is ${box.away?.why === "updating" ? "being updated" : "offline"}`;
+	const offline = `${box.name} is ${BOX_AWAY_WORDS[box.away?.why ?? "offline"]}`;
 	return (
 		<Dialog
 			open

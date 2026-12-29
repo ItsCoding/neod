@@ -128,7 +128,12 @@ function make(opts: { boxes?: boolean } = {}) {
 		if (scripted instanceof Error) throw scripted;
 		return typeof scripted === "function" ? scripted() : scripted;
 	};
-	const link = { value: "online" as BoxView["link"], there: true, raw: false };
+	const link = {
+		value: "online" as BoxView["link"],
+		update: undefined as BoxView["update"],
+		there: true,
+		raw: false,
+	};
 	const listeners: Array<() => void> = [];
 	const errors: string[] = [];
 	const service = new DriveHealthService({
@@ -154,6 +159,7 @@ function make(opts: { boxes?: boolean } = {}) {
 											name: "box-2",
 											color: "teal" as const,
 											link: link.value,
+											update: link.update,
 										},
 									]
 								: []),
@@ -854,6 +860,11 @@ describe("box-2", () => {
 
 		t.link.value = "mismatch";
 		expect(t.service.list().boxes[1]?.away?.why).toBe("updating");
+		t.link.update = { step: "failed", message: "The installer failed" };
+		expect(t.service.list().boxes[1]?.away?.why).toBe("old");
+		await expect(
+			t.service.check("box-0123abcd", t.key("nvme0n1", "box-0123abcd")),
+		).rejects.toThrow(/box-2 .*could not be updated/);
 
 		t.link.value = "online";
 		for (const listener of t.listeners) listener();
