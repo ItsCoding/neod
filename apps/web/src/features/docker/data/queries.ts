@@ -25,6 +25,8 @@ export const useStackData = (name: string, on = true) =>
 		queryFn: () => trpcClient.stacks.data.get.query({ name }),
 		enabled: on,
 		retry: false,
+		// nothing tells how far a comparison is
+		refetchInterval: (query) => (query.state.data?.comparing ? 5000 : false),
 	});
 
 /** The disks apps' data can lie on; nothing to choose from (one place, or no answer) is an empty list. */

@@ -95,6 +95,7 @@ const view = (over: Partial<StackDataView> = {}): StackDataView => ({
 	jobId: null,
 	blocked: null,
 	openMove: false,
+	comparing: null,
 	placeGone: false,
 	away: null,
 	other: null,
@@ -521,6 +522,23 @@ it("an open move can be ended: nothing is deleted, and both places are named", a
 	expect(
 		await screen.findByText(/uses System disk; on the list: Films/),
 	).toBeTruthy();
+});
+
+it("a comparison after a cut shows how far it is, and ending the move says what happens then", async () => {
+	mocks.get.mockResolvedValue(
+		view({
+			openMove: true,
+			blocked: "neod compares both copies.",
+			comparing: { percent: 43 },
+		}),
+	);
+	show();
+	expect(await screen.findByText("43 % compared")).toBeTruthy();
+	await userEvent
+		.setup()
+		.click(screen.getByRole("button", { name: "End the open move…" }));
+	const dialog = await screen.findByRole("dialog");
+	expect(dialog.textContent).toContain("shop goes back to its old place");
 });
 
 it("a copy that may be newer and is not taken is named, also before the owner says yes", async () => {

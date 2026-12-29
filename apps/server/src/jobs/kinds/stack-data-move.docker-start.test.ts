@@ -421,6 +421,7 @@ describe("the old disk goes away before the copies can be compared again", () =>
 		const job = await rig.move({ to: "system" });
 		expect(job?.state).toBe("succeeded");
 		expect(job?.message).toContain("may be the newer one");
+		expect(job?.message).toContain("no way back");
 		expect(rig.said.join()).toContain("may be the newer one");
 		expect(olds()).toEqual(["disk1 tried null", "disk1 tried null"]);
 	});
@@ -431,6 +432,8 @@ describe("the old disk goes away before the copies can be compared again", () =>
 		lose();
 		await settle();
 		expect(rig.said.join()).toContain("may be the newer one");
+		expect(rig.said.join()).toContain("no way back");
+		expect(rig.said.join()).not.toContain("compares both copies");
 		expect(olds()).toEqual(["disk1 tried null", "disk1 tried null"]);
 	});
 });
@@ -486,6 +489,25 @@ test("a note of a version that did not write down how the containers were: compa
 	expect(olds()).toEqual(["disk1 unused null", "disk1 unused null"]);
 });
 
+test("such a note, and a container on the old place that was started later than the move: the app wrote there", async () => {
+	await app(true, true);
+	await cutAt("remake", "system");
+	const [note] = rig.moves.notes.list();
+	if (!note) throw new Error("no open move");
+	const { rest: _, unsure: __, chosen: ___, ...older } = note;
+	const starts = (await rig.containers()).map((c) => c.startedAt ?? 0);
+	rig.moves.notes.put({ ...older, since: Math.max(...starts) } as never);
+	expect(await dockerStarts()).toContain("db");
+	for (const c of await rig.containers())
+		if (c.state === "running") await rig.docker.containerAction(c.id, "stop");
+	rig.disks.disk1.state = "missing" as never;
+	await settle();
+	expect(rig.moves.store.rows(rig.row().id).map((r) => r.place)).toEqual([
+		"disk1",
+		"disk1",
+	]);
+});
+
 const dataService = () =>
 	new StackData({
 		moves: rig.moves,
@@ -529,6 +551,114 @@ describe("an app went on in doubt, and then the disk it is on dies", () => {
 		}
 		const { other } = await dataService().view(APP);
 		expect(other?.skipped).toMatch(/may be newer.*whether it is complete/);
+	});
+});
+
+describe("the comparison after a cut", () => {
+	/** A server whose comparisons do what `run` does. */
+	const comparing = (
+		run: (spec: {
+			signal?: AbortSignal;
+			onLine: (line: string) => void;
+		}) => Promise<unknown> | null,
+	) =>
+		rig.again(async (name, next, args) => {
+			const spec = args[0] as { args?: string[] } | undefined;
+			if (name !== "runOnce" || !spec?.args?.includes("compare")) return next();
+			return run(args[0] as never) ?? next();
+		});
+
+	for (const off of [true, false])
+		for (const { onDisk, to, from } of ways)
+			test(`the owner ends it, for an app that was ${off ? "off" : "running"}: it goes back to ${from}, and the copy stays`, async () => {
+				await app(off, onDisk);
+				const source = await at("db", DB);
+				await cutAt("remove web", to);
+				let reached: () => void = () => {};
+				const isReached = new Promise<void>((r) => {
+					reached = r;
+				});
+				const server = comparing(
+					({ signal, onLine }) =>
+						new Promise((_, fail) => {
+							const bytes = rig.moves.notes.list()[0]?.items[0]?.bytes;
+							onLine(JSON.stringify({ event: "progress", files: 1, bytes }));
+							signal?.addEventListener("abort", () => fail(signal.reason));
+							reached();
+						}),
+				);
+				const data = new StackData({
+					moves: server.moves,
+					sizes: async () => ({}),
+					system: async () => null,
+				});
+				await server.h.jobs.startup();
+				const settled = server.moves.recover();
+				await isReached;
+				const view = await data.view(APP);
+				expect(view.openMove).toBe(true);
+				expect(view.comparing?.percent).toBeGreaterThan(0);
+				expect(view.blocked).toContain("compares both copies once more");
+				expect(await data.endMove(APP)).toEqual({ uses: [from], listed: [to] });
+				await settled;
+				expect(rig.moves.notes.list()).toEqual([]);
+				expect(await at("db", DB)).toBe(source);
+				expect(olds()).toEqual([`${to} unused null`, `${to} unused null`]);
+				expect((await rig.containers()).map((c) => c.state)).toEqual(
+					Array(3).fill(off ? "created" : "running"),
+				);
+				expect((await data.view(APP)).comparing).toBeNull();
+			});
+
+	test("the owner ends it when the disk of the old place has gone meanwhile: it stays on the new one, and that is what is said", async () => {
+		await app(true, true);
+		await cutAt("remove web", "system");
+		let ended: Promise<unknown> = Promise.resolve();
+		const server = comparing(
+			({ signal }) =>
+				new Promise((_, fail) => {
+					signal?.addEventListener("abort", () => fail(signal.reason));
+					rig.disks.disk1.state = "missing" as never;
+					ended = server.moves.endOpen(rig.row());
+				}),
+		);
+		await server.h.jobs.startup();
+		await server.moves.recover();
+		expect(await ended).toEqual({ uses: ["system"], listed: ["disk1"] });
+		expect(olds()).toEqual(["disk1 tried null", "disk1 tried null"]);
+	});
+
+	test("something else ends it twice: it is begun anew, and the third one tells", async () => {
+		await app(true, false);
+		await cutAt("remove web", "disk1");
+		let compares = 0;
+		const server = comparing(() =>
+			++compares <= 2 ? Promise.resolve({ code: 137 }) : null,
+		);
+		await server.h.jobs.startup();
+		for (const open of [1, 1, 0]) {
+			await server.moves.recover();
+			expect(rig.moves.notes.list()).toHaveLength(open);
+		}
+		expect(olds()).toEqual(["system moved null", "system moved null"]);
+		expect(
+			rig.said.filter((s) => s.includes("compares both copies")),
+		).toHaveLength(1);
+	});
+
+	test("something else ends it each time: after the third one it goes back", async () => {
+		await app(true, false);
+		await cutAt("remove web", "disk1");
+		let compares = 0;
+		const server = comparing(() => {
+			compares += 1;
+			return Promise.resolve({ code: 137 });
+		});
+		await server.h.jobs.startup();
+		for (let i = 0; i < 4; i += 1) await server.moves.recover();
+		expect(compares).toBe(3);
+		expect(rig.moves.notes.list()).toEqual([]);
+		expect(olds()).toEqual(["disk1 unused null", "disk1 unused null"]);
 	});
 });
 

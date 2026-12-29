@@ -236,6 +236,24 @@ export const SETTLING =
 export const OPEN_MOVE =
 	"A move of this app's data was not finished, and this version of neod cannot read how far it got. End the open move on its Storage tab first";
 
+/** The owner ended the move while its copies were compared again (`endOpen`). */
+const ENDED = new NeoError("CONFLICT", "The move was ended");
+
+/** How often a comparison after a cut is begun anew when something ended it, before that counts as "cannot be compared". */
+const COMPARE_TRIES = 3;
+/** One of those. It is no try of the settling itself: at the end of those the app would stay where it is. */
+class ComparisonCut extends NeoError {}
+
+/** A comparison after a cut, for the Storage tab and for who ends the move. */
+interface Comparing {
+	stackId: string;
+	percent: number | null;
+	/** Stops it. Answers once it is decided which place the app gets. */
+	end(): Promise<{ uses: StackDataPlace[]; listed: StackDataPlace[] }>;
+}
+
+type Compared = "same" | "different" | "failed" | "open" | "ended";
+
 /** The end of a sentence about what the owner can do while a move is still tried. */
 const GOES_ON = `. neod tries again every minute, ${SETTLE_TRIES} times in all, and goes on once that is done`;
 
@@ -301,6 +319,10 @@ export class DataMoves {
 	/** How often a move could not be settled since neod started. */
 	private readonly failed = new Map<string, number>();
 	private readonly diskRows: DataDiskStore;
+	/** By the id of the move. */
+	private readonly comparing = new Map<string, Comparing>();
+	/** How often the comparison of a move was ended by something else. */
+	private readonly comparisonsCut = new Map<string, number>();
 
 	constructor(readonly deps: DataMovesDeps) {
 		this.notes = new MoveNotes(
@@ -341,8 +363,19 @@ export class DataMoves {
 	 * started, stopped, deployed, restored and deleted.
 	 */
 	unsettled(stackId: string): string | null {
-		if (this.openFor(stackId)) return SETTLING;
+		const open = this.openFor(stackId);
+		if (open)
+			return this.comparisonOf(stackId)
+				? `A move of the data of ${open.stack} was cut off, and neod compares both copies once more. ${open.stack} stays off until that is done, or until you end the move on its Storage tab`
+				: SETTLING;
 		return this.unreadable(stackId).length > 0 ? OPEN_MOVE : null;
+	}
+
+	/** How far the comparison after a cut is; null when there is none. */
+	comparisonOf(stackId: string): { percent: number | null } | null {
+		for (const c of this.comparing.values())
+			if (c.stackId === stackId) return { percent: c.percent };
+		return null;
 	}
 
 	/** The apps with a move that is not settled. `held`: something works on it this moment; else the app may still be deleted. */
@@ -403,7 +436,8 @@ export class DataMoves {
 	/**
 	 * The owner ends a move nothing works on. Nothing is deleted and no container is touched: the app keeps the place its containers have
 	 * now, for a start by hand would run them there. Where they do not tell, it is the new one when the app ran on it, else the one the
-	 * override names. The other one goes on the list, with what is known of where the app ran.
+	 * override names. The other one goes on the list, with what is known of where the app ran. While both copies are compared after a cut that
+	 * is stopped, and the app goes back to its old place, where nothing can be missing; `settle` sees to that.
 	 */
 	async endOpen(
 		row: StackRow,
@@ -415,6 +449,8 @@ export class DataMoves {
 		if (!note && raw.length === 0)
 			throw conflict(`There is no open move of the data of ${row.name}`);
 		if (!note) return this.end(row, note, raw);
+		const comparing = this.comparing.get(note.jobId);
+		if (comparing) return comparing.end();
 		if (this.working.has(note.jobId)) throw conflict(busyText("data-move"));
 		// while Docker is asked nothing else settles it, which would write the note again
 		this.working.add(note.jobId);
@@ -1014,12 +1050,13 @@ export class DataMoves {
 	/**
 	 * For a move nobody can tell of whether the app wrote to one of its places while its containers were replaced (`unsure`), and that has not
 	 * started on the place it is to use: compares both copies again. The app is off for that. `different`: the place it is to use lacks
-	 * something. `failed`: both are there, and could not be compared. `open`: the other one cannot be reached, or somebody started the app.
+	 * something. `failed`: both are there, and could not be compared. `cut`: the comparison was ended before it could tell, by Docker or by
+	 * hand. `ended`: by the owner. `open`: the other one cannot be reached, or somebody started the app.
 	 */
 	async compareAgain(
 		note: DataMoveNote,
 		run: Omit<CopyRun, "jobId">,
-	): Promise<{ how: "same" | "different" | "failed" | "open"; why: string }> {
+	): Promise<{ how: Compared | "cut"; why: string }> {
 		const rest = [...(note.rest ?? []), ...note.seen];
 		const ran = async () =>
 			(await this.containers(note.stack)).some(
@@ -1044,6 +1081,7 @@ export class DataMoves {
 				: end.place === "system"
 					? lookAtFolder(end.path) !== "missing"
 					: (await this.onDisk(end.path)) !== false;
+		let compared = 0;
 		try {
 			for (const { from, to, there: copied, ...item } of note.items) {
 				if (!to) continue;
@@ -1067,22 +1105,111 @@ export class DataMoves {
 							how: "open",
 							why: `${pieceName(item)} on ${this.nameOf(end.place, end.disk)} is gone`,
 						};
+				const before = compared;
 				await this.deps.copier.compare(dataEnd(from), dataEnd(to), {
 					...run,
+					onProgress: ({ files, bytes }) =>
+						run.onProgress?.({ files, bytes: before + bytes }),
 					jobId: note.jobId,
 				});
+				compared += item.bytes;
 			}
 			return { how: "same", why: "" };
 		} catch (error) {
+			const ended = run.signal?.aborted && run.signal.reason === ENDED;
 			// neod stops: the next start looks at it anew
-			run.signal?.throwIfAborted();
+			if (!ended) run.signal?.throwIfAborted();
 			if (await ran()) return started;
-			const different =
-				error instanceof CopyRefused && error.reason === "different";
+			if (ended) return { how: "ended", why: messageOf(ENDED) };
+			const reason = error instanceof CopyRefused ? error.reason : "no-answer";
 			return {
-				how: different ? "different" : "failed",
+				how:
+					reason === "different"
+						? "different"
+						: reason === "no-answer"
+							? "cut"
+							: "failed",
 				why: messageOf(error),
 			};
+		}
+	}
+
+	/**
+	 * `compareAgain` while a move is settled. It can take hours and holds the app for that, so the owner can end it. Ended by something else it
+	 * throws and is begun anew, some times. `isNew`: which place the app gets by the outcome.
+	 */
+	private async compareSettling(
+		row: StackRow,
+		note: DataMoveNote,
+		opts: { own?: boolean; signal?: AbortSignal },
+		log: (line: string) => void,
+		isNew: (how: Compared) => boolean,
+	): Promise<Compared> {
+		const total = note.items.reduce(
+			(sum, i) => sum + (i.there ? i.bytes : 0),
+			0,
+		);
+		const stop = new AbortController();
+		let tell: (how: Compared) => void = () => {};
+		let fail: (error: unknown) => void = () => {};
+		const outcome = new Promise<Compared>((done, no) => {
+			tell = done;
+			fail = no;
+		});
+		// nobody may wait for it
+		outcome.catch(() => {});
+		const state: Comparing = {
+			stackId: row.id,
+			percent: null,
+			end: async () => {
+				stop.abort(ENDED);
+				const now = isNew(await outcome);
+				const olds = [...new Set(note.items.map((i) => i.from.place))];
+				return now
+					? { uses: [note.to], listed: olds }
+					: { uses: olds, listed: [note.to] };
+			},
+		};
+		const cuts = this.comparisonsCut.get(note.jobId) ?? 0;
+		this.comparing.set(note.jobId, state);
+		this.deps.stacks.touch(row.name);
+		try {
+			let { how, why } = await this.compareAgain(note, {
+				log,
+				signal: AbortSignal.any([
+					stop.signal,
+					...(opts.signal ? [opts.signal] : []),
+				]),
+				onProgress: ({ bytes }) => {
+					state.percent =
+						total > 0 ? Math.min(100, Math.floor((100 * bytes) / total)) : null;
+				},
+			});
+			if (why) log(why);
+			if (how === "cut") {
+				if (!opts.own && cuts + 1 < COMPARE_TRIES) {
+					this.comparisonsCut.set(note.jobId, cuts + 1);
+					throw new ComparisonCut(
+						"UNAVAILABLE",
+						`The comparison of both copies was stopped before its end: ${why}`,
+					);
+				}
+				how = "failed";
+			}
+			this.comparisonsCut.delete(note.jobId);
+			// its disk went away meanwhile: then the app cannot go there
+			if (
+				how === "ended" &&
+				(await this.awayText(note.items.map((i) => i.from)))
+			)
+				how = "open";
+			tell(how);
+			return how;
+		} catch (error) {
+			fail(error);
+			throw error;
+		} finally {
+			this.comparing.delete(note.jobId);
 		}
 	}
 
@@ -1104,7 +1231,10 @@ export class DataMoves {
 			);
 	}
 
-	/** Whether the app wrote to its old place since it was off for the move. Without `rest` only one that runs there tells. */
+	/**
+	 * Whether the app wrote to its old place since it was off for the move. Without `rest` a start that is later than the move tells; that there
+	 * is none says nothing, for the clock may have been set back.
+	 */
 	private wroteOld(
 		note: DataMoveNote,
 		now: readonly ContainerRecord[],
@@ -1112,7 +1242,9 @@ export class DataMoves {
 		return now.some(
 			(c) =>
 				note.items.some((i) => hasMounted(c, i.from)) &&
-				(note.rest ? startedSince(c, note.rest) : runs(c)),
+				(note.rest
+					? startedSince(c, note.rest)
+					: runs(c) || (c.startedAt ?? 0) > note.since),
 		);
 	}
 
@@ -1641,23 +1773,32 @@ export class DataMoves {
 			remade = newAway === null;
 		}
 		if (note.unsure && !ran) {
-			if (newAway && !(await oldAway())) return this.goBack(note, now);
-			if (!opts.own)
-				this.deps.say(
-					row.name,
-					`The move of the data of ${row.name} was cut off while it was switched. neod compares both copies once more; ${row.name} stays off until that is done`,
+			const gone = await oldAway();
+			if (newAway && !gone) return this.goBack(note, now);
+			// without the old one there is nothing to compare with
+			if (gone) log(gone);
+			else {
+				if (!opts.own && !this.comparisonsCut.has(note.jobId))
+					this.deps.say(
+						row.name,
+						`The move of the data of ${row.name} was cut off while it was switched. neod compares both copies once more; ${row.name} stays off until that is done. You can end the move on its Storage tab, then ${row.name} goes back to its old place`,
+					);
+				log("comparing both copies once more");
+				const how = await this.compareSettling(
+					row,
+					note,
+					opts,
+					log,
+					(x) => x === "same" || x === "open",
 				);
-			log("comparing both copies once more");
-			const { how, why } = await this.compareAgain(note, {
-				log,
-				...(opts.signal ? { signal: opts.signal } : {}),
-			});
-			if (why) log(why);
-			if (how === "different" || how === "failed")
-				return this.goBack(note, await this.containers(note.stack));
-			if (how === "same") {
-				note = { ...note, unsure: false };
-				this.notes.put(note);
+				// nothing was started since `now`: one that is started after all is seen by that
+				if (how === "ended") return this.goBack(note, now);
+				if (how === "different" || how === "failed")
+					return this.goBack(note, await this.containers(note.stack));
+				if (how === "same") {
+					note = { ...note, unsure: false };
+					this.notes.put(note);
+				}
 			}
 		}
 		const found = !opts.own && !remade && !newAway;
@@ -1856,7 +1997,7 @@ export class DataMoves {
 		if (note.unsure)
 			this.deps.say(
 				row.name,
-				`neod could not tell whether ${row.name} wrote to its old place while it was switched, nor compare the two copies. It uses the copy on ${this.nameOf(note.to, note.toDisk)}; the other one may be the newer one. Look at the app before you delete it on the Storage tab`,
+				`neod could not tell whether ${row.name} wrote to its old place while it was switched, nor compare the two copies. It uses the copy on ${this.nameOf(note.to, note.toDisk)}; the other one may be the newer one. There is no way back to that one in neod: look at the app before you delete it on the Storage tab`,
 			);
 		const layout = this.deps.stacks.layoutOf(row);
 		this.dropSaved(layout);
@@ -1922,11 +2063,13 @@ export class DataMoves {
 			);
 		const latest = this.latest(note);
 		if (latest.unsure && !latest.ran) {
-			const { how, why } = await this.compareAgain(latest, {
+			const how = await this.compareSettling(
+				row,
+				latest,
+				opts,
 				log,
-				...(opts.signal ? { signal: opts.signal } : {}),
-			});
-			if (why) log(why);
+				(x) => x === "different",
+			);
 			if (how === "different") throw forward(latest);
 			if (how === "same") this.notes.put({ ...latest, unsure: false });
 			else
@@ -2109,6 +2252,11 @@ export class DataMoves {
 						`the move of the data of ${note.stack} could not be settled yet`,
 						error,
 					);
+					// begun anew in a minute, and counted there
+					if (error instanceof ComparisonCut) {
+						this.deps.stacks.touch(note.stack);
+						continue;
+					}
 					// while Docker does not answer nothing can be done with the app either: that is no try
 					const answers = await this.deps.docker.volumes().then(
 						() => true,

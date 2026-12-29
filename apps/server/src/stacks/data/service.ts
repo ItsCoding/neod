@@ -320,6 +320,7 @@ export class StackData {
 						? `${lost}. neod does not start the app without it, and cannot move it.`
 						: null,
 			openMove: open !== null && !busy?.jobId,
+			comparing: busy?.jobId ? null : this.moves.comparisonOf(row.id),
 			placeGone: !this.moves.knows(this.store.newData(row.id)),
 			away,
 			other: first

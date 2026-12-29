@@ -164,6 +164,8 @@ export const StackDataView = z.strictObject({
 	blocked: z.string().nullable(),
 	/** A move is not over and nothing works on it: the owner can end it. */
 	openMove: z.boolean(),
+	/** neod compares both copies once more after a move that was cut off, and the app is off for that. The owner can end it (`openMove`). */
+	comparing: z.object({ percent: z.number().nullable() }).nullable(),
 	/** New data was to go to a disk neod does not have any more: a place has to be chosen again. */
 	placeGone: z.boolean(),
 	/** Why the data the app uses now is not at hand, or null: the app waits for that disk. */
