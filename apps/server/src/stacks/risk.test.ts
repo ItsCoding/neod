@@ -119,6 +119,37 @@ describe("refusedPaths (D7)", () => {
 		expect(refusedPaths(m, DIR)).toHaveLength(3);
 	});
 
+	test("a folder of a data disk is the owner's to use; the whole disk and what neod keeps there are not", () => {
+		const bind = (source: string): ComposeModel => ({
+			services: { a: { volumes: [{ type: "bind", source, target: "/d" }] } },
+		});
+		expect(refusedPaths(bind("/srv/disks/disk1/films"), DIR)).toEqual([]);
+		for (const [source, why] of [
+			["/srv/disks", /not the whole disk/],
+			["/srv/disks/disk1", /not the whole disk/],
+			["/srv/disks/disk1/neod/drop", /keeps its own things/],
+			["/srv/disks/disk2/.neod-disk", /keeps its own things/],
+			["/srv/disks/disk9/x", /no data disk/],
+		] as const) {
+			const issues = refusedPaths(bind(source), DIR);
+			expect(
+				issues.map((i) => i.code),
+				source,
+			).toEqual(["refused-path"]);
+			expect(issues[0]?.message, source).toMatch(why);
+		}
+		// a volume of the local driver reaches the same places
+		expect(
+			refusedPaths(
+				{
+					services: {},
+					volumes: { v: { driver_opts: { device: "/srv/disks/disk1/neod" } } },
+				},
+				DIR,
+			),
+		).toHaveLength(1);
+	});
+
 	test("clean and caps fixtures have nothing refused", () => {
 		expect(refusedPaths(model("clean"), DIR)).toEqual([]);
 		expect(refusedPaths(model("caps"), DIR)).toEqual([]);

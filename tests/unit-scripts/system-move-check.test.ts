@@ -724,6 +724,39 @@ describe("15: other local file systems below / (I6)", () => {
 		expect(check().status).toBe(0);
 	});
 
+	test.each([
+		["plain", "What=/dev/disk/by-uuid/"],
+		["encrypted", "# encrypted volume "],
+	])("a stopped data disk (%s) is never the new disk", (_kind, line) => {
+		m = moveHost();
+		const id = "dddddddd-0000-4000-8000-00000000000A";
+		const units = join(m.h.root, "etc/systemd/system");
+		mkdirSync(units, { recursive: true });
+		writeFileSync(
+			join(units, "srv-disks-disk2.mount"),
+			`[Mount]\n${line}${id.toLowerCase()}\n`,
+		);
+		m.h.set("findmnt-all", `${MOUNTS.join("\n")}\n`);
+		m.h.set(
+			"lsblk-parts/nvme0n1",
+			`nvme0n1 disk 0 ${1e12}\nnvme0n1p1 part 2048 ${1e11}\n`,
+		);
+		m.h.set("lsblk/nvme0n1p1.TYPE", "part");
+		m.h.set("lsblk/nvme0n1p1.PKNAME", "nvme0n1");
+		m.h.set("lsblk/nvme0n1p1.UUID", id);
+		const r = check();
+		expect(r.status).toBe(1);
+		expect(problems(r.stdout)).toContain(
+			"is a data disk of neod (/srv/disks/disk2), also while it is stopped",
+		);
+		expect(m.writes().filter((c) => WRITING.test(c))).toEqual([]);
+		// another disk with files on it is refused as before, and is not called one
+		m.h.set("lsblk/nvme0n1p1.UUID", "eeeeeeee-0000-4000-8000-000000000001");
+		const other = check();
+		expect(other.status).toBe(1);
+		expect(problems(other.stdout)).not.toContain("data disk of neod");
+	});
+
 	test("Docker's images on a data disk are named first, connected or not", () => {
 		m = moveHost();
 		const units = join(m.h.root, "etc/systemd/system");

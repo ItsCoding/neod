@@ -33,8 +33,14 @@ import {
 	HelperUnsettled,
 } from "./executor.js";
 import { PathLocks } from "./locks.js";
-import type { ByteRange, HelperHeader, HelperRequest } from "./protocol.js";
-import type { WalkEnd, Walked } from "./walk.js";
+import {
+	type ByteRange,
+	type DiskFence,
+	type HelperHeader,
+	type HelperRequest,
+	pathsOf,
+} from "./protocol.js";
+import { isIn, type WalkEnd, type Walked } from "./walk.js";
 
 /** A failure of the file helper: a `NeoError` that also says which kind of file system problem it was. */
 export class FilesFailure extends NeoError {
@@ -204,6 +210,21 @@ function wellFormedEntry(value: unknown): boolean {
 	);
 }
 
+/**
+ * The data disk a request stays on from its first to its last path: the helper then serves nothing but that disk to it, so a link
+ * swapped in while it works leads nowhere either. (`resolve` answers where paths lead and opens nothing.)
+ */
+const diskOf = (
+	request: HelperRequest,
+	disks: readonly DiskFence[],
+): string | undefined =>
+	request.op === "resolve"
+		? undefined
+		: disks.find(
+				({ path, away }) =>
+					away === null && pathsOf(request).every((named) => isIn(path, named)),
+			)?.path;
+
 /** The entries of one folder that go into a zip. */
 export interface ArchiveInput {
 	dir: string;
@@ -271,6 +292,7 @@ export class FilesService {
 	readonly #copyMaxMs: number;
 	readonly #locks = new PathLocks();
 	#avoided: () => string[] = () => [];
+	#disks: () => DiskFence[] = () => [];
 	#quick = 0;
 	#transfers = 0;
 
@@ -321,6 +343,11 @@ export class FilesService {
 	 */
 	avoidFrom(avoided: () => string[]): void {
 		this.#avoided = avoided;
+	}
+
+	/** Says which data disks there are and what of them is neod's: asked for every request, as above. */
+	fenceDisks(disks: () => DiskFence[]): void {
+		this.#disks = disks;
 	}
 
 	/** The folders of the shares that must not be touched now. */
@@ -1227,8 +1254,12 @@ export class FilesService {
 
 	async #start(request: HelperRequest): Promise<HelperCall> {
 		// A task that runs inside `confinedTo` (the Assistant's tools on a directory stack) keeps the helper inside that folder.
+		const disks =
+			this.machine === undefined && request.op !== "home" ? this.#disks() : [];
 		const folder =
-			this.machine === undefined ? currentConfinement() : undefined;
+			this.machine === undefined
+				? (currentConfinement() ?? diskOf(request, disks))
+				: undefined;
 		const avoid =
 			this.machine === undefined && request.op !== "home"
 				? this.#avoided()
@@ -1238,6 +1269,7 @@ export class FilesService {
 				...request,
 				...(folder === undefined ? {} : { confineTo: folder }),
 				...(avoid.length === 0 ? {} : { avoid }),
+				...(disks.length === 0 ? {} : { disks }),
 			});
 		} catch (error) {
 			throw this.#unavailable(error);

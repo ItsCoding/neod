@@ -451,6 +451,8 @@ export interface AppDeps {
 		 */
 		confined?: boolean;
 		runDir?: string;
+		/** The mock host: the folder its data disks are below, as it has no /srv/disks. */
+		mockDisks?: string;
 		/**
 		 * The unix socket of the internal API the public service (neo-drop-public) talks to (`NEO_DROP_API_SOCKET`, mode 0660). Without
 		 * it nothing listens: the mock host and the tests have no public service unless they start one.

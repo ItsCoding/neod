@@ -49,6 +49,8 @@ A host with a single SSD and no second disk uses `docs/encrypt-in-place.md` inst
   disk, never copied.
 - Docker's images on the system disk. While they lie on a data disk (Disk > Drives, "Docker's images") `check` refuses: move them back
   first, and to the data disk again afterwards.
+- Data disks of neod that are stopped (Disk > Drives). They are not part of the move, and the new system connects them again. A data disk is
+  never taken as the new disk, also while it is stopped.
 - A second internal disk, **empty**, with room for the used system plus 10 % plus 4 GiB (and at least 16 GiB) in its root, after the ESP
   (1 GiB), `/boot` (2 GiB) and 48 GiB left empty at the end as a wear reserve. The disk must report a serial number.
 - **At least 2 GiB of RAM** for the encrypted mode. The unlock environment needs about 0.5 GiB while it waits (measured once, emulated),

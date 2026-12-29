@@ -83,6 +83,7 @@ describe("datadisk.peek", () => {
 			empty: false,
 			marker: null,
 			cannotKeep: null,
+			encrypts: false,
 		});
 		const child = r.world.cmds.find((c) => c.file === DATA_DISK_BINS.node);
 		expect(child?.props).toContain("PrivateMounts=yes");

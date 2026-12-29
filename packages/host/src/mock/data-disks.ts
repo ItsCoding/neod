@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import {
 	DATA_FOLDER_THERE,
 	DATA_SLOTS,
@@ -10,6 +11,7 @@ import {
 	type DataDiskFs,
 	type DataDiskHeaderArgs,
 	type DataDiskHeaderResult,
+	DataDiskKeepProblem,
 	type DataDiskPeekArgs,
 	type DataDiskPeekResult,
 	type DataDiskRestoreArgs,
@@ -62,6 +64,52 @@ interface Slot {
 	mounted: boolean;
 }
 
+/** What can be wrong with a data disk of the mock host. */
+export type MockDiskTrouble =
+	"missing" | "failed" | "read-only" | "wrong" | "connecting" | "unreadable";
+export interface MockDataDiskTroubles {
+	slots: ReadonlyMap<DataSlot, MockDiskTrouble>;
+	/** What a look at a drive answers instead: why its files cannot be kept, or `foreign`, an encrypted disk this system has no key for. */
+	peek: DataDiskKeepProblem | "foreign" | null;
+}
+
+const TROUBLES: readonly string[] = [
+	"missing",
+	"failed",
+	"read-only",
+	"wrong",
+	"connecting",
+	"unreadable",
+] satisfies MockDiskTrouble[];
+
+/**
+ * The file `NEO_MOCK_DATA_DISKS` names, read again at every look, so that a disk can be pulled out of the mock host while it runs. A line is
+ * `disk1 missing` (or another `MockDiskTrouble`) or `peek errors` (a `DataDiskKeepProblem`, or `foreign`). No file: nothing is wrong.
+ */
+export function readMockDataDisks(
+	path: string | undefined,
+): MockDataDiskTroubles {
+	const slots = new Map<DataSlot, MockDiskTrouble>();
+	let peek: MockDataDiskTroubles["peek"] = null;
+	let text = "";
+	try {
+		if (path) text = readFileSync(path, "utf8");
+	} catch {
+		// not written yet
+	}
+	for (const line of text.split("\n")) {
+		const [what, how = ""] = line.trim().split(/\s+/);
+		const slot = DATA_SLOTS.find((s) => s === what);
+		if (slot && TROUBLES.includes(how)) slots.set(slot, how as MockDiskTrouble);
+		if (what === "peek")
+			peek =
+				how === "foreign"
+					? "foreign"
+					: (DataDiskKeepProblem.safeParse(how).data ?? null);
+	}
+	return { slots, peek };
+}
+
 export interface MockDriveTable {
 	drives: () => Drive[];
 	find: (driveId: string, expect: string) => Drive;
@@ -96,7 +144,12 @@ export interface MockDataDisks {
 
 export function createMockDataDisks(
 	table: MockDriveTable,
-	opts: { stepMs: number; encrypted?: boolean },
+	opts: {
+		stepMs: number;
+		encrypted?: boolean;
+		/** What is wrong now; default: nothing. */
+		troubles?: () => MockDataDiskTroubles;
+	},
 ): MockDataDisks {
 	const slots = new Map<DataSlot, Slot>();
 	/** The folders of apps' data made so far, by the file system they are on. */
@@ -130,6 +183,8 @@ export function createMockDataDisks(
 		if (!found) throw new NeoError("NOT_FOUND", "There is no data disk there");
 		return found;
 	};
+	const troubleAt = (slot: DataSlot): MockDiskTrouble | null =>
+		opts.troubles?.().slots.get(slot) ?? null;
 	const whereIs = ({ uuid, volume }: Pick<Slot, "uuid" | "volume">) => {
 		const shown = volume ?? uuid;
 		for (const drive of table.drives()) {
@@ -194,6 +249,7 @@ export function createMockDataDisks(
 				empty: false,
 				marker: null,
 				cannotKeep: !blank && withFs.length === 0 ? "type" : null,
+				encrypts: opts.encrypted === true,
 			};
 			if (!part) return nothingRead;
 			const found = {
@@ -204,6 +260,16 @@ export function createMockDataDisks(
 				sizeBytes: part.sizeBytes,
 				marker: (part.uuid && markers.get(part.uuid)) || null,
 			};
+			const instead = opts.troubles?.().peek ?? null;
+			if (instead === "foreign" || instead === "key-here")
+				return {
+					...found,
+					fsType: "crypto_LUKS",
+					label: null,
+					marker: null,
+					cannotKeep: instead === "foreign" ? "type" : instead,
+				};
+			if (instead !== null) return { ...found, cannotKeep: instead };
 			if (part.fsType === "crypto_LUKS" && known.has(part.uuid ?? ""))
 				return { ...found, marker: null, cannotKeep: "key-here" };
 			if (part.fsType !== "ext4" && part.fsType !== "xfs")
@@ -365,7 +431,7 @@ export function createMockDataDisks(
 
 		start({ slot }) {
 			const state = slotAt(slot);
-			if (!whereIs(state))
+			if (!whereIs(state) || troubleAt(slot) !== null)
 				throw new NeoError(
 					"UNAVAILABLE",
 					"The disk did not mount. Check that it is connected.",
@@ -446,9 +512,17 @@ export function createMockDataDisks(
 			return {
 				slots: DATA_SLOTS.flatMap((slot) => {
 					const state = slots.get(slot);
-					if (!state) return [];
-					const at = whereIs(state);
+					const trouble = troubleAt(slot);
+					if (!state || trouble === "unreadable") return [];
+					const at = trouble === "missing" ? null : whereIs(state);
 					const total = at?.part.sizeBytes ?? null;
+					// a disk that comes back is connected by `start`, as on a real host
+					if (
+						trouble !== null &&
+						trouble !== "read-only" &&
+						trouble !== "wrong"
+					)
+						state.mounted = false;
 					const mounted = state.mounted && at !== null;
 					return [
 						{
@@ -456,15 +530,21 @@ export function createMockDataDisks(
 							uuid: state.uuid,
 							fsType: state.fsType,
 							removable: state.removable,
-							unit: mounted ? "active" : "inactive",
-							result: "success",
+							unit: mounted
+								? "active"
+								: trouble === "connecting"
+									? "activating"
+									: trouble === "failed"
+										? "failed"
+										: "inactive",
+							result: trouble === "failed" ? "exit-code" : "success",
 							present: at !== null,
 							encrypted: state.volume !== null,
 							locked: state.volume !== null && at !== null && !mounted,
 							driveId: at?.drive.id ?? null,
 							mounted,
-							ours: mounted,
-							readOnly: false,
+							ours: mounted && trouble !== "wrong",
+							readOnly: mounted && trouble === "read-only",
 							markerDiskId: mounted ? state.diskId : null,
 							markerFits: mounted && markers.get(state.uuid)?.slot === slot,
 							totalBytes: mounted ? total : null,
@@ -475,8 +555,9 @@ export function createMockDataDisks(
 						},
 					];
 				}),
-				// the mock writes no unit files, so it has none to lose
-				unreadable: [],
+				unreadable: DATA_SLOTS.filter(
+					(slot) => slots.has(slot) && troubleAt(slot) === "unreadable",
+				),
 			};
 		},
 	};

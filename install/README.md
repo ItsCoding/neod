@@ -74,6 +74,15 @@ The project is called neod, but on a host the services, the service user, the pa
 - `verify.sh` says whether the tool is there and never fails on it. `uninstall.sh` leaves the package.
 - **The programs that change a drive (same stage, panel only):** `e2fsprogs`, `fdisk`, `exfatprogs`, `dosfstools` and, for the erase of the old system disk after a system move, `nvme-cli` and on a UEFI host `efibootmgr`. Optional as well: `verify.sh` says which is missing and never fails on it, and `uninstall.sh` leaves them.
 
+## Data disks (stage 63)
+
+- **What it makes:** `/srv/disks` with the empty folders `disk1` to `disk8`, where neod connects the data disks of Disk > Drives (`docs/disk.md`, "Data disks"). Each empty folder is immutable (`chattr +i`), so nothing is written to the system disk in the place of a disk that is away. neod does not use a place without that flag; a system disk that has no such flag gets no data disks.
+- **What neod adds when a disk is set up:** the unit `srv-disks-disk1.mount` in `/etc/systemd/system`; for an encrypted disk also `neo-data-disk-open@disk1.service` and the keys in `/etc/neo/disk-keys` (root only). A missing or broken disk never stops the start of the server.
+- **Encryption:** an erased disk is encrypted when the server's own disk is. Its recovery key is shown only by `sudo neo disks recovery-key disk1`; the installer, the panel and the logs never show it.
+- `verify.sh` warns when a place is not protected or holds something, and fails when `/etc/neo/disk-keys` is open to others.
+- `uninstall.sh` disconnects the disks and leaves their files and keys, also with `--purge-data`.
+- On the server: `sudo neo disks list`, `repair` (after a restore of the system), `forget disk1`, `recovery-key`, `header-backup`, `use-again` and `docker`.
+
 ## Memory's search index (stage 81)
 
 - **What it is:** `neo-memory.socket` (`/run/neo-memory/index.sock`, 0600, `neo`) and `neo-memory.service`, the process that holds the search index of the Memory app (`docs/memory.md`). It runs as `neo` without a network and in a PID namespace of its own, sees `memory-index` and `memory-model` of `/var/lib/neo` and nothing else of it, and goes after ten idle minutes. `neo.service` names no unit of it.

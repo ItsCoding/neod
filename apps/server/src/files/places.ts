@@ -1,4 +1,6 @@
 import {
+	type DataDiskState,
+	type DataDiskView,
 	type FileAreas,
 	type FileFavorite,
 	type FilePlace,
@@ -14,8 +16,8 @@ import {
 import { FilesFailure, type FilesService } from "./service.js";
 import { inTime, LOOK_MS, type Walked } from "./walk.js";
 
-// The places of the Files sidebar for this server's own files: Favorites, Locations (NAS shares and USB drives), Apps and
-// System, in the order they are shown. A place on a NAS share is judged by the share's last known state alone, and a folder
+// The places of the Files sidebar for this server's own files: Favorites, Disks (the data disks), Locations (NAS shares and USB
+// drives), Apps and System, in the order they are shown. A place on a NAS share is judged by the share's last known state alone, and a folder
 // elsewhere by one `resolve`, which follows no link into a share that does not answer: a hanging share delays nobody.
 
 const REASONS: Record<Exclude<NfsMountState, "mounted">, string> = {
@@ -31,6 +33,20 @@ const NO_ANSWER = "Does not answer";
 const CANNOT = "Cannot be opened";
 /** A folder the login user may not look into is asked of the helper that serves it; it has this long. */
 const DRIVES = "/media/neo";
+
+/** Why a data disk cannot be opened now, in a few words; null while it can. */
+const DISK_REASONS: Record<DataDiskState, string | null> = {
+	ready: null,
+	"read-only": null,
+	missing: "Not connected",
+	failed: "Could not be connected",
+	wrong: "Another disk is in its place",
+	stopped: "Not in use now",
+	preparing: "Being set up",
+	"not-finished": "Not set up to the end",
+	"not-set-up": "Not set up in this system",
+	unreadable: "Not set up in this system",
+};
 
 /** Mounted, or not yet and will be on first use: the share can be opened. */
 const reachable = ({ state, onDemand }: NasMount["status"]): boolean =>
@@ -93,6 +109,8 @@ export async function sidebarPlaces(
 		layout: StorageLayout;
 		/** The configured NAS shares with their last known state; null where neod has no NAS storage. */
 		shares: NasMount[] | null;
+		/** The data disks as they are now. */
+		disks?: readonly Pick<DataDiskView, "slot" | "name" | "path" | "state">[];
 		favorites: FileFavorite[];
 		resolve: FilesService["resolve"];
 		stat: FilesService["stat"];
@@ -153,9 +171,16 @@ export async function sidebarPlaces(
 		}
 	};
 
+	const disks = (o.disks ?? []).filter(
+		// one that was never set up to the end has no files to show
+		({ state }) => state !== "not-finished" && state !== "preparing",
+	);
 	/** Whether a folder can be opened, and if not, why. */
 	const reasonFor = async (path: string): Promise<string | null> => {
 		if (path === home || path === "/") return null;
+		const disk = o.disks?.find((d) => within(d.path, path));
+		if (disk && DISK_REASONS[disk.state] !== null)
+			return DISK_REASONS[disk.state];
 		if (onShare(path)) return shareReason(path);
 		const found = walked.get(path);
 		if (!found) return CANNOT;
@@ -203,6 +228,11 @@ export async function sidebarPlaces(
 				path,
 				await reasonFor(path),
 			),
+		);
+
+	for (const { slot, name, path, state } of disks)
+		places.push(
+			place(`disk:${slot}`, "disks", name, path, DISK_REASONS[state]),
 		);
 
 	const location = async (id: string, name: string, label: string) => {

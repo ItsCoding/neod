@@ -11,6 +11,7 @@ const disk = (over: Partial<DiskNow> = {}): DiskNow => ({
 	state: "ready",
 	removable: false,
 	used: false,
+	keyOpen: false,
 	readyAt: 0,
 	...over,
 });

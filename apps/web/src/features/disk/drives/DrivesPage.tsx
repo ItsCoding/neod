@@ -1,4 +1,10 @@
-import { type DriveHealthView, driveHref, type ListedDrive } from "@neo/shared";
+import {
+	type DataDiskView,
+	type Drive,
+	type DriveHealthView,
+	driveHref,
+	type ListedDrive,
+} from "@neo/shared";
 import { useRouter } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { colourMark } from "@/components/colour";
@@ -13,6 +19,12 @@ import { errorText } from "@/features/settings/format";
 import { useFeatures } from "@/lib/features";
 import { useHostInfo } from "@/lib/host";
 import { DiskPage } from "../DiskPage";
+import {
+	DataDisksSection,
+	useDataDriveIds,
+} from "../data-disks/DataDisksSection";
+import { DisksNotifyCard } from "../data-disks/DisksNotifyCard";
+import { SetUpDialog } from "../data-disks/SetUpDialog";
 import { formatSize, usageKind } from "../format";
 import { useFilesystems } from "../queries";
 import { BoxDriveCard } from "./BoxDriveCard";
@@ -192,11 +204,17 @@ function useFocusReturn(open: boolean) {
 export function DrivesPage({ open }: { open?: OpenDrive }) {
 	const drives = useDrives();
 	const health = useDriveHealth();
+	const dataDrives = useDataDriveIds();
 	const go = useGo();
 	const router = useRouter({ warn: false });
 	/** The sheet was opened from this page: closing it goes back, so "back" does not open it again. */
 	const openedHere = useRef(false);
 	const [rating, setRating] = useState<OpenDrive | null>(null);
+	/** The drive that is being set up as a data disk, as it was when the owner began: its card changes while that runs. */
+	const [settingUp, setSettingUp] = useState<{
+		drive: Drive;
+		unfinished?: DataDiskView;
+	} | null>(null);
 
 	const boxes = health.data?.boxes ?? [];
 	const views = health.data?.drives ?? [];
@@ -256,6 +274,9 @@ export function DrivesPage({ open }: { open?: OpenDrive }) {
 			: undefined;
 	};
 
+	const plainDrives =
+		drives.data?.drives.filter((d) => !dataDrives.has(d.id)) ?? [];
+
 	return (
 		<DiskPage current="drives">
 			<div className="dsk-sections">
@@ -267,11 +288,18 @@ export function DrivesPage({ open }: { open?: OpenDrive }) {
 				{open && health.data && !opened ? (
 					<Banner kind="info">That drive is not there any more.</Banner>
 				) : null}
+				<DataDisksSection
+					drives={drives.data?.drives ?? []}
+					healthOf={cardHealth}
+					onSetUp={(drive, unfinished) => setSettingUp({ drive, unfinished })}
+				/>
 				<section
 					aria-label={several && local ? `Drives on ${local.name}` : "Drives"}
 				>
 					{several && local ? (
-						<BoxHead box={local} count={drives.data?.drives.length ?? 0} />
+						<BoxHead box={local} count={plainDrives.length} />
+					) : dataDrives.size > 0 ? (
+						<SectionHead title="Other drives" count={plainDrives.length} />
 					) : null}
 					{drives.isPending ? (
 						<Skeleton kind="rows" lines={3} />
@@ -292,13 +320,14 @@ export function DrivesPage({ open }: { open?: OpenDrive }) {
 								several && local ? `${local.name}'s drives` : "Drives"
 							}
 						>
-							{drives.data.drives.map((drive) => (
+							{plainDrives.map((drive) => (
 								<li key={drive.id}>
 									<DriveCard
 										drive={drive}
 										formats={drives.data.formats}
 										systemMove={drives.data.systemMove}
 										health={cardHealth(drive)}
+										onSetUp={() => setSettingUp({ drive })}
 									/>
 								</li>
 							))}
@@ -316,6 +345,7 @@ export function DrivesPage({ open }: { open?: OpenDrive }) {
 					/>
 				))}
 				<NasShares />
+				<DisksNotifyCard />
 			</div>
 			{opened && openedBox ? (
 				<DriveSheet
@@ -326,6 +356,9 @@ export function DrivesPage({ open }: { open?: OpenDrive }) {
 					onRating={() => ask(opened)}
 					onLeave={leave}
 				/>
+			) : null}
+			{settingUp ? (
+				<SetUpDialog {...settingUp} onClose={() => setSettingUp(null)} />
 			) : null}
 			{rated ? (
 				<RatingDialog

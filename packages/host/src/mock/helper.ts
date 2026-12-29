@@ -27,6 +27,7 @@ import {
 	type MockAptOptions,
 	mockAptCheckLog,
 } from "./apt.js";
+import { type MockDataDiskTroubles, readMockDataDisks } from "./data-disks.js";
 import { type MockDiskMount, mockDiskScan } from "./disk.js";
 import {
 	type MockDriveScenario,
@@ -104,6 +105,8 @@ export interface MockHelperOptions {
 	driveHealthMs?: number;
 	/** Where a mounted drive's folder is made (`drive.mount`); default: no folder is made (the mount point is only a name). */
 	mediaRoot?: string;
+	/** What is wrong with the data disks now. Default: what the file `NEO_MOCK_DATA_DISKS` says. */
+	dataTroubles?: () => MockDataDiskTroubles;
 	/** The file systems the mock can make (default: the `NEO_MOCK_DRIVES=ext4only` flag says ext4 only, else all three). */
 	driveFormats?: ("ext4" | "exfat" | "vfat")[];
 	/** A system move of the mock host: a second internal disk and the record of the move (`disk.drives`). Default: the `NEO_MOCK_SYSTEM_MOVE` flag of the environment, else none. */
@@ -410,6 +413,9 @@ export function createMockHelperHandle(
 		encrypted:
 			opts.encryptedSystem ?? mockEncryptedFlag(process.env.NEO_MOCK_DRIVES),
 		...(opts.dataStepMs !== undefined ? { dataStepMs: opts.dataStepMs } : {}),
+		dataTroubles:
+			opts.dataTroubles ??
+			(() => readMockDataDisks(process.env.NEO_MOCK_DATA_DISKS)),
 		formats: opts.driveFormats ?? mockDriveFormats(process.env.NEO_MOCK_DRIVES),
 		systemMove:
 			opts.systemMove ?? mockSystemMoveMode(process.env.NEO_MOCK_SYSTEM_MOVE),

@@ -118,6 +118,8 @@ export function createDiskAttachJob(
 						encrypted: false,
 						...NO_COPIES,
 					});
+					// its next recovery key is another one
+					deps.store.keyOpen(p.slot);
 				}
 				const label = typeof step === "string" ? HELPER_STEPS[step] : undefined;
 				if (label) move(label);

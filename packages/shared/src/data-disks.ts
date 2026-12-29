@@ -41,6 +41,38 @@ export const DATA_DISK_MARKER = ".neod-disk";
 /** neod's own folder on a data disk. Everything outside it is the owner's. */
 export const DATA_DISK_FOLDER = "neod";
 
+/** An address with its `.`, `..` and double slashes worked out, by its text alone. */
+const plain = (path: string): string => {
+	const parts: string[] = [];
+	for (const part of path.split("/"))
+		if (part === "..") parts.pop();
+		else if (part !== "" && part !== ".") parts.push(part);
+	return `/${parts.join("/")}`;
+};
+
+/**
+ * Why an app may not have this folder of a data disk, in one sentence; null when it may, and for a path that is on none. The one
+ * rule for the compose file, for the folders added in the panel and for the App Store. A caller asks for the path as written and
+ * for where it really leads.
+ */
+export function dataDiskBindProblem(path: string): string | null {
+	const at = plain(path);
+	if (at !== DATA_DISKS_ROOT && !at.startsWith(`${DATA_DISKS_ROOT}/`))
+		return null;
+	const [slot, first] = at.slice(DATA_DISKS_ROOT.length + 1).split("/") as [
+		string,
+		string?,
+	];
+	// The whole disk has neod's folder in it, and its place is an empty folder of the system disk while the disk is away.
+	if (slot === "" || (DataSlot.safeParse(slot).success && !first))
+		return "An app can use a folder on a data disk, not the whole disk.";
+	if (!DataSlot.safeParse(slot).success)
+		return "neod has no data disk at that place.";
+	if (first === DATA_DISK_FOLDER || first === DATA_DISK_MARKER)
+		return "neod keeps its own things there on a data disk. Choose another folder of the disk.";
+	return null;
+}
+
 /** The file systems a disk with files can be kept with. neod makes ext4 when it erases one. */
 export const DATA_DISK_FS = ["ext4", "xfs"] as const;
 export const DataDiskFs = z.enum(DATA_DISK_FS);
@@ -143,6 +175,8 @@ export const DataDiskPeekResult = z.strictObject({
 	marker: z.strictObject({ diskId: DataDiskId, slot: DataSlot }).nullable(),
 	/** Null when the files can be kept. */
 	cannotKeep: DataDiskKeepProblem.nullable(),
+	/** Whether a disk that is erased here is encrypted, which goes by the system alone; null when that could not be told. */
+	encrypts: z.boolean().nullable(),
 });
 export type DataDiskPeekResult = z.infer<typeof DataDiskPeekResult>;
 
@@ -383,6 +417,17 @@ export const DataDiskView = z.strictObject({
 	headerCopies: z
 		.strictObject({ here: z.boolean(), share: z.boolean() })
 		.nullable(),
+	/**
+	 * Whether the owner said that the recovery key is written down. The key itself is only ever shown in the terminal
+	 * (`recoveryKeyCommand`). Null for a disk that is not encrypted.
+	 */
+	recoveryKey: z
+		.strictObject({ confirmedAt: z.number().int().nonnegative().nullable() })
+		.nullable(),
+	/** The set up that runs for it now (`disk.attach`). */
+	jobId: z.string().nullable(),
+	/** It is there and being connected now; its file system may be looked through first, which can take minutes. */
+	connecting: z.boolean(),
 	removable: z.boolean(),
 	/** The drive it is on now; null when it is not there. */
 	driveId: DriveId.nullable(),
@@ -435,3 +480,32 @@ export const DataDiskRenameInput = z.strictObject({
 	name: DataDiskName,
 });
 export type DataDiskRenameInput = z.infer<typeof DataDiskRenameInput>;
+
+/** `disk.data.recoveryKey`: the owner wrote the recovery key down, or takes that back. The key is never part of it. */
+export const DataDiskKeyInput = z.strictObject({
+	slot: DataSlot,
+	written: z.boolean(),
+});
+export type DataDiskKeyInput = z.infer<typeof DataDiskKeyInput>;
+
+/** Something of neod that keeps things on a data disk, for a line with a link. */
+export const DataDiskUser = z.strictObject({
+	kind: z.enum(["machine", "app", "docker", "drop"]),
+	/** As the owner knows it; an app that is a stack is `stack <name>`. */
+	name: z.string(),
+	/** It uses the disk now, so the disk cannot be stopped; false for one that is off and still has its things there. */
+	now: z.boolean(),
+});
+export type DataDiskUser = z.infer<typeof DataDiskUser>;
+export const DataDiskUses = z
+	.array(z.strictObject({ slot: DataSlot, users: z.array(DataDiskUser) }))
+	.max(DATA_SLOTS.length);
+export type DataDiskUses = z.infer<typeof DataDiskUses>;
+
+// What the owner types on the server itself: keys never pass the panel.
+export const recoveryKeyCommand = (slot: DataSlot): string =>
+	`sudo neo disks recovery-key ${slot}`;
+export const headerBackupCommand = (slot: DataSlot): string =>
+	`sudo neo disks header-backup ${slot}`;
+export const diskAgainCommand = (slot: DataSlot, partition: string): string =>
+	`sudo neo disks use-again ${slot} ${partition}`;

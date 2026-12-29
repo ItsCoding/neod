@@ -1,0 +1,181 @@
+/* Data disks in the Disk app. Prefix .ddk-. Tokens only; width rules ask the app frame, never the viewport. */
+.ddk-lead,
+.ddk-block p,
+.ddk-key p {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+.ddk-block {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.ddk-block h3,
+.ddk-key h3 {
+	margin: 0;
+	font-size: 13px;
+	font-weight: 600;
+}
+.ddk-line {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	margin: 0;
+	font-size: 13px;
+	color: var(--fg-2);
+	overflow-wrap: anywhere;
+}
+.ddk-line > svg {
+	flex: none;
+	margin-top: 2px;
+}
+.copyfield.ddk-cmd {
+	max-width: 520px;
+	height: auto;
+	min-width: 0;
+	min-height: 32px;
+	margin: 0;
+	padding: 0;
+}
+.ddk-cmd code {
+	flex: 1;
+	min-width: 0;
+	align-self: center;
+	padding: 6px 10px;
+	font-size: 12.5px;
+	color: var(--fg);
+	overflow-wrap: anywhere;
+	user-select: all;
+}
+
+/* What uses the disk */
+.ddk-uses {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+.ddk-use {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	max-width: 100%;
+	padding: 3px 10px;
+	border: 1px solid var(--line-2);
+	border-radius: 999px;
+	background: var(--surface-2);
+	color: var(--fg-2);
+	font: inherit;
+	font-size: 12.5px;
+	overflow-wrap: anywhere;
+}
+button.ddk-use {
+	cursor: pointer;
+}
+a.ddk-use:hover,
+button.ddk-use:hover {
+	border-color: var(--accent-line);
+	color: var(--accent);
+}
+.ddk-rows {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+.ddk-rows > li {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	overflow-wrap: anywhere;
+}
+.ddk-rows svg {
+	flex: none;
+	margin-top: 1px;
+	color: var(--fg-3);
+}
+
+/* The recovery key that is still to be written down, and the copies of the disk's lock */
+.ddk-key {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 14px;
+	border: 1px solid var(--warn);
+	border-radius: var(--r-md);
+	background: color-mix(in srgb, var(--warn) 8%, var(--surface));
+}
+.ddk-key h3 {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.ddk-copies {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px 20px;
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	font-size: 13px;
+}
+.ddk-copies > li {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.ddk-copies .is-ok svg {
+	color: var(--ok);
+}
+.ddk-copies .is-warn svg {
+	color: var(--warn);
+}
+
+/* The set up */
+.ddk-found {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 12px 14px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--surface-2);
+	overflow-wrap: anywhere;
+}
+.ddk-found p {
+	margin: 0;
+	font-size: 13px;
+	color: var(--fg-2);
+}
+.ddk-loss {
+	margin: 0 0 4px;
+	padding-left: 18px;
+	list-style: disc;
+	overflow-wrap: anywhere;
+}
+.ddk-steps {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+.ddk-steps > li {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+.ddk-steps .is-pending {
+	color: var(--fg-3);
+}
+.ddk-steps .is-done svg {
+	color: var(--ok);
+}
+.ddk-steps .is-failed svg {
+	color: var(--bad);
+}

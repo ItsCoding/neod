@@ -81,6 +81,29 @@ move_disk_in_use() { # disk
 	types="$(lsblk -nro TYPE "$disk" 2>/dev/null | tr -d ' ' | awk 'NF && $1 != "disk" && $1 != "part"' || true)"
 	[ -z "$types" ] || echo "something holds $disk (a device-mapper or RAID device on it: $(printf '%s' "$types" | tr '\n' ' '))"
 	if grep -qx LVM2_member <<<"$(lsblk -nro FSTYPE "$disk" 2>/dev/null || true)"; then echo "$disk or one of its partitions belongs to LVM"; fi
+	if [ -n "$(move_data_disk_on "$disk")" ]; then
+		echo "$disk is a data disk of neod ($(move_data_disk_on "$disk")), also while it is stopped: the system never moves onto it. Take it out of neod first (sudo neo disks list), or use another disk"
+	fi
+}
+
+# The folder of the data disk of neod that is on <disk>, by the ids that neod wrote into its units: also one that is stopped or was not connected since
+# the start. Nothing when there is none.
+move_data_disk_on() { # disk
+	local ids n unit id dir
+	dir="$(mp /etc/systemd/system)"
+	ids=" $(lsblk -nro UUID "$1" 2>/dev/null | tr -d ' ' | tr 'A-F' 'a-f' | tr '\n' ' ' || true) "
+	for n in 1 2 3 4 5 6 7 8; do
+		unit="$dir/srv-disks-disk$n.mount"
+		[ -f "$unit" ] || continue
+		while read -r id; do
+			[ -n "$id" ] || continue
+			case "$ids" in *" $id "*)
+				echo "/srv/disks/disk$n"
+				return 0
+				;;
+			esac
+		done <<<"$(sed -nE 's,^(What=/dev/disk/by-uuid/|What=UUID=|# file system |# encrypted volume )([^[:space:]]+)[[:space:]]*$,\2,p' "$unit" | tr 'A-F' 'a-f')"
+	done
 }
 
 # The PARTUUIDs of the new partitions that prepare wrote down: the preboot config (encrypted) and the identity of the disk name them, and an empty one (lsblk

@@ -20,10 +20,7 @@ import {
 import type { ComposeModel, NetworkRecord, VolumeRecord } from "@neo/host";
 import {
 	type ComposeIssue,
-	DATA_DISK_FOLDER,
-	DATA_DISKS_ROOT,
-	DATA_SLOTS,
-	dataDiskPath,
+	dataDiskBindProblem,
 	hideAddress,
 	hideRiskValue,
 	hideUserinfo,
@@ -60,8 +57,6 @@ const strings = (value: unknown): string[] =>
  * `docker_socket` flag (D8), as is every other folder that holds it.
  */
 export const REFUSED_HOST_PATHS: readonly string[] = [
-	// neod's own folder on a data disk: the data of every app, Drop's files, the disks of machines, Docker's images
-	...DATA_SLOTS.map((slot) => `${dataDiskPath(slot)}/${DATA_DISK_FOLDER}`),
 	"/var/lib/neo",
 	"/var/lib/neo-gateway",
 	"/var/lib/neo-caddy",
@@ -108,9 +103,6 @@ export const REFUSED_HOST_PATHS: readonly string[] = [
  * the one other D7 entry and is handled in `matchRefused` (it is refused as `/` itself, everything is below it).
  */
 export const REFUSED_EXACT_PATHS: readonly string[] = [
-	// a whole data disk has that folder in it, and its place is an empty folder of the system disk while the disk is away
-	DATA_DISKS_ROOT,
-	...DATA_SLOTS.map(dataDiskPath),
 	"/srv",
 	"/srv/stacks",
 	"/srv/neo-block",
@@ -183,6 +175,7 @@ export function neoFolders(
 
 export const isRefusedPath = (path: string): boolean =>
 	matchRefused(path) ||
+	dataDiskBindProblem(path) !== null ||
 	neoFolders().some((folder) => isInside(folder, resolve("/", path)));
 
 /**
@@ -967,7 +960,9 @@ export function refusedPaths(
 			issue(
 				"refused-path",
 				service,
-				`${what} ${raw} is not allowed (${path} belongs to neod or to the host's system${startNote})`,
+				dataDiskBindProblem(path)
+					? `${what} ${raw} is not allowed${startNote}. ${dataDiskBindProblem(path)}`
+					: `${what} ${raw} is not allowed (${path} belongs to neod or to the host's system${startNote})`,
 			),
 		);
 	for (const ref of hostRefs(model, { root: projectDir, base })) {

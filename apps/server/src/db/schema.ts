@@ -4548,6 +4548,13 @@ export const dataDisk = sqliteTable(
 	(table) => [uniqueIndex("data_disk_fs_uuid_idx").on(table.fsUuid)],
 );
 
+/** The owner said that the recovery key of the encrypted disk at this place is written down. Never the key. */
+export const dataDiskKey = sqliteTable("data_disk_key", {
+	slot: text("slot").primaryKey(),
+	confirmedAt: integer("confirmed_at").notNull(),
+	confirmedBy: text("confirmed_by").notNull(),
+});
+
 // The place of an app's data (0167, `stacks/data/store.ts`).
 /** Where new data of an app goes; no row: the system disk. */
 export const stackDataPlace = sqliteTable("stack_data_place", {

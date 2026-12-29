@@ -1,7 +1,7 @@
 import { DataSlot } from "@neo/shared";
 import { asc, eq } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
-import { dataDisk } from "../../db/schema.js";
+import { dataDisk, dataDiskKey } from "../../db/schema.js";
 
 // The data disks neod remembers: one row for each place under /srv/disks (table `data_disk`, 0166).
 
@@ -69,5 +69,28 @@ export class DataDiskStore {
 
 	remove(slot: DataSlot): void {
 		this.db.delete(dataDisk).where(eq(dataDisk.slot, slot)).run();
+		this.keyOpen(slot);
+	}
+
+	/** When the owner said that the recovery key of the disk there is written down; null while nobody did. */
+	keyWrittenAt(slot: DataSlot): number | null {
+		return (
+			this.db.select().from(dataDiskKey).where(eq(dataDiskKey.slot, slot)).get()
+				?.confirmedAt ?? null
+		);
+	}
+
+	keyWritten(slot: DataSlot, at: number, by: string): void {
+		const said = { confirmedAt: at, confirmedBy: by };
+		this.db
+			.insert(dataDiskKey)
+			.values({ slot, ...said })
+			.onConflictDoUpdate({ target: dataDiskKey.slot, set: said })
+			.run();
+	}
+
+	/** Nobody has said so (any more): the disk has another key now, or the owner took it back. */
+	keyOpen(slot: DataSlot): void {
+		this.db.delete(dataDiskKey).where(eq(dataDiskKey.slot, slot)).run();
 	}
 }

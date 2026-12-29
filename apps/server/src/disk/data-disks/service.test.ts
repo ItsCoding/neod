@@ -93,6 +93,8 @@ const setup = (
 
 type Setup = ReturnType<typeof setup>;
 
+const one = async (s: Setup) => (await s.disks.list()).disks[0];
+
 const driveOf = async (s: Setup, id: string) => {
 	const drive = (await listDrives(s.helper)).drives.find((d) => d.id === id);
 	if (!drive) throw new Error("no such drive in the mock");
@@ -374,8 +376,6 @@ describe("an encrypted disk", () => {
 				encryptedSystem: true,
 			}),
 		);
-	const one = async (s: Setup) => (await s.disks.list()).disks[0];
-
 	test("is remembered and listed as encrypted; a kept one is not", async () => {
 		const s = encrypted();
 		await done(s, await erase(s, SPARE, "Archive"));
@@ -391,6 +391,48 @@ describe("an encrypted disk", () => {
 			encrypted: false,
 			headerCopies: null,
 		});
+	});
+
+	test("the recovery key counts as not written down until the owner says so, and again after the next erase", async () => {
+		const s = encrypted();
+		await done(s, await erase(s, SPARE, "Archive"));
+		const key = async () => (await one(s))?.recoveryKey;
+		const reminded = async () => {
+			await s.disks.refresh();
+			return s.disks.seenNow().map((d) => d.keyOpen);
+		};
+		expect(await key()).toEqual({ confirmedAt: null });
+		expect(await reminded()).toEqual([true]);
+		s.disks.recoveryKey({ slot: "disk1", written: true }, "owner-1");
+		expect(await key()).toEqual({ confirmedAt: expect.any(Number) });
+		expect(await reminded()).toEqual([false]);
+		// taken back
+		s.disks.recoveryKey({ slot: "disk1", written: false }, "owner-1");
+		expect(await key()).toEqual({ confirmedAt: null });
+		// a disk that is erased again has another key, also where its row is carried on
+		s.disks.recoveryKey({ slot: "disk1", written: true }, "owner-1");
+		db.update(dataDisk).set({ finished: false }).run();
+		await done(s, await erase(s, SPARE, "Archive"));
+		expect((await one(s))?.slot).toBe("disk1");
+		expect(await key()).toEqual({ confirmedAt: null });
+		// and one that was forgotten leaves nothing for the next disk of its place
+		s.disks.recoveryKey({ slot: "disk1", written: true }, "owner-1");
+		await s.disks.forget("disk1");
+		expect(
+			db.$client.prepare("SELECT count(*) FROM data_disk_key").pluck().get(),
+		).toBe(0);
+	});
+
+	test("a disk that is not encrypted has no recovery key to write down", async () => {
+		const plain = setup();
+		await done(plain, await keep(plain, SPARE, "Old files"));
+		expect((await one(plain))?.recoveryKey).toBeNull();
+		expect(() =>
+			plain.disks.recoveryKey({ slot: "disk1", written: true }, "owner-1"),
+		).toThrow("not encrypted");
+		expect(() =>
+			plain.disks.recoveryKey({ slot: "disk2", written: true }, "owner-1"),
+		).toThrow("There is no disk there");
 	});
 
 	test("nothing of the encryption is in the database, the job or the list", async () => {
@@ -1274,6 +1316,69 @@ describe("a disk that goes and comes back", () => {
 		expect(starts(s)).toBe(2);
 	});
 
+	test("what has the disk open closes it before anybody connects the disk again or takes it out of use", async () => {
+		const { s, f } = await there();
+		const letGo = vi.fn(async (slot: string) => {
+			s.calls.push(`letGo ${slot}`);
+		});
+		s.disks.registerUser({
+			kind: "app",
+			usedBy: async () => [],
+			letGo: async () => {
+				throw new Error("does not close");
+			},
+		});
+		s.disks.registerUser({ kind: "app", usedBy: async () => [], letGo });
+		await s.disks.refresh();
+		expect(letGo).not.toHaveBeenCalled();
+		f.as = { present: false, driveId: null, ours: false };
+		s.calls.length = 0;
+		await s.disks.refresh();
+		expect(s.calls.indexOf("letGo disk1")).toBeGreaterThanOrEqual(0);
+		expect(s.calls.indexOf("letGo disk1")).toBeLessThan(
+			s.calls.indexOf("datadisk.start"),
+		);
+		expect(lines.join()).toContain("the disk at disk1 is still open");
+		f.as = null;
+		s.calls.length = 0;
+		await s.disks.stop("disk1");
+		expect(s.calls.indexOf("letGo disk1")).toBeLessThan(
+			s.calls.indexOf("datadisk.stop"),
+		);
+	});
+
+	test("a page that reads the list does not keep the loop from connecting a disk that came back", async () => {
+		const { s, f } = await there();
+		await s.disks.refresh();
+		f.as = { present: false, driveId: null, mounted: false, ours: false };
+		await s.disks.refresh();
+		f.as = { mounted: false, ours: false };
+		expect(await stateOf(s)).toBe("failed");
+		const before = starts(s);
+		await s.disks.refresh();
+		expect(starts(s)).toBe(before + 1);
+	});
+
+	test("Files is told each place, what neod keeps there, and why a disk cannot be opened", async () => {
+		expect(setup().disks.fences()).toEqual([]);
+		const { s, f } = await there();
+		await s.disks.list();
+		const first = () => s.disks.fences()[0];
+		expect(s.disks.fences()).toHaveLength(8);
+		expect(first()).toEqual({
+			path: "/srv/disks/disk1",
+			own: ["/srv/disks/disk1/neod", "/srv/disks/disk1/.neod-disk"],
+			away: null,
+		});
+		expect(s.disks.fences()[1]?.away).toBe("neod has no data disk there");
+		f.as = { present: false, driveId: null, mounted: false, ours: false };
+		await s.disks.list();
+		expect(first()?.away).toBe("The disk Archive is not connected");
+		f.as = { readOnly: true };
+		await s.disks.list();
+		expect(first()?.away).toBeNull();
+	});
+
 	test("a disk the owner stopped is not connected when it comes back", async () => {
 		const { s, f } = await there();
 		await s.disks.stop("disk1");
@@ -1314,7 +1419,7 @@ describe("a disk that goes and comes back", () => {
 
 	test("a disk that is away says whether something uses it", async () => {
 		const { s, f } = await there();
-		s.disks.registerUser({ usedBy: async () => ["stack films"] });
+		s.disks.registerUser({ kind: "app", usedBy: async () => ["stack films"] });
 		await s.disks.refresh();
 		expect(s.disks.seenNow()).toMatchObject([{ used: false }]);
 		f.as = { mounted: false, ours: false, present: false, driveId: null };
@@ -1480,6 +1585,7 @@ describe("taking a disk out of use", () => {
 		const s = setup();
 		await done(s, await keep(s, SPARE, "Archive"));
 		const off = s.disks.registerUser({
+			kind: "app",
 			usedBy: async (slot) => (slot === "disk1" ? ["Drop"] : []),
 		});
 		await expect(s.disks.stop("disk1")).rejects.toThrow(
@@ -1494,6 +1600,7 @@ describe("taking a disk out of use", () => {
 		const s = setup();
 		await done(s, await keep(s, SPARE, "Archive"));
 		s.disks.registerUser({
+			kind: "app",
 			usedBy: async () => [],
 			keptOn: async (slot) => (slot === "disk1" ? ["stack shop"] : []),
 		});
@@ -1543,5 +1650,51 @@ describe("taking a disk out of use", () => {
 			{ slot: "disk1", name: "Archive", done: true, connected: true },
 		]);
 		expect(await stateOf(s)).toBe("ready");
+	});
+});
+
+describe("the card of a disk", () => {
+	test("what keeps things there is told by kind, and whether it is in the way of a stop", async () => {
+		const s = setup();
+		await done(s, await keep(s, SPARE, "Archive"));
+		s.disks.registerUser({
+			kind: "machine",
+			usedBy: async () => ["web"],
+			keptOn: async () => ["web", "old"],
+		});
+		s.disks.registerUser({ kind: "drop", usedBy: async () => ["Drop"] });
+		expect(await s.disks.uses()).toEqual([
+			{
+				slot: "disk1",
+				users: [
+					{ kind: "machine", name: "web", now: true },
+					{ kind: "machine", name: "old", now: false },
+					{ kind: "drop", name: "Drop", now: true },
+				],
+			},
+		]);
+	});
+
+	test("says that a disk is being connected while the helper is at it", async () => {
+		let go = () => {};
+		const gate = new Promise<void>((resolve) => {
+			go = resolve;
+		});
+		let slow = false;
+		const s = setup({
+			call: (op) =>
+				op === "datadisk.start" && slow
+					? gate.then(() => ({ ok: true }))
+					: undefined,
+		});
+		await done(s, await keep(s, SPARE, "Archive"));
+		await s.disks.stop("disk1");
+		expect((await one(s))?.connecting).toBe(false);
+		slow = true;
+		const retry = s.disks.retry("disk1");
+		await vi.waitFor(async () => expect((await one(s))?.connecting).toBe(true));
+		go();
+		await retry;
+		expect((await one(s))?.connecting).toBe(false);
 	});
 });

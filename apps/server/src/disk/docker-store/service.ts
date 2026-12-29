@@ -19,7 +19,7 @@ import {
 import type { Db } from "../../db/open.js";
 import type { JobContext, JobService } from "../../jobs/service.js";
 import { messageOf } from "../../message-of.js";
-import type { DataDisks, DiskNow, DiskUse } from "../data-disks/service.js";
+import type { DataDisks, DiskNow, DiskUser } from "../data-disks/service.js";
 import { unusable } from "../data-disks/service.js";
 import { needsDocker } from "./hold.js";
 import type { DockerStoreMoveParams } from "./move-job.js";
@@ -102,7 +102,8 @@ const endedBadly = (c: { state: string; exitCode: number | null }): boolean =>
 	c.state === "dead" ||
 	(c.state === "exited" && ![null, 0, 137, 143].includes(c.exitCode));
 
-export class DockerStore implements DiskUse {
+export class DockerStore implements DiskUser {
+	readonly kind = "docker" as const;
 	readonly notes: DockerStoreNotes;
 	private last: DockerStoreStatus | null = null;
 	private disk: DiskNow | null = null;
@@ -363,7 +364,7 @@ export class DockerStore implements DiskUse {
 		return `${why}. Docker's images are on it, so Docker does not run`;
 	}
 
-	/** `DiskUse`: the disk with Docker's store, or one a move writes to, is not taken out of use. */
+	/** `DiskUser`: the disk with Docker's store, or one a move writes to, is not taken out of use. */
 	async usedBy(slot: DataSlot): Promise<string[]> {
 		const move = this.notes.read().move;
 		if (move && (move.from === slot || move.to === slot))

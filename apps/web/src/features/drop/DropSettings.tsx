@@ -8,6 +8,7 @@ import {
 } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
+import { NavLink } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -15,7 +16,13 @@ import { Card } from "@/components/ui/card";
 import { ChangedMeanwhile } from "@/components/ui/changed-meanwhile";
 import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/empty";
-import { CopyField, Field, Input, Select } from "@/components/ui/fields";
+import {
+	Checkbox,
+	CopyField,
+	Field,
+	Input,
+	Select,
+} from "@/components/ui/fields";
 import { SectionHead } from "@/components/ui/page-header";
 import { RetryButton } from "@/components/ui/retry-button";
 import { useToast } from "@/components/ui/toast";
@@ -23,6 +30,8 @@ import {
 	ConfirmCancelledError,
 	useRetryAfterConfirm,
 } from "@/features/auth/ConfirmDialog";
+import { useDataDisks } from "@/features/disk/data-disks/queries";
+import { formatBytes } from "@/features/machines/format";
 import { dateText, LIFETIMES } from "@/features/settings/api-tokens/labels";
 import { errorText, timeAgo } from "@/features/settings/format";
 import { useGatewayStatus } from "@/features/settings/network/queries";
@@ -45,10 +54,14 @@ import { ShortcutGuide } from "./ShortcutGuide";
 
 const GB = 1_000_000_000;
 
+/** A disk in one of these was never a place for files. */
+const HALF_MADE = new Set(["preparing", "not-finished"]);
+
 /** The numbers of the form as text, so a half typed number is not rewritten under the cursor. */
 interface FormState {
-	target: "local" | "nas";
+	target: "local" | "nas" | "disk";
 	share: string;
+	disk: string;
 	subdir: string;
 	quotaGB: string;
 	capGB: string;
@@ -63,6 +76,7 @@ function formOf(settings: DropSettingsInput): FormState {
 		target: settings.target.kind,
 		share: settings.target.kind === "nas" ? settings.target.share : "",
 		subdir: settings.target.kind === "nas" ? settings.target.subdir : "",
+		disk: settings.target.kind === "disk" ? settings.target.disk : "",
 		quotaGB: round(settings.quotaBytes / GB),
 		capGB: round(settings.defaultCapBytes / GB),
 		expiryDays: String(settings.defaultExpiryDays),
@@ -86,6 +100,8 @@ export function parseForm(form: FormState): {
 		errors.expiryDays = "Use a whole number of days from 1 to 30.";
 	if (form.target === "nas" && form.share === "")
 		errors.share = "Choose a share.";
+	if (form.target === "disk" && form.disk === "")
+		errors.disk = "Choose a disk.";
 	if (
 		form.target === "nas" &&
 		(form.subdir.startsWith("/") ||
@@ -98,7 +114,9 @@ export function parseForm(form: FormState): {
 		target:
 			form.target === "nas"
 				? { kind: "nas", share: form.share, subdir: form.subdir.trim() }
-				: { kind: "local" },
+				: form.target === "disk"
+					? { kind: "disk", disk: form.disk }
+					: { kind: "local" },
 		quotaBytes: Math.round(quota * GB),
 		defaultCapBytes: Math.round(cap * GB),
 		defaultExpiryDays: days,
@@ -112,7 +130,7 @@ export function parseForm(form: FormState): {
 /** The two cards that share one stored row: each has its own fields and its own Save. */
 type Part = "defaults" | "storage";
 
-const TARGET = ["target", "share", "subdir"] as const;
+const TARGET = ["target", "share", "subdir", "disk"] as const;
 const FIELDS = {
 	defaults: ["capGB", "expiryDays"],
 	storage: [...TARGET, "quotaGB"],
@@ -170,20 +188,41 @@ export function SettingsForm({
 		form.target === "nas" && (features?.includes("settings.storage") ?? true),
 	);
 
+	const disks = useDataDisks(part === "storage").data?.disks ?? [];
+	const stored = settings.target.kind === "disk" ? settings.target.disk : null;
+	const usable = disks.filter(
+		(d) => d.slot === stored || !HALF_MADE.has(d.state),
+	);
+	const chosen =
+		form.target === "disk"
+			? disks.find((d) => d.slot === form.disk)
+			: undefined;
+	const [plainOk, setPlainOk] = useState("");
+
 	const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
 		followed.set((f) => ({ ...f, [key]: value }));
 	const { change, errors } = changeOf(part, form, settings);
+	/** The chosen disk is not the stored one and is not encrypted: the owner says that this is all right first. */
+	const asksPlain =
+		chosen !== undefined && !chosen.encrypted && chosen.slot !== stored;
+	const missing =
+		asksPlain && plainOk !== chosen.slot
+			? "Tick the box first: this disk is not encrypted."
+			: undefined;
 	const shown = attempted ? errors : {};
 
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
 		setAttempted(true);
-		if (!change) return;
+		if (!change || missing) return;
 		setBusy(true);
 		setError(undefined);
 		try {
 			await retryAfterConfirm(() =>
-				trpcClient.drop.settings.set.mutate(change),
+				trpcClient.drop.settings.set.mutate({
+					...change,
+					...(asksPlain ? { acceptPlain: true as const } : {}),
+				}),
 			);
 			// as neod keeps it: a number or a folder written another way is not an unsaved change
 			followed.saved(form, formOf({ ...settings, ...change }));
@@ -207,7 +246,9 @@ export function SettingsForm({
 						help={
 							form.target === "local"
 								? "A folder on the host, inside neod's own state."
-								: "A NAS share is not encrypted by neod."
+								: form.target === "disk"
+									? "Drop keeps its files in its own folder on the disk."
+									: "A NAS share is not encrypted by neod."
 						}
 					>
 						<Select
@@ -219,9 +260,56 @@ export function SettingsForm({
 							options={[
 								{ value: "local", label: "Local folder on the host" },
 								{ value: "nas", label: "A NAS share" },
+								...(usable.length > 0 || form.target === "disk"
+									? [{ value: "disk", label: "A data disk" }]
+									: []),
 							]}
 						/>
 					</Field>
+					{form.target === "disk" ? (
+						<>
+							<Field
+								label="Disk"
+								htmlFor="drop-disk"
+								error={shown.disk}
+								help="You can change this only while Drop is empty."
+							>
+								<Select
+									id="drop-disk"
+									value={form.disk}
+									onChange={(event) => set("disk", event.target.value)}
+									options={[
+										...(chosen ? [] : [{ value: form.disk, label: "Choose…" }]),
+										...usable.map((d) => ({
+											value: d.slot,
+											label: `${d.name} (${
+												d.state !== "ready"
+													? "not connected"
+													: d.freeBytes === null
+														? "connected"
+														: `${formatBytes(d.freeBytes)} free`
+											})`,
+											disabled: d.state !== "ready" && d.slot !== stored,
+										})),
+									]}
+								/>
+							</Field>
+							{chosen && !chosen.encrypted ? (
+								<Banner kind="warn" title="This disk is not encrypted">
+									{`Files that people send you are stored on ${chosen.name} without encryption.`}
+								</Banner>
+							) : null}
+							{asksPlain ? (
+								<Checkbox
+									label="I understand that Drop's files are not encrypted there"
+									checked={plainOk === chosen.slot}
+									onChange={(event) =>
+										setPlainOk(event.target.checked ? chosen.slot : "")
+									}
+								/>
+							) : null}
+						</>
+					) : null}
 					{form.target === "nas" ? (
 						<>
 							<Field label="Share" htmlFor="drop-share" error={shown.share}>
@@ -307,11 +395,47 @@ export function SettingsForm({
 			) : null}
 			<ChangedMeanwhile show={followed.meanwhile} onLoad={followed.load} />
 			<div>
-				<Button type="submit" variant="primary" loading={busy} disabled={busy}>
+				<Button
+					type="submit"
+					variant="primary"
+					loading={busy}
+					disabled={busy}
+					disabledReason={missing}
+				>
 					Save
 				</Button>
 			</div>
 		</form>
+	);
+}
+
+/** Drop's files are on a data disk that is away: Drop is off, for the owner's devices and for everybody with a link. */
+function DiskAway({ settings }: { settings: DropSettingsValue }) {
+	const { target } = settings;
+	const disks = useDataDisks(target.kind === "disk").data?.disks;
+	if (target.kind !== "disk" || !disks) return null;
+	const disk = disks.find((d) => d.slot === target.disk);
+	if (disk?.state === "ready") return null;
+	return (
+		<Banner
+			kind="error"
+			title={
+				!disk
+					? "Drop is off: neod does not know its disk any more"
+					: disk.state === "read-only"
+						? `Drop is off: ${disk.name} can only be read now`
+						: `Drop is off: ${disk.name} is not connected`
+			}
+			action={
+				<NavLink className="btn btn-secondary btn-sm" href="/disk/drives">
+					Open Drives
+				</NavLink>
+			}
+		>
+			{disk
+				? "People with your links see that they are not available. It works again when the disk is back."
+				: "Choose another place for the files below. What was in Drop is still on the disk."}
+		</Banner>
 	);
 }
 
@@ -610,6 +734,7 @@ function Settings() {
 		);
 	return (
 		<div className="drp-sections">
+			{settings.data ? <DiskAway settings={settings.data} /> : null}
 			<section aria-label="Public address">
 				<Card
 					title="Public address"

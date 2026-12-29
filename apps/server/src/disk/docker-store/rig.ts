@@ -260,6 +260,9 @@ export class RigHost {
 			encrypted: false,
 			locked: false,
 			headerCopies: null,
+			recoveryKey: null,
+			jobId: null,
+			connecting: false,
 			removable: false,
 			driveId: null,
 			totalBytes: 1000 * GB,
@@ -274,6 +277,7 @@ export class RigHost {
 			state: this.here ? this.condition : "missing",
 			removable: false,
 			used: true,
+			keyOpen: false,
 			readyAt: this.here ? this.readyAt : null,
 		};
 	}
