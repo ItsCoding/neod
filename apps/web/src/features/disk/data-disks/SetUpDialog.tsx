@@ -3,6 +3,7 @@ import {
 	DATA_SLOTS,
 	DataDiskName,
 	type DataDiskPeekResult,
+	type DataDiskThing,
 	type DataDiskView,
 	type DataSlot,
 	type Drive,
@@ -53,6 +54,40 @@ type Step = "look" | "name" | "confirm";
 
 const ENCRYPTED_FS = "crypto_LUKS";
 const isEncrypted = (look: DataDiskPeekResult) => look.fsType === ENCRYPTED_FS;
+
+const THINGS: Record<DataDiskThing, string> = {
+	apps: "the data of apps",
+	machines: "disks of machines",
+	docker: "Docker's images",
+	drop: "files of Drop",
+	other: "other things of neod",
+};
+/** What neod kept on the disk, in words; null when it found nothing of its own there. */
+function thingsOn(look: DataDiskPeekResult): string | null {
+	const words = (look.neod ?? []).map((kind) => THINGS[kind]);
+	if (words.length < 2) return words[0] ?? null;
+	return `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
+}
+/** It came with files that were copied from a data disk: the marker is of another file system. */
+const isCopy = (look: DataDiskPeekResult) =>
+	look.marker !== null && look.marker.fsUuid !== look.uuid;
+
+/** The heading for a disk that can be kept. Files of the owner's own are counted in `empty`, what neod kept there is not. */
+function foundTitle(look: DataDiskPeekResult): string {
+	if (thingsOn(look))
+		return isCopy(look)
+			? "This disk holds a copy of neod's things"
+			: "This was a data disk of neod, and its things are still on it";
+	if (isCopy(look))
+		return look.empty
+			? "This disk has the mark of another data disk"
+			: "This disk holds files";
+	if (look.marker || look.neod)
+		return `This was a data disk of neod${look.empty ? "" : ", and there are files on it"}`;
+	return look.empty
+		? "There are no files on this disk"
+		: "This disk holds files";
+}
 
 /** What a look found, as a heading and lines; `keep`: why the files cannot be kept, when they cannot. */
 function foundWords(look: DataDiskPeekResult): {
@@ -150,19 +185,23 @@ function foundWords(look: DataDiskPeekResult): {
 					};
 	}
 	const more = look.more > 0 ? ` and ${look.more} more` : "";
+	const things = thingsOn(look);
 	return {
-		title: look.empty
-			? "There are no files on this disk"
-			: "This disk holds files",
+		title: foundTitle(look),
 		lines: [
 			...line,
 			...(look.entries.length > 0
 				? [`On it: ${look.entries.join(", ")}${more}.`]
 				: []),
-			...(look.marker
+			...(things
+				? [`neod kept on it: ${things}.`]
+				: look.empty && (look.marker || look.neod)
+					? ["neod found nothing it kept there."]
+					: []),
+			...(look.marker || look.neod
 				? [
-						look.marker.fsUuid === look.uuid
-							? "It was a data disk of neod before, of this system or of another one. What neod kept on it stays there."
+						!isCopy(look)
+							? "It was a data disk of neod before, of this system or of another one. What neod kept on it stays there when you keep the files."
 							: "The files on it were copied from a data disk of neod. It becomes a disk of its own: what waits for that other disk goes on waiting for it.",
 					]
 				: []),
@@ -191,7 +230,8 @@ function eraseText(drive: Drive, look: DataDiskPeekResult): string {
 			: look.usedBytes
 				? `, with ${formatSize(look.usedBytes)} of files`
 				: "";
-	return `The whole disk is erased, for good: ${formatSize(drive.sizeBytes)}${on}.`;
+	const things = thingsOn(look);
+	return `The whole disk is erased, for good: ${formatSize(drive.sizeBytes)}${on}.${things ? ` That takes ${things} too.` : ""}`;
 }
 
 /**
@@ -223,11 +263,13 @@ function lossText(drive: Drive, look: DataDiskPeekResult): string[] {
 			names ? ` in ${names}${more > 0 ? ` and ${more} more` : ""}` : ""
 		}`;
 	};
+	const things = thingsOn(look);
 	return [
 		`The whole disk: ${formatSize(drive.sizeBytes)}${
 			parts.length > 1 ? `, all ${parts.length} parts` : ""
 		}`,
 		...parts.map(line),
+		...(things ? [`What neod kept on it: ${things}`] : []),
 	];
 }
 
