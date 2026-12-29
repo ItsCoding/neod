@@ -501,6 +501,95 @@ PROOF`);
 }
 
 /**
+ * "End the open move" while neod compares both copies after a cut: that can take long, so it is stopped, and the app goes back to its old place.
+ * The program that compares is halted by a signal, as a comparison of much data would last.
+ */
+export function ended(group) {
+	const ctx = base(
+		group,
+		"A19",
+		"apps-end",
+		PG.replaceAll("restart: always", "restart: unless-stopped"),
+	);
+	let n = 0;
+	for (const [off, to] of [
+		[true, "system"],
+		[false, "disk1"],
+	])
+		group.case(
+			`A19.${++n}`,
+			`power cut on the way to ${to} while the db is replaced, the app was ${off ? "off" : "on"}; the owner ends the open move while neod compares`,
+			() => {
+				const { vm } = ctx;
+				vm.back(to === "disk1" ? "system" : "disk1");
+				vm.waitNeod();
+				waitDocker(vm);
+				const from = Number(vm.sh("date +%s"));
+				pause(5000);
+				const old = volumeNow(vm);
+				if (off) action(vm, "pg", "stop");
+				const row = written(vm, from).last.get(old);
+				assert(row, "it wrote before the move");
+				hold(vm);
+				assert(
+					vm.cutWhen(
+						`${ctx.switched(to)} and ${between} and not container('pg-db-1')`,
+						() => begin(vm, to),
+					),
+					"the moment did not come",
+				);
+				waitDocker(vm);
+				vm.sh(`cat >/root/proof/halt-compare.sh <<'PROOF'
+#!/bin/bash
+# the program itself, not the docker command that waits for it
+while :; do
+	pid="$(ps -eo pid,comm,args | awk '$2 ~ /^python/ && /data_copy.py compare/ { print $1; exit }')"
+	[ -n "$pid" ] && kill -STOP "$pid" && echo "halted $pid" && exit 0
+	sleep 0.01
+done
+PROOF
+systemd-run --quiet --unit=proof-halt -p StandardOutput=file:/run/proof-halt.log bash /root/proof/halt-compare.sh`);
+				release(vm);
+				vm.until("neod compares", "grep -q halted /run/proof-halt.log", 120);
+				pause(3000);
+				const during = view(vm);
+				group.note(
+					`while it compares: ${JSON.stringify({ place: during.place, blocked: during.blocked, openMove: during.openMove, comparing: during.comparing, running: during.running })}`,
+				);
+				assert.equal(during.running, false, "it is off while neod compares");
+				const answer = vm.neodTry("mutate", "stacks.data.endMove", {
+					name: "pg",
+				});
+				group.note(`End the open move: ${JSON.stringify(answer)}`);
+				assert(!answer.error);
+				group.note(settled(vm, 120));
+				group.note(said(vm));
+				vm.until(
+					"nothing compares any more",
+					"! ps -eo args | grep -q '[d]ata_copy.py'",
+					30,
+				);
+				const after = view(vm);
+				assert.equal(after.openMove, false);
+				assert.equal(after.place, to === "disk1" ? "system" : "disk1");
+				assert.equal(volumeNow(vm), old, "it is back on its old place");
+				up(vm, group);
+				const has = query(
+					vm,
+					`select count(*) from t where id = ${row.id} and extract(epoch from at) = ${row.rowAt}`,
+				).out.trim();
+				group.note(
+					`row ${row.id}, the last one before the move, is ${has === "1" ? "" : "NOT "}in what the app has (${volumeNow(vm)})`,
+				);
+				assert.equal(has, "1", "its last row is there");
+				const job = move(vm, to);
+				assert.equal(job.state, "succeeded", "it can be moved again");
+			},
+			{ needs: ["A19.0"] },
+		);
+}
+
+/**
  * What Debian's kernel and neod say of a data disk after an error of its file system (it is mounted with errors=remount-ro), and the ways back:
  * Stop using and Use again, a restart, and a Use again that fails. The kernel is the guest's, Debian 13's own.
  */
