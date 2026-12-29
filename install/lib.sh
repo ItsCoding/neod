@@ -110,6 +110,30 @@ data_disk_top() {
 	fi
 }
 
+# Docker's store on a data disk (install/docker/neo-docker-store.sh), for uninstall.sh: docker_store_remove <slot root> <unit folder>, before
+# data_disks_remove. Docker is stopped, the bind taken off, the unit and its drop-ins go. No file on the disk is touched, and the message says where
+# the images are: from then on Docker would start with an empty store.
+docker_store_remove() {
+	local root="$1" units="$2" unit="$2/neo-docker-store.service" drop slot dir
+	[ -f "$unit" ] && [ ! -L "$unit" ] && [ "$(head -n 1 "$unit")" = "# written by neo-helper" ] || return 0
+	slot="$(sed -n 's/^ExecStart=[^ ]* up \(disk[1-8]\) .*/\1/p' "$unit")"
+	dir="$root/$slot/neod/docker/containerd"
+	if ! systemctl stop docker.socket docker.service containerd.service neo-docker-store.service; then
+		log "docker: Docker could not be stopped, so its store stays where it is: $dir, with the unit $unit. Stop Docker and run this again"
+		return 0
+	fi
+	for drop in "$units"/{docker.service,docker.socket,containerd.service}.d; do
+		if [ -f "$drop/60-neo-docker-store.conf" ]; then
+			rm -f -- "$drop/60-neo-docker-store.conf"
+			rmdir -- "$drop" 2>/dev/null || true
+		fi
+	done
+	rm -f -- "$unit"
+	systemctl daemon-reload
+	log "docker: Docker is stopped. Its images, layers and containers stay on the data disk, in $dir"
+	log "docker: started now it has no images (volumes and stacks are not affected). To keep them, mount the disk and copy them back while Docker is stopped: rsync -aHAXS <disk>/neod/docker/containerd/ /var/lib/containerd/"
+}
+
 # Data disks (Disk > Drives), for uninstall.sh: data_disks_remove <slot root> <unit folder>. Each mount unit neod wrote is stopped,
 # and only when its disk is unmounted are the unit and its drop-in removed, then the empty slot folders
 # (tools/data-disk-folders.sh). An encrypted disk is closed too, and its keys stay (NEO_DISK_KEYS): without them only its recovery

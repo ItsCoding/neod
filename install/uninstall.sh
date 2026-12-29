@@ -235,6 +235,9 @@ if [ -e "$NEO_SYSTEMD_DIR/neo-helper.socket" ] || [ -e "$NEO_SYSTEMD_DIR/neo-hel
 	systemctl daemon-reload
 fi
 
+# Docker's images on a data disk: their place goes before the disk does.
+docker_store_remove /srv/disks "$NEO_SYSTEMD_DIR"
+
 # Data disks: after the helper is gone, so nothing mounts one again. Only the mounts and the empty folders go, never a file on a disk.
 data_disks_remove /srv/disks "$NEO_SYSTEMD_DIR"
 

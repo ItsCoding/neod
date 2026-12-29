@@ -126,6 +126,11 @@ docker_install_firewall() {
 		install -m 0755 -o root -g root "$HERE/docker/neo-docker-firewall.sh" "$NEO_DOCKER_LIB/neo-docker-firewall.sh"
 		fw_changed=1
 	fi
+	# Puts Docker's store on a data disk in place before containerd starts, once the owner moved it there (Disk > Drives). Nothing runs it before.
+	if ! cmp -s "$HERE/docker/neo-docker-store.sh" "$NEO_DOCKER_LIB/neo-docker-store.sh"; then
+		install -m 0755 -o root -g root "$HERE/docker/neo-docker-store.sh" "$NEO_DOCKER_LIB/neo-docker-store.sh.new"
+		mv -f "$NEO_DOCKER_LIB/neo-docker-store.sh.new" "$NEO_DOCKER_LIB/neo-docker-store.sh"
+	fi
 	fw_env_new="$NEO_DOCKER_FW_ENV.new"
 	cat >"$fw_env_new" <<EOF
 # Written by neo's installer (stage 72); read by neo-docker-firewall.sh. Edit the installer flags, not this file.

@@ -182,6 +182,7 @@ describe.skipIf(skipRealHost)("release tarball (arm64)", () => {
 			"install/units/neo-docker-firewall.service",
 			"install/units/neo-cloudflared.service",
 			"install/docker/neo-docker-firewall.sh",
+			"install/docker/neo-docker-store.sh",
 			"install/docker/merge-daemon-json.mjs",
 			"install/docker/daemon.neo.json",
 			"install/docker/docker-apt-key.sha256",
