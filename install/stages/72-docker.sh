@@ -220,7 +220,7 @@ docker_daemon_json_state=unchanged
 docker_away=""
 if command -v docker >/dev/null 2>&1 && ! docker info >/dev/null 2>&1; then docker_away="$(docker_store_away)" || docker_away=""; fi
 if [ -n "$docker_away" ]; then
-	warn "Docker does not run: its images are on the data disk at /srv/disks/$docker_away, which is not connected. This goes on without the steps that need Docker. Once the disk is back, neod starts Docker; then run the installer again if a page about Docker says that something is missing."
+	warn "Docker does not run: its images are on the data disk at /srv/disks/$docker_away, which is not connected or does not work. This goes on without the steps that need Docker. Once the disk is back, neod starts Docker; then run the installer again if a page about Docker says that something is missing."
 	docker_daemon_json_state="$(docker_merge_daemon_json)"
 elif command -v docker >/dev/null 2>&1; then
 	# A worker may hold machines on br0, and a Docker that somebody else installed has no rules of neod yet: they go in before

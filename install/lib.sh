@@ -134,14 +134,21 @@ docker_store_remove() {
 	log "docker: started now it has no images (volumes and stacks are not affected). To keep them, mount the disk and copy them back while Docker is stopped: rsync -aHAXS <disk>/neod/docker/containerd/ /var/lib/containerd/"
 }
 
-# The place (disk1 to disk8) of the data disk Docker's store is on, when that disk is not connected: Docker cannot run then, and nothing is wrong
-# with it. Fails in every other case. docker_store_away [unit folder] [slot root]
+# The place (disk1 to disk8) of the data disk Docker's store is on, when that disk is not connected or does not work (after errors it is still mounted,
+# but read only, shut down or not readable): Docker cannot run then, and nothing is wrong with it. Fails in every other case.
+# docker_store_away [unit folder] [slot root]
 docker_store_away() {
-	local units="${1:-$NEO_SYSTEMD_DIR}" root="${2:-/srv/disks}" slot
+	local units="${1:-$NEO_SYSTEMD_DIR}" root="${2:-${NEO_DATA_DISKS_ROOT:-/srv/disks}}" slot options
 	[ -f "$units/containerd.service.d/60-neo-docker-store.conf" ] || return 1
 	slot="$(sed -n 's/^ExecStart=[^ ]* up \(disk[1-8]\) .*/\1/p' "$units/neo-docker-store.service" 2>/dev/null)" || return 1
 	[ -n "$slot" ] || return 1
-	! mountpoint -q "$root/$slot" || return 1
+	if mountpoint -q "$root/$slot"; then
+		options="$(findmnt -nro OPTIONS "$root/$slot" 2>/dev/null | tail -n 1)" || options=""
+		if ! [[ ",$options," =~ ,(ro|emergency_ro|shutdown), ]] &&
+			[ -n "$(timeout -k 5 20 ls -A -- "$root/$slot/neod/docker/containerd" 2>/dev/null)" ]; then
+			return 1
+		fi
+	fi
 	printf '%s' "$slot"
 }
 
