@@ -410,7 +410,8 @@ describe("neo disks connect", () => {
 		// asked first, by the service user, for the half that runs as root
 		expect(await f.run("disks", "fits", "disk1", part ?? "")).toBe(0);
 		expect(f.out).toEqual(["not="]);
-		expect(f.calls).toEqual(["disk.drives"]);
+		// it only looks
+		expect(f.calls).toEqual(["disk.drives", "datadisk.status"]);
 		expect(await f.run("disks", "connect", "disk1", part ?? "")).toBe(0);
 		expect(f.out.at(-1)).toBe(
 			"Disk 1 is connected at /srv/disks/disk1. The files on it are as they were.",

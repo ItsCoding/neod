@@ -634,11 +634,33 @@ describe("an encrypted disk", () => {
 		expect(await one(s)).toMatchObject({ encrypted: true, state: "ready" });
 	});
 
+	test("cut after neod wrote it down: the disk is no unfinished one, and the same command says that it is connected", async () => {
+		const s = encrypted();
+		await done(s, await erase(s, SPARE, "Archive"));
+		const part = (await driveOf(s, SPARE)).partitions[0]?.path ?? "";
+		await s.disks.forget("disk1");
+		const rows: unknown[] = [];
+		const pragma = db.$client.pragma.bind(db.$client);
+		vi.spyOn(db.$client, "pragma").mockImplementation((what, options) => {
+			const answer = pragma(what, options);
+			// the end of a write that a power cut does not take back
+			if (what === "synchronous = 1")
+				rows.push(...db.select().from(dataDisk).all());
+			return answer;
+		});
+		await s.disks.useAgain("disk1", part);
+		expect(rows[0]).toMatchObject({ finished: true, encrypted: true });
+		await expect(s.disks.useAgain("disk1", part)).rejects.toThrow(
+			"Disk 1 is connected there already",
+		);
+	});
+
 	test("says before a key is changed which file system may go to a place", async () => {
 		const s = encrypted();
 		await done(s, await erase(s, SPARE, "Archive"));
 		const part = (await driveOf(s, SPARE)).partitions[0]?.path ?? "";
 		const uuid = db.select().from(dataDisk).get()?.fsUuid;
+		await s.mock.call("datadisk.detach", { slot: "disk1" });
 		s.calls.length = 0;
 		expect(await s.disks.mayUseAgain("disk1", part)).toEqual({ only: uuid });
 		expect(await s.disks.mayUseAgain("disk2", part)).toEqual({ not: [uuid] });

@@ -60,9 +60,17 @@ export class DataDiskStore {
 		return row ? rowOf(row) : null;
 	}
 
-	/** On disk before anything is done to the drive: a power cut does not take it back. */
-	add(row: NewDataDisk): void {
-		durably(this.db, () => this.db.insert(dataDisk).values(row).run());
+	/**
+	 * On disk before anything is done to the drive: a power cut does not take it back. `more`: what is known already, for a disk that is
+	 * connected, in the same write, or a cut leaves a disk that is ready as one whose set-up was not finished.
+	 */
+	add(row: NewDataDisk, more: DataDiskPatch = {}): void {
+		durably(this.db, () =>
+			this.db
+				.insert(dataDisk)
+				.values({ ...row, ...more })
+				.run(),
+		);
 	}
 
 	update(slot: DataSlot, patch: DataDiskPatch): void {

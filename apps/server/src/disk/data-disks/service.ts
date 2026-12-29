@@ -908,22 +908,20 @@ export class DataDisks {
 			);
 		const name = this.plainName(slot, label.success ? label.data : null);
 		const now = this.deps.clock();
-		this.deps.store.add({
-			slot,
-			name,
-			diskId: at.markerDiskId,
-			fsType: at.fsType,
-			fsUuid: uuid,
-			driveId: at.driveId ?? "",
-			removable: at.removable,
-			origin: "kept",
-			createdAt: now,
-		});
-		this.deps.store.update(slot, {
-			encrypted: at.encrypted,
-			finished: true,
-			lastMountedAt: now,
-		});
+		this.deps.store.add(
+			{
+				slot,
+				name,
+				diskId: at.markerDiskId,
+				fsType: at.fsType,
+				fsUuid: uuid,
+				driveId: at.driveId ?? "",
+				removable: at.removable,
+				origin: "kept",
+				createdAt: now,
+			},
+			{ encrypted: at.encrypted, finished: true, lastMountedAt: now },
+		);
 		return name;
 	}
 
@@ -944,11 +942,17 @@ export class DataDisks {
 		if (!drive) throw new NeoError("NOT_FOUND", "That partition is not there");
 		const row = this.deps.store.get(slot);
 		if (row && !row.finished) throw new NeoError("CONFLICT", UNFINISHED);
-		// also what a use again leaves that was cut after the disk was connected: the disk is ready then, and nothing has to be done to it
-		if (!row && (await this.status()).slots.some((s) => s.slot === slot))
+		// also what a use again leaves that was cut after the disk was connected: the disk is ready then
+		const there = (await this.status()).slots.find((s) => s.slot === slot);
+		if (there && !row)
 			throw new NeoError(
 				"CONFLICT",
 				"A disk is connected there already that neod has no record of. sudo neo disks list says what to do about it",
+			);
+		if (there?.mounted && there.uuid === row?.fsUuid)
+			throw new NeoError(
+				"CONFLICT",
+				`${row.name} is connected there already. If it is this disk, only the copies of its header may be missing: sudo neo disks header-backup ${slot}`,
 			);
 		const known = this.deps.store.list().flatMap((r) => r.fsUuid ?? []);
 		const fits: DataDiskFits = row?.fsUuid
@@ -985,26 +989,30 @@ export class DataDisks {
 			);
 			const now = this.deps.clock();
 			const name = row?.name ?? this.plainName(slot, null);
-			if (!row)
-				this.deps.store.add({
-					slot,
-					name,
-					diskId,
-					fsType: result.fsType,
-					fsUuid: found.uuid,
-					driveId: drive.id,
-					removable: result.removable,
-					origin: "kept",
-					createdAt: now,
-				});
-			this.deps.store.update(slot, {
+			const connected = {
 				...result,
 				...NO_COPIES,
 				driveId: drive.id,
 				ejected: false,
 				finished: true,
 				lastMountedAt: now,
-			});
+			};
+			if (row) this.deps.store.updateDurably(slot, connected);
+			else
+				this.deps.store.add(
+					{
+						slot,
+						name,
+						diskId,
+						fsType: result.fsType,
+						fsUuid: found.uuid,
+						driveId: drive.id,
+						removable: result.removable,
+						origin: "kept",
+						createdAt: now,
+					},
+					connected,
+				);
 			if (result.encrypted) await this.keepHeader(slot);
 			return name;
 		});
