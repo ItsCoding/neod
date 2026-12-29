@@ -149,10 +149,12 @@ export function away(group) {
 						`echo 1 >/sys/fs/ext4/$(basename "$(readlink -f "$(findmnt -no SOURCE ${PLACE})")")/trigger_fs_error`,
 					);
 					vm.until(
-						"the disk is read-only",
-						`findmnt -no OPTIONS ${PLACE} | tr , '\\n' | grep -qx ro`,
+						"nothing can be written on the disk",
+						`touch ${PLACE}/proof-w 2>&1 | grep -q 'Read-only file system'`,
 						20,
 					);
+					// a newer kernel does not say "ro" there after an error
+					group.note(vm.sh(`grep ' ${PLACE} ' /proc/self/mountinfo; uname -r`));
 				}
 				release(vm);
 				group.note(`without the disk, ${settled(vm, 180)}`);
@@ -181,7 +183,7 @@ export function away(group) {
 				const has = query(
 					vm,
 					`select count(*) from t where id = ${row.id} and extract(epoch from at) = ${row.rowAt}`,
-				).out;
+				).out.trim();
 				group.note(
 					`row ${row.id}, written on ${volume}, is ${has === "1" ? "" : "NOT "}in what the app has (${volumeNow(vm)})`,
 				);
@@ -276,7 +278,7 @@ PROOF`);
 					const has = query(
 						vm,
 						"select count(*) from t where pad = 'proof-b'",
-					).out;
+					).out.trim();
 					group.note(
 						`the row written on ${old} is ${has === "1" ? "" : "NOT "}in what the app has (${volumeNow(vm)})`,
 					);
