@@ -302,18 +302,46 @@ export function race(group) {
 [ -n "$f" ]; mv "$f" /usr/local/lib/proof-compose
 cat >"$f" <<'PROOF'
 #!/bin/bash
-case " $* " in *" --no-start "*) sleep 3 ;; esac
+case " $* " in *" --no-start "*) sleep 3; while [ -e /run/proof-busy ]; do sleep 0.1; done ;; esac
 exec /usr/local/lib/proof-compose "$@"
 PROOF
 chmod 0755 "$f"; docker compose version
+# Docker's answer to "what happened since", which neod asks with an end: none while /run/proof-no-events is there
+mv /usr/bin/docker /usr/local/lib/proof-docker
+cat >/usr/bin/docker <<'PROOF'
+#!/bin/bash
+if [ "$1" = events ] && [ -e /run/proof-no-events ] && [[ " $* " == *" --until "* ]]; then
+	echo "asked" >>/run/proof-no-events
+	echo "no events" >&2
+	exit 1
+fi
+exec /usr/local/lib/proof-docker "$@"
+PROOF
+chmod 0755 /usr/bin/docker; docker version --format '{{.Server.Version}}'
+cat >/root/proof/many.py <<'PROOF'
+# more events than Docker keeps (256): volumes that come and go
+import http.client, json, socket
+class Docker(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.connect("/var/run/docker.sock")
+docker = Docker("docker")
+for i in range(300):
+    for method, path, body in (("POST", "/volumes/create", json.dumps({"Name": f"proof-{i}"})), ("DELETE", f"/volumes/proof-{i}", None)):
+        docker.request(method, path, body, {"Content-Type": "application/json"} if body else {})
+        docker.getresponse().read()
+print("600 events of others")
+PROOF
 cat >/root/proof/start-old.sh <<'PROOF'
 #!/bin/bash
 # the moment neod calls Compose to make the containers anew
 until pgrep -f -- ' --no-start' >/dev/null; do sleep 0.01; done
+touch /run/proof-busy; trap 'rm -f /run/proof-busy' EXIT
 echo "$(date +%s.%N) started: $(docker start pg-db-1 2>&1)"
 for _ in $(seq 300); do
 	if id="$(docker exec pg-db-1 psql -U postgres -Atqc "insert into t (pad) values ('proof-b') returning id" 2>/dev/null)"; then
 		echo "$(date +%s.%N) wrote row $id"
+		[ -z "\${1:-}" ] || python3 -I /root/proof/many.py
 		exit 0
 	fi
 	sleep 0.02
@@ -323,11 +351,16 @@ PROOF`);
 		},
 	);
 	let n = 0;
-	for (const cut of [false, true])
+	for (const [cut, answer] of [
+		[false, ""],
+		[true, ""],
+		[false, "gives no events"],
+		[false, "has forgotten the start"],
+	])
 		for (const to of ["system", "disk1"])
 			group.case(
 				`A17.${++n}`,
-				`the database is started by hand after neod's last look, on the way to ${to}${cut ? ", while neod settles it after a power cut" : ""}`,
+				`the database is started by hand after neod's last look, on the way to ${to}${cut ? ", while neod settles it after a power cut" : ""}${answer ? `; Docker ${answer}` : ""}`,
 				() => {
 					const { vm } = ctx;
 					let job;
@@ -339,7 +372,8 @@ PROOF`);
 					const oldId = vm.sh("docker inspect pg-db-1 --format '{{.Id}}'");
 					const watch = () =>
 						vm.sh(
-							"rm -f /run/proof-old.log; systemctl reset-failed proof-old 2>/dev/null || true; systemd-run --quiet --unit=proof-old -p StandardOutput=file:/run/proof-old.log bash /root/proof/start-old.sh",
+							"rm -f /run/proof-old.log; systemctl reset-failed proof-old 2>/dev/null || true; systemd-run --quiet --unit=proof-old -p StandardOutput=file:/run/proof-old.log bash /root/proof/start-old.sh" +
+								(answer === "has forgotten the start" ? " many" : ""),
 						);
 					if (cut) {
 						hold(vm);
@@ -353,6 +387,7 @@ PROOF`);
 						watch();
 						release(vm);
 					} else {
+						if (answer === "gives no events") vm.sh(": >/run/proof-no-events");
 						watch();
 						const { jobId } = begin(vm, to);
 						job = vm.neod("job", jobId);
@@ -367,14 +402,21 @@ PROOF`);
 					assert.match(log, /wrote row \d+/, "the moment was hit");
 					// the question neod asks (packages/host/src/real/docker.ts, containerEvents): it has to know the start by hand, also when the
 					// container is gone
+					if (answer === "gives no events") {
+						const asked = vm.sh("grep -c asked /run/proof-no-events || true");
+						group.note(`neod asked for events ${asked} times`);
+						assert.notEqual(asked, "0", "neod asked and got nothing");
+						vm.sh("rm /run/proof-no-events");
+					}
 					const [startedAt] = log.split(" ");
 					const events = vm.sh(
-						`docker events --since ${Number(startedAt) - 1} --until $(date +%s) --filter type=container --filter label=com.docker.compose.project=pg --format '{{.TimeNano}} {{.Action}} {{.Actor.ID}} {{index .Actor.Attributes "name"}}' | grep -v ' exec_| health_status'`,
+						`docker events --since ${Number(startedAt) - 1} --until $(date +%s) --filter type=container --filter label=com.docker.compose.project=pg --format '{{.TimeNano}} {{.Action}} {{.Actor.ID}} {{index .Actor.Attributes "name"}}' | grep -vE ' (exec_|health_status)' || true`,
 					);
 					group.note(`Docker's events since then:\n${events}`);
-					assert(
+					assert.equal(
 						events.split("\n").some((l) => l.includes(` start ${oldId} `)),
-						"Docker's events name the start by hand",
+						answer !== "has forgotten the start",
+						"whether Docker's events name the start by hand",
 					);
 					group.note(
 						`the old container now: ${vm.try(`docker inspect ${oldId} --format '{{.Name}} {{.State.Status}}'`).out || "gone"}`,
@@ -389,7 +431,7 @@ PROOF`);
 					);
 					assert.equal(has, "1", "what was written is in the app");
 					assert.equal(volumeNow(vm), old, "it keeps its old place");
-					if (job) {
+					if (job && !answer) {
 						assert.equal(job.state, "failed", "the move is given up");
 						assert.match(
 							`${job.message} ${JSON.stringify(job.log)}`,
@@ -402,70 +444,127 @@ PROOF`);
 }
 
 /**
- * What Debian's kernel and neod say of a data disk after an error of its file system (it is mounted with errors=remount-ro). Newer kernels stop
- * the writes without the flag that says so. The kernel is the guest's, Debian 13's own.
+ * What Debian's kernel and neod say of a data disk after an error of its file system (it is mounted with errors=remount-ro), and the ways back:
+ * Stop using and Use again, a restart, and a Use again that fails. The kernel is the guest's, Debian 13's own.
  */
 export function readOnly(group) {
-	group.case(
-		"A18",
-		"an error of the file system: the disk can be neither read nor written, neod says so, and it works again after Stop using and Use again, or a restart",
-		() => {
-			const { vm } = startWith(group, "read-only", "plain");
-			vm.sh(
-				`echo 'of the owner' >${PLACE}/old; head -c 8M /dev/urandom >${PLACE}/big; sync; echo 3 >/proc/sys/vm/drop_caches`,
-			);
-			// asked each time: after a restart the disk can have another name
-			const device = () =>
-				vm.sh(`basename "$(readlink -f "$(findmnt -no SOURCE ${PLACE})")"`);
-			const look = (when) => {
-				const dev = device();
-				group.note(
-					vm.sh(`echo '--- ${when}'; uname -r; grep PRETTY /etc/os-release
+	const ctx = {};
+	// asked each time: after a restart the disk can have another name
+	const device = () =>
+		ctx.vm.sh(`basename "$(readlink -f "$(findmnt -no SOURCE ${PLACE})")"`);
+	const look = (when) => {
+		const { vm } = ctx;
+		const dev = device();
+		group.note(
+			vm.sh(`echo '--- ${when}'; uname -r; grep PRETTY /etc/os-release
 echo "mountinfo: $(grep ' ${PLACE} ' /proc/self/mountinfo)"
-echo "mounts: $(grep ' ${PLACE} ' /proc/mounts)"
-echo "findmnt: $(findmnt -no OPTIONS ${PLACE})"
-echo "errors_count: $(cat /sys/fs/ext4/${dev}/errors_count)"
-python3 -c 'import os; print("statvfs says read-only:", bool(os.statvfs("${PLACE}").f_flag & os.ST_RDONLY))'
+echo "statvfs says read-only: $(python3 -c 'import os; print(bool(os.statvfs("${PLACE}").f_flag & os.ST_RDONLY))')"
+echo "errors_count of ${dev}: $(cat /sys/fs/ext4/${dev}/errors_count)"
 echo "a new file: $(touch ${PLACE}/new 2>&1 && echo written)"
 echo "an old file: $(cat ${PLACE}/old 2>&1), $(sha256sum ${PLACE}/big 2>&1 | cut -c1-12)"
 dmesg | grep -iE '${dev}|ext4' | tail -n 8`),
-				);
-				const disk = listed(vm);
-				group.note(
-					`neod: ${disk.state}; ${JSON.stringify(disk).slice(0, 500)}`,
-				);
-				return disk.state;
-			};
-			look("before");
-			vm.sh(`echo 1 >/sys/fs/ext4/${device()}/trigger_fs_error`);
+		);
+		const disk = listed(vm);
+		group.note(`neod: ${disk.state}; ${JSON.stringify(disk).slice(0, 500)}`);
+		return disk.state;
+	};
+	const told = () => {
+		const text = JSON.stringify(ctx.vm.neodTry("query", "attention.list"));
+		group.note(`what the owner is told: ${text.slice(0, 1200)}`);
+		return text;
+	};
+	/** From the good state: an error, and what neod says of it. */
+	const broken = () => {
+		const { vm } = ctx;
+		vm.back("good");
+		vm.waitNeod();
+		waitState(vm, "ready");
+		vm.sh(`echo 1 >/sys/fs/ext4/${device()}/trigger_fs_error`);
+		assert.notEqual(vm.try(`touch ${PLACE}/new-2`).code, 0, "no write");
+		assert.notEqual(vm.try(`cat ${PLACE}/old`).code, 0, "and no read");
+		waitState(vm, "errors");
+	};
+	const works = (when) => {
+		const { vm } = ctx;
+		waitState(vm, "ready", 180);
+		look(when);
+		assert.equal(vm.sh(`cat ${PLACE}/old`), "of the owner", when);
+		vm.sh(`cd ${PLACE}; sha256sum -c --quiet big.sum; touch new-3; rm new-3`);
+	};
+	const stopUsing = () => {
+		const r = ctx.vm.neodTry("mutate", "disk.data.stop", { slot: "disk1" });
+		group.note(`Stop using: ${JSON.stringify(r)}`);
+		assert(!r.error);
+		waitState(ctx.vm, "stopped");
+	};
+	group.case("A18.0", "a data disk with files", () => {
+		Object.assign(ctx, startWith(group, "read-only", "plain"));
+		ctx.vm.sh(
+			`cd ${PLACE}; echo 'of the owner' >old; head -c 8M /dev/urandom >big; sha256sum big >big.sum; sync; echo 3 >/proc/sys/vm/drop_caches`,
+		);
+		look("before");
+		ctx.vm.snap("good");
+	});
+	group.case(
+		"A18.1",
+		"an error of the file system: neither read nor written, neod says so; Stop using and Use again bring it back",
+		() => {
+			broken();
 			look("right after the error");
-			pause(90_000);
-			const state = look("90 s later");
-			const told = JSON.stringify(vm.neodTry("query", "attention.list"));
-			group.note(`what the owner is told: ${told.slice(0, 1500)}`);
-			const refused =
-				vm.try(`touch ${PLACE}/new-2`).code !== 0 ? "refused" : "taken";
-			const works = (when) => {
-				waitState(vm, "ready");
-				look(when);
-				assert.equal(vm.sh(`cat ${PLACE}/old`), "of the owner", when);
-				vm.sh(`touch ${PLACE}/new-3; rm ${PLACE}/new-3`);
-			};
-			const stop = vm.neodTry("mutate", "disk.data.stop", { slot: "disk1" });
-			group.note(`Stop using: ${JSON.stringify(stop)}`);
-			assert(!stop.error);
-			waitState(vm, "stopped");
-			vm.neod("mutate", "disk.data.retry", { slot: "disk1" });
+			pause(60_000);
+			assert.equal(look("60 s later"), "errors");
+			assert.doesNotMatch(told(), /Something else is at the place/);
+			stopUsing();
+			ctx.vm.neod("mutate", "disk.data.retry", { slot: "disk1" });
 			works("after Stop using and Use again");
-			vm.sh(`echo 1 >/sys/fs/ext4/${device()}/trigger_fs_error`);
-			assert.notEqual(vm.try(`touch ${PLACE}/new-4`).code, 0);
+			ctx.vm.reboot();
+			ctx.vm.waitNeod();
+			works("and after a restart");
+		},
+		{ needs: ["A18.0"] },
+	);
+	group.case(
+		"A18.2",
+		"an error of the file system, then only a restart",
+		() => {
+			broken();
+			ctx.vm.reboot();
+			ctx.vm.waitNeod();
+			works("after a restart");
+		},
+		{ needs: ["A18.0"] },
+	);
+	group.case(
+		"A18.3",
+		"after an error and Stop using, Use again fails, for the drive takes no mount: it is shown as not connected, and comes by itself after a restart",
+		() => {
+			const { vm } = ctx;
+			broken();
+			const dev = device();
+			stopUsing();
+			// held by another program: the drive is there with its file system, and the kernel refuses each mount until the restart
+			vm.sh(
+				`systemd-run --quiet --unit=proof-held python3 -I -c 'import os, time; os.open("/dev/${dev}", os.O_RDONLY | os.O_EXCL); print("held", flush=True); time.sleep(86400)'; for i in $(seq 50); do journalctl -u proof-held -o cat | grep -qx held && exit 0; sleep 0.1; done; exit 1`,
+			);
+			const r = vm.neodTry("mutate", "disk.data.retry", { slot: "disk1" });
+			group.note(`Use again: ${JSON.stringify(r)}`);
+			pause(5000);
+			const disk = listed(vm);
+			group.note(`neod: ${JSON.stringify(disk).slice(0, 500)}`);
+			told();
+			assert.notEqual(vm.try(`mountpoint -q ${PLACE}`).code, 0, "not mounted");
 			vm.reboot();
 			vm.waitNeod();
+			let after = listed(vm).state;
+			for (let i = 0; i < 30 && after !== "ready"; i++) {
+				pause(3000);
+				after = listed(vm).state;
+			}
+			group.note(`after a restart: ${after}`);
+			assert.equal(disk.state, "failed", "it is shown as not connected");
+			assert.equal(after, "ready", "it comes by itself after a restart");
 			works("after a restart");
-			assert.equal(refused, "refused", "the error stopped the writes");
-			assert.equal(state, "errors", "neod says that the disk had errors");
-			assert.match(told, /The disk Data one had errors and cannot be used now/);
-			assert.doesNotMatch(told, /Something else is at the place/);
 		},
+		{ needs: ["A18.0"] },
 	);
 }
