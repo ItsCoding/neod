@@ -8,6 +8,7 @@ import {
 	readFile,
 	rename,
 	rm,
+	rmdir,
 	stat,
 	unlink,
 	writeFile,
@@ -376,7 +377,11 @@ export async function runStoreChild(
 					}
 				}
 				await ready(spot);
-				await requireFree(join(spot.dir, STORE_NAMES[request.becomes]));
+				const becomes = join(spot.dir, STORE_NAMES[request.becomes]);
+				// `back` of docker/neo-docker-store.sh leaves an empty folder of that name when the power goes between the exchange of the
+				// names and the end: no copy, shown nowhere and offered to nobody to delete. Only an empty folder goes by this.
+				await rmdir(becomes).catch(() => {});
+				await requireFree(becomes);
 				await requireFree(join(spot.dir, STORE_NAMES.part));
 				// what an earlier store here was left with says nothing about this one
 				await unlink(join(spot.dir, NOTE)).catch((error) => {

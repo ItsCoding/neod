@@ -1072,6 +1072,26 @@ describe.skipIf(!hasRsync)(
 			expect(markOf(DISK1)).toBe("somebody's");
 		});
 
+		test("the empty folder a cut way back left is no copy: the next way back goes", async () => {
+			const r = rig();
+			await r.move("disk1");
+			await r.call("remove", "system");
+			const left = at("var/lib/containerd.neo-new");
+			mkdirSync(left);
+			expect((await r.call("status")).copies).toEqual([]);
+			await r.move("system");
+			expect((await r.call("status")).place).toBe("system");
+			expect(existsSync(left)).toBe(false);
+			// one that holds something is left alone
+			await r.call("remove", "disk1");
+			mkdirSync(join(left, "theirs"), { recursive: true });
+			await r.call("stop");
+			await r.move("disk1");
+			await r.call("stop");
+			await refused(r.call("copy", "system"), /older copy.*Delete it first/s);
+			expect(existsSync(join(left, "theirs"))).toBe(true);
+		});
+
 		test("a link on the way is not followed", async () => {
 			const r = rig();
 			await r.call("stop");
