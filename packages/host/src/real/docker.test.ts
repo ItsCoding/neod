@@ -238,33 +238,6 @@ describe("arguments", () => {
 		]);
 	});
 
-	test("what happened to the containers of a project since then: it ends, and says what was started", async () => {
-		const id = "a".repeat(64);
-		const line = (Action: string) =>
-			JSON.stringify({
-				Type: "container",
-				Action,
-				Actor: { ID: id, Attributes: { name: "shop-db-1" } },
-				timeNano: 1_700_000_000_500_000_000,
-			});
-		const { docker, calls } = driver(() => ({
-			stdout: `${line("create")}\n${line("exec_start: true")}\n${line("start")}\n`,
-		}));
-		expect(await docker.containerEvents?.("shop", 1_700_000_000_123)).toEqual([
-			{ action: "create", id },
-			{ action: "exec_start", id },
-			{ action: "start", id },
-		]);
-		const args = calls[0]?.args ?? [];
-		expect(args.slice(0, 4)).toEqual([
-			"events",
-			"--since",
-			"1700000000.123",
-			"--until",
-		]);
-		expect(args).toContain("label=com.docker.compose.project=shop");
-	});
-
 	test("containers asks ps for ids with the project label and inspects them", async () => {
 		const id = "b".repeat(64);
 		const { docker, calls } = driver((args) =>

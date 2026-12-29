@@ -31,7 +31,7 @@ export function UseOtherDialog({
 			title="Go on with the other copy?"
 			confirmLabel="Use the other copy"
 			danger={other.older}
-			message={`${age} Nothing is deleted: the data on the disk that is away stays on the list below. When that disk is back, neod does not bring the two together. Press Start afterwards.`}
+			message={`${age} Nothing is deleted: the data on the disk that is away stays on the list below. There is no way back: neod cannot switch ${name} to that data again, also when the disk is back in five minutes, and does not bring the two together. If the disk may come back, wait for it. Press Start afterwards.`}
 			onConfirm={async () => {
 				const { place } = await trpcClient.stacks.data.useOther.mutate({
 					name,

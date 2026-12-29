@@ -452,6 +452,7 @@ it.each([
 		expect(dialog.textContent).toContain(words);
 		expect(dialog.textContent).toContain("Look at the app first");
 		expect(dialog.textContent).not.toContain("does not know which copy");
+		expect(dialog.textContent).not.toContain("ended before it was over");
 	},
 );
 
@@ -481,6 +482,7 @@ it.each([
 		const dialog = await screen.findByRole("dialog");
 		expect(dialog.textContent).toContain(words);
 		expect(dialog.textContent).toContain("Nothing is deleted");
+		expect(dialog.textContent).toContain("There is no way back");
 		await user.click(
 			within(dialog).getByRole("button", { name: "Use the other copy" }),
 		);

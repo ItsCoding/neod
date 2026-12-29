@@ -310,6 +310,7 @@ export type {
 	DiskFacts,
 	DockerDriver,
 	DockerEvent,
+	DockerFollow,
 	DockerInfo,
 	DomainSpec,
 	DomainStats,

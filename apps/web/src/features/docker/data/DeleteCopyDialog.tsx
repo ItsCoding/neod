@@ -28,18 +28,18 @@ export const COPY_WORDS: Record<
 	moved: { which: "old", past: "moved" },
 	kept: { which: "old", past: "kept" },
 	unused: { which: "unused", past: "the app went back" },
-	tried: { which: "second", past: "move ended" },
+	tried: { which: "second", past: "left" },
 	unfinished: { which: "unfinished", past: "not finished" },
 };
 
-/** Where the app ran after a move that was ended in the middle: under the copy, and before it is deleted. */
+/** Where the app ran after the two copies were the same: under the copy, and before it is deleted. */
 export const RAN_WORDS: Record<
 	NonNullable<StackDataOld["ran"]>,
 	{ line: string; ask: string }
 > = {
 	here: {
-		line: "the app ran here after the move, so this copy may be the newer one",
-		ask: "The app ran on this copy after the move, so it may hold what the app wrote last",
+		line: "the app ran here after both were the same, so this copy may be the newer one",
+		ask: "The app ran on this copy after both were the same, so it may hold what the app wrote last",
 	},
 	inUse: {
 		line: "the app ran on its new place, so this copy is likely the older one",
@@ -111,7 +111,7 @@ function messageFor(copy: OldCopy, size: string): string {
 		case "unused":
 			return `${stack} was to move to this copy of ${name} and went back to its old place. The app never wrote here. The copy ${where} is deleted for good. The data the app uses now stays.`;
 		case "tried":
-			return `A move of ${name} of ${stack} was ended before it was over${copy.ran ? `. ${RAN_WORDS[copy.ran].ask}` : ", and neod does not know which copy is the newer one"}. Look at the app first: does it have everything? The copy ${where} is deleted for good.`;
+			return `${stack} has two copies of ${name}. ${copy.ran ? RAN_WORDS[copy.ran].ask : "neod does not know which copy is the newer one"}. Look at the app first: does it have everything? The copy ${where} is deleted for good.`;
 		case "unfinished":
 			return `This copy of ${name} of ${stack} was never finished, so it holds a part of the data at most. The copy ${where} is deleted for good.`;
 		case "kept":

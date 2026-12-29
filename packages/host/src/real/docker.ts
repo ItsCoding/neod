@@ -11,13 +11,10 @@ import { withAuthConfig } from "../docker/auth-config.js";
 import { createDockerCli, DOCKER_TIMEOUTS } from "../docker/cli.js";
 import { createComposeRunner } from "../docker/compose.js";
 import { dockerError } from "../docker/errors.js";
-import {
-	createDockerEvents,
-	type DockerEvents,
-	parseDockerEvent,
-} from "../docker/events.js";
+import { createDockerEvents, type DockerEvents } from "../docker/events.js";
 import { dockerExec } from "../docker/exec.js";
 import { dockerExecStream } from "../docker/exec-stream.js";
+import { followDocker } from "../docker/follow.js";
 import {
 	assertBuildSpec,
 	assertDockerId,
@@ -620,28 +617,11 @@ export function createRealDocker(
 			});
 		},
 
-		async containerEvents(project, since) {
-			const seconds = (ms: number) => (ms / 1000).toFixed(3);
-			const out = await cli.run([
-				"events",
-				"--since",
-				seconds(since),
-				// with an end it answers and does not follow
-				"--until",
-				seconds(Date.now()),
-				"--filter",
-				"type=container",
-				"--filter",
-				`label=com.docker.compose.project=${project}`,
-				"--format",
-				"{{json .}}",
-			]);
-			return out.split("\n").flatMap((line) => {
-				if (line.trim() === "") return [];
-				const e = parseDockerEvent(JSON.parse(line));
-				return e && e.type !== "resync" ? [{ action: e.action, id: e.id }] : [];
-			});
-		},
+		follow: () =>
+			followDocker({
+				run: (args) => cli.run(args),
+				open: (args) => cli.open(args),
+			}),
 
 		watch(listener) {
 			listeners.add(listener);

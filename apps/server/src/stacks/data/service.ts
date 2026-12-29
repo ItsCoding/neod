@@ -130,7 +130,8 @@ export class StackData {
 
 	/**
 	 * What the app waits for, and the copies it can go on with instead: one that can be reached for each piece that is away, the newest, and
-	 * all at one place. Not a folder in the project folder: the compose file names that one itself.
+	 * all at one place. Not a folder in the project folder: the compose file names that one itself. And not one that may be half made: of a
+	 * move that was ended in the middle only a copy neod knows the app to have run on, or to have run after.
 	 */
 	private async otherOf(
 		row: StackRow,
@@ -140,7 +141,12 @@ export class StackData {
 		const copies: OldRow[] = [];
 		const volumes = at ? await this.moves.deps.docker.volumes() : [];
 		const reach = async (o: OldRow) => {
-			if (o.volume === null || !["moved", "unused", "tried"].includes(o.why))
+			if (o.volume === null) return false;
+			if (
+				o.why !== "moved" &&
+				o.why !== "unused" &&
+				(o.why !== "tried" || o.ran === null)
+			)
 				return false;
 			if (!this.moves.knows(o) || (await this.moves.awayText([o])) !== null)
 				return false;

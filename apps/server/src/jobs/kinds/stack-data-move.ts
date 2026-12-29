@@ -291,6 +291,33 @@ async function moveData(
 			if (error) throw error;
 			// an app that still had its old place would write on there while neod calls that the old copy
 			await moves.assertNew(note);
+			if (how === "unsure") {
+				const again = teller(
+					ctx,
+					`${p.stack} stays off. Checking again`,
+					total,
+				);
+				ctx.progress(
+					null,
+					`Checking both copies once more, for ${p.stack} may have been started for a moment. It stays off until that is done`,
+				);
+				const result = await moves.compareAgain(note, {
+					...running(ctx),
+					onProgress: (c) => again(c.bytes),
+				});
+				if (result.why) log(result.why);
+				if (result.how === "same") keep({ unsure: false });
+				else if (result.how !== "open") {
+					const now = await moves.containers(p.stack);
+					keep({ phase: "back", unsure: false, seen: rest(now) });
+					throw new NeoError(
+						"CONFLICT",
+						result.how === "different"
+							? `${p.stack} wrote to its old place while it was switched, so the copy is behind and was not used. Try again`
+							: `neod could not check the copy once more after the switch (${result.why}), so it was not used. Try again`,
+					);
+				}
+			}
 		}
 
 		// ---- start ----
@@ -332,11 +359,15 @@ async function moveData(
 		ctx.log(messageOf(error));
 	}
 	deps.stacks.touch(p.stack);
+	const left =
+		note && moves.leftInDoubt(note)
+			? `Done, but neod could not check the copy once more: the one on the old place may be the newer one. Look at ${p.stack} before you delete it`
+			: "Done. The old copy stays until you delete it";
 	ctx.progress(
 		100,
 		note?.start
-			? "Done. The old copy stays until you delete it"
-			: `Done. The old copy stays until you delete it. ${p.stack} was off and stays off, so neod does not know yet whether it runs from its new place`,
+			? left
+			: `${left}. ${p.stack} was off and stays off, so neod does not know yet whether it runs from its new place`,
 	);
 	return { stack: p.stack, to: p.to, items: p.items.length };
 }
@@ -438,6 +469,7 @@ async function undo(
 			own: true,
 			startFailed,
 			log: (line) => ctx.log(line),
+			signal: ctx.signal,
 		});
 	} catch (error) {
 		ctx.log(

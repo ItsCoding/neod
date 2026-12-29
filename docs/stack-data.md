@@ -75,8 +75,10 @@ itself, five times a minute apart; after that the move is ended (see below), and
 **Docker can start an app that is off.** A container with `restart: always` that was stopped is started by Docker itself when Docker starts:
 after a power cut, a restart of the server or an update of Docker. That also goes for an app you had stopped, or neod for a move. Until the
 switch is done only the old place can be written to that way, and neod looks at Docker's start times: when the app ran there in between, the
-move is given up and the app keeps its old place, also when the disk of that place is away then. Where neod cannot tell, the Storage tab
-says that the copy the app does not use may be the newer one.
+move is given up and the app keeps its old place, also when the disk of that place is away then. When Docker cannot tell, or the power went
+during the switch, neod compares both copies once more. The app is off for that, about as long as the first check took. Are they not the
+same, or can they not be compared, it goes back to the old place. Only when the disk of the old place is away by then does the app stay on
+the new one without that check: the job, neod's log and the Storage tab then say that the copy left there may be the newer one.
 
 **After a power cut** neod looks at the move when it starts, starts what ran before and waits up to five minutes for it. When the cut came
 while Docker was replacing a container of the app, its container may keep a name with 12 characters in front, like `0123456789ab_app-db-1`.
@@ -120,8 +122,10 @@ and asks for `--yes`.
 
 The Storage tab says what the app waits for. When there is another whole copy of all its data on a disk that can be reached, **Go on with
 it…** lets the app use that one. neod says whether it is the older one. Nothing is deleted: the data on the disk that is away stays on the
-list, as what may be newer, and neod does not bring the two together when that disk is back. A folder that still lies in the project folder
-is not offered that way.
+list, as what may be newer. **There is no way back from this**: neod cannot switch the app to that data again, also when the disk is back
+five minutes later, and does not bring the two together. If the disk may come back, wait for it. The parts of the app can be copies of
+different days, when you moved them one by one; the day neod names is the oldest. A folder that still lies in the project folder is not
+offered that way, nor is a copy that may be half made.
 
 If the disk is **broken for good**, the app goes on waiting: neod does not start it empty. The way out is to delete it and restore it:
 
