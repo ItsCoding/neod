@@ -1,8 +1,7 @@
-import type { Page } from "@playwright/test";
-import { driveLayoutDigest } from "../../packages/shared/dist/drives.js";
+import { dataDisk } from "../fixtures/data-disk.ts";
 import { expect, test } from "../fixtures/mock-server.ts";
 import { appFrame, gotoApp } from "../fixtures/native.ts";
-import { firstRunSetup, PASSWORD } from "../fixtures/session.ts";
+import { firstRunSetup } from "../fixtures/session.ts";
 
 // Machine disks on a data disk, on the mock host: the wizard asks for the place, the Hardware tab says where a disk lies and moves it.
 // The data disk is set up over the API.
@@ -12,52 +11,6 @@ test.use({
 		NEO_FEATURES: "home,machines,terminal,settings,settings.storage,desktop",
 	},
 });
-
-/** Calls a procedure as the signed-in page does; the token is the one of the session as it is now. */
-const mutate = (page: Page, path: string, input: unknown) =>
-	page.evaluate(
-		async ({ path, input }) => {
-			const me = await (await fetch("/trpc/auth.me")).json();
-			const answer = await fetch(`/trpc/${path}`, {
-				method: "POST",
-				headers: {
-					"content-type": "application/json",
-					"x-neo-csrf": me.result.data.csrfToken,
-				},
-				body: JSON.stringify(input),
-			});
-			return { status: answer.status, text: await answer.text() };
-		},
-		{ path, input },
-	);
-const read = (page: Page, path: string) =>
-	page.evaluate(
-		async (path) => (await (await fetch(`/trpc/${path}`)).json()).result.data,
-		path,
-	);
-
-/** Sets the mock host's spare drive up as the data disk "Archive". */
-async function dataDisk(page: Page) {
-	const { drives } = await read(page, "disk.drives");
-	const spare = drives.find((d: { id: string }) => d.id.startsWith("ST4000VN"));
-	const { key: _key, ...facts } = spare;
-	const confirmed = await mutate(page, "auth.confirm", { password: PASSWORD });
-	expect(confirmed.status, confirmed.text).toBe(200);
-	const made = await mutate(page, "disk.data.attach", {
-		mode: "erase",
-		driveId: spare.id,
-		expect: driveLayoutDigest(facts),
-		name: "Archive",
-		confirm: `erase ${spare.path.slice(5)}`,
-	});
-	expect(made.status, made.text).toBe(200);
-	await expect
-		.poll(
-			async () => (await read(page, "disk.data.list")).disks[0]?.state ?? null,
-			{ timeout: 30_000 },
-		)
-		.toBe("ready");
-}
 
 test("a machine is made on a data disk and its disk is moved to the system disk", async ({
 	page,
