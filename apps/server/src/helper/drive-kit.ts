@@ -155,6 +155,8 @@ export interface UnitCall {
 	stderrBytes?: number;
 	/** Further properties of the unit. */
 	properties?: string[];
+	/** How the unit's name begins, for one that is looked for later. */
+	prefix?: string;
 }
 
 /** The key of the operations on a data disk's place. */
@@ -177,7 +179,7 @@ export function createDriveKit(
 	): Promise<{ code: number | null; stdout: string; stderr?: string }> {
 		seq += 1;
 		const hash = createHash("sha256").update(scope).digest("hex").slice(0, 10);
-		const name = `neo-drive-${hash}-${epoch}-${seq}`;
+		const name = `${call.prefix ?? "neo-drive"}-${hash}-${epoch}-${seq}`;
 		const sandbox =
 			call.kind === "mount"
 				? ["NoNewPrivileges=yes"]

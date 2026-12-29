@@ -39,6 +39,7 @@ export * from "./disk.js";
 export * from "./disk-use.js";
 export * from "./docker.js";
 export * from "./docker-backups.js";
+export * from "./docker-store.js";
 export * from "./drive-health.js";
 export * from "./drives.js";
 export * from "./drop.js";

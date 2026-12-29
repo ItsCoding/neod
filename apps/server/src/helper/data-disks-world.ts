@@ -21,6 +21,7 @@ import {
 	type DataDiskDeps,
 } from "./data-disks.js";
 import { DISK_KEY_HANDOFF } from "./disk-key-child.js";
+import { readDockerStoreSlot } from "./docker-store-units.js";
 import { createDriveKit } from "./drive-kit.js";
 import {
 	analyse,
@@ -916,12 +917,13 @@ export function rigAs(rootUid: number, ...devices: N[]) {
 			if (world.busy)
 				throw new NeoError("CONFLICT", "An update is running on the host");
 		},
+		dockerStoreAt: () => readDockerStoreSlot(units),
 		canPowerOff: async () => world.powerOff,
 		sleep: async () => {},
 		now: () => 1_800_000_000_000,
 	};
 	const kit = createDriveKit(deps);
-	const { ops, atStart } = createDataDiskOpsModule(deps, kit);
+	const { ops, atStart, diskAt } = createDataDiskOpsModule(deps, kit);
 	const call = (name: keyof typeof ops, args: unknown): Promise<unknown> =>
 		(ops[name] as (a: unknown, c: unknown) => Promise<unknown>)(args, {
 			signal: new AbortController().signal,
@@ -939,7 +941,7 @@ export function rigAs(rootUid: number, ...devices: N[]) {
 			takeOver: false,
 			...over,
 		});
-	return { world, call, drive, attach, kit, atStart };
+	return { world, call, drive, attach, kit, atStart, diskAt, units };
 }
 
 export const refused = async (

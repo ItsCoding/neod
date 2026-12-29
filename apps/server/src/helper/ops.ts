@@ -27,6 +27,11 @@ import {
 	type DiskDeps,
 	defaultDiskDeps,
 } from "./disk-scan.js";
+import {
+	createDockerStoreModule,
+	type DockerStoreDeps,
+	defaultDockerStoreDeps,
+} from "./docker-store.js";
 import { createDriveKit } from "./drive-kit.js";
 import {
 	createDriveOpsModule,
@@ -208,6 +213,8 @@ export interface OpsDeps {
 	/** `drive.mount`, `drive.unmount`, `drive.eject`, `drive.format`, `drive.partition` (Disk > Drives); tests replace the programs and the host. */
 	driveOps?: DriveOpsDeps;
 	dataDisks?: DataDiskDeps;
+	/** `docker.store.*` (Docker's images on a data disk); tests replace systemd, Docker and the folders. */
+	dockerStore?: DockerStoreDeps;
 	/** `machine.disk.look`, `machine.disk.fetch` (a machine's disk outside neod's folders); tests replace libvirt's files. */
 	machineDiskFetch?: MachineDiskFetchDeps;
 	/** `system-move.erase-plan`, `system-move.erase-old` (the old system disk after a move); tests replace the programs, the record and the drives. */
@@ -528,6 +535,13 @@ export function createOps(
 	);
 	const dataDisks = createDataDiskOpsModule(dataDiskDeps, dataDiskKit);
 	registerOps(handlers, dataDisks);
+	registerOps(
+		handlers,
+		createDockerStoreModule(
+			dataDiskKit,
+			deps.dockerStore ?? defaultDockerStoreDeps(dataDisks.diskAt),
+		),
+	);
 	atStart.push(dataDisks.atStart);
 	registerOps(
 		handlers,

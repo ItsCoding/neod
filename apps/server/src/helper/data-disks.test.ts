@@ -9,7 +9,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { DATA_SLOTS, NeoError } from "@neo/shared";
+import { DATA_SLOTS, DOCKER_STORE_UNIT, NeoError } from "@neo/shared";
 import { describe, expect, it } from "vitest";
 import { dropInName, readDataDiskUuids } from "./data-disk-units.js";
 import { DATA_DISK_BINS } from "./data-disks.js";
@@ -35,6 +35,14 @@ import {
 	unitDir,
 	type World,
 } from "./data-disks-world.js";
+import {
+	CONTAINERD_DROP_IN,
+	createDockerStoreUnits,
+	deviceOf,
+	readDockerStoreSlot,
+	renderDropIn,
+	renderStoreUnit,
+} from "./docker-store-units.js";
 import { copyKey } from "./drive-kit.js";
 
 // The root operations of data disks, on the host of data-disks-world.ts.
@@ -2004,5 +2012,47 @@ describe("datadisk.status", () => {
 		expect(await r.call("datadisk.status", {})).toMatchObject({
 			slots: [{ present: false, driveId: null, ours: false }],
 		});
+	});
+});
+
+describe("the disk with Docker's images", () => {
+	it("is not stopped, ejected or detached, whoever asks", async () => {
+		const r = rig();
+		await r.attach();
+		const units = createDockerStoreUnits({ dir: unitDir, run: r.world.ctl });
+		const device = deviceOf("disk1", { uuid: U_PHOTOS, volume: null });
+		await units.writeOwnedUnit(
+			DOCKER_STORE_UNIT,
+			renderStoreUnit("disk1", device),
+		);
+		// the unit alone puts nothing in place: containerd's own drop-in decides
+		expect(await readDockerStoreSlot(unitDir)).toBe(null);
+		await units.writeOwnedUnit(
+			CONTAINERD_DROP_IN,
+			renderDropIn(CONTAINERD_DROP_IN),
+		);
+		r.world.order = [];
+		for (const call of [
+			() => r.call("datadisk.stop", { slot: "disk1" }),
+			() => r.drive("datadisk.eject", SDB, { slot: "disk1" }),
+			() => r.call("datadisk.detach", { slot: "disk1" }),
+		])
+			await refused(call(), "CONFLICT", /Docker's images are on this disk/);
+		expect(r.world.order.some((s) => /stop|umount/.test(s))).toBe(false);
+		expect(existsSync(unitFile())).toBe(true);
+		rmSync(join(unitDir, CONTAINERD_DROP_IN));
+		await r.call("datadisk.stop", { slot: "disk1" });
+	});
+
+	it("is only what is mounted there and is neod's own", async () => {
+		const r = rig();
+		expect(await r.diskAt("disk1")).toBe(null);
+		await r.attach();
+		expect(await r.diskAt("disk1")).toMatchObject({
+			unit: { uuid: U_PHOTOS },
+			readOnly: false,
+		});
+		await r.call("datadisk.stop", { slot: "disk1" });
+		expect(await r.diskAt("disk1")).toBe(null);
 	});
 });

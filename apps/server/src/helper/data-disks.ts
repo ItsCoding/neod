@@ -36,8 +36,14 @@ import {
 	volumeDropInText,
 } from "./data-disk-units.js";
 import { createVolumes, type OpenVolume } from "./data-disk-volume.js";
-import type { DiskChildRefusal, DiskChildRequest } from "./disk-child.js";
+import {
+	type DiskChildRefusal,
+	type DiskChildRequest,
+	mountStateAt,
+} from "./disk-child.js";
 import { DISK_KEY_HANDOFF } from "./disk-key-child.js";
+import type { StoreDisk } from "./docker-store.js";
+import { readDockerStoreSlot } from "./docker-store-units.js";
 import {
 	copyKey,
 	createDriveKit,
@@ -166,6 +172,8 @@ export interface DataDiskDeps {
 	readlink: (path: string) => Promise<string>;
 	/** Refuses while an update, a package run or a restore runs on the host. */
 	hostBusy: () => Promise<void>;
+	/** The place whose disk has Docker's store: it is not taken out of use. */
+	dockerStoreAt: () => Promise<DataSlot | null>;
 	canPowerOff: (kname: string) => Promise<boolean>;
 	sleep: (ms: number) => Promise<void>;
 	now: () => number;
@@ -182,6 +190,7 @@ export const defaultDataDiskDeps = (): DataDiskDeps => ({
 	readdir: (p) => readdir(p),
 	readlink: (p) => readlink(p),
 	hostBusy: () => refuseWhileHostBusy(runChild),
+	dockerStoreAt: () => readDockerStoreSlot("/etc/systemd/system"),
 	canPowerOff: async (kname) => {
 		try {
 			await lstat(`/sys/block/${kname}/device/delete`);
@@ -279,6 +288,8 @@ const STILL_TAKEN =
 	"The disk could not be added, and neod could not take it out again: its place is still taken. Remove it from that place, or it mounts at the next start.";
 const BUSY_DISK =
 	"Something is still using this disk. Close it there and try again.";
+const DOCKER_THERE =
+	"Docker's images are on this disk. Move them to another disk first, or use the system disk again.";
 const TAKEN = "That place is taken by another data disk";
 const ALREADY = "This disk is already a data disk";
 const TWINS =
@@ -291,6 +302,8 @@ export function createDataDiskOpsModule(
 ): OpsModule & {
 	ops: Pick<Handlers, DataDiskOp>;
 	atStart: () => Promise<void>;
+	/** The disk of a slot when it is what is mounted there. */
+	diskAt: (slot: DataSlot) => Promise<StoreDisk | null>;
 } {
 	const pathOf = (slot: DataSlot): string => join(deps.root, slot);
 	const volumes = createVolumes(deps, kit);
@@ -1558,8 +1571,27 @@ export function createDataDiskOpsModule(
 		});
 	}
 
+	async function requireNoDockerStore(slot: DataSlot): Promise<void> {
+		if ((await deps.dockerStoreAt()) === slot)
+			throw new NeoError("CONFLICT", DOCKER_THERE);
+	}
+
+	async function diskAt(slot: DataSlot): Promise<StoreDisk | null> {
+		const unit = await unitAt(slot);
+		if (unit === null || (await topAt(slot, unit)) !== "ours") return null;
+		const at = mountStateAt(await text(HOST_MOUNTS), pathOf(slot));
+		if (at.device === null) return null;
+		return {
+			unit: { uuid: unit.uuid, volume: unit.volume } as StoreDisk["unit"],
+			device: at.device,
+			fsType: unit.fsType,
+			readOnly: at.readOnly,
+		};
+	}
+
 	async function stop(args: { slot: DataSlot }) {
 		kit.requireFree(copyKey(args.slot));
+		await requireNoDockerStore(args.slot);
 		return kit.exclusive(slotKey(args.slot), async () => {
 			const unit = await requireUnit(args.slot);
 			await letGo(args.slot, unit);
@@ -1573,6 +1605,7 @@ export function createDataDiskOpsModule(
 		expect: string;
 	}) {
 		kit.requireFree(copyKey(args.slot));
+		await requireNoDockerStore(args.slot);
 		return kit.exclusive(slotKey(args.slot), () =>
 			kit.exclusive(args.driveId, async () => {
 				const unit = await requireUnit(args.slot);
@@ -1636,6 +1669,7 @@ export function createDataDiskOpsModule(
 
 	async function detach(args: { slot: DataSlot }) {
 		kit.requireFree(copyKey(args.slot));
+		await requireNoDockerStore(args.slot);
 		return kit.exclusive(slotKey(args.slot), async () => {
 			await release(args.slot, await requireUnit(args.slot));
 			return { ok: true as const };
@@ -1911,6 +1945,7 @@ export function createDataDiskOpsModule(
 			tidied ??= tidy();
 			return tidied;
 		},
+		diskAt: afterTidy(diskAt),
 		ops: {
 			"datadisk.peek": afterTidy(peek),
 			"datadisk.erase": afterTidy(erase),
