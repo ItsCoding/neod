@@ -27,7 +27,7 @@ import type { StorageService } from "../../storage/service.js";
 import type { ICloudAccount } from "./account.js";
 import type { Announcer } from "./announce.js";
 import { assertICloudFree } from "./driver.js";
-import { immichTargets, isImmich } from "./immich.js";
+import { chosenImmich, immichTargets, isImmich } from "./immich.js";
 import { codeFile, ICLOUD_LABEL, stateFile } from "./jobs.js";
 import type { ICloudMover } from "./move.js";
 import {
@@ -320,11 +320,16 @@ export class ICloudService {
 
 	/**
 	 * The Immich server that is chosen is an Immich container of this host now, and its compose project and service are noted:
-	 * the API key is only ever sent to a container that still has them.
+	 * the API key is only ever sent to a container that still has them. `before`: what was chosen until now, for one that is kept.
 	 */
-	private async pinImmich<T extends { container: string }>(chosen: T) {
-		const found = (await this.d.docker.containers({ all: true })).find(
-			(c) => c.name === chosen.container,
+	private async pinImmich<T extends { container: string }>(
+		chosen: T,
+		before: ICloudImmich | null = null,
+	) {
+		const kept = before?.container === chosen.container ? before : null;
+		const found = chosenImmich(
+			await this.d.docker.containers({ all: true }),
+			kept ?? { container: chosen.container, project: null, service: null },
 		);
 		if (!found || !isImmich(found))
 			throw new NeoError(
@@ -451,10 +456,10 @@ export class ICloudService {
 			content: next.content,
 			immich: next.immich
 				? ICloudImmich.parse(
-						await this.pinImmich({
-							...server,
-							container: next.immich.container,
-						}),
+						await this.pinImmich(
+							{ ...server, container: next.immich.container },
+							key ? null : old.immich,
+						),
 					)
 				: null,
 		};

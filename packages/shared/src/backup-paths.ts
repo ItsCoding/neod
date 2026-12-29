@@ -193,9 +193,10 @@ export function bindKey(source: string): string {
 	const slug = source
 		.toLowerCase()
 		.replace(/[^a-z0-9]+/g, "-")
-		.replace(/^-+|-+$/g, "")
+		// one hyphen at each end is all there can be
+		.replace(/^-|-$/g, "")
 		.slice(-40)
-		.replace(/^-+/, "");
+		.replace(/^-/, "");
 	return `${slug === "" ? "bind" : slug}-${fnv1a(source)}`;
 }
 

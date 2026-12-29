@@ -817,7 +817,11 @@ describe("a disk of an earlier system", () => {
 	it("gets a key of this system and is then connected like any other", async () => {
 		const r = await earlier();
 		r.world.recoveryLeft = true;
-		const found = { uuid: U_NEW, fsType: "ext4", diskId: DISK_ID };
+		const found = {
+			uuid: U_NEW,
+			fsType: "ext4",
+			marker: { diskId: DISK_ID, slot: "disk3", fsUuid: U_NEW },
+		};
 		expect(await unlock(r)).toEqual(found);
 		expect(r.world.mapper("neo-disk1")).toBeUndefined();
 		// asked again, without a recovery key: this system has its own now

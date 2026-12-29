@@ -13,6 +13,7 @@ import { knownDevice, sessionCookieOf } from "../test/signin.js";
 import { createApp } from "./app.js";
 import { createAuth } from "./auth/sessions.js";
 import { issueSetupToken } from "./auth/setup-token.js";
+import { disksCommand } from "./cli/disks.js";
 import { runMigrations } from "./db/migrate.js";
 import { openDb } from "./db/open.js";
 import { audit, neoUpdate, stackData } from "./db/schema.js";
@@ -158,7 +159,51 @@ async function setup(with_: { features?: FeatureId[] } = {}) {
 			confirm: `erase ${drive.path.slice(5)}`,
 		});
 	};
-	return { app, db, query, mutate, erase, hooks, restart, time, disk };
+	/** As the page does it for a disk that was one of neod's: with its files. */
+	const keep = async () => {
+		const drives = (await query("disk.drives")).json().result
+			.data as ListedDriveList;
+		const drive = drives.drives.find((d) => d.id === SPARE);
+		if (!drive) throw new Error("no spare drive in the mock");
+		const { key: _key, ...facts } = drive;
+		return mutate("disk.data.attach", {
+			mode: "keep",
+			driveId: SPARE,
+			expect: driveLayoutDigest(facts),
+			name: "Archive",
+			partition: drive.partitions[0]?.path,
+			takeOver: true,
+		});
+	};
+	/** `sudo neo disks forget disk1 --yes`. */
+	const forget = () =>
+		disksCommand(
+			{ sub: "forget", slot: "disk1", yes: true },
+			{
+				db,
+				helper: host.helper,
+				vm: host.vm,
+				docker: host.docker,
+				stacksState: join(root, "state"),
+				out: () => {},
+				err: () => {},
+				now: () => Date.now() + time.ahead,
+				actor: "shell",
+			},
+		);
+	return {
+		app,
+		db,
+		query,
+		mutate,
+		erase,
+		keep,
+		forget,
+		hooks,
+		restart,
+		time,
+		disk,
+	};
 }
 
 const messageOf = (answer: { json(): { error?: { message?: string } } }) =>
@@ -613,6 +658,110 @@ describe("data disks in the app", () => {
 			"stack.data.move notes from Archive to System disk",
 			"stack.data.deleteCopy notes data on Archive",
 		]);
+	}, 90_000);
+
+	test("the disk of an app is forgotten and connected again: the app starts there, moves, and its old copies are listed", async () => {
+		vi.stubEnv("NEO_NAS_WATCH_MS", "50");
+		const t = await setup({ features: ["settings", "docker"] });
+		const op = (n: number) =>
+			`0f0f0f0f-0000-4000-8000-0000000002${String(n).padStart(2, "0")}`;
+		const get = async (path: string) =>
+			(await t.query(path)).json().result.data;
+		const byName = encodeURIComponent(JSON.stringify({ name: "notes" }));
+		const data = () => get(`stacks.data.get?input=${byName}`);
+		const reaches = (wanted: string) =>
+			vi.waitFor(
+				async () =>
+					expect(
+						(await get("stacks.list")).find(
+							(x: { name: string }) => x.name === "notes",
+						).state,
+					).toBe(wanted),
+				{ timeout: 20_000 },
+			);
+		const ready = () =>
+			vi.waitFor(
+				async () =>
+					expect((await get("disk.data.list")).disks).toMatchObject([
+						{ slot: "disk1", state: "ready" },
+					]),
+				{ timeout: 20_000 },
+			);
+		const ok = async (path: string, input: object) => {
+			const answer = await t.mutate(path, input);
+			expect([answer.statusCode, messageOf(answer)]).toEqual([200, undefined]);
+		};
+		/** It is taken off the list while it is away, and connected again. */
+		const again = async () => {
+			expect(await t.forget()).toBe(0);
+			expect((await get("disk.data.list")).disks).toEqual([]);
+			t.disk.away = false;
+			const answer = await t.keep();
+			expect([answer.statusCode, messageOf(answer)]).toEqual([200, undefined]);
+			await ready();
+			await new Promise((r) => setTimeout(r, 200));
+			t.time.ahead += 31_000;
+		};
+		const move = async (n: number, to: string, old: number) => {
+			await ok("stacks.data.move", {
+				name: "notes",
+				opId: op(n),
+				to,
+				stop: true,
+			});
+			await vi.waitFor(
+				async () => expect((await data()).old).toHaveLength(old),
+				{ timeout: 20_000 },
+			);
+		};
+		expect((await t.erase()).statusCode).toBe(200);
+		await ready();
+		await ok("stacks.create", {
+			opId: op(1),
+			name: "notes",
+			source: { kind: "inline" },
+			compose:
+				"services:\n  web:\n    image: busybox:1.36\n    command: sleep 3600\n    volumes:\n      - data:/data\nvolumes:\n  data: {}\n",
+			tags: [],
+			description: "",
+			env: [],
+			internal: null,
+			publicHostname: null,
+			deploy: false,
+			dataPlace: "disk1",
+		});
+		await ok("stacks.deploy", { name: "notes", opId: op(2), acknowledge: [] });
+		await reaches("running");
+		t.disk.away = true;
+		await reaches("waiting-disk");
+		await again();
+		// it waited for this disk, and nobody has to start it
+		await reaches("running");
+		expect((await data()).blocked).toBeNull();
+		await move(3, "system", 1);
+		await reaches("running");
+
+		// nothing but the old copy names the disk now
+		t.disk.away = true;
+		await again();
+		expect(await data()).toMatchObject({
+			place: "system",
+			old: [
+				{ name: "data", place: "disk1", placeName: "Archive", gone: false },
+			],
+		});
+		await move(4, "disk1", 2);
+		await reaches("running");
+
+		// stopped by the owner: it stays off when the disk is back, and starts when the owner says so
+		await ok("stacks.action", { name: "notes", action: "stop", opId: op(5) });
+		await reaches("stopped");
+		t.disk.away = true;
+		await again();
+		await new Promise((r) => setTimeout(r, 500));
+		await reaches("stopped");
+		await ok("stacks.action", { name: "notes", action: "up", opId: op(6) });
+		await reaches("running");
 	}, 90_000);
 
 	test("while neod is updated no disk is set up", async () => {

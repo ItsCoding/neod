@@ -130,6 +130,9 @@ export function cutSources(deps: CutDeps): RestartSource[] {
 	];
 }
 
+export const machineWorkText = (machine: string, sees: Sees): string =>
+	`A machine is being worked on${sees("machines") ? ` (${machine})` : ""}. Wait until that is done.`;
+
 /** Of these, what neither is a job nor may be cut by a restart of the whole server. */
 export function workSources(
 	deps: Omit<CutDeps, "jobs" | "assistant">,
@@ -145,9 +148,7 @@ export function workSources(
 		},
 		(sees) => {
 			const machine = deps.machines?.busyWith();
-			if (!machine) return null;
-			const which = sees("machines") ? ` (${machine})` : "";
-			return `A machine is being worked on${which}. Wait until that is done.`;
+			return machine ? machineWorkText(machine, sees) : null;
 		},
 		() =>
 			deps.workers?.some((worker) => worker?.busyWith())

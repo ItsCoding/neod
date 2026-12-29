@@ -149,6 +149,7 @@ export async function restart(group) {
 				hard: before.hard,
 			});
 		},
+		{ limitS: 1500 },
 	);
 
 	await group.case(
@@ -205,6 +206,6 @@ export async function restart(group) {
 			// a restart more, which nobody asked for, would show here
 			assert.equal(starts(vm), was + 1);
 		},
-		{ needs: ["P4"] },
+		{ needs: ["P4"], limitS: 1200 },
 	);
 }

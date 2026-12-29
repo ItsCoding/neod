@@ -54,6 +54,18 @@ export function disk(name, { gib, on } = {}) {
 
 const KEY = join(IMAGES, "ssh_key");
 
+/** Until when the case that is on may take (report.mjs). Every command for a guest ends then, and none begins later. */
+let deadline = Number.POSITIVE_INFINITY;
+export const limit = (at) => {
+	deadline = at;
+};
+export class TimeLimit extends Error {}
+const left = (what) => {
+	const ms = deadline - Date.now();
+	if (ms <= 0) throw new TimeLimit(`the time of the case is over: ${what}`);
+	return ms;
+};
+
 export class Vm {
 	/**
 	 * `efi`: starts by UEFI, which keeps its own boot entries. `page`: the port of this machine that leads to the guest's 443.
@@ -199,6 +211,7 @@ upto(); s.sendall(sys.argv[2].encode()+b"\\n"); sys.stdout.write(upto().decode(e
 
 	/** A command as the login user. `ok`: a failure is an answer too. */
 	ssh(command, { input, timeoutS = 180, ok = false } = {}) {
+		const timeout = Math.min(timeoutS * 1000, left(command.slice(0, 200)));
 		const r = spawnSync(
 			"ssh",
 			[
@@ -213,7 +226,7 @@ upto(); s.sendall(sys.argv[2].encode()+b"\\n"); sys.stdout.write(upto().decode(e
 			{
 				encoding: "utf8",
 				input: input ?? "",
-				timeout: timeoutS * 1000,
+				timeout,
 				maxBuffer: 64 * 1024 * 1024,
 			},
 		);

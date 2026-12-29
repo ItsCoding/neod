@@ -281,7 +281,7 @@ function Journal({
 		queryFn: () => trpcClient.ops.journal.boots.query({ box: box.id }),
 		staleTime: 60_000,
 	});
-	const { view, entries, query, older, newer, following } = useJournal(
+	const { view, entries, query, older, newer, following, search } = useJournal(
 		box.id,
 		filter,
 		live && goesOn(filter),
@@ -519,9 +519,9 @@ function Journal({
 						/>
 					)}
 					<div className="lg-end">
-						{older.error ? (
+						{older.error || search.why ? (
 							<Banner kind="error" title="Older lines could not be read">
-								{errorText(older.error)}
+								{search.why ?? errorText(older.error)}
 							</Banner>
 						) : null}
 						{view.dropped ? (
@@ -538,19 +538,27 @@ function Journal({
 						) : view.more ? (
 							<>
 								{/* a long log is searched in steps: how far this one came is said, or an empty list would look like "nothing there" */}
-								{view.stopped && lookedTo ? (
+								{(view.stopped || search.on) && lookedTo ? (
 									<p>
 										{filter.search && entries.length === 0
-											? `Nothing found yet. Looked back to ${lookedTo}.`
-											: `Looked back to ${lookedTo}.`}
+											? "Nothing found yet. "
+											: ""}
+										Looked back to {lookedTo}.
+										{search.on ? " Still looking." : ""}
 									</p>
 								) : null}
-								<Button
-									loading={older.isPending}
-									onClick={() => older.mutate()}
-								>
-									{view.stopped ? "Go on looking" : "Show older lines"}
-								</Button>
+								{search.on ? (
+									<Button onClick={search.stop}>Stop</Button>
+								) : (
+									<Button
+										loading={older.isPending}
+										onClick={() =>
+											filter.search ? search.go() : older.mutate()
+										}
+									>
+										{view.stopped ? "Go on looking" : "Show older lines"}
+									</Button>
+								)}
 							</>
 						) : entries.length > 0 ? (
 							<p>That is all of it for this time.</p>

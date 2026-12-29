@@ -108,3 +108,11 @@ export const AuditRetention = z.strictObject({
 	]),
 });
 export type AuditRetention = z.infer<typeof AuditRetention>;
+
+export const AuditKept = AuditRetention.extend({
+	/** When entries are deleted for the first time; null once that has been. */
+	from: EpochMs.nullable(),
+	/** How many go then. */
+	due: z.number().int().min(0),
+});
+export type AuditKept = z.infer<typeof AuditKept>;

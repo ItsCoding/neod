@@ -136,6 +136,15 @@ export class Panel {
 		await field.fill(password);
 		await this.page.locator("button#go").click();
 	}
+	/** The unlock page opens neod by itself once it is back, at its first page. */
+	async opened(limitS = 300) {
+		const timeout = limitS * 1000;
+		await this.page.locator("input#pw").waitFor({ state: "detached", timeout });
+		await this.page
+			.getByRole("button", { name: "Account menu" })
+			.waitFor({ timeout });
+		await this.power();
+	}
 
 	async picture(file) {
 		await this.page

@@ -1,3 +1,35 @@
-# The groups a push runs, one per line (tests/data-disks-proof/run.mjs knows them; dev-target is the workflow's own job for the files of
-# tests/integration-real). A # in front leaves one out for now.
+# The groups the workflow runs when it is started without a list, one per line (tests/data-disks-proof/run.mjs knows them; dev-target and update
+# are jobs of their own in the workflow). A # in front leaves one out.
+dev-target
+plain
+enc
+enc-again
+enc-setup
+enc-slow
+moved
+moved-ssd
+moved-trap
 update
+locked
+docker
+docker-enc
+docker-more
+docker-cut-away
+docker-cut-home
+apps
+apps-enc
+apps-cut
+apps-cut-fine
+apps-cut-name
+apps-cut-name-back
+apps-cut-idle
+apps-cut-stopped
+apps-kill
+drop
+drop-enc
+swap
+swap-app
+machines
+machines-enc
+machines-cut
+rest

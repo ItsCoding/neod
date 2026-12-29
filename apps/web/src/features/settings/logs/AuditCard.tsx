@@ -367,6 +367,15 @@ function Kept() {
 				}}
 			/>
 			<span className="dim t12">and never more than 500,000 of them.</span>
+			{data.from === null ? null : (
+				<p>
+					{`From ${formatDate(data.from)} on, neod deletes what is older${
+						data.due === 0
+							? "."
+							: `: ${data.due.toLocaleString("en")} ${data.due === 1 ? "entry" : "entries"} at first. To keep ${data.due === 1 ? "it" : "them"}, choose a longer time before that.`
+					}`}
+				</p>
+			)}
 			{less === undefined ? null : (
 				<ConfirmDialog
 					open

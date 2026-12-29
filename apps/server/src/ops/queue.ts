@@ -43,9 +43,9 @@ export class OpQueue<Op extends string = MachineOp> {
 		return hit ? { op: hit.op, since: hit.since } : null;
 	}
 
-	/** A key with an operation running or waiting for its turn, if there is one. */
-	active(): string | null {
-		for (const key of this.tails.keys()) return key;
+	/** A key with an operation running or waiting for its turn, if there is one (of those `of` says yes to). */
+	active(of: (key: string) => boolean = () => true): string | null {
+		for (const key of this.tails.keys()) if (of(key)) return key;
 		return null;
 	}
 

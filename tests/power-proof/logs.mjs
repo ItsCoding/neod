@@ -65,35 +65,29 @@ chgrp systemd-journal "$dir/week.journal"; chmod 0640 "$dir/week.journal"; ls -l
 		"a line of nearly seven days ago is found, and the page says how far it looked",
 		async () => {
 			await openWeek();
+			let steps = 0;
+			const now = new Set();
+			let most = 0;
+			const isStep = (request) => request.url().includes("ops.journal.read");
+			page.on("request", (request) => {
+				if (!isStep(request)) return;
+				steps += 1;
+				now.add(request);
+				most = Math.max(most, now.size);
+			});
+			for (const over of ["requestfinished", "requestfailed"])
+				page.on(over, (request) => now.delete(request));
 			const from = Date.now();
 			await search(NEEDLE);
-			const found = list.getByText(NEEDLE).first();
-			const more = card.getByRole("button", { name: "Go on looking" });
-			let steps = 1;
-			for (; ; steps++) {
-				// either the line or the way on: never an empty list without a word
-				await found.or(more).first().waitFor({ timeout: 60_000 });
-				if (await found.isVisible()) break;
-				if (steps === 1)
-					group.note(
-						await card
-							.getByText(/Looked back to/)
-							.first()
-							.innerText(),
-					);
-				assert.ok(steps < 200, "not found after 200 steps");
-				await more.click();
-				await page.waitForTimeout(150);
-				await eventually(
-					"the step is over",
-					async () =>
-						(await found.isVisible()) ||
-						(await more.getAttribute("aria-busy").catch(() => null)) !== "true",
-				);
-			}
+			const said = card.getByText(/Looked back to .* Still looking\./).first();
+			await said.waitFor({ timeout: 60_000 });
+			group.note(await said.innerText());
+			// nobody presses anything
+			await list.getByText(NEEDLE).first().waitFor({ timeout: 200_000 });
 			group.note(
-				`found after ${steps} steps in ${Math.round((Date.now() - from) / 1000)} s, among ${LINES} lines`,
+				`found after ${steps} steps in ${Math.round((Date.now() - from) / 1000)} s, among ${LINES} lines, without a click`,
 			);
+			assert.equal(most, 1, "two steps ran at once");
 			assert.equal(
 				await list.getByRole("listitem").count(),
 				1,
@@ -105,25 +99,25 @@ chgrp systemd-journal "$dir/week.journal"; chmod 0640 "$dir/week.journal"; ls -l
 
 	await group.case(
 		"L2",
-		"a reading nobody waits for is ended: the search is replaced, or the page is gone",
+		"a reading nobody waits for is ended: the search is replaced, stopped, or the page is gone",
 		async () => {
 			await openWeek();
 			hold(vm);
 			await search("power-proof-nowhere");
-			const first = held(vm);
+			const replaced = held(vm);
 			await search(NEEDLE);
-			await gone(vm, first);
-			await card
-				.getByText(/Looked back to/)
-				.or(list.getByText(NEEDLE))
-				.first()
-				.waitFor({ timeout: 60_000 });
+			await gone(vm, replaced);
+			// that one goes on by itself
 			hold(vm);
-			await search("power-proof-nowhere");
-			const second = held(vm);
+			const stopped = held(vm);
+			await card.getByRole("button", { name: "Stop", exact: true }).click();
+			await gone(vm, stopped);
+			hold(vm);
+			await card.getByRole("button", { name: "Go on looking" }).click();
+			const left = held(vm);
 			await page.goto("about:blank");
-			await gone(vm, second);
-			group.note(`journalctl ${first} and ${second} were ended`);
+			await gone(vm, left);
+			group.note(`journalctl ${replaced}, ${stopped} and ${left} were ended`);
 		},
 		{ needs: ["L0"] },
 	);

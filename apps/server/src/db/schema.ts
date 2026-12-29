@@ -4623,8 +4623,10 @@ export const stackDataOld = sqliteTable("stack_data_old", {
 	/** What it takes; null where nobody has counted. */
 	bytes: integer("bytes"),
 	at: integer("at").notNull(),
-	/** `moved` or `kept`. */
+	/** `StackDataOld.why`. */
 	why: text("why").notNull(),
+	/** `StackDataOld.ran`. */
+	ran: text("ran"),
 });
 
 // Disk images of the library, machines made from them, first starts (0171, `images/records.ts`, `machines/first-start.ts`).

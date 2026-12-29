@@ -23,8 +23,8 @@ Then you type the name of the computer, and neod asks for your password or passk
 **What is in the way.** A restore, a move of a machine or of data, work on a disk, a deployment, an update of neod or of packages
 (Debian's own daily updates too), a hardware check. Cut in the middle they would leave something half done.
 
-**What is ended first.** Backups, exports and the building of an image are ended cleanly, for which neod waits up to two minutes;
-they run again another time. Scans, downloads and the like end with the computer.
+**What is ended first.** Backups, exports and the building of an image are ended cleanly, for which neod waits up to two minutes.
+What is scheduled, such as a backup, runs again at its next time; an export or an image you start again yourself. Scans, downloads and the like end with the computer.
 
 **What happens then.** The server does it, not your browser: you can close the page. Backups end, machines shut down (after three
 minutes whatever is still on is switched off), then the computer is told. Until that moment **Cancel** stops it, and **Start the
@@ -95,8 +95,9 @@ look, and stores nothing of it.
 
 - **From, How serious, Time:** at first neod's own services, warnings and errors, of the last 24 hours. **Show log** beside a service
   shows that service in the last hour, with less serious lines too.
-- **Search** finds plain text in what the page shows. A long log is searched in steps: the page says how far it has looked back, and
-  **Go on looking** continues from there. A search covers at most seven days, or one start of the computer.
+- **Search** finds plain text in what the page shows. A long log is searched in steps, one after the other by itself: the
+  page says how far it has looked back, shows what it finds at once, and **Stop** ends it. It also stops when 200 lines were found,
+  after three minutes, and when you leave the page or it is hidden; **Go on looking** continues from there. A search covers at most seven days, or one start of the computer.
 - **Live** adds new lines by itself, for 15 minutes at a time and only while you look. Several windows with the same log share one
   reading.
 - **Download** saves the lines on the page.
@@ -115,7 +116,8 @@ address. It is one list for all computers. Filter it by time, kind, person, box,
 down as well.
 
 Entries are kept for one year. You can choose 90 days, one, two or five years; a shorter time deletes the older entries within a day,
-so it takes your password. There are never more than 500,000 entries. They cannot be changed or deleted one by one.
+so it takes your password. After the update that brought this page, nothing is deleted for seven days, and the page says from when on
+and how many entries go, so that you can choose a longer time first. There are never more than 500,000 entries. They cannot be changed or deleted one by one.
 
 This is an overview for you, not proof against somebody who controls the server: whoever has root there can change it.
 

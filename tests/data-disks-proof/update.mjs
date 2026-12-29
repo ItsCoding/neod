@@ -1,11 +1,11 @@
 // The update of a server in use from the published 0.1.0-beta.11 to this build, through the page's own way (upload, signature, install), then the
-// first owner's way (the machines' disks home, a backup, the move tool's check), and the way back to beta.11 with an app on a data disk (m6 U1 to U5).
+// first owner's way (the machines' disks home, a backup, the move tool's check), and the way back to beta.11 (m6 U1 to U5).
 // The image is one of its own: base.mjs with the published release (the workflow makes it as plain.qcow2 of this group alone).
 
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
-import { picture, setUp, stack, waitDocker, waitState } from "./apps-kit.mjs";
+import { setUp, stack, waitDocker, waitState } from "./apps-kit.mjs";
 import { content, fileOf, make, move, runsWith } from "./machines.mjs";
 import { source } from "./moved.mjs";
 import { disk, HERE, IMAGES, OWNER_PASSWORD, pause, Vm, WORK } from "./vm.mjs";
@@ -229,6 +229,12 @@ virsh pool-list --all --name | sort | tr '\\n' ' '; echo; virsh net-list --all -
 				done("backups.items.runNow", {
 					id: items.find((o) => o.kind === "stack" && o.name === name).id,
 				});
+			// neod looks into the repository after the job's end, and writes the run down then
+			vm.until(
+				"neod has written the backup of the app down",
+				`[ "$(sqlite3 -readonly ${DB} "select count(*) from docker_backup_run r join stack s on s.id = r.stack_id where s.name = 'only' and r.result = 'succeeded'")" -gt 0 ]`,
+				90,
+			);
 			const r = vm.try(
 				`bash /root/neo/install/tools/system-move/move.sh check --from /dev/${vm.dev("sys")} --to /dev/${vm.dev("ssd")} --plain 2>&1`,
 				{ timeoutS: 400 },
@@ -240,127 +246,101 @@ virsh pool-list --all --name | sort | tr '\\n' ' '; echo; virsh net-list --all -
 		{ needs: ["U2"] },
 	);
 
+	const dbAnswers = () =>
+		vm.until(
+			"the database answers",
+			"docker exec pg-db-1 pg_isready -h localhost -U postgres",
+			120,
+		);
+	const only = () => vm.sh("docker exec only-only-1 cat /data/mine");
+	const places = () =>
+		vm.sh(
+			"docker inspect pg-db-1 only-only-1 --format '{{.Name}} {{.State.Status}} since {{.State.StartedAt}}, {{range .Mounts}}{{.Name}}{{end}}'",
+		);
+	/** Goes to the release the page offers now, and signs in again when the database is an older one. */
+	const goTo = (wanted) => {
+		const { rollback } = state();
+		group.note(`the page offers: ${JSON.stringify(rollback)}`);
+		assert.equal(rollback?.version, wanted);
+		const last = run(() =>
+			vm.neod("mutate", "neoUpdate.rollback", {
+				confirm: wanted,
+				restoreDatabase: rollback.needsDatabaseCopy,
+			}),
+		);
+		group.note(`the run: ${JSON.stringify(last)}`);
+		vm.waitNeod(300);
+		if (vm.neodTry("query", "neoUpdate.get").error) signIn();
+		assert.equal(state().runningVersion, wanted);
+	};
+
 	group.case(
 		"U4",
-		"an app's data goes to a data disk",
+		`with nothing moved: back to ${OLD}, whose apps run and are deployed with their data, and forward again`,
 		() => {
-			vm.plug(data);
-			vm.dev("one");
-			setUp(vm, "one", "Data one");
-			waitState(vm, "ready");
-			done("stacks.data.move", {
-				opId: "auto",
-				name: "pg",
-				to: "disk1",
-				stop: true,
-			});
-			vm.until(
-				"the database answers",
-				"docker exec pg-db-1 pg_isready -h localhost -U postgres",
-				90,
-			);
-			assert.equal(rows(), held);
-			add(5000, "on the disk");
-			held = rows();
-			done("stacks.data.move", {
-				opId: "auto",
-				name: "only",
-				to: "disk1",
-				stop: true,
-			});
-			for (const { id } of vm.neod("query", "stacks.data.get", {
-				name: "only",
-			}).old) {
-				const r = vm.neod("mutate", "stacks.data.deleteCopy", { id });
-				if (r?.jobId) vm.neod("job", r.jobId);
-			}
-			assert.equal(vm.sh("docker exec only-only-1 cat /data/mine"), "mine");
-			group.note(`${held}\n${picture(vm)}`);
+			vm.snap("home");
+			const whole = (when) => {
+				dbAnswers();
+				group.note(`${when}: ${places()}`);
+				assert.equal(rows(), held, when);
+				assert.equal(only(), "mine", when);
+				for (const [name] of MACHINES)
+					assert.match(vm.sh(`virsh domstate ${name}`), /running/, when);
+			};
+			goTo(OLD);
+			whole("right after it");
+			for (const name of ["pg", "only"])
+				done("stacks.deploy", { name, opId: "auto", acknowledge: [] });
+			whole("after a deploy");
+			vm.reboot();
+			vm.waitNeod();
+			waitDocker(vm);
+			for (const [name] of MACHINES) runsWith(vm, 4, name, 300);
+			whole("after a restart");
+			goTo(version);
+			whole("forward again");
 		},
 		{ needs: ["U3"] },
 	);
 
 	group.case(
 		"U5",
-		`back to ${OLD} as the page offers it, with that app on the data disk (what happens, S2)`,
+		"an app's data was moved to a data disk, and back: Roll back is refused both times and names that app alone",
 		() => {
-			const { rollback } = state();
-			group.note(`the page offers: ${JSON.stringify(rollback)}`);
-			assert.equal(rollback?.version, OLD);
-			const last = run(() =>
-				vm.neod("mutate", "neoUpdate.rollback", {
-					confirm: OLD,
-					restoreDatabase: true,
-				}),
-			);
-			group.note(`the run: ${JSON.stringify(last)}`);
-			vm.waitNeod(300);
-			signIn();
-			assert.equal(state().runningVersion, OLD);
-			const seen = () =>
-				vm.sh(
-					"docker inspect pg-db-1 only-only-1 --format '{{.Name}} {{.State.Status}} since {{.State.StartedAt}}, {{range .Mounts}}{{.Name}}{{end}}'; echo \"only has: $(docker exec only-only-1 cat /data/mine 2>&1)\"",
-				);
-			const count = () =>
-				vm.try(
-					"docker exec pg-db-1 psql -h localhost -U postgres -Atc \"select count(*), count(*) filter (where pad like 'on the disk%') from t\"",
-				).out || "no answer";
-			group.note(
-				`right after it: ${seen()}; rows, of them written on the disk: ${count()}`,
-			);
-			group.note(
-				`the machines: ${vm.sh("virsh list --all | tail -n +3")}\n${JSON.stringify(vm.neod("query", "machines.list")).slice(0, 1500)}`,
-			);
-			const deploy = () => {
-				for (const name of ["pg", "only"]) {
-					const r = vm.neodTry("mutate", "stacks.deploy", {
-						name,
-						opId: "auto",
-						acknowledge: [],
-					});
-					const job = r.answer
-						? vm.neod("job", r.answer.jobId)
-						: { state: "refused", message: r.error };
-					group.note(`deploy of ${name}: ${job.state}: ${job.message}`);
-				}
-				pause(20_000);
-			};
-			deploy();
-			group.note(
-				`after a deploy: ${seen()}; rows, of them written on the disk: ${count()}`,
-			);
-			const drives = JSON.stringify(vm.neodTry("query", "disk.drives"));
-			group.note(`the drives as ${OLD} shows them: ${drives.slice(0, 3000)}`);
-			vm.reboot();
+			vm.back("home");
 			vm.waitNeod();
 			waitDocker(vm);
-			pause(30_000);
-			group.note(
-				`after a restart: ${seen()}; rows: ${count()}; ${vm.sh("findmnt /srv/disks/disk1 || echo 'disk1 is not mounted'")}`,
-			);
-			// forward again: are the apps' newer data found
-			const forward = state().rollback;
-			group.note(`forward the page offers: ${JSON.stringify(forward)}`);
-			assert.equal(forward?.version, version);
-			group.note(
-				`the run: ${JSON.stringify(
-					run(() =>
-						vm.neod("mutate", "neoUpdate.rollback", {
-							confirm: version,
-							restoreDatabase: forward.needsDatabaseCopy,
-						}),
-					),
-				)}`,
-			);
-			vm.waitNeod(300);
-			if (vm.neodTry("query", "neoUpdate.get").error) signIn();
-			assert.equal(state().runningVersion, version);
-			pause(60_000);
-			const all = () =>
-				`${seen()}; rows: ${count()}\ndisks: ${JSON.stringify(vm.neod("query", "disk.data.list"))}\npg: ${JSON.stringify(vm.neodTry("query", "stacks.data.get", { name: "pg" }))}\nonly: ${JSON.stringify(vm.neodTry("query", "stacks.data.get", { name: "only" }))}\n${vm.sh("docker volume ls; ls -la /srv/disks/disk1/neod/apps/* 2>&1 || true")}`;
-			group.note(`forward again: ${all()}`);
-			deploy();
-			group.note(`and deployed there: ${all()}`);
+			dbAnswers();
+			vm.plug(data);
+			vm.dev("one");
+			setUp(vm, "one", "Data one");
+			waitState(vm, "ready");
+			for (const to of ["disk1", "system"]) {
+				done("stacks.data.move", { opId: "auto", name: "pg", to, stop: true });
+				dbAnswers();
+				assert.equal(rows(), held);
+				add(1, `on ${to}`);
+				held = rows();
+				group.note(`on ${to}: ${places()}; ${held}`);
+				vm.neod("confirm");
+				const { runningVersion, rollback } = state();
+				const r = vm.neodTry("mutate", "neoUpdate.rollback", {
+					confirm: rollback.version,
+					restoreDatabase: true,
+				});
+				group.note(`Roll back: ${JSON.stringify(r)}`);
+				assert.equal(rollback.version, OLD);
+				assert.match(
+					r.error ?? "",
+					/The data of pg was moved and lies in new volumes now, also when it is on the system disk again/,
+				);
+				assert.doesNotMatch(r.error, /only|alpha|beta/);
+				pause(10_000);
+				assert.equal(state().active, null);
+				assert.equal(state().runningVersion, runningVersion);
+				assert.equal(rows(), held);
+				assert.equal(only(), "mine");
+			}
 		},
 		{ needs: ["U4"] },
 	);

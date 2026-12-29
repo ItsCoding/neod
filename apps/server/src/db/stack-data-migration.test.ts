@@ -30,6 +30,7 @@ const old = {
 	stackName: "demo",
 	bytes: 5,
 	why: "moved",
+	ran: null,
 } as const;
 
 describe("migration stack_data", () => {

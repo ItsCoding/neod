@@ -94,6 +94,8 @@ describe("the cover while this server restarts", () => {
 			health.mockImplementation(async () => answer(status, "not found"));
 			await pass(HEALTH_POLL_MS);
 			expect(reload).toHaveBeenCalledTimes(1);
+			// it knows no other address: anywhere else the owner would read "not found"
+			expect(reload).toHaveBeenCalledWith("/");
 		},
 	);
 

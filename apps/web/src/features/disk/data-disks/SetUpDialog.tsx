@@ -161,7 +161,9 @@ function foundWords(look: DataDiskPeekResult): {
 				: []),
 			...(look.marker
 				? [
-						"It was a data disk of neod before, of this system or of another one. What neod kept on it stays there.",
+						look.marker.fsUuid === look.uuid
+							? "It was a data disk of neod before, of this system or of another one. What neod kept on it stays there."
+							: "The files on it were copied from a data disk of neod. It becomes a disk of its own: what waits for that other disk goes on waiting for it.",
 					]
 				: []),
 		],

@@ -13,6 +13,7 @@ import {
 	type DataDiskKeyInput,
 	type DataDiskList,
 	DataDiskName,
+	DataDiskPeekResult,
 	type DataDiskRenameInput,
 	DataDiskRestoreResult,
 	type DataDiskSlotStatus,
@@ -61,6 +62,8 @@ export interface DiskUser extends DiskUse {
 	copiesOn?(slot: DataSlot): Promise<string[]>;
 	/** The disk at `slot` left, or is about to be taken out of use: what still has it open closes it. */
 	letGo?(slot: DataSlot): Promise<void>;
+	/** The places it has something of this disk at that is not in the database (`DataDiskStore.placesOf`). */
+	names?(diskId: string): DataSlot[];
 }
 
 /** Whether the id of a drive is its own for good: not made of the kernel's name, and no other drive answers to it. */
@@ -648,6 +651,58 @@ export class DataDisks {
 		);
 	}
 
+	/** The disk on the list with this id: a copy of a disk has the marker of the one it was made from. */
+	private withId(
+		diskId: string | null | undefined,
+		but?: DataSlot,
+	): DataDiskRow | undefined {
+		return this.deps.store
+			.list()
+			.find((r) => r.diskId === diskId && r.slot !== but);
+	}
+
+	/** Where neod still has something of a disk: it may have been forgotten since. The place it had comes first. */
+	private placesOf(diskId: string): DataSlot[] {
+		return [
+			...this.deps.store.placesOf(diskId),
+			...[...this.users].flatMap((u) => u.names?.(diskId) ?? []),
+		];
+	}
+
+	/**
+	 * Whether this is a disk that neod does not have on its list and that apps or Drop still wait for: then it keeps its id. Only by a marker
+	 * that was written for the file system it is on, for one that came with copied files names the disk they are from. `but`: the place
+	 * of an earlier try to set up this very disk. Refused while a copy of it has its id: the marker is all that tells it from others.
+	 */
+	private knownBy(
+		marker: { diskId: string; fsUuid: string } | null,
+		uuid: string | null,
+		but?: DataSlot,
+	): { diskId: string; former: DataSlot[] } | null {
+		if (!marker || marker.fsUuid !== uuid) return null;
+		const { diskId } = marker;
+		const former = this.placesOf(diskId);
+		if (former.length === 0) return null;
+		const twin = this.withId(diskId, but);
+		if (twin)
+			throw new NeoError(
+				"CONFLICT",
+				`This disk and ${twin.name} have the same mark of neod: one is a copy of the other. To use this one, take ${twin.name} off the list first (sudo neo disks forget ${twin.slot}). To have both, connect the right one first, then delete the file .neod-disk on the other and set that up too.`,
+			);
+		return { diskId, former };
+	}
+
+	/** The places that cannot be given to a disk now; `but`: the one it has already. */
+	private takenPlaces(at: DataDiskStatus, but?: DataSlot): Set<DataSlot> {
+		return new Set(
+			[
+				...at.unreadable,
+				...at.slots.map((s) => s.slot),
+				...this.deps.store.list().map((r) => r.slot),
+			].filter((s) => s !== but),
+		);
+	}
+
 	private freeName(name: string, but: readonly DataDiskRow[] = []): void {
 		const wanted = name.toLocaleLowerCase();
 		const taken = this.deps.store
@@ -720,7 +775,8 @@ export class DataDisks {
 			partition = found.path;
 			uuid = found.uuid;
 		}
-		const { slots, unreadable } = await this.status();
+		const status = await this.status();
+		const { slots, unreadable } = status;
 		// a unit at its place that cannot be read or names another file system is not of that set up: the row and the unit stay
 		const unit = slots.find((s) => s.slot === earlier?.slot);
 		const reused =
@@ -729,18 +785,51 @@ export class DataDisks {
 			(!unit || unit.uuid === earlier.fsUuid)
 				? earlier
 				: null;
-		const taken = new Set<DataSlot>(
-			[
-				...unreadable,
-				...slots.map((s) => s.slot),
-				...this.deps.store.list().map((r) => r.slot),
-			].filter((s) => s !== reused?.slot),
-		);
-		const slot = reused?.slot ?? DATA_SLOTS.find((s) => !taken.has(s));
-		if (!slot) throw new NeoError("CONFLICT", "All places for disks are taken");
+		this.freeName(input.name, reused ? [reused] : []);
+		// What is on the disk is read now, not taken from the page. Where an earlier try left its unit, the disk is held by that: the job
+		// looks at it once the unit is gone.
+		const look =
+			input.mode === "keep" && !(reused && unit)
+				? DataDiskPeekResult.parse(
+						await this.deps.helper.call("datadisk.peek", {
+							driveId: input.driveId,
+							expect: input.expect,
+							partition,
+						}),
+					)
+				: null;
 		// Nothing is awaited from here to the job's row, so two requests cannot both pass.
 		this.requireIdle();
 		this.freeName(input.name, reused ? [reused] : []);
+		const row = reused && this.deps.store.get(reused.slot);
+		if (reused && (row?.finished !== false || row.diskId !== reused.diskId))
+			throw new NeoError(
+				"CONFLICT",
+				"That changed meanwhile. Look at the list again.",
+			);
+		// A disk that was forgotten and that apps or Drop still wait for is the same one when it is back: it keeps its id, and gets its
+		// place when that is free. The place on its marker is not asked: anybody can have written that.
+		const marker = look?.marker ?? null;
+		const ofRow = reused?.fsUuid && {
+			diskId: reused.diskId,
+			fsUuid: reused.fsUuid,
+		};
+		const known = this.knownBy(
+			// no marker: the earlier try may have been cut off while it was written
+			marker ?? (look && !look.cannotKeep && ofRow ? ofRow : null),
+			uuid,
+			reused?.slot,
+		);
+		const ofThatTry =
+			input.mode === "keep" &&
+			(look === null ||
+				look.cannotKeep !== null ||
+				(marker?.diskId === reused?.diskId && marker?.fsUuid === uuid));
+		const taken = this.takenPlaces(status, reused?.slot);
+		const slot =
+			reused?.slot ??
+			[...(known?.former ?? []), ...DATA_SLOTS].find((s) => !taken.has(s));
+		if (!slot) throw new NeoError("CONFLICT", "All places for disks are taken");
 		const params: DiskAttachParams = {
 			mode: input.mode,
 			driveId: input.driveId,
@@ -749,10 +838,18 @@ export class DataDisks {
 			uuid,
 			holdsFiles,
 			slot,
-			// the marker an earlier try wrote carries this id: it is then this disk's own, with nothing to take over
-			diskId: reused?.diskId ?? randomBytes(16).toString("hex"),
+			// where the marker is the one an earlier try to keep it wrote, the id is this disk's own, with nothing to take over
+			diskId:
+				known?.diskId ??
+				(ofThatTry ? reused?.diskId : undefined) ??
+				randomBytes(16).toString("hex"),
 			name: input.name,
-			takeOver: input.mode === "keep" && input.takeOver,
+			// not for a disk that is known, or one that could not be looked into: the helper then refuses any other marker it finds
+			takeOver:
+				input.mode === "keep" &&
+				input.takeOver &&
+				known === null &&
+				!look?.cannotKeep,
 			earlier: reused ? { fsUuid: reused.fsUuid } : null,
 		};
 		// An earlier row stays as it was until the set up has changed something.
@@ -927,6 +1024,12 @@ export class DataDisks {
 				"CONFLICT",
 				"neod remembers a disk with that file system id",
 			);
+		const twin = this.withId(at.markerDiskId);
+		if (twin)
+			throw new NeoError(
+				"CONFLICT",
+				`This disk has the same id as ${twin.name}: one is a copy of the other. Take it off and set it up again.`,
+			);
 		const name = this.plainName(slot, label.success ? label.data : null);
 		const now = this.deps.clock();
 		this.deps.store.add(
@@ -999,14 +1102,34 @@ export class DataDisks {
 			const found = DataDiskUnlockResult.parse(
 				await this.deps.helper.call("datadisk.unlock", { ...at, fits }),
 			);
+			const { marker } = found;
+			const known = row ? null : this.knownBy(marker, found.uuid);
+			// a copy gets an id of its own: of the files of a data disk, or of a disk on the list
+			const copy =
+				!row &&
+				!known &&
+				marker !== null &&
+				(marker.fsUuid !== found.uuid ||
+					this.withId(marker.diskId) !== undefined);
+			if (known) {
+				const taken = this.takenPlaces(await this.status());
+				const own = known.former.find((s) => !taken.has(s));
+				if (own && !known.former.includes(slot))
+					throw new NeoError(
+						"CONFLICT",
+						`This disk was at ${own} before, and what is on it is looked for there. Run: sudo neo disks use-again ${own} ${partition}`,
+					);
+			}
 			const diskId =
-				row?.diskId ?? found.diskId ?? randomBytes(16).toString("hex");
+				row?.diskId ??
+				(copy ? null : marker?.diskId) ??
+				randomBytes(16).toString("hex");
 			const result = DataDiskAttachResult.parse(
 				await this.deps.helper.call("datadisk.attach", {
 					...at,
 					uuid: found.uuid,
 					diskId,
-					takeOver: false,
+					takeOver: copy,
 				}),
 			);
 			const now = this.deps.clock();

@@ -86,6 +86,8 @@ export interface AutoUpdateWiringOptions {
 	helper: Pick<HelperClient, "call">;
 	/** Whether neo's own update is running (the host run does not start meanwhile). */
 	neoUpdateRunning?: () => Promise<boolean>;
+	/** Debian's own daily package run, while it is at work. */
+	packageRun?: () => Promise<string | null>;
 	/** The state lock is configured: the host run never reboots by itself (the owner unlocks after a reboot). Absent: as before. */
 	stateLocked?: () => boolean;
 	/** `stateLocked`, read from the source right now (right before a reboot by the host run). Absent: `stateLocked` decides. */
@@ -237,6 +239,9 @@ export function registerHost(
 					await machines.power(name, action, randomUUID());
 				},
 			},
+			// what cannot be read is judged by the root helper at the reboot itself
+			packageRun: async () =>
+				(await o.packageRun?.().catch(() => null)) ?? null,
 			rebootBlocker: async () => {
 				if (apt.busy()) return "An apt run is going";
 				if (await o.neoUpdateRunning?.()) return "neod is being updated";

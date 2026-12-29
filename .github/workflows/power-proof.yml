@@ -90,7 +90,8 @@ jobs:
     name: ${{ matrix.group }}
     needs: image
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    # each case has a time of its own (report.mjs), and is said to have taken too long there
+    timeout-minutes: 100
     permissions:
       contents: read
       actions: read

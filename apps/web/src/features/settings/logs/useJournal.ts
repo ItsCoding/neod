@@ -12,7 +12,7 @@ import {
 	useQuery,
 	useQueryClient,
 } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { errorText } from "@/lib/errors";
 import { useSharedSubscription } from "@/lib/shared-subscription";
 import { trpcClient } from "@/lib/trpc";
@@ -27,6 +27,8 @@ export const LINES_MAX = 2000;
 export const LIVE_MS = 2000;
 export const LIVE_BOX_MS = 5000;
 export const LIVE_FOR_MS = 15 * 60_000;
+/** A search goes on by itself for so long; then the owner is asked. */
+export const LOOK_FOR_MS = 3 * 60_000;
 
 export type JournalTime = "15m" | "1h" | "24h" | "7d" | "boot" | "previous";
 export interface JournalFilter {
@@ -211,6 +213,30 @@ function readNewer(
 	return mine.answer.finally(() => signal.removeEventListener("abort", leave));
 }
 
+/** The next older lines, below the others. Answers how many there were, or null when it cannot go further back. */
+async function readOlder(
+	queryClient: QueryClient,
+	box: BoxId,
+	filter: JournalFilter,
+	signal: AbortSignal,
+): Promise<number | null> {
+	const key = journalKey(box, filter);
+	const view = queryClient.getQueryData<JournalView>(key);
+	const from = view?.chunks.at(-1)?.older;
+	if (!view || !from) return null;
+	const page = await read(box, { ...view.args, beforeCursor: from }, signal);
+	queryClient.setQueryData<JournalView>(key, (now) =>
+		now?.chunks.at(-1)?.older === from ? withOlder(now, page) : now,
+	);
+	return page.more && page.older !== null && page.older !== from
+		? page.entries.length
+		: null;
+}
+
+/** How a search that goes on by itself is doing: at work, or ended (`why`: a reading failed). */
+type Search = { state: "off" | "over"; why?: string };
+const SEARCH: Search = { state: "off" };
+
 /** `off` until the first answer; `over` when it ran for as long as it may without somebody asking for it again. */
 type Live = { state: "off" | "on" | "over" } | { state: "error"; why: string };
 const OFF: Live = { state: "off" };
@@ -265,19 +291,7 @@ export function useJournal(box: BoxId, filter: JournalFilter, live: boolean) {
 
 	const asked = useRef(new AbortController());
 	const older = useMutation({
-		mutationFn: async () => {
-			const view = queryClient.getQueryData<JournalView>(key);
-			const from = view?.chunks.at(-1)?.older;
-			if (!view || !from) return;
-			const page = await read(
-				box,
-				{ ...view.args, beforeCursor: from },
-				asked.current.signal,
-			);
-			queryClient.setQueryData<JournalView>(key, (now) =>
-				now?.chunks.at(-1)?.older === from ? withOlder(now, page) : now,
-			);
-		},
+		mutationFn: () => readOlder(queryClient, box, filter, asked.current.signal),
 	});
 	const newer = useMutation({
 		mutationFn: () => readNewer(queryClient, box, filter, asked.current.signal),
@@ -295,9 +309,79 @@ export function useJournal(box: BoxId, filter: JournalFilter, live: boolean) {
 			resetNewer();
 		};
 	}, [JSON.stringify(key), resetOlder, resetNewer]);
+
 	const view = query.data;
+	// A search is read in steps, each of a few seconds at most. It goes on by itself, one step after the other, until a page of hits is
+	// full, the time that was asked for ends, somebody stops it, or it has taken long enough. Nobody has to press a button forty times.
+	const name = JSON.stringify(key);
+	const [told, setTold] = useState<{
+		log: string;
+		go: boolean;
+		why?: string;
+	}>();
+	const mine = told?.log === name ? told : undefined;
+	const lines = view ? linesIn(view.chunks) : 0;
+	const canGoOn =
+		filter.search !== "" &&
+		view !== undefined &&
+		view.more &&
+		Boolean(view.chunks.at(-1)?.older) &&
+		lines < LINES_MAX;
+	const searching =
+		canGoOn &&
+		front &&
+		(mine?.go ?? (view.stopped !== null && lines < JOURNAL_LINES_DEFAULT));
+	// shared, so that two windows with the same search do not read the same step twice
+	const search = useSharedSubscription<Search>(
+		searching ? `ops.journal.search ${name}` : null,
+		(set) => {
+			const stop = new AbortController();
+			const began = Date.now();
+			let room = JOURNAL_LINES_DEFAULT - (lines % JOURNAL_LINES_DEFAULT);
+			const look = async () => {
+				try {
+					while (room > 0 && Date.now() - began < LOOK_FOR_MS) {
+						const found = await readOlder(
+							queryClient,
+							box,
+							filter,
+							stop.signal,
+						);
+						if (stop.signal.aborted) return;
+						if (found === null) break;
+						room -= found;
+					}
+					set({ state: "over" });
+				} catch (error) {
+					if (!stop.signal.aborted)
+						set({ state: "over", why: errorText(error) });
+				}
+			};
+			void look();
+			return () => stop.abort();
+		},
+		SEARCH,
+	);
+	useEffect(() => {
+		if (search.state === "over")
+			setTold({ log: name, go: false, why: search.why });
+	}, [search, name]);
+	// out of sight it ends, and does not begin again without being asked
+	const wasSearching = useRef(false);
+	useEffect(() => {
+		if (!front && wasSearching.current) setTold({ log: name, go: false });
+		wasSearching.current = searching;
+	}, [front, searching, name]);
+
 	return {
 		view,
+		/** A search that goes on by itself. `why`: what ended it, when that was an error. */
+		search: {
+			on: searching,
+			why: mine?.why,
+			go: () => setTold({ log: name, go: true }),
+			stop: () => setTold({ log: name, go: false }),
+		},
 		entries: view ? view.chunks.flatMap((chunk) => chunk.entries) : [],
 		query,
 		older,

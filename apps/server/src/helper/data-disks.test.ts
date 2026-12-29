@@ -158,6 +158,22 @@ describe("datadisk.peek", () => {
 		expect(r.world.childCalls).toEqual([]);
 	});
 
+	it("says whose marker is on it, and for which file system that was written", async () => {
+		const r = rig();
+		const marker = { diskId: DISK_ID, slot: "disk1", fsUuid: U_NEW };
+		r.world.child.set("peek", {
+			ok: true,
+			entries: [],
+			more: 0,
+			empty: true,
+			marker,
+			neodTaken: false,
+			totalBytes: 1,
+			freeBytes: 1,
+		});
+		expect(await peek(r)).toMatchObject({ uuid: U_PHOTOS, marker });
+	});
+
 	it("says when something called neod is already on the disk", async () => {
 		const r = rig();
 		r.world.child.set("peek", {

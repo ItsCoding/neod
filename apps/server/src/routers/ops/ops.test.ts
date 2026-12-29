@@ -94,6 +94,7 @@ function stub() {
 		},
 		retention: {
 			get: () => ({ days: state.days }),
+			state: () => ({ days: state.days, from: null, due: 0 }),
 			set: ({ days }: { days: number }) => {
 				state.days = days;
 			},

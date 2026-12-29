@@ -401,8 +401,6 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 			return record(found);
 		},
 		async containerAction(id, action) {
-			// only the move of an app's data asks for it, and that is this server's own
-			if (action === "discard") return refuse("Removing containers")();
 			assertDockerId(id);
 			await conn.request("docker.container.action", {
 				id: await fullId(id),

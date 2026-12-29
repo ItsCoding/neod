@@ -107,6 +107,7 @@ volumes:
 			group.note(again.log.slice(-15).join("\n"));
 			assert.equal(again.state, "succeeded", JSON.stringify(again.message));
 		},
+		{ limitS: 1200 },
 	);
 
 	await group.case(
@@ -145,6 +146,7 @@ systemctl daemon-reload; systemctl start --no-block neo-apt-upgrade-list`,
 			const later = await (await panel.ask()).innerText();
 			assert.doesNotMatch(later, /It cannot be restarted now/);
 		},
+		{ limitS: 900 },
 	);
 
 	await group.case(
@@ -173,7 +175,7 @@ systemctl daemon-reload; systemctl start --no-block neo-apt-upgrade-list`,
 			assert.equal(vm.bootId(), boot);
 			assert.equal(vm.sh("dpkg --audit"), "");
 		},
-		{ needs: ["B2"] },
+		{ needs: ["B2"], limitS: 1200 },
 	);
 }
 

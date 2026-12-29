@@ -7,7 +7,7 @@ import {
 	type Drive,
 	type DrivePartition,
 } from "@neo/shared";
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
@@ -735,6 +735,26 @@ describe("setting up a disk", () => {
 			expect(screen.getByRole("dialog").textContent).not.toMatch(JARGON);
 		},
 	);
+
+	it("says whether it was a data disk of neod, or only has files copied from one", async () => {
+		const marker = { diskId: "a".repeat(32), slot: "disk1" as const };
+		api.disk.data.peek.mutate.mockResolvedValue(
+			look({ marker: { ...marker, fsUuid: "u1" } }),
+		);
+		await start();
+		expect(
+			await screen.findByText(/It was a data disk of neod before/),
+		).toBeTruthy();
+		cleanup();
+		api.disk.data.peek.mutate.mockResolvedValue(
+			look({ marker: { ...marker, fsUuid: "u2" } }),
+		);
+		await start();
+		expect(
+			await screen.findByText(/were copied from a data disk of neod/),
+		).toBeTruthy();
+		expect(screen.queryByText(/It was a data disk of neod before/)).toBeNull();
+	});
 
 	it("a drive that changed since the look can be looked at again", async () => {
 		api.disk.data.peek.mutate.mockResolvedValue(look());

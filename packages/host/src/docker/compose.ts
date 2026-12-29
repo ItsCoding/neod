@@ -63,7 +63,9 @@ export function withProjectEnv(
 	envFiles: string[],
 	exists: (path: string) => boolean,
 ): string[] {
-	const dotenv = `${directory.replace(/\/+$/, "")}/.env`;
+	let end = directory.length;
+	while (end > 0 && directory[end - 1] === "/") end -= 1;
+	const dotenv = `${directory.slice(0, end)}/.env`;
 	return exists(dotenv) ? [dotenv, ...envFiles] : envFiles;
 }
 
@@ -189,8 +191,10 @@ export function createComposeRunner(
 					...(opts.build ? ["--build"] : []),
 					...(opts.noBuild ? ["--no-build"] : []),
 					...(opts.noStart ? ["--no-start", "--force-recreate"] : []),
+					...(opts.createOnly && !opts.noStart ? ["--no-start"] : []),
+					...(opts.noDeps ? ["--no-deps"] : []),
 					...(opts.recreate && !opts.noStart ? ["--force-recreate"] : []),
-					...(opts.wait && !opts.noStart
+					...(opts.wait && !opts.noStart && !opts.createOnly
 						? [
 								"--wait",
 								"--wait-timeout",

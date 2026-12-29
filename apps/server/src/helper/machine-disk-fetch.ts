@@ -146,10 +146,20 @@ const textOf = (xml: string, name: string): string | null => {
 	return found ? plain(found[1] ?? "") : null;
 };
 
+/** Until none is left: what stood around one may read as another. */
+const withoutComments = (xml: string): string => {
+	let left = xml;
+	let before: string;
+	do {
+		before = left;
+		left = left.replace(/<!--[\s\S]*?-->/g, "");
+	} while (left !== before);
+	return left;
+};
+
 /** What libvirt itself wrote, without the parts a user can put any text into. */
 const definitionOf = (xml: string): string =>
-	xml
-		.replace(/<!--[\s\S]*?-->/g, "")
+	withoutComments(xml)
 		.replace(/<metadata\b[\s\S]*?<\/metadata>/g, "")
 		.replace(/<(title|description)\b[\s\S]*?<\/\1>/g, "");
 

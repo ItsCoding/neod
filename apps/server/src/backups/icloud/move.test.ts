@@ -1030,6 +1030,29 @@ describe("Immich's stack", () => {
 		expect(stored().photos).toMatchObject({ share: "nas" });
 	});
 
+	it("finds the chosen Immich by its project and service when a power cut left it another name", async () => {
+		const [now] = containers as [ContainerRecord];
+		containers = [{ ...now, name: `0123456789ab_${now.name}` }];
+		// the settings can be saved without choosing it again, and without its key
+		await icloud.update({
+			content: { ...content, drive: false },
+			photos,
+			immich: { ...IMMICH, key: "" },
+		});
+		expect(stored().immich).toMatchObject({
+			container: IMMICH.container,
+			project: "immich",
+			service: "immich-server",
+		});
+		const view = await start({
+			part: "photos",
+			photos: to,
+			confirmStack: true,
+		});
+		expect(view.state).toBe("succeeded");
+		expect(stack.calls).toEqual(["save", "deploy"]);
+	});
+
 	it("leaves the settings alone when the deploy fails, and keeps the copy", async () => {
 		stack.failDeploy = true;
 		const view = await start({
