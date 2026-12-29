@@ -800,6 +800,7 @@ describe("a disk of an earlier system", () => {
 				...marker,
 			},
 			neodTaken: false,
+			neod: null,
 			totalBytes: 3000,
 			freeBytes: 1000,
 		});

@@ -71,8 +71,9 @@ export type MockDiskTrouble =
 	"missing" | "failed" | "read-only" | "wrong" | "connecting" | "unreadable";
 export interface MockDataDiskTroubles {
 	slots: ReadonlyMap<DataSlot, MockDiskTrouble>;
-	/** What a look at a drive answers instead: why its files cannot be kept, or `foreign`, an encrypted disk this system has no key for. */
-	peek: DataDiskKeepProblem | "foreign" | null;
+	/** What a look at a drive answers instead: why its files cannot be kept, `foreign`, an encrypted disk this system has no key for, or
+	 * `things`, a disk with nothing but what neod kept on it. */
+	peek: DataDiskKeepProblem | "foreign" | "things" | null;
 }
 
 const TROUBLES: readonly string[] = [
@@ -86,7 +87,7 @@ const TROUBLES: readonly string[] = [
 
 /**
  * The file `NEO_MOCK_DATA_DISKS` names, read again at every look, so that a disk can be pulled out of the mock host while it runs. A line is
- * `disk1 missing` (or another `MockDiskTrouble`) or `peek errors` (a `DataDiskKeepProblem`, or `foreign`). No file: nothing is wrong.
+ * `disk1 missing` (or another `MockDiskTrouble`) or `peek errors` (a `DataDiskKeepProblem`, `foreign` or `things`). No file: nothing is wrong.
  */
 export function readMockDataDisks(
 	path: string | undefined,
@@ -105,8 +106,8 @@ export function readMockDataDisks(
 		if (slot && TROUBLES.includes(how)) slots.set(slot, how as MockDiskTrouble);
 		if (what === "peek")
 			peek =
-				how === "foreign"
-					? "foreign"
+				how === "foreign" || how === "things"
+					? how
 					: (DataDiskKeepProblem.safeParse(how).data ?? null);
 	}
 	return { slots, peek };
@@ -254,6 +255,7 @@ export function createMockDataDisks(
 				more: 0,
 				empty: false,
 				marker: null,
+				neod: null,
 				cannotKeep: !blank && withFs.length === 0 ? "type" : null,
 				encrypts: opts.encrypted === true,
 			};
@@ -265,6 +267,9 @@ export function createMockDataDisks(
 				uuid: part.uuid,
 				sizeBytes: part.sizeBytes,
 				marker: markerOn(part.uuid),
+				neod: [...appData].some((made) => made.startsWith(`${part.uuid}/`))
+					? ["apps" as const]
+					: null,
 			};
 			const instead = opts.troubles?.().peek ?? null;
 			if (instead === "foreign" || instead === "key-here")
@@ -274,6 +279,13 @@ export function createMockDataDisks(
 					label: null,
 					marker: null,
 					cannotKeep: instead === "foreign" ? "type" : instead,
+				};
+			if (instead === "things")
+				return {
+					...found,
+					usedBytes: 40 * GIB,
+					empty: true,
+					neod: ["apps", "machines"],
 				};
 			if (instead !== null) return { ...found, cannotKeep: instead };
 			if (part.fsType === "crypto_LUKS" && known.has(part.uuid ?? ""))

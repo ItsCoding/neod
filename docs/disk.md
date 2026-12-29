@@ -258,6 +258,8 @@ box has no data disks.
 Open **Disk > Drives** and press **Set up as data disk...** on the card of a drive that nothing uses.
 
 1. neod looks at the disk, read only, and says what is on it: the size, and the names in its top folder. They are stored nowhere.
+   Of a disk that was a data disk of neod it says that too, and which things of neod are still on it (the data of apps, disks of machines,
+   Docker's images, files of Drop), without their names.
 2. You choose what happens to it:
    - **Keep the files**: for a disk that was made for Linux (ext4 or XFS) and has no errors. Your folders stay as they are. If the disk was not
      shut down cleanly, neod first finishes writing what was still waiting. Files that belong to another user can be read only for neod.

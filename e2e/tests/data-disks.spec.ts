@@ -122,6 +122,39 @@ test.describe("a server that is not encrypted", () => {
 		await expect(card(page, "Films")).toBeVisible();
 	});
 
+	test("a disk with only neod's own things on it is not called one without files", async ({
+		page,
+		server,
+	}) => {
+		await firstRunSetup(page, server);
+		trouble("peek things");
+		const dialog = await openSetUp(page);
+		await expect(
+			dialog.getByText(
+				"This was a data disk of neod, and its things are still on it",
+			),
+		).toBeVisible();
+		await expect(dialog.getByText(/no files/i)).toHaveCount(0);
+		const erase = dialog.getByRole("radio", { name: /^Erase and start empty/ });
+		await expect(
+			dialog.getByText(/That takes the data of apps and disks of machines too/),
+		).toBeVisible();
+		await erase.check();
+		await dialog.getByRole("button", { name: "Next" }).click();
+		await dialog.getByRole("button", { name: "Next" }).click();
+		await expect(
+			dialog.getByText(
+				"What neod kept on it: the data of apps and disks of machines",
+			),
+		).toBeVisible();
+		const act = dialog.getByRole("button", { name: "Erase and use" });
+		await dialog.getByRole("checkbox", { name: /I have a copy/ }).check();
+		await dialog.getByLabel(/^Type erase sdb/).fill("sdb");
+		await expect(act).toBeDisabled();
+		await dialog.getByLabel(/^Type erase sdb/).fill("erase sdb");
+		await expect(act).toBeEnabled();
+	});
+
 	test("files that cannot be kept say why, and the disk is left alone", async ({
 		page,
 		server,
