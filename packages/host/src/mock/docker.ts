@@ -1163,11 +1163,12 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 						objectOf(def).external ? [] : [volumeName(model, p.name, key)],
 					),
 				);
+				// one without the label of the project is somebody else's (`down.go`, `removeVolume`)
+				const own = (vol: Vol) =>
+					named.has(vol.name) &&
+					vol.labels["com.docker.compose.project"] === p.name;
 				for (const vol of [...volumes.values()])
-					if (
-						(named.has(vol.name) || unnamed.has(vol.name)) &&
-						!inUseVolume(vol.name)
-					)
+					if ((own(vol) || unnamed.has(vol.name)) && !inUseVolume(vol.name))
 						volumes.delete(vol.name);
 			}
 		},
