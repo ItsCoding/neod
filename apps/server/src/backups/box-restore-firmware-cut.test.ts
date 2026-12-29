@@ -24,6 +24,9 @@ import { finished, makeRig, type Rig } from "./test-rig.js";
 // send, on box 1 and on box 2, and the check then ends in the right state, never saying that a machine "has run since" when a
 // half-done step is the cause. And the owner's two choices on the Home item of a restore that neo leaves as it is.
 
+// A case runs a whole restore for each cut: up to 28 s on a machine that does nothing else, close to the usual limit of 30 s.
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
+
 /** One machine on one box, its helper being the real firmware module on a test folder (`box-test-helper.ts`). */
 interface Side {
 	name: string;
