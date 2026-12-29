@@ -162,7 +162,14 @@ jobs:
         env:
           NEO_DEV_TARGET_MIN_FREE_GB: "6"
       - run: bash install/dev-target/ci-prepare.sh
-      - run: NEO_DEV_TARGET=1 pnpm exec vitest run --project integration-real tests/integration-real/data-disks.test.ts tests/integration-real/drives.test.ts
+      # backup-servers and hardening: two files that met in one shard for the first time when data-disks.test.ts was added
+      - run: >
+          pnpm exec vitest run --project integration-real
+          tests/integration-real/data-disks.test.ts tests/integration-real/drives.test.ts
+          tests/integration-real/backup-servers.test.ts tests/integration-real/hardening.test.ts
+        env:
+          NEO_DEV_TARGET: "1"
+          NEO_REQUIRE_NFS: "1"
 
   proof:
     name: ${{ matrix.group }}
