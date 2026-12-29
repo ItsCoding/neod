@@ -11,6 +11,14 @@ import {
 	type UnitTexts,
 	values,
 } from "../../../../tests/support/unit-graph.js";
+import { renderDataUnit, renderOpenUnit } from "../helper/data-disk-units.js";
+import {
+	CONTAINERD_DROP_IN,
+	DOCKER_DROP_INS,
+	deviceOf,
+	renderDropIn,
+	renderStoreUnit,
+} from "../helper/docker-store-units.js";
 import { parseUnitList } from "./config.js";
 
 // The ordering graph of the units of the state lock, as it is after install stage 89: every unit of units.list has the drop-in
@@ -293,5 +301,80 @@ describe("the locked-mode DNS units in the graph (review I5)", () => {
 			).toBe(false);
 		}
 		expect(findCycle(g)).toBeNull();
+	});
+});
+
+describe("Docker's images on a data disk (helper/docker-store-units.ts)", () => {
+	const ID = "0f0e0d0c-1111-2222-3333-444455556666";
+	const withStore =
+		(volume: string | null) =>
+		(units: UnitTexts): void => {
+			units.set(
+				"srv-disks-disk1.mount",
+				renderDataUnit(
+					"disk1",
+					{ uuid: ID, volume, fsType: "ext4", removable: false },
+					"/srv/disks",
+				),
+			);
+			if (volume)
+				units.set(
+					"neo-data-disk-open@disk1.service",
+					renderOpenUnit("disk1", volume),
+				);
+			units.set(
+				"neo-docker-store.service",
+				renderStoreUnit(
+					"disk1",
+					deviceOf("disk1", { uuid: ID, volume } as never),
+				),
+			);
+			for (const name of [CONTAINERD_DROP_IN, ...DOCKER_DROP_INS]) {
+				const unit = name.split(".d/")[0] as string;
+				units.set(unit, `${units.get(unit)}\n${renderDropIn(name)}`);
+			}
+		};
+	const hosts: [string, UnitTexts][] = [null, ID].flatMap((volume) => {
+		const plain = readUnitBundle(BUNDLE);
+		withStore(volume)(plain);
+		const disk = volume ? "encrypted disk" : "plain disk";
+		return [
+			[`plain system, ${disk}`, plain],
+			[`state lock, ${disk}`, wiredHost(withStore(volume))],
+		] as [string, UnitTexts][];
+	});
+
+	test.each(hosts)(
+		"%s: no cycle, and the order is disk, store, containerd, Docker",
+		(_, units) => {
+			const g = buildGraph(units);
+			expect(findCycle(g)).toBeNull();
+			const after = (a: string, b: string) =>
+				expect(g.after.get(a)?.has(b), `${a} after ${b}`).toBe(true);
+			after("neo-docker-store.service", "srv-disks-disk1.mount");
+			after("neo-docker-store.service", "neo-state-binds.service");
+			for (const unit of [
+				"containerd.service",
+				"docker.service",
+				"docker.socket",
+			])
+				after(unit, "neo-docker-store.service");
+			after("umount.target", "neo-docker-store.service");
+		},
+	);
+
+	test("only Docker's own units need it: a missing disk stops nothing else", () => {
+		for (const [, units] of hosts)
+			for (const [name, text] of units) {
+				const p = parseUnit(text);
+				const needs = ["Requires", "BindsTo", "Wants", "Requisite"].some(
+					(key) => values(p, "Unit", key).includes("neo-docker-store.service"),
+				);
+				expect(needs, name).toBe(
+					["containerd.service", "docker.service", "docker.socket"].includes(
+						name,
+					),
+				);
+			}
 	});
 });

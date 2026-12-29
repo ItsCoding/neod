@@ -65,6 +65,15 @@ describe("containers", () => {
 		});
 	});
 
+	test("only a container started with --rm says that Docker removes it when it stops", () => {
+		const removed = (HostConfig: object) =>
+			parseInspectContainers(JSON.stringify([{ Id: "x", HostConfig }]))[0]
+				?.autoRemove;
+		expect(removed({ AutoRemove: true })).toBe(true);
+		expect(removed({ AutoRemove: false })).toBeUndefined();
+		expect(removed({})).toBeUndefined();
+	});
+
 	test("an exited container has its exit code; an unpublished port is listed without an address", () => {
 		const [c] = parseInspectContainers(
 			JSON.stringify([

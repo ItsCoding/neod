@@ -112,6 +112,8 @@ docker_install_firewall() {
 		DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends iptables
 	fi
 	docker0_subnet="$(docker network inspect bridge --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null || true)"
+	# Docker does not answer: what it said the last time
+	cidr_valid "$docker0_subnet" || docker0_subnet="$(sed -n 's/^POOLS="\([^ "]*\) .*/\1/p' "$NEO_DOCKER_FW_ENV" 2>/dev/null || true)"
 	cidr_valid "$docker0_subnet" || docker0_subnet=172.17.0.0/16
 	if [ "$(env_get "$NEO_ENV_FILE" NEO_BRIDGE)" = br0 ]; then
 		docker_lan_if=br0
@@ -125,6 +127,11 @@ docker_install_firewall() {
 	if ! cmp -s "$HERE/docker/neo-docker-firewall.sh" "$NEO_DOCKER_LIB/neo-docker-firewall.sh"; then
 		install -m 0755 -o root -g root "$HERE/docker/neo-docker-firewall.sh" "$NEO_DOCKER_LIB/neo-docker-firewall.sh"
 		fw_changed=1
+	fi
+	# Puts Docker's store on a data disk in place before containerd starts, once the owner moved it there (Disk > Drives). Nothing runs it before.
+	if ! cmp -s "$HERE/docker/neo-docker-store.sh" "$NEO_DOCKER_LIB/neo-docker-store.sh"; then
+		install -m 0755 -o root -g root "$HERE/docker/neo-docker-store.sh" "$NEO_DOCKER_LIB/neo-docker-store.sh.new"
+		mv -f "$NEO_DOCKER_LIB/neo-docker-store.sh.new" "$NEO_DOCKER_LIB/neo-docker-store.sh"
 	fi
 	fw_env_new="$NEO_DOCKER_FW_ENV.new"
 	cat >"$fw_env_new" <<EOF
@@ -208,7 +215,14 @@ EOF
 }
 
 docker_daemon_json_state=unchanged
-if command -v docker >/dev/null 2>&1; then
+# The owner has Docker's images on a data disk and that is not connected: Docker does not start, and an update of neod must not be undone for it.
+# Everything that only writes files is done; what has to ask Docker is left out.
+docker_away=""
+if command -v docker >/dev/null 2>&1 && ! docker info >/dev/null 2>&1; then docker_away="$(docker_store_away)" || docker_away=""; fi
+if [ -n "$docker_away" ]; then
+	warn "Docker does not run: its images are on the data disk at /srv/disks/$docker_away, which is not connected. This goes on without the steps that need Docker. Once the disk is back, neod starts Docker; then run the installer again if a page about Docker says that something is missing."
+	docker_daemon_json_state="$(docker_merge_daemon_json)"
+elif command -v docker >/dev/null 2>&1; then
 	# A worker may hold machines on br0, and a Docker that somebody else installed has no rules of neod yet: they go in before
 	# anything here starts or restarts its daemon (a start may set the FORWARD policy to DROP), also when the run stops below.
 	if neo_is_worker; then docker_install_firewall; fi
@@ -237,8 +251,10 @@ else
 	docker_install_packages
 fi
 systemctl enable --quiet docker.service
-systemctl is-active --quiet docker.service || systemctl start docker.service
-docker_wait_ready
+if [ -z "$docker_away" ]; then
+	systemctl is-active --quiet docker.service || systemctl start docker.service
+	docker_wait_ready
+fi
 
 # neo's rules are iptables rules: refuse the pure nftables firewall backend (Docker 29 can run it).
 docker_info_json="$(docker info --format '{{json .}}' 2>/dev/null || true)"
@@ -308,7 +324,9 @@ install -d -m 0700 -o "$NEO_USER" -g "$NEO_USER" "$NEO_STACKS_STATE" "$NEO_DOCKE
 
 # ---- neo-proxy ----
 docker_proxy_gw="$(cidr_host "$docker_proxy" 1)"
-if docker network inspect neo-proxy >/dev/null 2>&1; then
+if [ -n "$docker_away" ]; then
+	:
+elif docker network inspect neo-proxy >/dev/null 2>&1; then
 	have_subnet="$(docker network inspect neo-proxy --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}')"
 	have_internal="$(docker network inspect neo-proxy --format '{{.Internal}}')"
 	if [ "$have_subnet" != "$docker_proxy" ] || [ "$have_internal" != true ]; then
@@ -364,7 +382,7 @@ restic_image="$(awk '$0 !~ /^#/ && NF { print $1; exit }' "$HERE/restic.image")"
 if ! neo_is_worker; then env_set "$NEO_ENV_FILE" NEO_RESTIC_IMAGE "$restic_image"; fi
 chown root:"$NEO_USER" "$NEO_ENV_FILE"
 chmod 0640 "$NEO_ENV_FILE"
-if ! neo_is_worker && ! docker image inspect "$restic_image" >/dev/null 2>&1; then
+if ! neo_is_worker && [ -z "$docker_away" ] && ! docker image inspect "$restic_image" >/dev/null 2>&1; then
 	if docker pull --quiet "$restic_image" >/dev/null 2>&1; then
 		log "pulled the restic image for Docker backups"
 		docker_changed=1
@@ -516,7 +534,7 @@ worker_image() {
 }
 
 # Both belong to the panel's Backups: a second box has neither (NEO_INSTALL_ROLE is the role of this run, see neo_role_resolve).
-if [ "${NEO_INSTALL_ROLE:-}" != worker ]; then
+if [ "${NEO_INSTALL_ROLE:-}" != worker ] && [ -z "$docker_away" ]; then
 	worker_image icloud neo-icloud neo.icloud.tag "iCloud worker" "iCloud run"
 	worker_image takeout neo-takeout neo.takeout.tag "Google Photos import worker" "import"
 fi

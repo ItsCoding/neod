@@ -2,9 +2,12 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+	type DataSlot,
 	DISK_FILE_THERE,
 	type DiskScanProgress,
 	type DiskScanResult,
+	type DockerPlace,
+	type DockerStoreCopyProgress,
 	HELPER_OPS,
 	isHelperSafeRoute,
 	type MachineDiskFetchArgs,
@@ -30,6 +33,7 @@ import {
 	mockDriveReading,
 	mockDriveScenario,
 } from "./disk-use.js";
+import { createMockDockerStore } from "./docker-store.js";
 import {
 	createMockDriveHost,
 	type MockSystemMoveMode,
@@ -433,6 +437,10 @@ export function createMockHelperHandle(
 				}
 			: {}),
 	});
+	const dockerStore = createMockDockerStore({
+		disks: () => driveHost.data.status(),
+		stepMs: opts.dataStepMs ?? 300,
+	});
 	const now = opts.now ?? Date.now;
 	const processes = opts.processes ?? createProcessScenario(now);
 	const mountCall = (op: string, data: unknown): unknown => {
@@ -705,8 +713,34 @@ export function createMockHelperHandle(
 					"datadisk.status": () => data.status(),
 				};
 				const answer = answers[op];
+				if (["datadisk.stop", "datadisk.eject", "datadisk.detach"].includes(op))
+					dockerStore.requireNotOn((checked.data as { slot: DataSlot }).slot);
 				if (answer)
 					return HELPER_OPS[op as "datadisk.status"].result.parse(
+						await answer(),
+					) as never;
+			}
+			if (op.startsWith("docker.store.")) {
+				const args = checked.data as { place: DockerPlace };
+				const answers: Record<string, () => unknown> = {
+					"docker.store.status": () => dockerStore.status(),
+					"docker.store.measure": () => dockerStore.measure(args),
+					"docker.store.stop": () => dockerStore.stop(),
+					"docker.store.copy": () =>
+						dockerStore.copy(
+							args,
+							callOpts?.onProgress as (p: DockerStoreCopyProgress) => void,
+							callOpts?.signal,
+						),
+					"docker.store.switch": () => dockerStore.switch(args),
+					"docker.store.start": () => dockerStore.start(),
+					"docker.store.leave": () => dockerStore.leave(),
+					"docker.store.discard": () => dockerStore.discard(),
+					"docker.store.remove": () => dockerStore.remove(args),
+				};
+				const answer = answers[op];
+				if (answer)
+					return HELPER_OPS[op as "docker.store.status"].result.parse(
 						await answer(),
 					) as never;
 			}

@@ -60,7 +60,7 @@ const strings = (value: unknown): string[] =>
  * `docker_socket` flag (D8), as is every other folder that holds it.
  */
 export const REFUSED_HOST_PATHS: readonly string[] = [
-	// neod's own folder on a data disk: the data of every app, Drop's files, the disks of machines
+	// neod's own folder on a data disk: the data of every app, Drop's files, the disks of machines, Docker's images
 	...DATA_SLOTS.map((slot) => `${dataDiskPath(slot)}/${DATA_DISK_FOLDER}`),
 	"/var/lib/neo",
 	"/var/lib/neo-gateway",

@@ -13,6 +13,7 @@ import { minimalSpec } from "../../../../packages/host/src/contract/vm.contract.
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { audit, dataDisk, stack, stackData } from "../db/schema.js";
+import { DockerStoreNotes } from "../disk/docker-store/notes.js";
 import { listDrives } from "../disk/drives.js";
 import { type CliIo, runNeo } from "./neo.js";
 
@@ -158,7 +159,10 @@ describe("neo disks", () => {
 		expect(f.out).toEqual([
 			"neod forgot Archive (disk1). The files on it are as they were.",
 		]);
-		expect(f.calls).toEqual(["datadisk.status", "datadisk.detach"]);
+		expect(f.calls.filter((op) => op !== "docker.store.status")).toEqual([
+			"datadisk.status",
+			"datadisk.detach",
+		]);
 		expect(f.db.select().from(dataDisk).all()).toEqual([]);
 		expect(f.actions()).toEqual([["disk.data.forget", "disk1"]]);
 		expect((await f.mock.call("datadisk.status", {})).slots).toEqual([]);
@@ -418,5 +422,77 @@ describe("neo disks connect", () => {
 		expect(await f.run("disks", "forget", "disk1")).toBe(0);
 		expect(f.out.join("\n")).toMatch(/Its keys stay in \/etc\/neo\/disk-keys/);
 		expect(f.out.join("\n")).toContain("sudo neo disks use-again disk1");
+	});
+});
+
+describe("neo disks docker", () => {
+	/** The running neod: it finds the wish in the database and answers. */
+	const answers = (f: Awaited<ReturnType<typeof fixture>>, ok: boolean) => {
+		const notes = new DockerStoreNotes(f.db, () => 5);
+		const timer = setInterval(() => {
+			const { wanted } = notes.read();
+			if (wanted && !wanted.answer)
+				notes.change({
+					wanted: { ...wanted, answer: { ok, said: `to ${wanted.to}` } },
+				});
+		}, 50);
+		cleanup.push(() => clearInterval(timer));
+		return notes;
+	};
+
+	test("says where Docker's images are", async () => {
+		const f = await fixture();
+		expect(await f.run("disks", "docker")).toBe(0);
+		expect(f.out).toEqual([
+			"Docker's images\t/var/lib/containerd\tDocker runs",
+		]);
+		expect(f.calls).toEqual(["docker.store.status"]);
+	});
+
+	test("says what a move costs and does nothing without --yes", async () => {
+		const f = await fixture();
+		expect(await f.run("disks", "docker", "disk1")).toBe(2);
+		expect(f.err.join()).toMatch(/Every app stops.*--yes/);
+		expect(new DockerStoreNotes(f.db, () => 5).read().wanted).toBe(null);
+		expect(f.actions()).toEqual([]);
+	});
+
+	test.each([
+		[true, 0],
+		[false, 1],
+	])("asks neod, which does it, and says its answer (%s)", async (ok, code) => {
+		const f = await fixture();
+		const notes = answers(f, ok);
+		expect(await f.run("disks", "docker", "disk1", "--yes")).toBe(code);
+		expect((ok ? f.out : f.err).at(-1)).toBe("to disk1");
+		expect(notes.read().wanted).toBe(null);
+		expect(f.actions()).toEqual([["disk.docker.move", "disk1"]]);
+		// it changes nothing on the host itself
+		expect(f.calls).toEqual(["docker.store.status"]);
+	});
+
+	test("takes a place, never a path", async () => {
+		const f = await fixture();
+		for (const words of [
+			["/srv"],
+			["disk9"],
+			["disk1", "--now"],
+			["system", "--yes", "x"],
+		])
+			expect(await f.run("disks", "docker", ...words)).toBe(2);
+		expect(f.calls).toEqual([]);
+	});
+
+	test("the disk with Docker's images is not forgotten", async () => {
+		const f = await fixture();
+		await f.setUp("disk1", "Archive");
+		await f.mock.call("docker.store.stop", {});
+		await f.mock.call("docker.store.copy", { place: "disk1" });
+		await f.mock.call("docker.store.switch", { place: "disk1" });
+		await f.mock.call("docker.store.start", {});
+		for (const more of [[], ["--yes"]]) {
+			expect(await f.run("disks", "forget", "disk1", ...more)).toBe(1);
+			expect(f.err.join()).toMatch(/Docker's images/);
+		}
 	});
 });

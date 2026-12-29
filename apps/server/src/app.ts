@@ -204,6 +204,8 @@ import {
 import { dataDiskAttention } from "./disk/data-disks/attention.js";
 import { createBlockGate } from "./disk/data-disks/gate.js";
 import type { DataDisks, DiskUse } from "./disk/data-disks/service.js";
+import type { DockerStore } from "./disk/docker-store/service.js";
+import { createDockerStore } from "./disk/docker-store/wiring.js";
 import { createDriveHealth } from "./disk/health/wire.js";
 import { attachDiskNotify } from "./disk/notify.js";
 import { SystemMoveWatch } from "./disk/system-move.js";
@@ -671,7 +673,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// A drive being set up, formatted or partitioned waits for an update of neod and for a hardware check, and they wait
 	// for it, as does a restart of neod or of the server. The data disks are built later (`dataDisks` is set then).
 	let dataDisks: DataDisks | undefined;
-	const diskWork = (): string | null => dataDisks?.busy() ?? null;
+	let dockerStore: DockerStore | undefined;
+	const diskWork = (): string | null =>
+		dataDisks?.busy() ?? dockerStore?.work() ?? null;
 	const restartGate = deps.services?.restart ?? new RestartGate();
 	const restartHolds = (): string | null =>
 		restartGate.holding() ? HOLDING_TEXT : null;
@@ -3813,6 +3817,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onReady", async () => hwcheckParts.start());
 		app.addHook("onClose", async () => hwcheckParts.stop());
 	}
+	const diskBlocked = (): string | null => {
+		if (neoUpdate?.underWay())
+			return "neod is being updated. Wait until that is done.";
+		// a drive operation is not begun once neod is about to restart: its answer would be lost
+		if (restartGate.holding()) return HOLDING_TEXT;
+		return hwcheckBlocks()?.replace(/^busy: a/, "A") ?? null;
+	};
 	// The Disk app: the stored scans, the `disk.scan` job (registered here with its dependencies, replacing the placeholder of
 	// `JOB_KINDS`) and the nightly schedule at 04:00. Always on: it needs only the helper, and a host without one answers
 	// UNAVAILABLE on the first scan.
@@ -3848,19 +3859,40 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					composeGet: (name) => stacks.composeGet(name),
 				}
 			: undefined,
+		dockerStores: () => dockerStore?.folders() ?? [],
 		features: { docker: dockerOn, machines: machinesOn },
 		log: (line) => app.log.info(line),
 		onError: (what, error) => failed(what)(error),
 		override: deps.services?.disk,
-		blocked: () => {
-			if (neoUpdate?.underWay())
-				return "neod is being updated. Wait until that is done.";
-			// a drive operation is not begun once neod is about to restart: its answer would be lost
-			if (restartGate.holding()) return HOLDING_TEXT;
-			return hwcheckBlocks()?.replace(/^busy: a/, "A") ?? null;
-		},
+		blocked: diskBlocked,
 	});
 	dataDisks = disk.parts.data;
+	// Docker's images on another disk, and the hold on what asks Docker while they are moved or their disk is away
+	if (dockerOn && !deps.services?.disk) {
+		dockerStore = createDockerStore({
+			db: deps.db,
+			host: deps.host,
+			jobs,
+			disks: () => dataDisks,
+			stacks: () =>
+				stacks && {
+					names: () => stacks.deployedHere(),
+					makeAgain: (name, how) => stacks.makeAgain(name, how),
+				},
+			filesystems: () => disk.parts.service.filesystems(),
+			reservePercent,
+			blocked: diskBlocked,
+			clock: deps.clock,
+			log: (line) => app.log.info(line),
+			onError: (what, error) => failed(what)(error),
+		});
+		const store = dockerStore;
+		disk.parts.dockerStore = store;
+		dataDisks.registerUser(store);
+		attentionSources.push(() => store.attention());
+		app.addHook("onReady", async () => store.start());
+		app.addHook("onClose", async () => store.stop());
+	}
 	if (stackDiskUse) dataDisks.registerUser(stackDiskUse);
 	if (machinePlaces) dataDisks.registerUser(machinePlaces);
 	attentionSources.push(() => disk.parts.attention.attention());

@@ -221,6 +221,8 @@ export interface OwnerDeps {
 	docker?: Pick<DockerDriver, "containers">;
 	/** `/var/lib/docker`. */
 	dockerRoot: string;
+	/** The folders with Docker's images and layers: where they are, and what a move left behind. */
+	dockerStores?: () => readonly string[];
 	stacks?: {
 		list(): Promise<Pick<Stack, "name" | "lastDeploy">[]>;
 		/** `composeDir`: where the relative paths of the compose file start (a git stack's compose file folder); `projectDir` when absent. */
@@ -429,6 +431,8 @@ export async function collectOwnerSources(
 			owner: owner({ kind: "neo", stack, area, link }),
 		});
 	neo(deps.dockerRoot, DOCKER_AREA, OWNER_LINKS.docker);
+	for (const folder of deps.dockerStores?.() ?? [])
+		neo(folder, "Docker images and build cache", OWNER_LINKS.docker);
 	for (const stack of stackList) {
 		neo(
 			posix.join(deps.stacksRoot, stack.name),

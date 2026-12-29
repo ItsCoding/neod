@@ -24,12 +24,14 @@ describe("operation timers", () => {
 		expect(helperClientTimeoutMs("slow.op" as HelperOp, ops)).toBe(125_000);
 	});
 
-	test("every declared timer in the allow-list is a positive whole number of at most an hour (disk.scan: a NAS walk lasts 2 hours, so at most 3; system-move.erase-old: a zero fill of a big disk lasts hours, so at most 24; datadisk.attach: the checks of a big disk, so at most 2; machine.disk.fetch: a copy of a big disk, so at most 24)", () => {
+	test("every declared timer in the allow-list is a positive whole number of at most an hour (disk.scan: a NAS walk lasts 2 hours, so at most 3; system-move.erase-old: a zero fill of a big disk lasts hours, so at most 24; datadisk.attach: the checks of a big disk, so at most 2; machine.disk.fetch and docker.store.copy: a copy of a big disk, so at most 24)", () => {
 		for (const op of Object.keys(HELPER_OPS) as HelperOp[]) {
 			const ms = helperOpTimeoutMs(op);
 			if (ms === undefined) continue;
 			const cap =
-				op === "system-move.erase-old" || op === "machine.disk.fetch"
+				op === "system-move.erase-old" ||
+				op === "machine.disk.fetch" ||
+				op === "docker.store.copy"
 					? 24 * 3_600_000
 					: op === "disk.scan"
 						? 3 * 3_600_000
@@ -139,6 +141,7 @@ describe("progress lines", () => {
 					"datadisk.erase",
 					"datadisk.attach",
 					"machine.disk.fetch",
+					"docker.store.copy",
 				].includes(op)
 			)
 				expect(helperProgressSchema(op), op).toBeUndefined();
@@ -146,6 +149,14 @@ describe("progress lines", () => {
 			helperProgressSchema("machine.disk.fetch")?.safeParse({
 				writtenBytes: 5,
 				path: "/mnt/x",
+			}).success,
+		).toBe(false);
+		// no name out of an image either
+		expect(
+			helperProgressSchema("docker.store.copy")?.safeParse({
+				step: "copy",
+				writtenBytes: 5,
+				file: "x",
 			}).success,
 		).toBe(false);
 		// Data disks report only which of their steps they are at.

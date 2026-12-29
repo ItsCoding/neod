@@ -39,6 +39,7 @@ import { driveKey } from "../diskuse/contract.js";
 import { authedProcedure, criticalStep, router } from "../trpc.js";
 import { audit, audited, auditRefused } from "./disk-audit.js";
 import { dataDiskRouter } from "./disk-data.js";
+import { dockerStoreRouter } from "./disk-docker.js";
 import { driveHealthRouter } from "./disk-health.js";
 
 const diskOf = (ctx: Context) => {
@@ -120,6 +121,9 @@ export const diskRouter = router({
 
 	/** `disk.data.*`: the data disks. */
 	data: dataDiskRouter,
+
+	/** `disk.docker.*`: which disk Docker's images are on. */
+	docker: dockerStoreRouter,
 
 	/** The local file systems and mounted NAS shares with their space. */
 	filesystems: authedProcedure

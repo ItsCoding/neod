@@ -32,6 +32,8 @@ export const StackActionParams = z.object({
 		"unpause",
 	]),
 	service: ServiceName.optional(),
+	/** With `up` on this server: see `StackApplyInput.recreate`. Only neod itself asks for it. */
+	recreate: z.enum(["started", "stopped"]).optional(),
 	// set for a stack on another box: this job only hands the action over to a unit there
 	box: z.object({ id: BoxId, name: z.string().max(100) }).optional(),
 });
@@ -119,6 +121,7 @@ export function createStackActionJob(getDeps: () => StackJobDeps) {
 					action: p.action,
 					secret,
 					service: p.service ?? null,
+					...(p.recreate ? { recreate: p.recreate } : {}),
 				}),
 				{
 					docker: ctx.host.docker,

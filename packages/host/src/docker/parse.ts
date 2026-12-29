@@ -199,6 +199,7 @@ export function parseInspectContainer(value: unknown): ContainerRecord {
 		exitCode: running ? null : num(state.ExitCode),
 		startedAt: parseTime(state.StartedAt),
 		restartCount: num(c.RestartCount),
+		...(obj(c.HostConfig).AutoRemove === true ? { autoRemove: true } : {}),
 		ports: portStrings(settings, obj(c.HostConfig)),
 		networks: networks.sort((a, b) => a.name.localeCompare(b.name)),
 		labels,

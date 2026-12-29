@@ -515,3 +515,66 @@ describe("uninstall and data disks", () => {
 		);
 	});
 });
+
+describe("uninstall with Docker's images on a data disk", () => {
+	const NAMES = ["docker.service", "docker.socket", "containerd.service"];
+	const moved = (marker = "# written by neo-helper") => {
+		writeFileSync(
+			join(units, "neo-docker-store.service"),
+			`${marker}\n[Service]\nExecStart=/usr/local/lib/neo/docker/neo-docker-store.sh up disk2 /dev/disk/by-uuid/${UUID}\n`,
+		);
+		for (const name of NAMES) {
+			mkdirSync(join(units, `${name}.d`));
+			writeFileSync(join(units, `${name}.d`, "60-neo-docker-store.conf"), "");
+		}
+		writeFileSync(join(units, "docker.service.d", "owner.conf"), "[Service]\n");
+	};
+	const run = (stop = "return 0") => {
+		const r = spawnSync(
+			TEST_BASH,
+			[
+				"-c",
+				[
+					"set -euo pipefail",
+					`. ${INSTALL}/lib.sh`,
+					"log() { printf '%s\\n' \"$*\"; }",
+					`systemctl() { printf '%s\\n' "$*" >> ${base}/systemctl; if [ "$1" = stop ]; then ${stop}; fi; }`,
+					`docker_store_remove ${disks} ${units}`,
+				].join("\n"),
+			],
+			{ encoding: "utf8", env: { PATH: process.env.PATH } },
+		);
+		return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+	};
+	test("Docker is stopped, the units go, the images stay and the place is said", () => {
+		moved();
+		mkdirSync(join(disks, "disk2/neod/docker/containerd"), { recursive: true });
+		const r = run();
+		expect(r.stderr).toBe("");
+		expect(r.status).toBe(0);
+		expect(r.stdout).toContain(`${disks}/disk2/neod/docker/containerd`);
+		expect(readFileSync(join(base, "systemctl"), "utf8")).toBe(
+			"stop docker.socket docker.service containerd.service neo-docker-store.service\ndaemon-reload\n",
+		);
+		// a drop-in of the owner's stays
+		expect(readdirSync(units)).toEqual(["docker.service.d"]);
+		expect(readdirSync(join(units, "docker.service.d"))).toEqual([
+			"owner.conf",
+		]);
+		expect(existsSync(join(disks, "disk2/neod/docker/containerd"))).toBe(true);
+	});
+	test("while Docker does not stop, and for a unit that is not neod's, nothing is removed", () => {
+		moved();
+		expect(run("return 1").stdout).toMatch(/could not be stopped/);
+		expect(readdirSync(units)).toHaveLength(4);
+		rmSync(units, { recursive: true });
+		mkdirSync(units);
+		moved("# mine");
+		expect(run().stdout).toBe("");
+		expect(readdirSync(units)).toHaveLength(4);
+	});
+	test("without a move nothing is said or stopped", () => {
+		expect(run()).toEqual({ status: 0, stdout: "", stderr: "" });
+		expect(existsSync(join(base, "systemctl"))).toBe(false);
+	});
+});

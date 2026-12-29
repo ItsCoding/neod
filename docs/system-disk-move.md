@@ -47,6 +47,8 @@ A host with a single SSD and no second disk uses `docs/encrypt-in-place.md` inst
 - A host that runs Debian 13 from **one ext4 partition** of a GPT disk, booted with UEFI. `check` refuses LVM, RAID, an encrypted root, a
   swap partition, and any other local disk mounted below `/` (network shares are fine). A swap **file** is fine: it is made new on the new
   disk, never copied.
+- Docker's images on the system disk. While they lie on a data disk (Disk > Drives, "Docker's images") `check` refuses: move them back
+  first, and to the data disk again afterwards.
 - A second internal disk, **empty**, with room for the used system plus 10 % plus 4 GiB (and at least 16 GiB) in its root, after the ESP
   (1 GiB), `/boot` (2 GiB) and 48 GiB left empty at the end as a wear reserve. The disk must report a serial number.
 - **At least 2 GiB of RAM** for the encrypted mode. The unlock environment needs about 0.5 GiB while it waits (measured once, emulated),

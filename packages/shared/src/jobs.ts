@@ -60,6 +60,8 @@ export const JobKind = z.enum([
 	"system-move.erase",
 	// setting up a data disk (Disk > Drives): erase or check, then connect
 	"disk.attach",
+	// Docker's images, layers and build cache to another disk of this server
+	"docker.images-move",
 	"media.scan",
 	"media.tv-version",
 	"media.tidy",
@@ -111,6 +113,7 @@ export const APPS_OF_JOB: Record<JobKind, readonly [AppId, ...AppId[]]> = {
 	"stack.data-delete": ["docker"],
 	"stack.apply": ["docker"],
 	"image.pull": ["docker"],
+	"docker.images-move": ["docker", "settings"],
 	"image.update": ["docker"],
 	"image.build": ["docker"],
 	"app.archive": ["docker"],

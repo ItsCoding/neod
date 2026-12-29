@@ -27,6 +27,16 @@ import {
 	DiskScanProgress,
 	DiskScanResult,
 } from "./disk.js";
+import {
+	DOCKER_STORE_COPY_TIMEOUT_MS,
+	DockerStoreCopyProgress,
+	DockerStoreLeft,
+	DockerStoreMeasured,
+	DockerStoreNoArgs,
+	DockerStorePlaceArgs,
+	DockerStoreStatus,
+	DockerStoreSwitchArgs,
+} from "./docker-store.js";
 import { DriveHealthArgs, DriveReading } from "./drive-health.js";
 import {
 	DriveEjectArgs,
@@ -848,6 +858,54 @@ export const HELPER_OPS = {
 		args: DataDiskStatusArgs,
 		result: DataDiskStatus,
 		timeoutMs: 90_000,
+	},
+	// Docker's store on another disk (helper/docker-store.ts). A place is all that is ever sent; the helper knows the paths, looks
+	// again at each step, and copies only while nothing of Docker runs.
+	"docker.store.status": {
+		args: DockerStoreNoArgs,
+		result: DockerStoreStatus,
+		timeoutMs: 90_000,
+	},
+	"docker.store.measure": {
+		args: DockerStorePlaceArgs,
+		result: DockerStoreMeasured,
+		timeoutMs: 30 * 60_000,
+	},
+	"docker.store.stop": {
+		args: DockerStoreNoArgs,
+		result: HelperOk,
+		timeoutMs: 20 * 60_000,
+	},
+	"docker.store.copy": {
+		args: DockerStorePlaceArgs,
+		result: HelperOk,
+		timeoutMs: DOCKER_STORE_COPY_TIMEOUT_MS,
+		progress: DockerStoreCopyProgress,
+	},
+	"docker.store.switch": {
+		args: DockerStoreSwitchArgs,
+		result: HelperOk,
+		timeoutMs: 10 * 60_000,
+	},
+	"docker.store.start": {
+		args: DockerStoreNoArgs,
+		result: HelperOk,
+		timeoutMs: 15 * 60_000,
+	},
+	"docker.store.leave": {
+		args: DockerStoreNoArgs,
+		result: DockerStoreLeft,
+		timeoutMs: 20 * 60_000,
+	},
+	"docker.store.discard": {
+		args: DockerStoreNoArgs,
+		result: HelperOk,
+		timeoutMs: 60 * 60_000,
+	},
+	"docker.store.remove": {
+		args: DockerStorePlaceArgs,
+		result: HelperOk,
+		timeoutMs: 60 * 60_000,
 	},
 	// The disk of a machine that lies in a folder neod does not keep: what its file is, and the copy to a place neod keeps. No path is
 	// ever sent: the helper takes it from libvirt's own definition of that machine.

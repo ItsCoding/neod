@@ -16,6 +16,7 @@ import { DiskPage } from "../DiskPage";
 import { formatSize, usageKind } from "../format";
 import { useFilesystems } from "../queries";
 import { BoxDriveCard } from "./BoxDriveCard";
+import { DockerStoreSection } from "./DockerStoreSection";
 import { DriveCard } from "./DriveCard";
 import { DriveSheet } from "./DriveSheet";
 import { deviceName } from "./format";
@@ -304,6 +305,7 @@ export function DrivesPage({ open }: { open?: OpenDrive }) {
 						</ul>
 					)}
 				</section>
+				<DockerStoreSection />
 				{others.map((box) => (
 					<BoxSection
 						key={box.box}

@@ -16,6 +16,7 @@ const ready: ConversionCheckDeps = {
 	}),
 	mounted: async () => true,
 	passwordPresent: async () => true,
+	dockerStoreMoved: async () => false,
 };
 
 describe("realConversionCheckDeps", () => {
@@ -38,6 +39,27 @@ describe("realConversionCheckDeps", () => {
 describe("conversionProblems", () => {
 	test("a set up repository on a mounted share with its password is ready", async () => {
 		expect(await conversionProblems(ready)).toEqual([]);
+	});
+
+	test("Docker's images on a data disk, or their old copy on the root, come back first", async () => {
+		const p = await conversionProblems({
+			...ready,
+			dockerStoreMoved: async () => true,
+		});
+		expect(p).toHaveLength(1);
+		expect(p[0]).toContain("delete the old copy first");
+		for (const path of [
+			"/etc/systemd/system/containerd.service.d/60-neo-docker-store.conf",
+			"/var/lib/containerd.neo-old",
+			"/var/lib/containerd.neo-older",
+		]) {
+			const deps = realConversionCheckDeps({
+				dbPath: "/nonexistent/neo.db",
+				keyPath: "/nonexistent/secret.key",
+				exists: (asked) => asked === path,
+			});
+			expect(await deps.dockerStoreMoved()).toBe(true);
+		}
 	});
 
 	test("no Docker backup target: there is no repository to rely on", async () => {

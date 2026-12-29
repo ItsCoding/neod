@@ -150,6 +150,7 @@ REQUIRED=(
   install/stages/70-network.sh
   install/stages/72-docker.sh
   install/docker/neo-docker-firewall.sh
+  install/docker/neo-docker-store.sh
   install/docker/merge-daemon-json.mjs
   install/docker/daemon.neo.json
   install/docker/docker-apt-key.sha256

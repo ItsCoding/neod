@@ -51,6 +51,7 @@ import type { DesktopServices } from "./desktop/service.js";
 import type { WallpaperStore } from "./desktop/wallpaper.js";
 import type { DiskAttention } from "./disk/attention.js";
 import type { DataDisks } from "./disk/data-disks/service.js";
+import type { DockerStore } from "./disk/docker-store/service.js";
 import type { DriveHealthService } from "./disk/health/service.js";
 import type { DiskOwners } from "./disk/owners.js";
 import type { DiskService } from "./disk/service.js";
@@ -366,6 +367,8 @@ export interface DropParts {
 export interface DiskParts {
 	/** The data disks (`disk.data.*`). */
 	data: DataDisks;
+	/** Where Docker's images lie (`disk.docker.*`); only with Docker. */
+	dockerStore?: DockerStore;
 	service: DiskService;
 	store: DiskStore;
 	owners: Pick<DiskOwners, "of">;

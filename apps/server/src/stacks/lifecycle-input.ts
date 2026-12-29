@@ -10,6 +10,8 @@ export const lifecycleInput = (
 		/** Learned by the redactor of the log, written nowhere. */
 		secret: Record<string, string>;
 		service?: ServiceName | null;
+		/** Every container is made anew, and then started or left off (its layers are gone). */
+		recreate?: StackApplyInput["recreate"];
 	},
 ): StackApplyInput => ({
 	v: 1,
@@ -31,4 +33,5 @@ export const lifecycleInput = (
 	proxyIps: {},
 	remove: null,
 	service: o.service ?? null,
+	...(o.recreate ? { recreate: o.recreate } : {}),
 });

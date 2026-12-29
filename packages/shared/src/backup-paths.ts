@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { DATA_SLOTS } from "./data-disks.js";
+import { dockerStorePath } from "./docker-store.js";
 import { noControl } from "./terminal.js";
 
 // Folders of this host that a backup item may read (refine round, spec section 8 item 14). The paths are handed to a root
@@ -25,6 +27,10 @@ export const DENIED_HOST_PATHS: readonly string[] = [
 	"/var/lib/neo-caddy",
 	"/var/lib/docker",
 	"/var/lib/containerd",
+	// what a move of it left, and where it is on a data disk
+	"/var/lib/containerd.neo-old",
+	"/var/lib/containerd.neo-older",
+	...DATA_SLOTS.map(dockerStorePath),
 	"/var/lib/libvirt",
 	// the encrypted state volume (STATE_MOUNT_POINT: neo.db, secret.key, Docker's data, root's home live there once the state lock
 	// is on) and neo's releases

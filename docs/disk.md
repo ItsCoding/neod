@@ -271,6 +271,57 @@ the data later on the app's **Storage** tab. While such an app runs or waits, th
 `sudo neo disks forget disk1` names the apps that are off and have data there; with `--yes` it takes the disk off all the same, and
 those apps go on waiting for it. All of it is in [stack-data.md](stack-data.md).
 
+### Docker's images on a data disk
+
+Docker keeps its images, the layers of containers and the build cache in `/var/lib/containerd`. **Docker's images** in Disk > Drives
+(shown once there is a data disk) moves all of that to a data disk, into its folder `neod/docker`, and back, or from one data disk
+to another. It is one choice for the whole server. Volumes and the folders of your stacks stay where they are.
+
+What it costs, before you do it:
+
+- **Every app is off while it copies.** neod stops Docker, copies, reads the copy back and compares it, switches, and starts what ran
+  before. Many gigabytes of small files take from minutes to hours.
+- **From then on Docker needs that disk.** While it is not connected Docker does not start, so no app runs, and neod's own work that
+  needs a container (backups to restic, building images, scans) is refused with the reason. The server, neod and the virtual machines run on. Home and the
+  disk page say which disk is missing. When it is back for half a minute, neod starts Docker again.
+- On a disk that is not encrypted, what is in the images and in the layers of containers can be read by whoever has the disk, also when
+  your system disk is encrypted. The page says so.
+
+If something fails before the switch, or you stop the move, or neod or the server stops in the middle, Docker starts again on the old
+place first; the unfinished copy is deleted after that, in the background. When the disk does not let go of it (it can only be read, say), neod tries again every
+ten minutes, and the next move waits for it.
+
+After the switch it goes back when Docker does not have the same images and containers there, or when a container that ran before does
+not start, also not at a second try; the job names it and says why. A container that restarted or was unhealthy shortly before
+the move is started again and does not count, nor does one that Docker removes when it stops (`--rm`). A container that you had stopped
+and that has `restart: always` can run for some seconds when Docker starts, until neod stops it again.
+
+The old copy stays until you press **Delete the old copy**; until then its disk has no more room than before, and nothing can be moved to
+where it lies. An old copy on the system disk also keeps Docker's images from going to a data disk again: delete it first.
+
+It is refused, with the reason, when the disk is not connected or has not enough room, when its file system does not say the type of a
+file in a folder (XFS made with `ftype=0`), with Docker's older image store (`overlay2`; neod moves the one of containerd, which new
+installs have), when Docker or containerd keeps its data somewhere else already, with `live-restore`, without `rsync` 3.4 or newer, and while
+another job uses Docker. To a data disk it needs **Docker 29.4 or newer** (the version that runs): an older one that has to start without that disk forgets its
+containers, and with them which unnamed volume belongs to which app. Back to the system disk it goes with any version. While Docker's images are on a disk, that disk cannot be stopped, ejected or forgotten.
+
+**When that disk is broken**, press **Use the system disk again**, or run `sudo neo disks docker system --yes` on the server:
+
+- When the old copy is still on the system disk and no container was made since the move, Docker starts with it. Lost is what apps wrote
+  outside their volumes since then, and the images fetched or built since.
+- Otherwise Docker starts with no images. neod makes the containers of your stacks again from their files and fetches their images; the
+  stacks that were off stay off. Lost are images built on this server, containers that belong to no stack, and files apps wrote outside their volumes. The page
+  names what it knows of these. Fetched images can be newer than the ones the apps ran with (`:latest`, `postgres:17`), and a newer one may
+  change an app's data; a digest or a full version in the compose file prevents that. A volume without a name stays with the container of
+  its stack; a container you make again by hand gets a new one. An image from a registry you have to sign in to needs that sign-in to be there still.
+
+`sudo neo disks docker` says where Docker's images are, `sudo neo disks docker disk1 --yes` moves them; neod has to run for that.
+
+How it is done: `neo-docker-store.service` puts the folder of the disk over `/var/lib/containerd` (a bind mount) before containerd starts,
+and small additions to the units of containerd and Docker (`/etc/systemd/system/{containerd.service,docker.service,docker.socket}.d/60-neo-docker-store.conf`)
+make them wait for it and refuse to start without it. No file of Docker's packages is changed, so updates of Docker, containerd and
+neod keep the place. neod can be updated while the disk is away: the update leaves out what has to ask Docker and says so. **Uninstalling neod** stops Docker, takes these units away and says where the images lie; to go on with them, move them back first.
+
 ### An encrypted data disk
 
 On a system whose own disk is encrypted (the preboot encryption, `docs/encrypted-state.md`), a data disk that neod erases is

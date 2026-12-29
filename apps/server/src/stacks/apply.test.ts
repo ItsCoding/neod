@@ -238,6 +238,34 @@ describe("applyStack without a database or a vault", () => {
 		expect(started).toEqual([expect.objectContaining({ noBuild: true })]);
 	});
 
+	test("after Docker lost its layers: made again, images fetched, and one that was off is not started", async () => {
+		await applyStack(inputOf(), envOf());
+		const states = async () =>
+			(await host.docker.containers({ all: true }))
+				.filter((c) => c.project === inputOf().name)
+				.map((c) => [c.id, c.state] as const);
+		const before = await states();
+		expect(before.length).toBeGreaterThan(0);
+		const started: unknown[] = [];
+		const up = host.docker.compose.up;
+		host.docker.compose.up = async (p, o) => {
+			started.push(o);
+			return up(p, o);
+		};
+		await applyStack(inputOf({ action: "up", recreate: "stopped" }), envOf());
+		const off = await states();
+		expect(off.map(([, state]) => state)).toEqual(before.map(() => "created"));
+		expect(off.map(([id]) => id)).not.toEqual(before.map(([id]) => id));
+		await applyStack(inputOf({ action: "up", recreate: "started" }), envOf());
+		expect((await states()).map(([, state]) => state)).toEqual(
+			before.map(() => "running"),
+		);
+		expect(started).toEqual([
+			expect.objectContaining({ pull: "missing", noStart: true }),
+			expect.objectContaining({ pull: "missing", recreate: true }),
+		]);
+	});
+
 	test("an `up` with the limit off says so in its log", async () => {
 		await applyStack(inputOf(), envOf());
 		host.docker.wall = async () => ({ on: false, why: "off" });

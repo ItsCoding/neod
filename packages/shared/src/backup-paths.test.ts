@@ -59,6 +59,12 @@ const refused: [string, string][] = [
 	["/var/lib/neo-caddy/data/caddy/pki", "Caddy's CA and TLS keys"],
 	["/var/lib/libvirt", "libvirt's data"],
 	["/var/lib/containerd", "containerd's data"],
+	["/var/lib/containerd.neo-old", "containerd's data"],
+	["/var/lib/containerd.neo-older", "containerd's data"],
+	[
+		"/srv/disks/disk1/neod/docker/containerd",
+		"containerd's data on a data disk",
+	],
 	["/var/lib/docker", "docker's data"],
 	["/var/lib/docker/volumes", "below docker's data"],
 	["/mnt/neo", "the share mounts"],
@@ -231,6 +237,10 @@ describe("neod's own places under /srv and /opt are never read (RB3 I1)", () => 
 
 	test("a folder that holds them leaves them out (host folder) or is refused (bind)", () => {
 		expect(excludesFor("/srv")).toContain("/srv/neo-state");
+		// Docker's images on a data disk, in a backup of the whole disk
+		expect(excludesFor("/srv/disks/disk1")).toEqual([
+			"/srv/disks/disk1/neod/docker/containerd",
+		]);
 		expect(excludesFor("/opt")).toContain("/opt/neo");
 		expect(bindSourceProblem("/opt")).toContain("system folder");
 	});

@@ -256,7 +256,7 @@ const KINDS_OF: Array<[readonly AppId[], readonly JobKind[]]> = [
 	],
 	[
 		["docker", "settings"],
-		["volume.backup", "volume.restore", "dump.restore"],
+		["volume.backup", "volume.restore", "dump.restore", "docker.images-move"],
 	],
 	[
 		["settings"],

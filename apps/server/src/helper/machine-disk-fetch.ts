@@ -52,6 +52,7 @@ const NOT_FROM = [
 	"/run",
 	"/sys",
 	"/usr",
+	"/var/lib/containerd",
 	"/var/lib/docker",
 	"/var/lib/neo",
 	"/var/lib/libvirt/images/neo-iso",
