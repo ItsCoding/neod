@@ -53,7 +53,7 @@ function unlockBlocker(
 	return outdated ? `${why}. ${OUTDATED_IMAGE_WARNING}` : why;
 }
 export const REBOOT_SPLIT =
-	"The split of the boot partition is not finished: rebooting now could leave the host unable to start. Run sudo neo-preboot inplace finish";
+	"The split of the boot partition is not finished: rebooting now could leave the host unable to start. Finish it with sudo neo-preboot inplace finish, then try again.";
 /**
  * Why a reboot is held back while the boot split is "not ok": an unfinished split (`sudo neo-preboot inplace finish` finishes it), or a file of the
  * in-place steps that cannot be read (that file is the thing to look at: the running system does not repair a record, so the split remedy would
