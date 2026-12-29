@@ -49,8 +49,9 @@ describe("conversionProblems", () => {
 		expect(p).toHaveLength(1);
 		expect(p[0]).toContain("delete the old copy first");
 		for (const path of [
-			"/etc/systemd/system/neo-docker-store.service",
+			"/etc/systemd/system/containerd.service.d/60-neo-docker-store.conf",
 			"/var/lib/containerd.neo-old",
+			"/var/lib/containerd.neo-older",
 		]) {
 			const deps = realConversionCheckDeps({
 				dbPath: "/nonexistent/neo.db",

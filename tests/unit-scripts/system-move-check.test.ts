@@ -727,8 +727,15 @@ describe("15: other local file systems below / (I6)", () => {
 	test("Docker's images on a data disk are named first, connected or not", () => {
 		m = moveHost();
 		const units = join(m.h.root, "etc/systemd/system");
-		mkdirSync(units, { recursive: true });
+		mkdirSync(join(units, "containerd.service.d"), { recursive: true });
 		writeFileSync(join(units, "neo-docker-store.service"), "");
+		// the unit alone is what a cut on the way back leaves
+		m.h.set("findmnt-all", `${MOUNTS.join("\n")}\n`);
+		expect(check().status).toBe(0);
+		writeFileSync(
+			join(units, "containerd.service.d/60-neo-docker-store.conf"),
+			"",
+		);
 		m.h.set(
 			"findmnt-all",
 			`${[...MOUNTS, "/var/lib/containerd /dev/sdb1[/neod/docker/containerd] ext4"].join("\n")}\n`,

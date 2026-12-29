@@ -489,7 +489,8 @@ chk_other_mounts() {
 		chk_problem "these data disks of neod are connected: $data. They are not part of the move and nothing on them is copied or changed. Stop each one in neod (Disk > Drives; stop the apps that use it first), then run this again. The new system connects them again at its first start"
 	fi
 	# Docker's store on a data disk: the disk cannot be stopped while Docker is on it, and the copy would have no images.
-	if [ -e "$(mp /etc/systemd/system/neo-docker-store.service)" ]; then
+	# containerd's drop-in is what says so: the unit alone can be left over from a move back that was cut off.
+	if [ -e "$(mp /etc/systemd/system/containerd.service.d/60-neo-docker-store.conf)" ]; then
 		chk_problem "Docker's images are on a data disk of neod. The move would not copy them. Move them back to the system disk first (neod: Disk > Drives, Docker's images), then run this again. They can go to the data disk again afterwards"
 	fi
 	list="$(printf '%s\n' "$out" | awk -v mnt="$MOVE_MNT" -v tmp="$MOVE_TMP" '

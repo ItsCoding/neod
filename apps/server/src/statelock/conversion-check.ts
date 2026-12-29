@@ -68,8 +68,13 @@ export interface RealConversionCheckOptions {
 	exists?: (path: string) => boolean;
 }
 
-const DOCKER_STORE_UNIT = "/etc/systemd/system/neo-docker-store.service";
-const DOCKER_OLD_COPY = "/var/lib/containerd.neo-old";
+/** What decides that containerd waits for a data disk: the unit beside it can be left over from a move back that was cut off. */
+const DOCKER_ON_DATA_DISK =
+	"/etc/systemd/system/containerd.service.d/60-neo-docker-store.conf";
+const DOCKER_OLD_COPIES = [
+	"/var/lib/containerd.neo-old",
+	"/var/lib/containerd.neo-older",
+];
 
 export function realConversionCheckDeps(
 	o: RealConversionCheckOptions,
@@ -100,7 +105,6 @@ export function realConversionCheckDeps(
 		passwordPresent: async () =>
 			(await resticPasswordOf(o.dbPath, o.keyPath)) !== null,
 		dockerStoreMoved: async () =>
-			(o.exists ?? existsSync)(DOCKER_STORE_UNIT) ||
-			(o.exists ?? existsSync)(DOCKER_OLD_COPY),
+			[DOCKER_ON_DATA_DISK, ...DOCKER_OLD_COPIES].some(o.exists ?? existsSync),
 	};
 }
