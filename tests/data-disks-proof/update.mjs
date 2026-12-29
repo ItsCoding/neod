@@ -229,6 +229,12 @@ virsh pool-list --all --name | sort | tr '\\n' ' '; echo; virsh net-list --all -
 				done("backups.items.runNow", {
 					id: items.find((o) => o.kind === "stack" && o.name === name).id,
 				});
+			// neod looks into the repository after the job's end, and writes the run down then
+			vm.until(
+				"neod has written the backup of the app down",
+				`[ "$(sqlite3 -readonly ${DB} "select count(*) from docker_backup_run r join stack s on s.id = r.stack_id where s.name = 'only' and r.result = 'succeeded'")" -gt 0 ]`,
+				90,
+			);
 			const r = vm.try(
 				`bash /root/neo/install/tools/system-move/move.sh check --from /dev/${vm.dev("sys")} --to /dev/${vm.dev("ssd")} --plain 2>&1`,
 				{ timeoutS: 400 },
