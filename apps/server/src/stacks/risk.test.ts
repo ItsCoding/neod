@@ -214,6 +214,8 @@ describe("the refused path list", () => {
 			"/run/neo",
 			"/var/lib/docker/volumes",
 			"/var/lib/containerd",
+			// ... on a data disk
+			"/srv/disks/disk1/neod/docker/containerd",
 			"/var/lib/libvirt/images",
 			"/etc/shadow",
 			"/etc/sudoers",

@@ -69,6 +69,7 @@ describe("job enums", () => {
 			"preboot.refresh",
 			"system-move.erase",
 			"disk.attach",
+			"docker.images-move",
 			"media.scan",
 			"media.tv-version",
 			"media.tidy",

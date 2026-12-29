@@ -405,6 +405,27 @@ describe("containers (docker inspect)", () => {
 			},
 		]);
 	});
+
+	test("Docker's images are Docker's at their own path, on a data disk, and as an old copy", async () => {
+		const paths = [
+			"/var/lib/containerd",
+			"/srv/disks/disk1/neod/docker/containerd",
+			"/var/lib/containerd.neo-old",
+		];
+		const found = ownersFor(
+			paths.map((path) => `${path}/io.containerd.snapshotter.v1.overlayfs`),
+			await sources({ dockerStores: () => paths }),
+		);
+		expect(Object.values(found)).toEqual(
+			paths.map(() => [
+				{
+					kind: "neo",
+					area: "Docker images and build cache",
+					link: "/docker",
+				},
+			]),
+		);
+	});
 });
 
 describe("stacks that were never deployed", () => {

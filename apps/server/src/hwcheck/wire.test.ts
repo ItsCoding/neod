@@ -135,6 +135,7 @@ describe("heavy work while a check runs", () => {
 		"stack.deploy",
 		"disk.scan",
 		"disk.attach",
+		"docker.images-move",
 		"autoupdate.run",
 		"maintenance.vm.upgrade",
 	] as const)("%s does not start beside a check on this box", (kind) => {

@@ -20,6 +20,8 @@ import {
 import type { ComposeModel, NetworkRecord, VolumeRecord } from "@neo/host";
 import {
 	type ComposeIssue,
+	DATA_SLOTS,
+	dockerStorePath,
 	hideAddress,
 	hideRiskValue,
 	hideUserinfo,
@@ -68,6 +70,8 @@ export const REFUSED_HOST_PATHS: readonly string[] = [
 	"/var/run/neo",
 	"/var/lib/docker",
 	"/var/lib/containerd",
+	// ... and where that lies on a data disk
+	...DATA_SLOTS.map(dockerStorePath),
 	"/var/lib/libvirt",
 	"/etc/shadow",
 	"/etc/gshadow",

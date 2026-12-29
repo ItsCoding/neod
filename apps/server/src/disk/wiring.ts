@@ -36,6 +36,8 @@ export interface DiskWiringDeps {
 		notesDir?: string;
 	};
 	stacks?: OwnerDeps["stacks"];
+	/** See `OwnerDeps`. */
+	dockerStores?: OwnerDeps["dockerStores"];
 	features: { docker: boolean; machines: boolean };
 	log: (line: string) => void;
 	onError: (what: string, error: unknown) => void;
@@ -79,6 +81,7 @@ export function createDisk(deps: DiskWiringDeps): DiskWiring {
 			{
 				docker: deps.features.docker ? deps.host.docker : undefined,
 				dockerRoot: deps.roots.dockerRoot,
+				dockerStores: deps.dockerStores,
 				stacks: deps.stacks,
 				stacksRoot: deps.roots.stacks,
 				vm: deps.features.machines ? deps.host.vm : undefined,
