@@ -10,6 +10,7 @@ import type {
 	VolumeRecord,
 } from "@neo/host";
 import {
+	ANONYMOUS_VOLUME,
 	type MoveStackDataInput,
 	NeoError,
 	ServiceName,
@@ -78,6 +79,10 @@ const WAIT_MS = 5 * 60_000;
 /** One that is down or unwell this long meanwhile has not come up. */
 const DOWN_MS = 30_000;
 const POLL_MS = 1_000;
+/** What Compose gets in all to start the app again. */
+const UP_MS = 10 * 60_000;
+/** A move that cannot be settled is tried this often, a minute apart. Then it is ended where it is: it must not hold the app for ever. */
+const SETTLE_TRIES = 5;
 
 const End = z.object({
 	place: StackDataPlace,
@@ -262,6 +267,8 @@ export class DataMoves {
 	readonly working = new Set<string>();
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private settling = false;
+	/** How often a move could not be settled since neod started. */
+	private readonly failed = new Map<string, number>();
 	private readonly diskRows: DataDiskStore;
 
 	constructor(readonly deps: DataMovesDeps) {
@@ -423,7 +430,13 @@ export class DataMoves {
 						at: this.deps.clock(),
 					});
 				const end = isNew ? i.from : i.to;
-				this.list(row, { ...i, end, bytes: null, why: "tried" });
+				const half = !isNew && "whole" in i && i.whole === false;
+				this.list(row, {
+					...i,
+					end,
+					bytes: null,
+					why: half ? "unfinished" : "tried",
+				});
 				listed.add(end.place);
 			}
 			if (note) this.notes.drop(note.jobId);
@@ -916,6 +929,60 @@ export class DataMoves {
 			);
 	}
 
+	/**
+	 * Before anything is made or started after a cut: the containers of the app that never ran go. Docker syncs neither a new container's
+	 * description nor its writable layer, and a power cut may leave the first without the second: it cannot be started then, and Compose
+	 * does not make it anew. One Compose had not named yet is such a one too, and so is one of the two of a service it was cut off between.
+	 * One that ran stays, whatever its state. One that alone has the unnamed volumes of the container it replaced stays as well: Compose
+	 * hands them on when it makes it anew. `anew`: that has to be asked of it, as `up` alone does not do it.
+	 */
+	private async dropUnstarted(
+		note: DataMoveNote,
+		log: (line: string) => void,
+	): Promise<{ note: DataMoveNote; anew: boolean }> {
+		const { docker } = this.deps;
+		const never = (c: ContainerRecord | null) =>
+			c?.project === note.stack && c.state === "created" && !c.startedAt;
+		const unnamed = (c: ContainerRecord) =>
+			(c.mounts ?? []).flatMap((m) =>
+				m.volume && ANONYMOUS_VOLUME.test(m.volume) ? [m.volume] : [],
+			);
+		const all = await this.containers(note.stack);
+		const found = all.filter(never);
+		const gone = new Set<string>();
+		let kept = false;
+		for (const { id, name } of found) {
+			try {
+				const c = await docker.container(id);
+				if (!c || !never(c)) continue;
+				const others = all.filter((o) => o.id !== id && !gone.has(o.id));
+				if (
+					unnamed(c).some((v) => !others.some((o) => unnamed(o).includes(v)))
+				) {
+					kept = true;
+					continue;
+				}
+				await docker.containerAction(id, "discard");
+				gone.add(id);
+				log(`removed the container ${name}, which never ran`);
+			} catch (error) {
+				log(`could not remove the container ${name}: ${messageOf(error)}`);
+				this.deps.onError(`the container ${name} was not removed`, error);
+			}
+		}
+		if (note.ran && note.fresh.some((id) => gone.has(id))) {
+			// one that is gone may have run, but not these
+			const fresh = note.fresh.filter((id) => !gone.has(id));
+			note = { ...note, ran: fresh.length > 0, fresh };
+			this.notes.put(note);
+		}
+		// `up` makes what is missing; an app that was off is not brought up
+		return {
+			note,
+			anew: kept || (gone.size > 0 && !note.start),
+		};
+	}
+
 	/** Everything that ran and was well does so again. */
 	private async asBefore(note: DataMoveNote): Promise<boolean> {
 		const now = await this.containers(note.stack);
@@ -926,8 +993,7 @@ export class DataMoves {
 	}
 
 	/** Waits until the app is as well as it was. One that falls over is not waited for to the end. */
-	private async comesUp(note: DataMoveNote): Promise<boolean> {
-		const { waitMs = WAIT_MS } = this.deps;
+	private async comesUp(note: DataMoveNote, waitMs: number): Promise<boolean> {
 		const start = performance.now();
 		let down: number | null = null;
 		for (;;) {
@@ -935,7 +1001,8 @@ export class DataMoves {
 			const now = performance.now();
 			const over = (await this.containers(note.stack)).some(
 				(c) =>
-					(c.state === "exited" ||
+					(c.state === "created" ||
+						c.state === "exited" ||
 						c.state === "dead" ||
 						c.state === "restarting" ||
 						c.health === "unhealthy") &&
@@ -953,9 +1020,15 @@ export class DataMoves {
 		row: StackRow,
 		note: DataMoveNote,
 		log: (line: string) => void,
+		/** After a cut the app is held for this, and where it runs is decided already: Compose's waiting and ours share the time. */
+		held = false,
 	): Promise<boolean> {
-		await this.startRan(row, note, log);
-		if (!(await this.comesUp(note))) return false;
+		const { waitMs = WAIT_MS } = this.deps;
+		const start = performance.now();
+		await this.startRan(row, note, log, held ? WAIT_MS : UP_MS);
+		const left = waitMs - (held ? performance.now() - start : 0);
+		if (!(await this.comesUp(note, Math.max(left, Math.min(waitMs, DOWN_MS)))))
+			return false;
 		await delay(this.deps.watchMs ?? WATCH_MS, undefined, { ref: false });
 		return this.asBefore(note);
 	}
@@ -965,6 +1038,7 @@ export class DataMoves {
 		row: StackRow,
 		note: DataMoveNote,
 		log: (line: string) => void,
+		forMs = UP_MS,
 	): Promise<void> {
 		const layout = this.deps.stacks.layoutOf(row);
 		const all = Object.keys(
@@ -972,13 +1046,14 @@ export class DataMoves {
 				.services,
 		);
 		const ran = new Set(note.before.map((b) => b.service));
+		const signal = AbortSignal.timeout(forMs);
 		try {
 			if (all.every((service) => ran.has(service)))
-				await this.compose(row, "up", { log });
+				await this.compose(row, "up", { log, signal });
 			else
 				for (const service of ran)
 					if (all.includes(service))
-						await this.compose(row, "up", { log, service });
+						await this.compose(row, "up", { log, service, signal });
 		} catch (error) {
 			log(messageOf(error));
 		}
@@ -1095,16 +1170,23 @@ export class DataMoves {
 		await this.deps.copier.clear(note.jobId);
 		const row = this.deps.stacks.store.byId(note.stackId);
 		if (row && note.phase !== "clean") {
+			// the job itself has just made its containers
+			const looked = opts.own
+				? { note, anew: false }
+				: await this.dropUnstarted(note, log);
+			note = looked.note;
+			const { anew } = looked;
 			if (note.phase === "back" && (await this.ranSince(note))) {
 				// cut while it went back, and started on the new copies meanwhile: those are the newer ones now
 				note = { ...note, phase: "switch", ran: true, fresh: [] };
 				this.notes.put(note);
 			}
 			if (note.phase === "switch") {
-				if (await this.goesOn(row, note, opts, log)) return "moved";
+				if (await this.goesOn(row, note, { ...opts, anew }, log))
+					return "moved";
 				note = this.latest(note);
 			}
-			await this.back(row, note, log);
+			await this.back(row, note, { ...opts, anew }, log);
 			this.dropSaved(this.deps.stacks.layoutOf(row));
 		}
 		await this.putDown(this.latest(note));
@@ -1154,7 +1236,7 @@ export class DataMoves {
 	private async goesOn(
 		row: StackRow,
 		note: DataMoveNote,
-		opts: { own?: boolean; startFailed?: boolean },
+		opts: { own?: boolean; startFailed?: boolean; anew?: boolean },
 		log: (line: string) => void,
 	): Promise<boolean> {
 		const layout = this.deps.stacks.layoutOf(row);
@@ -1198,6 +1280,17 @@ export class DataMoves {
 			note = await this.forward(row, note, newAway !== null, log);
 			now = await this.containers(note.stack);
 		}
+		if (!newAway && opts.anew) {
+			// that the app ran is told by the note from here on, no more by its containers
+			if (ran) {
+				note = { ...note, ran: true, fresh: [] };
+				this.notes.put(note);
+			}
+			if (now.some(runs)) await this.stop(row, log);
+			await this.remake(row, log);
+			await this.assertNew(note);
+			now = await this.containers(note.stack);
+		}
 		if (!note.start || (await this.asBefore(note))) {
 			this.finish(row, note);
 			return true;
@@ -1214,7 +1307,7 @@ export class DataMoves {
 		}
 		if (!opts.startFailed) {
 			note = this.starting(note, now);
-			if (await this.startUp(row, note, log)) {
+			if (await this.startUp(row, note, log, !opts.own)) {
 				await this.assertNew(note);
 				this.finish(row, note);
 				return true;
@@ -1366,6 +1459,7 @@ export class DataMoves {
 	private async back(
 		row: StackRow,
 		note: DataMoveNote,
+		opts: { own?: boolean; anew?: boolean },
 		log: (line: string) => void,
 	): Promise<void> {
 		const layout = this.deps.stacks.layoutOf(row);
@@ -1381,14 +1475,14 @@ export class DataMoves {
 				`${row.name} was started while it went back to its old place`,
 			);
 		const away =
-			note.start || made.length > 0
+			note.start || made.length > 0 || opts.anew
 				? await this.awayText(note.items.map((i) => i.from))
 				: null;
 		if (away) {
 			// none can be made for a disk that is not there: without them the next start makes them from the override, on the old place
 			for (const c of made)
 				await this.deps.docker.containerAction(c.id, "remove");
-		} else if (made.length > 0) await this.remake(row, log);
+		} else if (made.length > 0 || opts.anew) await this.remake(row, log);
 		if ((await this.containers(note.stack)).some(isNew))
 			throw new NeoError(
 				"UNAVAILABLE",
@@ -1401,7 +1495,7 @@ export class DataMoves {
 				row.name,
 				`${row.name} is on its old place and starts when the disk is back (${away})`,
 			);
-		} else if (!(await this.startUp(row, note, log)))
+		} else if (!(await this.startUp(row, note, log, !opts.own)))
 			this.deps.say(
 				row.name,
 				`${row.name} is on its old place again, but it did not come up as before. Look at its logs`,
@@ -1507,7 +1601,29 @@ export class DataMoves {
 		this.timer = null;
 	}
 
-	/** Settles every move no job works on any more. One that cannot be settled yet is tried again. */
+	/** Ends a move that cannot be settled, as the owner can: the app is free again, on the place it has now, and nothing is deleted. */
+	private async giveUp(note: DataMoveNote, why: unknown): Promise<void> {
+		const now = this.latest(note);
+		const row = this.deps.stacks.store.byId(note.stackId);
+		if (!row || now.phase === "clean") return;
+		try {
+			const { uses } = await this.end(row, now, []);
+			this.failed.delete(note.jobId);
+			this.deps.say(
+				row.name,
+				`The move of the data of ${row.name} was ended, for it could not be finished: ${messageOf(why)}. The app has its data on ${uses.map((p) => this.nameOf(p)).join(" and ")} now. Look at the app: does it run, and does it have everything? The other copy is on its Storage tab, and nothing was deleted`,
+			);
+			if (note.start) this.deps.waits(row);
+		} catch (error) {
+			// Docker does not answer: nothing can be done with the app either, and it is tried again
+			this.deps.onError(
+				`the move of the data of ${note.stack} could not be ended`,
+				error,
+			);
+		}
+	}
+
+	/** Settles every move no job works on any more. One that cannot be settled yet is tried again, and ended after some tries. */
 	async recover(): Promise<void> {
 		if (this.settling) return;
 		this.settling = true;
@@ -1536,6 +1652,9 @@ export class DataMoves {
 						`the move of the data of ${note.stack} could not be settled yet`,
 						error,
 					);
+					const times = (this.failed.get(note.jobId) ?? 0) + 1;
+					this.failed.set(note.jobId, times);
+					if (times >= SETTLE_TRIES) await this.giveUp(note, error);
 				} finally {
 					this.working.delete(note.jobId);
 				}
