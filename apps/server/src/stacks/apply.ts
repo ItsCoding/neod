@@ -399,8 +399,10 @@ async function applyAction(
 				await compose.up(project, {
 					...(builds ? { builds } : {}),
 					...(closed ? { noBuild: true } : {}),
-					pull: "never",
+					pull: input.recreate ? "missing" : "never",
 					build: false,
+					...(input.recreate === "started" ? { recreate: true } : {}),
+					...(input.recreate === "stopped" ? { noStart: true } : {}),
 					wait: true,
 					waitTimeoutS: 300,
 					...(services ? { services } : {}),

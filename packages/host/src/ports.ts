@@ -1544,6 +1544,10 @@ export interface ComposeRunner {
 			builds?: ComposeBuilds;
 			/** A missing image is not built: the start then fails on it (`--no-build`). */
 			noBuild?: boolean;
+			/** Every container is made anew and none is started (`--no-start --force-recreate`). It waits for nothing. */
+			noStart?: boolean;
+			/** Every container is made anew, also one that is as the model says (its layers are gone). Anonymous volumes go over. */
+			recreate?: boolean;
 			onLine(line: string): void;
 			signal?: AbortSignal;
 		},

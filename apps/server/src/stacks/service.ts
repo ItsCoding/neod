@@ -1159,6 +1159,15 @@ export class StackService {
 		);
 	}
 
+	/** The names of the stacks of this server that were deployed. */
+	deployedHere(): string[] {
+		return this.store
+			.list()
+			.filter((row) => !isElsewhere(row) && row.deployedRev !== null)
+			.map((row) => row.name)
+			.sort();
+	}
+
 	async get(name: string): Promise<StackDetail | null> {
 		const row = this.store.byName(name);
 		if (!row) return null;
@@ -2622,6 +2631,16 @@ export class StackService {
 						.catch((error) => this.opts.onError?.(error));
 				return started;
 			},
+		);
+	}
+
+	/** Makes the containers of a stack again after Docker lost its layers: started, or only made for one that was off. */
+	async makeAgain(
+		name: string,
+		recreate: "started" | "stopped",
+	): Promise<{ jobId: string }> {
+		return this.queue.run(`stack:${name}`, randomUUID(), "up", async () =>
+			this.deployer.action(this.require(name), { action: "up" }, { recreate }),
 		);
 	}
 

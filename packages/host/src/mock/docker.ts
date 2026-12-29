@@ -1009,7 +1009,12 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 				const found = [...containers.values()].find(
 					(c) => c.project === p.name && c.service === n,
 				);
-				if (found && found.configHash === hash) {
+				if (
+					found &&
+					found.configHash === hash &&
+					!opts.noStart &&
+					!opts.recreate
+				) {
 					if (found.state !== "running") startContainer(found);
 					opts.onLine(` Container ${found.name}  Running`);
 					continue;
@@ -1023,7 +1028,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 					service: n,
 					image,
 					imageId,
-					state: transitionMs > 0 ? "created" : "running",
+					state: transitionMs > 0 || opts.noStart ? "created" : "running",
 					health: bad ? "unhealthy" : null,
 					exitCode: null,
 					startedAt: null,
@@ -1048,6 +1053,10 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 				const at = clock();
 				for (const [i, text] of out.lines.entries())
 					c.lines.push({ at: at + i, stream: "stdout", text });
+				if (opts.noStart) {
+					opts.onLine(` Container ${c.name}  Created`);
+					continue;
+				}
 				if (transitionMs > 0) {
 					const timer = setTimeout(() => {
 						timers.delete(timer);
