@@ -267,20 +267,33 @@ cd "$t"; mkdir -p a/b; echo one >a/one; ln a/one a/b/hard; ln -s ../nowhere a/li
 setfacl -m u:1234:rwx a/one; setfattr -n user.k -v v a/one; mkfifo pipe; touch "$(printf 'odd\\nname')" 'b\\\\ack' -d @1.123456789; chown -R 1000:1000 .; chown 70:70 a/b; chmod 4711 a/b; chmod 0 sparse
 done
 cd "$m"; mkdir small; cd small; seq 1 20000 | xargs touch; chown -R 1000:1000 .`);
-			const shape = (root) =>
+			// one line per name in the order of the names; the size of a folder is the file system's own business
+			const shape = (root, to) =>
 				vm.sh(
-					`cd ${root}; find . -printf '%P|%y|%m|%U:%G|%s|%n|%l|%T@\\0' | sort -z | sha256sum; getfacl -R -n -p . | sha256sum; getfattr -R -h -d -m user . 2>/dev/null | sha256sum; du -s --block-size=1M sparse | cut -f1; [ a/one -ef a/b/hard ] && echo hard`,
+					`cd ${root}; { find . -type d -printf '%P|%y|%m|%U:%G|%n|%T@\\0' -o -printf '%P|%y|%m|%U:%G|%s|%n|%l|%T@\\0' | sort -z | tr '\\0\\n' '\\n?'
+find . ! -type l -print0 | sort -z | xargs -0 getfacl -n -p; find . -print0 | sort -z | xargs -0 getfattr -h -d -m user; find . -type f -print0 | sort -z | xargs -0 sha256sum
+du -s --block-size=1M sparse; [ a/one -ef a/b/hard ] && echo hard; } >/root/proof/${to}; grep -c . /root/proof/${to}`,
 				);
-			const from = [
-				shape("/srv/stacks/files/files"),
-				shape("$(docker volume inspect files_many -f '{{.Mountpoint}}')"),
-			];
+			action(vm, "files", "stop");
+			shape("/srv/stacks/files/files", "was-dir");
+			shape(
+				"$(docker volume inspect files_many -f '{{.Mountpoint}}')",
+				"was-vol",
+			);
 			const job = move(vm, "disk1", "files");
 			group.note(`${job.state}\n${job.log.join("\n")}`);
 			assert.equal(job.state, "succeeded", JSON.stringify(job));
 			group.note(vm.sh(`ls ${APPS}/files`));
-			const now = vm.sh(`ls -d ${APPS}/files/*`).split("\n").map(shape);
-			assert.deepEqual(now.sort(), from.sort());
+			for (const kind of ["dir", "vol"]) {
+				group.note(shape(`${APPS}/files/${kind}-*`, `now-${kind}`));
+				assert.equal(
+					vm.sh(
+						`diff /root/proof/was-${kind} /root/proof/now-${kind} | head -n 40 || true`,
+					),
+					"",
+				);
+			}
+			action(vm, "files", "up");
 			vm.sh(
 				"docker exec files-files-1 sh -c 'echo w >/files/w && echo w >/many/w'",
 			);
@@ -353,7 +366,7 @@ cd "$m"; mkdir small; cd small; seq 1 20000 | xargs touch; chown -R 1000:1000 .`
 			job = move(vm, "disk1");
 			group.note(`${job.state}: ${job.message}\n${job.log.join("\n")}`);
 			vm.sh(
-				"systemctl stop proof-fill 2>/dev/null; rm -f /srv/disks/disk1/fill",
+				"systemctl stop proof-fill 2>/dev/null || true; rm -f /srv/disks/disk1/fill",
 			);
 			assert.equal(job.state, "failed");
 			count = grows(vm, count);

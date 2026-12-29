@@ -3,9 +3,10 @@
 dev-target
 enc
 enc-again
-docker
-machines
+enc-setup
+enc-slow
 locked
+docker-cut-away
 moved
-plain
 apps
+machines
