@@ -15,6 +15,7 @@ const GROUPS = {
 	moved: ["./moved.mjs", "moved"],
 	"moved-ssd": ["./way.mjs", "movedSsd"],
 	"moved-trap": ["./way.mjs", "movedTrap"],
+	update: ["./update.mjs", "update"],
 	locked: ["./locked.mjs", "locked"],
 	docker: ["./docker.mjs", "docker"],
 	"docker-enc": ["./docker.mjs", "dockerEnc"],

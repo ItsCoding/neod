@@ -269,7 +269,7 @@ upto(); s.sendall(sys.argv[2].encode()+b"\\n"); sys.stdout.write(upto().decode(e
 
 	put(from, to, mode = "0644") {
 		this.ssh(`sudo install -D -m ${mode} /dev/stdin ${to}`, {
-			input: readFileSync(from, "utf8"),
+			input: readFileSync(from),
 		});
 	}
 

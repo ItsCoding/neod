@@ -1,5 +1,5 @@
 // The first owner's way to the move of the system (docs/system-disk-move.md): the new disk is an SSD that is in use, with a line in /etc/fstab. It is
-// emptied by the steps of the docs, and the system moves to it. And what happens with a line that stays. m6 cases F1 to F6.
+// emptied by the steps of the docs, and the system moves to it. And what happens with a line that stays. m6 cases W1 to W6.
 
 import assert from "node:assert/strict";
 import { join } from "node:path";
@@ -74,7 +74,7 @@ export function movedSsd(group) {
 	const { vm, old, ssd, tool, both } = host(group, "moved-ssd");
 
 	group.case(
-		"F1",
+		"W1",
 		"the SSD is in use, with a line in fstab: check names the line and does nothing",
 		() => {
 			source(vm, group, { plain: true });
@@ -91,7 +91,7 @@ export function movedSsd(group) {
 	);
 
 	group.case(
-		"F2",
+		"W2",
 		"emptied with the line still in fstab: check refuses, and this server no longer starts",
 		() => {
 			vm.sh(
@@ -104,11 +104,11 @@ export function movedSsd(group) {
 			vm.back("in-use");
 			assert.equal(vm.sh("cat /mnt/ssd/mine"), "mine");
 		},
-		{ needs: ["F1"] },
+		{ needs: ["W1"] },
 	);
 
 	group.case(
-		"F3",
+		"W3",
 		"emptied by the steps of the docs: the server starts without it, and check is content",
 		() => {
 			// docs/system-disk-move.md, "Empty the new disk", as written there
@@ -142,11 +142,11 @@ export function movedSsd(group) {
 			const r = tool(`check ${both()}`);
 			assert.equal(r.code, 0, "check");
 		},
-		{ needs: ["F2"] },
+		{ needs: ["W2"] },
 	);
 
 	group.case(
-		"F4",
+		"W4",
 		"the system moves there, not encrypted, and starts; so does the old disk alone",
 		() => {
 			for (const [what, answers] of [
@@ -176,7 +176,7 @@ export function movedSsd(group) {
 				`with both disks: / is on ${root()} (${vm.sh("lsblk -dno SERIAL /dev/$(lsblk -no PKNAME $(findmnt -no SOURCE /))")})`,
 			);
 		},
-		{ needs: ["F3"] },
+		{ needs: ["W3"] },
 	);
 }
 
@@ -185,7 +185,7 @@ export function movedTrap(group) {
 	const LET = "/root/old-tools";
 
 	group.case(
-		"F5",
+		"W5",
 		"as it was before the check: the line goes over, and the new system does not start",
 		() => {
 			source(vm, group, { plain: true });
@@ -207,7 +207,7 @@ cp -a ${TOOLS} ${LET}; sed -i 's/^\\tchk_fstab_references "$from" "$to"$/\\t:/' 
 		},
 	);
 	group.case(
-		"F6",
+		"W6",
 		"the old disk with that line, after the cut-over",
 		() => {
 			startWith(vm, [old]);
@@ -223,6 +223,6 @@ cp -a ${TOOLS} ${LET}; sed -i 's/^\\tchk_fstab_references "$from" "$to"$/\\t:/' 
 				"the way back hangs too, as the review read it",
 			);
 		},
-		{ needs: ["F5"] },
+		{ needs: ["W5"] },
 	);
 }

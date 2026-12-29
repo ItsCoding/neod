@@ -36,6 +36,7 @@ jobs:
     outputs:
       groups: ${{ steps.plan.outputs.groups }}
       dev_target: ${{ steps.plan.outputs.dev_target }}
+      update: ${{ steps.plan.outputs.update }}
       name: ${{ steps.plan.outputs.name }}
       run: ${{ steps.plan.outputs.run }}
       encrypted_name: ${{ steps.plan.outputs.encrypted_name }}
@@ -49,7 +50,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          groups="$(grep -v '^#' tests/data-disks-proof/groups.txt | jq -Rnc '[inputs | select(length > 0 and . != "dev-target")]')"
+          groups="$(grep -v '^#' tests/data-disks-proof/groups.txt | jq -Rnc '[inputs | select(length > 0 and . != "dev-target" and . != "update")]')"
           # what the images are made of
           sources="$(git ls-tree -r HEAD -- apps packages install scripts package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json tests/apparmor-proof/run.sh | grep -v '\.test\.ts')"
           key() { sha256sum | cut -c1-16; }
@@ -59,6 +60,7 @@ jobs:
           {
             echo "groups=$groups"
             echo "dev_target=$(grep -qx dev-target tests/data-disks-proof/groups.txt && echo yes || true)"
+            echo "update=$(grep -qx update tests/data-disks-proof/groups.txt && echo yes || true)"
             echo "name=$name"
             echo "run=$(made "$name")"
             echo "encrypted_name=$encrypted"
@@ -90,6 +92,7 @@ jobs:
   encrypted:
     name: Encrypted image
     needs: plain
+    if: needs.plain.outputs.groups != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -196,11 +199,57 @@ jobs:
           NEO_DEV_TARGET: "1"
           NEO_REQUIRE_NFS: "1"
 
+  # The published beta.11 on a server in use, updated to this commit's build and taken back. Its image is one of its own.
+  update:
+    name: update
+    needs: plain
+    if: needs.plain.outputs.update == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the runner
+        run: bash tests/data-disks-proof/prepare-runner.sh
+      - uses: ./.github/actions/setup
+      - name: Build the release
+        env:
+          NEO_DEV_TARGET_MIN_FREE_GB: "15"
+          NEO_PREFLIGHT_WAIT_S: "120"
+        run: |
+          bash install/release/build.sh
+          mkdir -p "$DATA_DISKS_PROOF_WORK/release"
+          cp dist-release/neo-*-linux-amd64.tar.gz "$DATA_DISKS_PROOF_WORK/release/"
+      - name: Build the image of the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/beta11"
+          cd "$RUNNER_TEMP/beta11"
+          gh release download v0.1.0-beta.11 --repo "$GITHUB_REPOSITORY" --pattern '*-linux-amd64.tar.gz' --pattern SHA256SUMS
+          sha256sum --check --ignore-missing SHA256SUMS
+          cd "$GITHUB_WORKSPACE"
+          node tests/data-disks-proof/base.mjs plain "$RUNNER_TEMP/beta11/neo-0.1.0-beta.11-linux-amd64.tar.gz"
+      - name: Cases
+        run: node tests/data-disks-proof/run.mjs update
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: data-disks-proof-update
+          path: |
+            /home/runner/proof/logs
+            /home/runner/proof/run/*/console.log
+          if-no-files-found: ignore
+          retention-days: 7
+
   proof:
     name: ${{ matrix.group }}
     needs: [plain, encrypted]
     # the groups on the plain image say something also when there is no encrypted one
-    if: ${{ !cancelled() && needs.plain.result == 'success' }}
+    if: ${{ !cancelled() && needs.plain.result == 'success' && needs.plain.outputs.groups != '[]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
