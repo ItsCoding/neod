@@ -50,6 +50,12 @@ export function DeleteStackDialog({
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const old = useStackData(name, open && !far).data?.old ?? [];
+	const last = old.some((copy) => copy.last);
+	// a folder's old copy lies in the project folder, on the system disk
+	const heldFolder = old.find(
+		(copy) =>
+			copy.last && copy.place === "system" && copy.name.startsWith("./"),
+	);
 	const folderIsNeos = source !== "directory" || ownFolder === true;
 	const label = far ? `${name} on ${far.name}` : name;
 	// nothing can be done on a removed computer: its containers and volumes stay where they are
@@ -98,7 +104,8 @@ export function DeleteStackDialog({
 				...shownId(),
 				confirm: typed.trim(),
 				removeVolumes,
-				removeProjectDir: folderIsNeos ? removeProjectDir : false,
+				removeProjectDir:
+					folderIsNeos && !heldFolder ? removeProjectDir : false,
 				opId: crypto.randomUUID(),
 			});
 			setJobId(result.jobId);
@@ -171,12 +178,18 @@ export function DeleteStackDialog({
 				{old.length > 0 ? (
 					<div>
 						<p className="help">
-							{removeVolumes
+							{removeVolumes && !last
 								? "Its old copies are deleted too. One that something else uses is kept, and stays on the list of volumes:"
 								: removeProjectDir && folderIsNeos
 									? "Its old copies are kept, except those in the project folder. You find them on the list of volumes:"
 									: "Its old copies are kept. You find them on the list of volumes:"}
 						</p>
+						{last ? (
+							<p className="help">
+								The disk with the data {name} uses now is away, so these may be
+								the last copies you can reach. They stay in any case.
+							</p>
+						) : null}
 						<ul className="data-fixed">
 							{old.map((copy) => (
 								<li key={copy.id}>
@@ -185,6 +198,7 @@ export function DeleteStackDialog({
 										{[
 											`on ${copy.placeName}`,
 											copy.bytes === null ? null : formatSize(copy.bytes),
+											copy.last ? "stays" : null,
 											copy.gone
 												? "neod does not know this disk any more, so it stays there"
 												: null,
@@ -202,11 +216,14 @@ export function DeleteStackDialog({
 						name="delete-dir"
 						label="Also delete the project folder"
 						desc={
-							source === "directory"
-								? "The files this stack kept when it was detached from git, in neod's stacks folder. Without the tick they stay, and the name cannot be used for a new stack until you remove them."
-								: "The compose file and everything else neod stores for this stack."
+							heldFolder
+								? `It holds the old copy of ${heldFolder.name}, so it stays while that disk is away.`
+								: source === "directory"
+									? "The files this stack kept when it was detached from git, in neod's stacks folder. Without the tick they stay, and the name cannot be used for a new stack until you remove them."
+									: "The compose file and everything else neod stores for this stack."
 						}
-						checked={removeProjectDir}
+						checked={removeProjectDir && !heldFolder}
+						disabled={heldFolder !== undefined}
 						onChange={(e) => setRemoveProjectDir(e.target.checked)}
 					/>
 				) : (

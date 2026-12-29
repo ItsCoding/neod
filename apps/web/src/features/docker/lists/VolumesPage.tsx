@@ -167,6 +167,8 @@ export function VolumesPage() {
 			placeName: data.placeName,
 			bytes: listed?.bytes ?? null,
 			gone: listed?.gone ?? false,
+			last: listed?.last ?? false,
+			held: listed?.held ?? null,
 			why: data.state === "used" ? "moved" : data.state,
 		};
 	};
