@@ -187,7 +187,7 @@ export const backupsRouter = router({
 			return started;
 		}),
 
-	/** The old disks of restores that stay in a pool (another machine or a snapshot still uses them), with why. */
+	/** The files machines left in a pool, with why: after a restore (something still uses them) or after a move of the disk. */
 	oldDisks: authedProcedure
 		.input(z.object({ machineUuid: z.string().max(64).optional() }))
 		.output(
@@ -200,6 +200,10 @@ export const backupsRouter = router({
 					machineUuid: z.string(),
 					why: z.string(),
 					since: z.number(),
+					/** The size a machine sees; the file takes no more than about that. */
+					capacityBytes: z.number().nullable(),
+					/** Only the owner removes it; without this it goes when nothing uses it any more. */
+					manual: z.boolean().optional(),
 				}),
 			),
 		)
@@ -208,8 +212,7 @@ export const backupsRouter = router({
 				.oldDisks()
 				.filter(
 					(d) => !input.machineUuid || d.machineUuid === input.machineUuid,
-				)
-				.map(({ capacityBytes: _size, ...rest }) => rest),
+				),
 		),
 
 	/** Removes an old disk a restore left behind; refused while a machine still holds it. */

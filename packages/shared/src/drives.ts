@@ -31,6 +31,7 @@ export type DriveBus = z.infer<typeof DriveBus>;
  * `old-system`: the disk the system moved away from, kept as the way back until it is erased. `move-target`: the disk a move is
  * writing to, or one that holds a newer copy of the system after the way back. `encrypting`: the system disk while an in-place
  * encryption runs, is paused or has failed and starts again (it is locked as the system anyway; the use only changes the reason).
+ * `data-disk`: a file system of it is one a data disk of this host is mounted by (helper/data-disks.ts), mounted or not.
  */
 export const DriveUse = z.enum([
 	"system",
@@ -45,6 +46,9 @@ export const DriveUse = z.enum([
 	"old-system",
 	"move-target",
 	"encrypting",
+	"data-disk",
+	"pool",
+	"machine-disk",
 ]);
 export type DriveUse = z.infer<typeof DriveUse>;
 

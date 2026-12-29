@@ -41,6 +41,7 @@ import type {
 } from "../ports.js";
 import { shellQuote } from "../quote.js";
 import { buildModel } from "./compose-model.js";
+import { MOCK_DATA_LABEL, MockDataTrees } from "./data-copy.js";
 import {
 	BOX2_SEED,
 	fakeId,
@@ -95,8 +96,19 @@ export type MockDocker = DockerDriver & {
 	setVolumeFiles(volume: string, files: MockVolumeFiles): void;
 	/** The `readVolume` calls so far. */
 	readVolumeCalls: VolumeReadSpec[];
+	/** What the program that copies apps' data finds and leaves behind (`runOnce` with its label). */
+	dataTrees: MockDataTrees;
 	/** How many `readVolume` processes were killed before they ended. */
 	volumeReadKills: { count: number };
+	/** Told after each step by which `up` replaces a container: a test that never answers cuts Compose off there. */
+	replacing: {
+		at:
+			| ((
+					step: "create" | "remove" | "rename",
+					service: string,
+			  ) => Promise<void>)
+			| null;
+	};
 };
 
 interface Ctr {
@@ -239,6 +251,8 @@ function scriptOutput(command: unknown): {
 	return { lines, loop };
 }
 
+const VOLUME_HASH = "com.docker.compose.config-hash";
+
 export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 	const clock = options.clock ?? Date.now;
 	const transitionMs = options.transitionMs ?? 0;
@@ -267,6 +281,13 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 	const readVolumeCalls: VolumeReadSpec[] = [];
 	const volumeFiles = new Map<string, MockVolumeFiles>();
 	const killed = { count: 0 };
+	const replacing: MockDocker["replacing"] = { at: null };
+	const dataTrees = new MockDataTrees((name) => {
+		const vol = volumes.get(name);
+		return vol
+			? { bytes: vol.sizeBytes, device: vol.options.device ?? null }
+			: null;
+	});
 	let counter = 0;
 
 	const emit = (event: DockerEvent) => {
@@ -409,6 +430,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 		execStreamCalls.length = 0;
 		readVolumeCalls.length = 0;
 		volumeFiles.clear();
+		dataTrees.clear();
 		killed.count = 0;
 		counter = 0;
 		const now = clock();
@@ -704,6 +726,53 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 		return def.external ? key : `${project}_${key}`;
 	}
 
+	/**
+	 * What Compose 5 does about the volumes before it makes containers (`pkg/compose/reconcile.go`, `reconcileVolumes`). It finds a volume by
+	 * the labels for project and key, the one with the wanted name before any other. One without the hash of its definition is taken as it is,
+	 * also when its name is another one: the wanted volume is not made then.
+	 */
+	function reconcileVolumes(
+		model: ComposeModel,
+		project: string,
+		keys: Iterable<string>,
+	): void {
+		for (const key of [...new Set(keys)].sort()) {
+			const def = objectOf(model.volumes?.[key]);
+			if (def.external) continue;
+			const name = volumeName(model, project, key);
+			const texts = (of: unknown) =>
+				Object.fromEntries(
+					Object.entries(objectOf(of)).map(([k, x]) => [k, String(x ?? "")]),
+				);
+			const options = texts(def.driver_opts);
+			const hash = createHash("sha256")
+				.update(JSON.stringify([name, options, texts(def.labels)]))
+				.digest("hex");
+			const known = [...volumes.values()]
+				.filter(
+					(v) =>
+						v.labels["com.docker.compose.project"] === project &&
+						v.labels["com.docker.compose.volume"] === key,
+				)
+				.sort((a, b) => (a.name < b.name ? -1 : 1));
+			const seen =
+				known.find((v) => v.name === name) ?? known[0] ?? volumes.get(name);
+			const has = seen?.labels[VOLUME_HASH] ?? "";
+			if (seen && (has === "" || has === hash)) continue;
+			// the same name with another definition: Compose asks whether to delete it, and nobody says yes
+			if (seen?.name === name) continue;
+			// by a name it knows Docker answers with the volume that is there, as it is
+			const taken = volumes.has(name);
+			const made = addVolume(name, {
+				...texts(def.labels),
+				"com.docker.compose.project": project,
+				"com.docker.compose.volume": key,
+				[VOLUME_HASH]: hash,
+			});
+			if (!taken) made.options = options;
+		}
+	}
+
 	/** A local image by tag, or (`repo@sha256:...`) by the digest it was pulled with, as Docker resolves a pin. */
 	function localImage(ref: string): Img | undefined {
 		const digest = /@(sha256:[a-f0-9]{64})$/.exec(ref)?.[1];
@@ -809,6 +878,19 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 						);
 				}
 			}
+			reconcileVolumes(
+				model,
+				p.name,
+				wanted.flatMap((n) => {
+					const of = model.services[n]?.volumes;
+					return (Array.isArray(of) ? of : []).flatMap((raw) => {
+						const { type, source } = objectOf(raw);
+						return type === "volume" && typeof source === "string" && source
+							? [source]
+							: [];
+					});
+				}),
+			);
 			const usedKeys = new Set<string>();
 			for (const n of wanted) {
 				const svc = model.services[n] ?? {};
@@ -914,34 +996,26 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 							? volumeName(model, p.name, key)
 							: unnamedAt(String(v.target ?? ""));
 						const def = key ? objectOf(model.volumes?.[key]) : {};
+						const device = objectOf(def.driver_opts).device;
+						if (
+							typeof device === "string" &&
+							[...nasDown].some(
+								(d) => device === d || device.startsWith(`${d}/`),
+							)
+						)
+							throw new NeoError(
+								"CONFLICT",
+								`failed to mount local volume: mount ${device}: no such file or directory`,
+							);
 						if (!volumes.has(name)) {
 							if (def.external)
 								throw new NeoError(
 									"NOT_FOUND",
 									`external volume "${name}" not found`,
 								);
-							const made = addVolume(
-								name,
-								key
-									? {
-											...Object.fromEntries(
-												Object.entries(objectOf(def.labels)).map(([k, x]) => [
-													k,
-													String(x),
-												]),
-											),
-											"com.docker.compose.project": p.name,
-											"com.docker.compose.volume": key,
-										}
-									: { "com.docker.volume.anonymous": "" },
-							);
-							// Docker keeps `driver_opts` as the volume's options (a bind, an NFS folder)
-							made.options = Object.fromEntries(
-								Object.entries(objectOf(def.driver_opts)).map(([k, x]) => [
-									k,
-									String(x),
-								]),
-							);
+							// Compose made the ones it knows to be missing (`reconcileVolumes`). Any other is made by Docker with the container:
+							// plain and empty, without what the compose file says of it
+							addVolume(name, key ? {} : { "com.docker.volume.anonymous": "" });
 						}
 						volumeNames.add(name);
 						mounts.push({
@@ -1005,25 +1079,49 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 					unhealthyTags.has(withTag(image)) &&
 					digest === mockRemoteDigest(withTag(image));
 				// the image id is part of the hash, as in Compose: a moved tag recreates the container
-				const hash = configHashOf(svc, [...attached].join() + imageId + digest);
-				const found = [...containers.values()].find(
-					(c) => c.project === p.name && c.service === n,
+				const hash = configHashOf(
+					svc,
+					[...attached.keys()].join() + imageId + digest,
 				);
-				if (found && found.configHash === hash) {
-					if (found.state !== "running") startContainer(found);
+				const upToDate = (c: Ctr) =>
+					c.configHash === hash &&
+					!opts.noStart &&
+					!opts.recreate &&
+					// `hasVolumeMismatch`: the hash does not tell what a volume is called now
+					mounts.every(
+						({ volume }) =>
+							!volume ||
+							volumes.get(volume)?.labels["com.docker.volume.anonymous"] ===
+								"" ||
+							c.volumes.has(volume),
+					);
+				// Two of one service are what a cut left while one replaced the other. Compose keeps the one that is up to date, else the
+				// newest, and removes the other one as too many. Both have the number 1, so its start phase takes the one that is left for
+				// the removed one and does not start it (`reconcile.go`, `sortContainers` and `removedByPlan`).
+				const [found, ...more] = [...containers.values()]
+					.filter((c) => c.project === p.name && c.service === n)
+					.reverse()
+					.sort((a, b) => Number(upToDate(b)) - Number(upToDate(a)));
+				const taken = more.some((c) => c.name === `${p.name}-${n}-1`);
+				for (const c of more) removeContainer(c);
+				const skipped = more.length > 0;
+				if (found && upToDate(found)) {
+					if (found.state !== "running" && !skipped && !opts.createOnly)
+						startContainer(found);
 					opts.onLine(` Container ${found.name}  Running`);
 					continue;
 				}
-				if (found) removeContainer(found);
+				const name = `${p.name}-${n}-1`;
 				const out = scriptOutput(svc.command);
 				const c: Ctr = {
 					id: fakeId(`container:${p.name}:${n}:${++counter}:${clock()}`, 64),
-					name: `${p.name}-${n}-1`,
+					// the new one is made beside the old one, which is removed then, and gets its name last
+					name: found ? `${found.id.slice(0, 12)}_${name}` : name,
 					project: p.name,
 					service: n,
 					image,
 					imageId,
-					state: transitionMs > 0 ? "created" : "running",
+					state: "created",
 					health: bad ? "unhealthy" : null,
 					exitCode: null,
 					startedAt: null,
@@ -1045,9 +1143,26 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 				};
 				containers.set(c.id, c);
 				emitContainer("create", c);
+				if (found) {
+					await replacing.at?.("create", n);
+					removeContainer(found);
+					await replacing.at?.("remove", n);
+					// nothing orders the new name after the removal of the one that is too many: here it comes first
+					if (taken)
+						throw new NeoError(
+							"CONFLICT",
+							`Conflict. The container name "/${name}" is already in use`,
+						);
+					c.name = name;
+					await replacing.at?.("rename", n);
+				}
 				const at = clock();
 				for (const [i, text] of out.lines.entries())
 					c.lines.push({ at: at + i, stream: "stdout", text });
+				if (opts.noStart || opts.createOnly || skipped) {
+					opts.onLine(` Container ${c.name}  Created`);
+					continue;
+				}
 				if (transitionMs > 0) {
 					const timer = setTimeout(() => {
 						timers.delete(timer);
@@ -1084,12 +1199,18 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 					networks.delete(net.name);
 			}
 			if (opts.volumes) {
+				// the volumes the files name now, as Compose does it: one an earlier file named stays
+				const named = new Set(
+					Object.entries(objectOf(model.volumes)).flatMap(([key, def]) =>
+						objectOf(def).external ? [] : [volumeName(model, p.name, key)],
+					),
+				);
+				// one without the label of the project is somebody else's (`down.go`, `removeVolume`)
+				const own = (vol: Vol) =>
+					named.has(vol.name) &&
+					vol.labels["com.docker.compose.project"] === p.name;
 				for (const vol of [...volumes.values()])
-					if (
-						(vol.labels["com.docker.compose.project"] === p.name ||
-							unnamed.has(vol.name)) &&
-						!inUseVolume(vol.name)
-					)
+					if ((own(vol) || unnamed.has(vol.name)) && !inUseVolume(vol.name))
 						volumes.delete(vol.name);
 			}
 		},
@@ -1182,7 +1303,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 	const driver: MockDocker = {
 		async info(): Promise<DockerInfo> {
 			return {
-				serverVersion: "28.4.0",
+				serverVersion: "29.4.0",
 				composeVersion: "2.40.1",
 				firewallBackend: "iptables",
 				rootDir: "/var/lib/docker",
@@ -1437,6 +1558,8 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 
 		async createVolume(spec: VolumeSpec) {
 			assertDockerName(spec.name, "volume name");
+			// one of that name is left as it is, whatever is asked of it: Docker answers as if it had made it
+			if (volumes.has(spec.name)) return;
 			const vol = addVolume(spec.name, spec.labels);
 			vol.options = { ...spec.options };
 		},
@@ -1448,6 +1571,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 			if (inUseVolume(name))
 				throw new NeoError("CONFLICT", `volume ${name} is in use`);
 			volumes.delete(name);
+			dataTrees.volumeGone(name);
 		},
 
 		async networks(): Promise<NetworkRecord[]> {
@@ -1582,6 +1706,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 		async runOnce(spec) {
 			runOnceHostFlags(spec);
 			runOnceCalls.push(spec);
+			if (spec.labels?.[MOCK_DATA_LABEL] === "1") return dataTrees.run(spec);
 			return { code: 0 };
 		},
 
@@ -1679,7 +1804,9 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 			volumeFiles.set(volume, files);
 		},
 		readVolumeCalls,
+		dataTrees,
 		volumeReadKills: killed,
+		replacing,
 		setNasDown(path, down) {
 			if (down) nasDown.add(path);
 			else nasDown.delete(path);

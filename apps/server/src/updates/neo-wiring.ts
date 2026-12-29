@@ -104,6 +104,11 @@ export function createNeoUpdateService(opts: {
 	autoUpdateBusy?: () => boolean;
 	/** A reason no update may start now (a hardware check runs), or null. */
 	startBlocked?: () => string | null;
+	/** A reason neod must not be restarted now (a disk is being set up), or null: no update and no rollback starts. */
+	restartBlocked?: () => string | null;
+	/** As in `NeoUpdateServiceDeps`, with the whole path of the copy. */
+	leftBehind?: (dbCopy: string | null) => Promise<string | null>;
+	hasDataDisks?: () => boolean;
 }): NeoUpdateService {
 	const o = opts.options ?? {};
 	const enabled = o.enabled ?? false;
@@ -152,6 +157,10 @@ export function createNeoUpdateService(opts: {
 		keys,
 		highest,
 	});
+	const { leftBehind } = opts;
+	const backupsDir =
+		o.backupsDir ??
+		(enabled ? NEO_UPDATE_PATHS.backups : join(temp, "backups"));
 	service = new NeoUpdateService({
 		feed,
 		keys,
@@ -159,15 +168,21 @@ export function createNeoUpdateService(opts: {
 		highest,
 		autoUpdateBusy: opts.autoUpdateBusy,
 		startBlocked: opts.startBlocked,
+		restartBlocked: opts.restartBlocked,
+		...(leftBehind
+			? {
+					leftBehind: (copy) =>
+						leftBehind(copy === null ? null : join(backupsDir, copy)),
+				}
+			: {}),
+		hasDataDisks: opts.hasDataDisks,
 		db: opts.db,
 		clock: opts.clock,
 		helper: opts.helper,
 		uploads,
 		running,
 		folders,
-		backupsDir:
-			o.backupsDir ??
-			(enabled ? NEO_UPDATE_PATHS.backups : join(temp, "backups")),
+		backupsDir,
 		rootDir:
 			o.rootDir ?? (enabled ? NEO_UPDATE_PATHS.root : join(temp, "root")),
 		enabled,

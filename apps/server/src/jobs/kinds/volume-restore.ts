@@ -10,6 +10,7 @@ import {
 	noControl,
 	StackId,
 	StackName,
+	stackDataVolumeHash,
 	VolumeName,
 } from "@neo/shared";
 import { z } from "zod";
@@ -35,6 +36,8 @@ import {
 	restoreAreaProblem,
 	spaceDepsOf,
 } from "../../backups/space.js";
+import { StackDataStore } from "../../stacks/data/store.js";
+import { isRight, other } from "../../stacks/data/volumes.js";
 import { composeProjectOf, stackLayout } from "../../stacks/layout.js";
 import { StackStore } from "../../stacks/store.js";
 import { defineJob } from "../service.js";
@@ -136,12 +139,26 @@ export function createVolumeRestoreJob(getDeps: () => BackupJobDeps) {
 					? `/data/${p.from ?? p.item.name}`
 					: "/data/_project";
 			// Docker would make a volume that is gone anew: an unnamed one must be there before anything is restored into it
-			if (p.item.kind === "volume" && p.from && inPlace) {
+			if (
+				p.item.kind === "volume" &&
+				inPlace &&
+				(p.from || stackDataVolumeHash(p.item.name) !== null)
+			) {
 				const name = p.item.name;
-				if (!(await ctx.host.docker.volumes()).some((v) => v.name === name))
+				const there = (await ctx.host.docker.volumes()).find(
+					(v) => v.name === name,
+				);
+				if (!there)
 					throw new Error(
-						`the unnamed volume ${p.label ?? ""} changed while the restore was starting; nothing was touched, start it again`,
+						`${p.at ? "the unnamed volume" : "the volume of"} ${p.label ?? name} changed while the restore was starting; nothing was touched, start it again`,
 					);
+				const data = new StackDataStore(stackDeps.db);
+				const away = data.volumeNotHere(name);
+				if (away) throw new Error(`${away}. Nothing was restored`);
+				const placed = data.rows(p.stackId).find((r) => r.volume === name);
+				// the app would not start on another one afterwards
+				if (placed && !isRight(there, { path: placed.path, project: p.stack }))
+					throw new Error(other({ name, project: p.stack }));
 			}
 			if (p.item.kind === "projectDir") {
 				if (!p.projectDir) throw new Error("the stack has no project folder");
@@ -263,8 +280,13 @@ export function createVolumeRestoreJob(getDeps: () => BackupJobDeps) {
 					: (p.copyName ?? `${p.item.name}-restored-${p.stamp}`);
 				made = source;
 				if (!inPlace) {
+					// also when the app's data lies on a data disk
+					ctx.log(`The copy is the volume ${source}, on the system disk`);
 					if (source.length > 64)
 						throw new Error("the name of the copy would be too long");
+					// Docker would answer as if it had made it, and the backup would go into what is there
+					if ((await ctx.host.docker.volumes()).some((v) => v.name === source))
+						throw new Error(`there is a volume ${source} already`);
 					await ctx.host.docker.createVolume({
 						name: source,
 						driver: "local",
@@ -326,7 +348,7 @@ export function createVolumeRestoreJob(getDeps: () => BackupJobDeps) {
 						)
 					)
 						throw new Error(
-							`the unnamed volume ${p.label ?? ""} changed while the restore was starting; nothing was touched, start it again`,
+							`${p.at ? "the unnamed volume" : "the volume of"} ${p.label ?? ""} changed while the restore was starting; nothing was touched, start it again`,
 						);
 
 					ctx.step(2, "running");

@@ -259,6 +259,7 @@ export async function installApp(
 			internal: null,
 			publicHostname: null,
 			deploy: false,
+			...(input.dataPlace ? { dataPlace: input.dataPlace } : {}),
 		},
 		app.extraFiles,
 	);
@@ -378,7 +379,7 @@ async function removeAll(
 		});
 		// Waited for, so that the name is free again when the owner reads the error.
 		if ((await finished(d.jobs, jobId)).state === "succeeded") {
-			await d.stacks.finalizeDelete(name);
+			await d.stacks.finalizeDelete(name, jobId);
 			if (stackId) d.clearBackup?.(stackId);
 		}
 		d.audit("stack.delete", name);

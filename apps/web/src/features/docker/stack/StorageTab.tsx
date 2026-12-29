@@ -1,5 +1,5 @@
 import type { DockerVolume, MountView, StackDetail } from "@neo/shared";
-import { stackItemId } from "@neo/shared";
+import { DATA_DISKS_ROOT, stackItemId } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
@@ -15,6 +15,8 @@ import { RetryButton } from "@/components/ui/retry-button";
 import { Table, Tile } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
 import { ItemSummary } from "@/features/backups/summary/ItemSummary";
+import { DataCard } from "@/features/docker/data/DataCard";
+import { useStackData } from "@/features/docker/data/queries";
 import {
 	formatSize,
 	formatVolumeSize,
@@ -26,6 +28,7 @@ import { VolumeBrowserDialog } from "@/features/docker/lists/VolumeBrowserDialog
 import {
 	refreshVolumes,
 	stackDetailKey,
+	stackStorageKey,
 	useDockerFeatures,
 } from "@/features/docker/queries";
 import { AddMountDialog } from "@/features/docker/stack/AddMountDialog";
@@ -38,16 +41,14 @@ import { copyText } from "@/lib/hooks";
 import { useHostInfo } from "@/lib/host";
 import { trpcClient } from "@/lib/trpc";
 
-const storageKey = (name: string) => ["docker", "storage", name] as const;
-
 type MountState = {
 	kind: "ok" | "info" | "warn" | "bad";
 	label: string;
 	sub?: string;
 };
 
-/** What the Check column says about a bind or NAS mount. */
-export function mountState(m: MountView): MountState {
+/** What the Check column says about a bind or NAS mount; `diskAway`: the stack waits for its data disk. */
+export function mountState(m: MountView, diskAway = false): MountState {
 	if (m.nas && !m.nas.mounted)
 		return {
 			kind: "bad",
@@ -61,6 +62,13 @@ export function mountState(m: MountView): MountState {
 			kind: "info",
 			label: "Created on deploy",
 			sub: "inside the project folder",
+		};
+	// its folder is on the disk: one made in the empty place would only hide that
+	if (diskAway && m.source?.startsWith(`${DATA_DISKS_ROOT}/`))
+		return {
+			kind: "info",
+			label: "Disk not connected",
+			sub: "the folder is on it",
 		};
 	return {
 		kind: "warn",
@@ -108,7 +116,7 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 	const queryClient = useQueryClient();
 	const timeZone = useHostInfo().data?.timeZone;
 	const storage = useQuery({
-		queryKey: storageKey(stack.name),
+		queryKey: stackStorageKey(stack.name),
 		queryFn: () => trpcClient.stacks.storage.list.query({ name: stack.name }),
 	});
 	const backup = useQuery({
@@ -118,6 +126,10 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 		enabled: features.backups,
 		retry: false,
 	});
+	const data = useStackData(
+		stack.name,
+		!stack.box || stack.box === "local",
+	).data;
 	const [adding, setAdding] = useState(false);
 	const [editing, setEditing] = useState<MountView | null>(null);
 	const [browsing, setBrowsing] = useState<string | null>(null);
@@ -126,7 +138,9 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 	const [redeploy, setRedeploy] = useState(false);
 
 	const refresh = () => {
-		void queryClient.invalidateQueries({ queryKey: storageKey(stack.name) });
+		void queryClient.invalidateQueries({
+			queryKey: stackStorageKey(stack.name),
+		});
 		void queryClient.invalidateQueries({
 			queryKey: stackDetailKey(stack.name),
 		});
@@ -161,9 +175,22 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 	if (!storage.data) {
 		return <Skeleton kind="rows" lines={3} />;
 	}
-	const volumes = storage.data.volumes;
+	// an old copy of the app's data is on the card above, not among what the app uses
+	const volumes = storage.data.volumes.filter(
+		(v) => !v.data || v.data.state === "used",
+	);
+	/** The data this mount of the compose file has elsewhere now, by neod's override. */
+	const movedTo = (m: MountView) =>
+		data?.items.find(
+			(i) =>
+				!i.home &&
+				i.uses.some((u) => u.service === m.service && u.target === m.target),
+		);
 	const mounts = storage.data.mounts.filter(
-		(m) => m.kind !== "volume" && m.kind !== "nfs-volume",
+		(m) =>
+			m.kind !== "volume" &&
+			m.kind !== "nfs-volume" &&
+			movedTo(m) === undefined,
 	);
 	const hidden = (m: MountView) => (m.kind === "nas" ? !features.nas : false);
 	const binds = mounts.filter((m) => !hidden(m));
@@ -171,9 +198,13 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 		storage.data.mounts.find(
 			(m) =>
 				(m.kind === "volume" || m.kind === "nfs-volume") && m.source === v.name,
+		) ??
+		storage.data.mounts.find(
+			(m) => v.data !== undefined && movedTo(m)?.name === v.data.name,
 		);
+	const diskAway = stack.state === "waiting-disk";
 	const bad = binds
-		.map((m) => ({ m, s: mountState(m) }))
+		.map((m) => ({ m, s: mountState(m, diskAway) }))
 		.filter((x) => x.s.kind === "warn" || x.s.kind === "bad");
 	const total = volumes.reduce((n, v) => n + (v.sizeBytes ?? 0), 0);
 	const backupOf = (v: DockerVolume) =>
@@ -254,6 +285,14 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 					</Banner>
 				</div>
 			) : null}
+			{diskAway ? (
+				<div className="mb12 dkr-ban">
+					<Banner kind="warn" title="Waiting for a disk">
+						A folder of this stack is on a data disk that is not connected. The
+						stack starts when the disk is back.
+					</Banner>
+				</div>
+			) : null}
 			{stack.state === "waiting-nas" ? (
 				<div className="mb12 dkr-ban">
 					<Banner kind="warn" title="Waiting for the NAS">
@@ -274,6 +313,7 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 					</Banner>
 				</div>
 			))}
+			<DataCard stack={stack} />
 			<Section
 				title="Named volumes"
 				count={volumes.length}
@@ -319,8 +359,9 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 								<div className="cell-name">
 									<Tile icon="database" />
 									<div className="name-2">
-										<b className="mono">{v.name}</b>
+										<b className="mono">{v.data?.name ?? v.name}</b>
 										<span>
+											{v.data ? `on ${v.data.placeName} · ` : ""}
 											{mountOfVolume(v)?.origin === "neo"
 												? "added in neod"
 												: "compose"}
@@ -414,12 +455,13 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 								<Tile icon="database" />
 								<div className="name-2">
 									<b className="mono" style={{ fontSize: 13 }}>
-										{v.name}
+										{v.data?.name ?? v.name}
 									</b>
 									<span className="mono">
 										{mountOfVolume(v)?.target ?? "-"}
 									</span>
 									<span>
+										{v.data ? `on ${v.data.placeName} · ` : ""}
 										{formatVolumeSize(v.sizeBytes)}
 										{features.backups
 											? backupOf(v)
@@ -511,7 +553,7 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 							label: "Check",
 							width: "170px",
 							render: (m) => {
-								const s = mountState(m);
+								const s = mountState(m, diskAway);
 								return (
 									<span className={`dkr-chk is-${s.kind}`}>
 										<Icon name={CHECK_ICON[s.kind]} size="sm" />
@@ -538,7 +580,7 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 				<div className="card tbl-card">
 					<div className="list">
 						{binds.map((m) => {
-							const s = mountState(m);
+							const s = mountState(m, diskAway);
 							return (
 								<div className="lrow" key={rowKey(m)}>
 									<Tile icon={m.kind === "nas" ? "hard-drive" : "folder"} />

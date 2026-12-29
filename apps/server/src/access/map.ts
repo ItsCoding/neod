@@ -109,6 +109,10 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 	["disk.drive", "settings"],
 	// Erasing the old system disk after a move is a change of a drive too.
 	["disk.systemMove", "settings"],
+	// Data disks: which disks neod connects and keeps things on.
+	["disk.data", "settings"],
+	// Which disk Docker's images are on.
+	["disk.docker", "settings"],
 	["jobs", "activity"],
 	// Cancelling goes by the level of the job's own app, which only the procedure knows (`access/jobs.ts`).
 	["jobs.cancel", "open"],

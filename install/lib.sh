@@ -40,6 +40,239 @@ power_button_remove() {
 	systemctl kill -s HUP systemd-logind 2>/dev/null || true
 	return 0
 }
+
+# Whether something is mounted at a slot folder, read from the mount table (field 5 of /proc/self/mountinfo) and not from the
+# folder: a disk that was pulled out answers every question about its folder with an error. A table that cannot be read counts as
+# mounted. NEO_MOUNTINFO is for tests.
+data_disk_mounted() {
+	local found=0
+	awk -v p="$1" '$5 == p { found = 1 } END { exit !found }' "${NEO_MOUNTINFO:-/proc/self/mountinfo}" 2>/dev/null || found=$?
+	[ "$found" -ne 1 ]
+}
+
+# The opened volume of an encrypted data disk, asked of the kernel: data_disk_volume <slot> <volume id>. Prints "none" (nothing is
+# open under its name), "ours", "gone" (ours, and the disk under it was pulled out) or "other" (another one has the name: it is
+# never closed). NEO_SYS_DEV_BLOCK is for tests.
+data_disk_volume() {
+	local number sys="${NEO_SYS_DEV_BLOCK:-/sys/dev/block}" under
+	number="$(stat -Lc '%Hr:%Lr' -- "/dev/mapper/neo-$1" 2>/dev/null)" || {
+		echo none
+		return 0
+	}
+	if [ "$(cat "$sys/$number/dm/uuid" 2>/dev/null)" != "CRYPT-LUKS2-${2//-/}-neo-$1" ]; then
+		echo other
+		return 0
+	fi
+	for under in "$sys/$number"/slaves/*/dev; do
+		[ ! -e "$under" ] || {
+			echo ours
+			return 0
+		}
+	done
+	echo gone
+}
+
+# What lies on top at a slot folder, by the mount table: data_disk_top <slot folder> <device the unit mounts>. Prints "none", "ours"
+# (the disk the unit names, with nothing else under it), "ours-over" (that disk on something else), "gone" (a disk the kernel
+# no longer has) or "other", which is also what counts when it cannot be told. The helper has the same rule
+# (apps/server/src/helper/data-disks.ts). NEO_SYS_DEV_BLOCK is for tests.
+data_disk_top() {
+	local found device top one
+	local -a stack
+	found="$(awk -v p="$1" '
+		index($5, p "/") == 1 { inside = 1 }
+		$5 == p { stack = stack " " $3 }
+		END { print inside ? "inside" : stack }' "${NEO_MOUNTINFO:-/proc/self/mountinfo}" 2>/dev/null)" || {
+		echo other
+		return 0
+	}
+	read -r -a stack <<<"$found"
+	if [ "${#stack[@]}" -eq 0 ]; then
+		echo none
+		return 0
+	fi
+	top="${stack[-1]}"
+	device="$(stat -Lc '%Hr:%Lr' -- "$2" 2>/dev/null)" || device=""
+	if [ "$top" = inside ]; then
+		echo other
+	elif [ "$top" = "$device" ]; then
+		for one in "${stack[@]}"; do
+			[ "$one" = "$device" ] || {
+				echo ours-over
+				return 0
+			}
+		done
+		echo ours
+	elif [[ "$top" != 0:* ]] && [ ! -e "${NEO_SYS_DEV_BLOCK:-/sys/dev/block}/$top" ]; then
+		echo gone
+	else
+		echo other
+	fi
+}
+
+# Docker's store on a data disk (install/docker/neo-docker-store.sh), for uninstall.sh: docker_store_remove <slot root> <unit folder>, before
+# data_disks_remove. Docker is stopped, the bind taken off, the unit and its drop-ins go. No file on the disk is touched, and the message says where
+# the images are: from then on Docker would start with an empty store.
+docker_store_remove() {
+	local root="$1" units="$2" unit="$2/neo-docker-store.service" drop slot dir
+	[ -f "$unit" ] && [ ! -L "$unit" ] && [ "$(head -n 1 "$unit")" = "# written by neo-helper" ] || return 0
+	slot="$(sed -n 's/^ExecStart=[^ ]* up \(disk[1-8]\) .*/\1/p' "$unit")"
+	dir="$root/$slot/neod/docker/containerd"
+	if ! systemctl stop docker.socket docker.service containerd.service neo-docker-store.service; then
+		log "docker: Docker could not be stopped, so its store stays where it is: $dir, with the unit $unit. Stop Docker and run this again"
+		return 0
+	fi
+	for drop in "$units"/{docker.service,docker.socket,containerd.service}.d; do
+		if [ -f "$drop/60-neo-docker-store.conf" ]; then
+			rm -f -- "$drop/60-neo-docker-store.conf"
+			rmdir -- "$drop" 2>/dev/null || true
+		fi
+	done
+	rm -f -- "$unit"
+	systemctl daemon-reload
+	log "docker: Docker is stopped. Its images, layers and containers stay on the data disk, in $dir"
+	log "docker: started now it has no images (volumes and stacks are not affected). To keep them, mount the disk and copy them back while Docker is stopped: rsync -aHAXS <disk>/neod/docker/containerd/ /var/lib/containerd/"
+}
+
+# The place (disk1 to disk8) of the data disk Docker's store is on, when that disk is not connected or does not work (after errors it is still mounted,
+# but read only, shut down or not readable): Docker cannot run then, and nothing is wrong with it. Fails in every other case.
+# docker_store_away [unit folder] [slot root]
+docker_store_away() {
+	local units="${1:-$NEO_SYSTEMD_DIR}" root="${2:-${NEO_DATA_DISKS_ROOT:-/srv/disks}}" slot options
+	[ -f "$units/containerd.service.d/60-neo-docker-store.conf" ] || return 1
+	slot="$(sed -n 's/^ExecStart=[^ ]* up \(disk[1-8]\) .*/\1/p' "$units/neo-docker-store.service" 2>/dev/null)" || return 1
+	[ -n "$slot" ] || return 1
+	if mountpoint -q "$root/$slot"; then
+		options="$(findmnt -nro OPTIONS "$root/$slot" 2>/dev/null | tail -n 1)" || options=""
+		if ! [[ ",$options," =~ ,(ro|emergency_ro|shutdown), ]] &&
+			[ -n "$(timeout -k 5 20 ls -A -- "$root/$slot/neod/docker/containerd" 2>/dev/null)" ]; then
+			return 1
+		fi
+	fi
+	printf '%s' "$slot"
+}
+
+# Data disks (Disk > Drives), for uninstall.sh: data_disks_remove <slot root> <unit folder>. Each mount unit neod wrote is stopped,
+# and only when its disk is unmounted are the unit and its drop-in removed, then the empty slot folders
+# (tools/data-disk-folders.sh). An encrypted disk is closed too, and its keys stay (NEO_DISK_KEYS): without them only its recovery
+# key opens it. Nothing on a disk is read, changed or removed. A disk that cannot be unmounted is left as it is,
+# with a sentence that says how to finish.
+data_disks_remove() {
+	local root="$1" units="$2" unit name slot dir uuid volume what open top drop finish stopped removed=0 locked=0
+	local -a drops
+	if [ -n "$(systemctl list-units --no-legend --state=active,activating 'neo-drive-*' 2>/dev/null)" ]; then
+		log "drives: a drive is still being worked on (neo-drive-*); that finishes on its own"
+	fi
+	for unit in "$units"/srv-disks-disk[1-8].mount; do
+		[ -f "$unit" ] && [ ! -L "$unit" ] || continue
+		[ "$(head -n 1 "$unit")" = "# written by neo-helper" ] || continue
+		name="${unit##*/}"
+		slot="${name#srv-disks-}"
+		slot="${slot%.mount}"
+		dir="$root/$slot"
+		drop="" volume="" open="" drops=()
+		uuid="$(sed -n 's|^What=/dev/disk/by-uuid/||p' "$unit")"
+		what="/dev/disk/by-uuid/$uuid"
+		if grep -qx "What=/dev/mapper/neo-$slot" "$unit"; then
+			# an encrypted disk: its partition shows the id of the volume, and a unit of its own opens that
+			volume="$(sed -n 's|^# encrypted volume ||p' "$unit")"
+			uuid="$volume"
+			what="/dev/mapper/neo-$slot"
+			open="neo-data-disk-open@$slot.service"
+			drops+=("$units/dev-mapper-neo\\x2d$slot.device.d")
+		fi
+		if [[ "$uuid" =~ ^[0-9a-f-]{36}$ ]]; then
+			# systemd writes "-" in a device path as \x2d
+			drop="$units/dev-disk-by\\x2duuid-${uuid//-/\\x2d}.device.d"
+			drops+=("$drop")
+		fi
+		# Each step only after the one before it worked. (The single quotes stand inside double ones: $drop is filled in.)
+		# shellcheck disable=SC2016
+		finish="systemctl disable --now $name && rm '$unit'${drop:+ '$drop/50-neo-timeout.conf' && rmdir --ignore-fail-on-non-empty '$drop'} && systemctl daemon-reload && chattr -i '$dir' && rmdir '$dir'"
+		if [ -n "$open" ]; then
+			finish="systemctl stop $open && $finish && rm -r '$units/$open' '${drops[0]}'"
+			if [ "$(data_disk_volume "$slot" "$volume")" = other ]; then
+				log "data disks: something else is open as /dev/mapper/neo-$slot, so neod left it and the place $dir. Close it, then: $finish"
+				continue
+			fi
+		fi
+		# Only neod's disk and a disk that is gone are taken off. Mounts lie on each other: looked at again after each.
+		stopped=0
+		for _ in 1 2 3 4 5 6 7 8; do
+			top="$(data_disk_top "$dir" "$what")"
+			# the volume of a disk that was pulled out is still there, with nothing under it
+			if [ "$top" = ours ] && [ -n "$open" ] && [ "$(data_disk_volume "$slot" "$volume")" = gone ]; then top=gone; fi
+			case "$top" in
+			ours)
+				systemctl stop "$name" >/dev/null 2>&1 || break
+				stopped=1
+				;;
+			# not a stop of the unit: that goes on to what lies under the top
+			ours-over) umount -- "$dir" 2>/dev/null || break ;;
+			gone) umount -l -- "$dir" 2>/dev/null || break ;;
+			*) break ;;
+			esac
+		done
+		case "$(data_disk_top "$dir" "$what")" in
+		none) [ "$stopped" -eq 1 ] || systemctl stop "$name" >/dev/null 2>&1 || true ;;
+		other)
+			log "data disks: something else is mounted at $dir, so neod left it. Look with: findmnt -R '$dir'. Unmount it, then: $finish"
+			continue
+			;;
+		*)
+			log "data disks: $dir is still mounted (something is using it), so the disk was left as it is. Close what uses it, then: $finish"
+			continue
+			;;
+		esac
+		if [ -n "$open" ]; then
+			systemctl stop "$open" >/dev/null 2>&1 || true
+			# one that was not opened by its unit
+			if [ "$(data_disk_volume "$slot" "$volume")" != none ] && ! cryptsetup close -- "neo-$slot" >/dev/null 2>&1; then
+				log "data disks: the encrypted disk of $dir is still open (something is using it), so it was left as it is. Close what uses it, then: $finish"
+				continue
+			fi
+			locked=1
+		fi
+		systemctl disable --quiet "$name" >/dev/null 2>&1 || true
+		for drop in ${drops[@]+"${drops[@]}"}; do
+			rm -f -- "$drop/50-neo-timeout.conf"
+			rmdir -- "$drop" 2>/dev/null || true
+		done
+		if [ -n "$open" ]; then rm -f -- "$units/$open"; fi
+		rm -f -- "$unit"
+		removed=1
+	done
+	if [ -d "$root" ] && [ ! -L "$root" ]; then
+		{ unshare --mount --propagation private -- bash "${BASH_SOURCE[0]%/*}/tools/data-disk-folders.sh" remove "$root" "$units" 2>&1 ||
+			echo "the folders below $root could not all be removed"; } |
+			while read -r name; do log "data disks: $name"; done
+		rmdir -- "$root" 2>/dev/null || true
+	fi
+	if [ "$removed" -eq 1 ]; then
+		systemctl daemon-reload
+		log "data disks: neod's mounts are removed; the files on the disks stay"
+	fi
+	if [ "$locked" -eq 1 ]; then
+		log "data disks: an encrypted disk was closed. Its keys stay in $NEO_DISK_KEYS until you remove them: without them only its recovery key opens it"
+	fi
+}
+
+# The keys of encrypted data disks (apps/server/src/helper/disk-key-child.ts), root's alone.
+NEO_DISK_KEYS=/etc/neo/disk-keys
+# /etc/neo, for `uninstall.sh --purge-data`: neo_etc_remove <folder>. All of it but the keys of encrypted data disks: those disks
+# are not neod's to give up, and what is on them is gone with the keys when nobody kept the recovery key.
+neo_etc_remove() {
+	# its folders stay when the last key is gone, so files are looked for
+	if [ -d "$1/disk-keys" ] && [ ! -L "$1/disk-keys" ] && [ -n "$(find "$1/disk-keys" ! -type d -print -quit)" ]; then
+		find "$1" -mindepth 1 -maxdepth 1 ! -name disk-keys -exec rm -rf -- {} +
+		chown root:root "$1"
+		chmod 0700 "$1"
+		log "$1/disk-keys stays: the keys of your encrypted data disks. Remove it by hand when you do not need those disks, or have their recovery keys"
+		return 0
+	fi
+	rm -rf -- "$1"
+}
+
 # The file browser (stage 73): the sockets of the two file services, and the drop-in that names the login user.
 NEO_FILES_RUN=/run/neo-files
 # neo Drop (stage 74): the group that may open the internal socket, the runtime folder, the local Drop folders, and the mount points

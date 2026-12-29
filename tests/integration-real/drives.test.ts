@@ -2,14 +2,12 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Duplex } from "node:stream";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createRealHelper } from "../../packages/host/src/helper-client.js";
-import type { HelperClient } from "../../packages/host/src/ports.js";
 import {
 	DriveList,
 	driveLayoutDigest,
 } from "../../packages/shared/src/drives.js";
+import { helperAs, NODE, RELAY, SOCKET } from "./helper-relay.js";
 import {
 	container,
 	install,
@@ -28,24 +26,6 @@ import {
 // host with a real root disk, LVM, RAID, LUKS or USB (the mock host and the fixtures of apps/server/src/helper/drives.test.ts
 // cover the parsing; the NUC has the real thing).
 const remote = `/var/tmp/neo-drives-test-${process.pid}`;
-const NODE = "/opt/neo/node/bin/node";
-const SOCKET = "/run/neo-helper/helper.sock";
-const RELAY = `const s=require("net").connect(process.argv[1]);s.on("error",()=>process.exit(3));process.stdin.pipe(s);s.pipe(process.stdout);s.on("close",()=>process.exit(0));`;
-
-/** A duplex stream wired to the helper's socket by a process in the container running as `user`. */
-const relayAs = (user: string) => (): Duplex => {
-	const child = spawn(
-		"docker",
-		["exec", "-i", "-u", user, container, NODE, "-e", RELAY, SOCKET],
-		{ stdio: ["pipe", "pipe", "ignore"] },
-	);
-	const stream = Duplex.from({ readable: child.stdout, writable: child.stdin });
-	stream.on("close", () => child.kill());
-	return stream;
-};
-
-const helperAs = (user: string, timeoutMs = 30_000): HelperClient =>
-	createRealHelper({ connect: relayAs(user), timeoutMs });
 
 describe.skipIf(skipRealHost)("disk.drives on the dev target", () => {
 	let work = "";
@@ -178,34 +158,37 @@ describe.skipIf(skipRealHost)("disk.drives on the dev target", () => {
 
 	// ---- the operations (D2) ---------------------------------------------------------------------------------------------
 	// A loop device on a sparse file stands in for a drive. It counts as one (removable, free of the system rule) only while the
-	// root-owned file /etc/neo/drives-allow-loop exists: the test aid of the helper, absent on a real install. The container has no
-	// udev, so the device nodes of new partitions are made by `keepNodes` (the kernel knows the partitions; only /dev lacks them).
+	// root-owned file /etc/neo/drives-allow-loop exists: the test aid of the helper, absent on a real install. The container has
+	// udev (libvirt brings it) but no devtmpfs, so the device nodes of new partitions are made by `keepNodes` (the kernel knows
+	// the partitions; only /dev lacks them).
 	// Every program runs where the helper runs it on a real host: in a transient unit outside its sandbox.
 	describe("drive operations on a loop device", () => {
 		const ALLOW = "/etc/neo/drives-allow-loop";
 		const IMAGE = `/var/tmp/neo-drives-ops-${process.pid}.img`;
 		let loop = "";
 		let loopName = "";
-		let pump: ReturnType<typeof setInterval> | undefined;
+		const NODES_UNIT = `neo-drives-nodes-${process.pid}`;
 
 		/**
-		 * Keeps the /dev node of every partition of the loop device as the kernel has it (no udev here): makes a missing one, and
-		 * replaces one with old numbers (a second read of the table gives the partitions new minor numbers; the node stays).
+		 * Keeps the /dev node of every partition of the loop device as the kernel has it (udev makes none): makes a missing one, and
+		 * replaces one with old numbers (a second read of the table gives the partitions new minor numbers; the node stays). It runs in
+		 * the target and looks all the time: the helper reads the table again itself, right before it writes to a partition.
 		 */
-		const makeNodes = () => {
-			if (loopName === "") return;
-			run([
+		const keepNodes = () => {
+			ok([
+				"systemd-run",
+				"--quiet",
+				"--collect",
+				// the loop's own variables, not systemd's
+				"--expand-environment=no",
+				`--unit=${NODES_UNIT}`,
 				"bash",
 				"-c",
-				`for d in /sys/block/${loopName}/${loopName}p*; do [ -e "$d/dev" ] || continue; n=$(basename "$d"); want=$(cat "$d/dev"); if [ -e "/dev/$n" ] && [ "$(stat -c %Hr:%Lr "/dev/$n")" != "$want" ]; then rm -f "/dev/$n"; fi; [ -e "/dev/$n" ] || mknod "/dev/$n" b "$(cut -d: -f1 <<<"$want")" "$(cut -d: -f2 <<<"$want")"; done`,
+				`while sleep 0.01; do for d in /sys/block/${loopName}/${loopName}p*; do [ -e "$d/dev" ] || continue; n="\${d##*/}"; read -r want <"$d/dev" || continue; if [ -e "/dev/$n" ] && [ "$(stat -c %Hr:%Lr "/dev/$n")" != "$want" ]; then rm -f "/dev/$n"; fi; [ -e "/dev/$n" ] || mknod "/dev/$n" b "\${want%:*}" "\${want#*:}"; done; done`,
 			]);
 		};
-		const keepNodes = () => {
-			pump = setInterval(makeNodes, 700);
-		};
 		const stopNodes = () => {
-			if (pump) clearInterval(pump);
-			pump = undefined;
+			run(["systemctl", "stop", `${NODES_UNIT}.service`]);
 		};
 
 		const helper = () => helperAs("neo", 180_000);
@@ -232,6 +215,7 @@ describe.skipIf(skipRealHost)("disk.drives on the dev target", () => {
 			ok(["truncate", "-s", "256M", IMAGE]);
 			loop = ok(["losetup", "-P", "--find", "--show", IMAGE]).trim();
 			loopName = loop.replace("/dev/", "");
+			keepNodes();
 			sh(`install -m 0644 -o root -g root /dev/null ${ALLOW}`);
 		}, 60_000);
 
@@ -349,21 +333,15 @@ describe.skipIf(skipRealHost)("disk.drives on the dev target", () => {
 
 		it("partitions into two, formats each, mounts, writes, unmounts and ejects", async () => {
 			const drive = await mine();
-			keepNodes();
-			let made: Awaited<ReturnType<ReturnType<typeof helper>["call"]>>;
-			try {
-				made = await helper().call("drive.partition", {
-					driveId: drive.id,
-					expect: await digest(drive.id),
-					table: "gpt",
-					parts: [
-						{ sizeBytes: 100 * 1024 * 1024, fs: "ext4", label: "files" },
-						{ sizeBytes: "rest", fs: "vfat", label: "share" },
-					],
-				});
-			} finally {
-				stopNodes();
-			}
+			const made = await helper().call("drive.partition", {
+				driveId: drive.id,
+				expect: await digest(drive.id),
+				table: "gpt",
+				parts: [
+					{ sizeBytes: 100 * 1024 * 1024, fs: "ext4", label: "files" },
+					{ sizeBytes: "rest", fs: "vfat", label: "share" },
+				],
+			});
 			const parts = (made as { partitions: { path: string }[] }).partitions;
 			expect(parts.map((p) => p.path)).toEqual([`${loop}p1`, `${loop}p2`]);
 			// what is on the device now, read by the kernel and blkid, not by neo
@@ -380,8 +358,8 @@ describe.skipIf(skipRealHost)("disk.drives on the dev target", () => {
 			);
 			const after = await mine();
 			expect(after.table).toBe("gpt");
-			// fsType and label of the listing come from udev data, which this container does not have;
-			// the signatures themselves were checked with blkid above
+			// fsType and label of the listing come from udev's data, which knows nothing of a partition that had no node when udev
+			// was told of it; the signatures themselves were checked with blkid above
 			expect(after.partitions.map((p) => p.path)).toEqual([
 				`${loop}p1`,
 				`${loop}p2`,

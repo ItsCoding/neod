@@ -102,7 +102,11 @@ function context(): Context {
 		list,
 		record: () => {},
 		originals: { get: () => null },
-		driver: { deleteMachine: async (n: string) => void deleted.push(n) },
+		places: { readyFor: async () => {} },
+		driver: {
+			get: async () => null,
+			deleteMachine: async (n: string) => void deleted.push(n),
+		},
 		run: async (
 			_n: string,
 			_op: string,

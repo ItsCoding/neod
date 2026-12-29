@@ -167,9 +167,15 @@ async function audited<T>(
 async function sidebar(ctx: Context, service: FilesService, base: FilesHome) {
 	const favorites = readFavorites(ctx.deps.db, base.home);
 	const shares = ctx.services.storage?.known() ?? null;
+	// a helper that does not answer hides the disks, not the rest of the sidebar
+	const disks = await ctx.services.disk?.data?.list().then(
+		(found) => found.disks,
+		() => [],
+	);
 	const { places, areas } = await sidebarPlaces(base, {
 		layout: readLayout(ctx.deps.db, hostname),
 		shares,
+		...(disks ? { disks } : {}),
 		favorites,
 		resolve: (paths) => service.resolve(paths),
 		stat: (path) => service.stat(path),

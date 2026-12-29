@@ -8,6 +8,7 @@ import {
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
+import { durably } from "../db/durably.js";
 import type { Db } from "../db/open.js";
 import { machineOriginal, setting } from "../db/schema.js";
 
@@ -193,24 +194,6 @@ export class OriginalStore {
 		return this.acting.has(uuid);
 	}
 
-	/**
-	 * Runs one write with `synchronous = FULL`: the database is in WAL mode with `NORMAL` (a commit may be lost to a power cut until the
-	 * next checkpoint), and the facts the row holds (the definition of a machine that is about to leave its box, where the copy stands)
-	 * must be on disk before anything depends on them. Only these writes pay for the sync; the setting of the database is not changed.
-	 * One connection and a synchronous driver: nothing else runs on it while this does.
-	 */
-	private durably<T>(write: () => T): T {
-		const client = this.db.$client;
-		const before = client.pragma("synchronous", { simple: true });
-		if (before === 2 || before === 3) return write();
-		client.pragma("synchronous = FULL");
-		try {
-			return write();
-		} finally {
-			client.pragma(`synchronous = ${before}`);
-		}
-	}
-
 	/** Writes the row of a move that starts. The name and the UUID are free (CONFLICT when a kept original has them). */
 	begin(
 		row: Omit<
@@ -236,7 +219,7 @@ export class OriginalStore {
 			...row,
 			movedAt: this.clock(),
 		};
-		this.durably(() =>
+		durably(this.db, () =>
 			this.db
 				.insert(machineOriginal)
 				.values({
@@ -276,7 +259,7 @@ export class OriginalStore {
 			>
 		>,
 	): void {
-		this.durably(() =>
+		durably(this.db, () =>
 			this.db
 				.update(machineOriginal)
 				.set({
@@ -323,7 +306,7 @@ export class OriginalStore {
 	}
 
 	remove(uuid: string): void {
-		this.durably(() =>
+		durably(this.db, () =>
 			this.db
 				.delete(machineOriginal)
 				.where(eq(machineOriginal.uuid, uuid))
@@ -410,7 +393,7 @@ export class OriginalStore {
 
 	private writeSetting(key: string, value: unknown): void {
 		const at = this.clock();
-		this.durably(() =>
+		durably(this.db, () =>
 			this.db
 				.insert(setting)
 				.values({ key, value, updatedAt: at })

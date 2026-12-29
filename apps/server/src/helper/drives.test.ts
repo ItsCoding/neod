@@ -1347,3 +1347,77 @@ describe("reading the host: the move record and the encryption progress", () => 
 		expect(withBoth.reencrypt?.state).toBe("running");
 	});
 });
+
+describe("the rule for pools and machine disks", () => {
+	const disk = (kname: string, fstype: string, uuid = `id-${kname}`): N =>
+		dev({
+			kname,
+			"maj:min": `8:${kname.charCodeAt(2)}`,
+			type: "disk",
+			size: 1000 * GIB,
+			tran: "sata",
+			serial: `S-${kname}`,
+			pttype: "gpt",
+			children: [
+				part(`${kname}1`, `9:${kname.charCodeAt(2)}`, {
+					size: 900 * GIB,
+					partn: 1,
+					start: 2048,
+					fstype,
+					uuid,
+				}),
+			],
+		});
+	const read = (devices: N[], over: Partial<RawHost> = {}) =>
+		analyse({
+			...host({ lsblk: [nvme(), ...devices], mounts: NVME_MOUNTS }),
+			...over,
+		}).list.drives;
+	const clear = "Clear it elsewhere first, then neod can use it.";
+
+	it.each([
+		["zfs_member", "A ZFS disk, alone or part of a pool."],
+		["ceph_bluestore", "A disk of a Ceph cluster."],
+		["bcache", "A bcache disk."],
+		["drbd", "A DRBD disk."],
+		["bcachefs", "A bcachefs disk, alone or part of a pool."],
+		["stratis", "A Stratis disk."],
+	])("says what a drive with a %s signature holds", (type, what) => {
+		const sdb = find(read([disk("sdb", type)]), "/dev/sdb");
+		expect(sdb.use).toContain("pool");
+		expect(sdb.lockedReason).toBe(`${what} ${clear}`);
+	});
+
+	it("locks the drives that carry one btrfs together, and not a btrfs on its own", () => {
+		const two = read([
+			disk("sdb", "btrfs", "same"),
+			disk("sdc", "btrfs", "same"),
+		]);
+		for (const path of ["/dev/sdb", "/dev/sdc"])
+			expect(find(two, path).lockedReason).toBe(
+				`A disk of a btrfs file system over several disks. ${clear}`,
+			);
+		const one = read([disk("sdb", "btrfs")]);
+		expect(find(one, "/dev/sdb").changeable).toBe(true);
+	});
+
+	it("locks a drive or partition that a virtual machine has", () => {
+		for (const named of ["/dev/sdb", "/dev/sdb1"]) {
+			const drives = read([disk("sdb", "ext4"), disk("sdc", "ext4")], {
+				machineDisks: [named],
+			});
+			expect(find(drives, "/dev/sdb").lockedReason).toBe(
+				"A virtual machine uses this disk",
+			);
+			expect(find(drives, "/dev/sdc").changeable).toBe(true);
+		}
+	});
+
+	it("locks every drive while it cannot tell which disks the machines use", () => {
+		const drives = read([disk("sdb", "ext4")], { machineDisks: null });
+		expect(find(drives, "/dev/sdb").lockedReason).toBe(
+			"neod cannot tell which disks the virtual machines use",
+		);
+		expect(find(drives, "/dev/nvme0n1").lockedReason).toBe("Holds the system");
+	});
+});

@@ -50,6 +50,8 @@ import type { ServiceGrants } from "./desktop/grants.js";
 import type { DesktopServices } from "./desktop/service.js";
 import type { WallpaperStore } from "./desktop/wallpaper.js";
 import type { DiskAttention } from "./disk/attention.js";
+import type { DataDisks } from "./disk/data-disks/service.js";
+import type { DockerStore } from "./disk/docker-store/service.js";
 import type { DriveHealthService } from "./disk/health/service.js";
 import type { DiskOwners } from "./disk/owners.js";
 import type { DiskService } from "./disk/service.js";
@@ -82,6 +84,7 @@ import type { NasRules, NasService } from "./iso/nas.js";
 import type { UploadStore } from "./iso/upload.js";
 import type { JobService } from "./jobs/service.js";
 import type { LanOptions, LanParts } from "./lan/wire.js";
+import type { DiskMoves } from "./machines/disk-move.js";
 import type { MachineEventLog } from "./machines/event-log.js";
 import type { DiskGuard } from "./machines/guard.js";
 import type { Moves } from "./machines/move-wiring.js";
@@ -100,6 +103,7 @@ import type { PrebootHost } from "./preboot-host/service.js";
 import type { Publishing } from "./publishing/service.js";
 import type { SpeedtestOptions, SpeedtestParts } from "./speedtest/wire.js";
 import type { SshServerService } from "./ssh-servers/service.js";
+import type { StackData } from "./stacks/data/service.js";
 import type { StackMounts } from "./stacks/mounts.js";
 import type { NasStorage } from "./stacks/nas.js";
 import type { StackService } from "./stacks/service.js";
@@ -182,6 +186,10 @@ export interface AppServices {
 	machines?: MachineService;
 	/** Moving a machine to the other box (start deps and the recovery); present with `machines` and the boxes. */
 	moves?: Moves;
+	/** Moving one disk of a machine to another place of this server. */
+	diskMoves?: DiskMoves;
+	/** Where the data of the apps of this server lies. */
+	stackData?: StackData;
 	/** Chunked ISO uploads; present with `machines`. */
 	uploads?: UploadStore;
 	/** Where disk exports are made and kept, and where they are staged; present with `machines`. */
@@ -357,6 +365,10 @@ export interface DropParts {
 
 /** What the Disk app's router needs: the service, the scan store, the owner lookup and Home's items. */
 export interface DiskParts {
+	/** The data disks (`disk.data.*`). */
+	data: DataDisks;
+	/** Where Docker's images lie (`disk.docker.*`); only with Docker. */
+	dockerStore?: DockerStore;
 	service: DiskService;
 	store: DiskStore;
 	owners: Pick<DiskOwners, "of">;
@@ -439,6 +451,8 @@ export interface AppDeps {
 		 */
 		confined?: boolean;
 		runDir?: string;
+		/** The mock host: the folder its data disks are below, as it has no /srv/disks. */
+		mockDisks?: string;
 		/**
 		 * The unix socket of the internal API the public service (neo-drop-public) talks to (`NEO_DROP_API_SOCKET`, mode 0660). Without
 		 * it nothing listens: the mock host and the tests have no public service unless they start one.

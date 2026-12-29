@@ -6,7 +6,7 @@ import {
 	parseDomainXml,
 	type VmDriver,
 } from "@neo/host";
-import type { Stack } from "@neo/shared";
+import { DATA_SLOTS, type Stack, stackDataRoot } from "@neo/shared";
 import { looseDocuments, MAX_YAML } from "../stacks/compose-yaml.js";
 
 // Who uses a folder (docs/superpowers/specs/2026-11-26-disk-app-design.md, 4): Docker containers (their binds and named volumes,
@@ -221,6 +221,8 @@ export interface OwnerDeps {
 	docker?: Pick<DockerDriver, "containers">;
 	/** `/var/lib/docker`. */
 	dockerRoot: string;
+	/** The folders with Docker's images and layers: where they are, and what a move left behind. */
+	dockerStores?: () => readonly string[];
 	stacks?: {
 		list(): Promise<Pick<Stack, "name" | "lastDeploy">[]>;
 		/** `composeDir`: where the relative paths of the compose file start (a git stack's compose file folder); `projectDir` when absent. */
@@ -429,13 +431,23 @@ export async function collectOwnerSources(
 			owner: owner({ kind: "neo", stack, area, link }),
 		});
 	neo(deps.dockerRoot, DOCKER_AREA, OWNER_LINKS.docker);
-	for (const stack of stackList)
+	for (const folder of deps.dockerStores?.() ?? [])
+		neo(folder, "Docker images and build cache", OWNER_LINKS.docker);
+	for (const stack of stackList) {
 		neo(
 			posix.join(deps.stacksRoot, stack.name),
 			"Stack folder",
 			OWNER_LINKS.stack(stack.name),
 			stack.name,
 		);
+		for (const slot of DATA_SLOTS)
+			neo(
+				posix.join(stackDataRoot(slot), stack.name),
+				"App data",
+				OWNER_LINKS.stack(stack.name),
+				stack.name,
+			);
+	}
 	neo(deps.neo.dataDir, "neod's own data", OWNER_LINKS.maintenance);
 	if (deps.neo.backupCache)
 		neo(deps.neo.backupCache, "Backup cache", OWNER_LINKS.backups);

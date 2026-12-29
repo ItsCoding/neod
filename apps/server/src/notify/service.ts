@@ -64,6 +64,10 @@ export interface NotifyEvent {
 	body: string;
 	/** A path of this panel the notification opens. */
 	href: string;
+	/** Delivered on this channel alone. */
+	only?: NotificationChannel;
+	/** How long a condition that lasts waits for its reminder (default 24 hours). */
+	remindMs?: number;
 }
 
 export interface Delivery {
@@ -629,18 +633,27 @@ export class NotifyService {
 	 * Makes the messages match the conditions that are on now. A condition that is new is sent at once, one that lasts is sent again
 	 * after 24 hours, one that ended is forgotten (so the next time is new again). Runs one at a time.
 	 */
-	reconcile(active: NotifyEvent[]): Promise<void> {
-		const run = this.chain.then(() => this.reconcileNow(active));
+	reconcile(
+		active: NotifyEvent[],
+		/** The conditions of this watcher are the ones whose key starts so; the others are left as they are. */
+		opts: { prefix?: string } = {},
+	): Promise<void> {
+		const run = this.chain.then(() =>
+			this.reconcileNow(active, opts.prefix ?? ""),
+		);
 		this.chain = run.catch(() => undefined);
 		return run;
 	}
 
-	private async reconcileNow(active: NotifyEvent[]): Promise<void> {
+	private async reconcileNow(
+		active: NotifyEvent[],
+		prefix: string,
+	): Promise<void> {
 		const states = this.d.store.states();
 		const now = this.d.clock();
 		const keys = new Set(active.map((e) => e.key));
 		for (const key of states.keys())
-			if (!keys.has(key)) {
+			if (key.startsWith(prefix) && !keys.has(key)) {
 				this.d.store.deleteState(key);
 				this.retries.delete(key);
 			}
@@ -651,11 +664,12 @@ export class NotifyService {
 			if (!st) due = true;
 			else if (st.lastSentAt === null)
 				due = (this.retries.get(event.key)?.at ?? 0) <= now;
-			else due = now - st.lastSentAt >= NOTIFY_REMINDER_MS;
+			else due = now - st.lastSentAt >= (event.remindMs ?? NOTIFY_REMINDER_MS);
 			if (!st) this.d.store.setState(event.key, since, null);
 			if (!due) continue;
 			const result = await this.send(event, {
 				reminder: st?.lastSentAt != null,
+				...(event.only ? { only: event.only } : {}),
 			});
 			const nobodyGotIt = !result.idle && result.delivered === 0;
 			const tries = this.retries.get(event.key)?.n ?? 0;

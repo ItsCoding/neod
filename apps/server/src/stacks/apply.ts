@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -23,6 +23,7 @@ import { type Asking, silentForBuild } from "./answers.js";
 import { commitSet, type KillPoint } from "./apply-journal.js";
 import { buildReads, namedPaths, refusedBuildText } from "./build-reads.js";
 import { writeFileAtomic } from "./compose-file.js";
+import { dataVolumesOf, readyNamed, readyVolumes } from "./data/volumes.js";
 import { writeEnvFile } from "./envfile.js";
 import type { StackFiles } from "./files-snapshot.js";
 import { runHook } from "./hooks.js";
@@ -108,6 +109,12 @@ export interface ApplyEnv extends StepSink {
 	running?: { record(commit: string | null): void; swapped(): void };
 	/** Tests only: a point where the job is "killed" (it throws there; the files stay as they are). */
 	kill?: KillPoint;
+	/** With the action `up`: every container is made anew, and none is started. */
+	noStart?: boolean;
+	/** With the action `up`: only what `up` does before it starts anything. A container that is as it should be stays as it is. */
+	createOnly?: boolean;
+	/** Why the data disk of this Docker volume is not the one that is there now, or null: then nothing of the app starts. */
+	dataNotHere?: (volume: string) => string | null;
 	/** This is the unit of another box: only the deploy of an inline stack, and nothing that runs outside its containers. */
 	boxed?: boolean;
 }
@@ -237,6 +244,34 @@ export async function applyStack(
 	if (input.action === "deploy") return applyDeploy(input, env, redactor, log);
 	if (input.action === "remove") return applyRemove(input, env);
 	return applyAction(input, env, redactor, log);
+}
+
+/**
+ * The volumes of the data neod has placed for this app are there and right, before Compose or Docker see their names. `up`: the project
+ * that goes up, whose other volumes neod makes where Compose would not. Not on a box: no data is placed there, and what an app made there
+ * is recorded around Compose's own work.
+ */
+async function dataReady(
+	docker: DockerDriver,
+	/** The override that is started: a deploy's own one, which is not in place yet. */
+	override: string,
+	stack: string,
+	log: (line: string) => void,
+	up: ComposeProject | null,
+	notHere: ApplyEnv["dataNotHere"],
+): Promise<void> {
+	await readyVolumes(docker, dataVolumesOf(override, stack), {
+		log,
+		...(notHere ? { notHere } : {}),
+	});
+	if (up)
+		await readyNamed(
+			docker,
+			stack,
+			async () =>
+				(await docker.compose.config(up, { interpolate: true })).model,
+			log,
+		);
 }
 
 const emptyResult = (env: ApplyEnv, step: string): StackApplyResult => ({
@@ -381,6 +416,17 @@ async function applyAction(
 	}
 	log(compose.commandLine(project, action));
 	try {
+		if (action === "up" || action === "start" || action === "restart")
+			await dataReady(
+				env.docker,
+				existsSync(layout.override)
+					? readFileSync(layout.override, "utf8")
+					: "",
+				input.name,
+				log,
+				action === "up" && !env.boxed ? project : null,
+				env.dataNotHere,
+			);
 		// a stack that sleeps paused: Compose starts nothing that is frozen, and a frozen process cannot stop cleanly
 		if (action !== "pause" && action !== "unpause")
 			await unpausePaused(compose, project, log);
@@ -399,8 +445,12 @@ async function applyAction(
 				await compose.up(project, {
 					...(builds ? { builds } : {}),
 					...(closed ? { noBuild: true } : {}),
-					pull: "never",
+					...(env.noStart ? { noStart: true } : {}),
+					...(env.createOnly ? { createOnly: true } : {}),
+					pull: input.recreate ? "missing" : "never",
 					build: false,
+					...(input.recreate === "started" ? { recreate: true } : {}),
+					...(input.recreate === "stopped" ? { noStart: true } : {}),
 					wait: true,
 					waitTimeoutS: 300,
 					...(services ? { services } : {}),
@@ -746,6 +796,14 @@ async function applyDeploy(
 	const recent: string[] = [];
 	const before = git ? await containerIds(docker, input.name) : null;
 	try {
+		await dataReady(
+			docker,
+			input.override,
+			input.name,
+			log,
+			env.boxed ? null : project,
+			env.dataNotHere,
+		);
 		await unpausePaused(compose, project, log);
 		markStarting(l);
 		await compose.up(project, {

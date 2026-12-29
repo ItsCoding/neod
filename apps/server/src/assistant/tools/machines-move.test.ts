@@ -65,6 +65,7 @@ const moveCheck = vi.fn(async (_input: unknown) => check);
 const caller = {
 	boxes: { list: async () => boxes },
 	machines: {
+		places: async () => [],
 		list: async () => listed,
 		get: async () => ({
 			id: "00000000-0000-4000-8000-000000000001",

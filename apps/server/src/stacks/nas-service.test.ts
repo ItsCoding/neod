@@ -74,9 +74,11 @@ beforeEach(() => {
 	service.attachNas({
 		gates,
 		depsOf: async (row) => gates.depsOf(await pathsOf(row)),
-		refused: (row, message) => watch.refused(row.id, message),
+		nextDepsOf: async (row) => gates.depsOf(await pathsOf(row)),
+		refused: (row, bad) => watch.refused(row.id, bad),
+		wanted: (row) => wanted.mark(row.id),
 		stopped: (row) => wanted.clear(row.id),
-		waiting: (row) => watch.isWaiting(row.id),
+		waiting: (row) => watch.waitingFor(row.id),
 	});
 });
 afterEach(async () => {
@@ -176,6 +178,30 @@ describe("a stack with a NAS folder", () => {
 		);
 	});
 
+	test("an app that a move of its data left waiting for its disk starts when the disk is there", async () => {
+		await deployed();
+		await over(
+			(
+				await h.service.action({
+					name: "media" as never,
+					action: "stop",
+					opId: opId(),
+				})
+			).jobId,
+		);
+		await watch.tick();
+		expect(await stateOf("media")).not.toBe("running");
+		const row = h.service.store.byName("media");
+		if (!row) throw new Error("no stack");
+		h.service.waitsForStorage(row);
+		await watch.tick();
+		await waitFor(
+			() => !h.service.busyByName().has("media"),
+			"the stack to be idle",
+		);
+		expect(await stateOf("media")).toBe("running");
+	});
+
 	test("a stack the owner stopped with stop is forgotten and not started when the share comes back", async () => {
 		await deployed();
 		await watch.tick();
@@ -192,6 +218,86 @@ describe("a stack with a NAS folder", () => {
 		await watch.tick();
 		await new Promise((r) => setTimeout(r, 30));
 		expect(await stateOf("media")).toBe("stopped");
+	});
+});
+
+describe("a stack with a folder on a data disk", () => {
+	const wantedNow = () => wanted.has(h.service.store.byName("media")?.id ?? "");
+
+	test("neod's own stop keeps that the owner wants it running; the owner's stop meanwhile takes that back", async () => {
+		await deployed();
+		await watch.tick();
+		const own = await h.service.stopForStorage("media");
+		expect(wantedNow()).toBe(true);
+		await over(own.jobId);
+		expect(await stateOf("media")).toBe("stopped");
+		expect(wantedNow()).toBe(true);
+		const up = await h.service.action({
+			name: "media" as never,
+			action: "up",
+			opId: opId(),
+		});
+		await over(up.jobId);
+		// Docker takes its time over neod's stop
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const compose = h.host.docker.compose;
+		const act = compose.action.bind(compose);
+		compose.action = async (...args) => {
+			await held;
+			return act(...args);
+		};
+		const again = await h.service.stopForStorage("media");
+		// pressed while neod's stop is still running
+		await expect(
+			h.service.action({
+				name: "media" as never,
+				action: "stop",
+				opId: opId(),
+			}),
+		).resolves.toEqual({ jobId: again.jobId });
+		expect(wantedNow()).toBe(false);
+		release();
+		await over(again.jobId);
+	});
+
+	test("is refused while the disk is not connected, and says it waits for a disk", async () => {
+		await deployed();
+		const down = await h.service.action({
+			name: "media" as never,
+			action: "down",
+			opId: opId(),
+		});
+		await over(down.jobId);
+		const gates = new StorageGates();
+		gates.register("block", {
+			depsOf: () => [{ kind: "block", slot: "disk1" }],
+			ready: async () => ({
+				ok: false,
+				message: "The disk Films is not connected",
+			}),
+			onReady: () => () => {},
+		});
+		h.service.attachNas({
+			gates,
+			depsOf: async () => gates.depsOf([]),
+			nextDepsOf: async () => gates.depsOf([]),
+			refused: (row, bad) => watch.refused(row.id, bad),
+			wanted: (row) => wanted.mark(row.id),
+			stopped: (row) => wanted.clear(row.id),
+			waiting: (row) => watch.waitingFor(row.id),
+		});
+		const before = jobsOf();
+		await expect(
+			h.service.action({ name: "media" as never, action: "up", opId: opId() }),
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: "The disk Films is not connected",
+		});
+		expect(jobsOf()).toBe(before);
+		expect(await stateOf("media")).toBe("waiting-disk");
 	});
 });
 

@@ -86,6 +86,19 @@ move_verify_copy() { # manifest
 	fi
 }
 
+# The empty mount folders of data disks (/srv/disks/disk1 to disk8, tools/data-disk-folders.sh) are immutable, so that nothing is written to the system disk
+# in the place of a disk that is away. rsync does not carry that flag, and neod uses no data disk at a folder without it. After the last pass and its
+# verification: a protected folder takes no change. A folder that holds something, or is a link, is left as it is.
+move_protect_disk_folders() { # root
+	local dir n
+	for n in 1 2 3 4 5 6 7 8; do
+		dir="$1/srv/disks/disk$n"
+		[ -d "$dir" ] && [ ! -L "$dir" ] && [ -z "$(ls -A -- "$dir")" ] || continue
+		chattr +i -- "$dir" 2>/dev/null ||
+			conv_warn "/srv/disks/disk$n on the new disk could not be protected: neod will not use a data disk there until the neod installer has run on the new system"
+	done
+}
+
 # the old root is held back: drop-ins for the installed units, then the marker, then the record. `ssh` and `tailscaled` are not in the list.
 move_hold_back_old() { # record file
 	conv_holdback_write "$(mp "")" "$INSTALL/state-lock/units.list" "$INSTALL/state-lock/rewire.sh" "$MOVE_SUPERSEDED" "$MOVE_HOLDBACK_DROPIN" ||
@@ -179,6 +192,7 @@ The script does not reboot by itself."
 	if [ "$mode" = encrypted ]; then move_encrypted_prepare_root "$root"; fi
 	move_boot_chain "$root"
 	if [ "$mode" = encrypted ]; then move_leak_check "$root"; fi
+	move_protect_disk_folders "$root"
 	conv_say "step 6: the records, then the old system is held back"
 	cut="$(move_epoch_ms)"
 	move_record_derive "$rec" "$root" target trial "$cut"

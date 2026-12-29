@@ -21,6 +21,48 @@
 	margin: 0;
 }
 
+/* What a question says of its consequences. */
+.dsk-points {
+	list-style: disc;
+	margin: 4px 0 0;
+	padding-left: 18px;
+	overflow-wrap: anywhere;
+}
+.dsk-points > li + li {
+	margin-top: 6px;
+}
+.stack-16 > .dsk-points {
+	margin-top: 16px;
+}
+
+/* Docker's images: how far a move is, below the disk they are on */
+.dsk-store-move {
+	padding: 10px 14px;
+	border-bottom: 1px solid var(--line);
+}
+.dsk-store-move:last-child {
+	border-bottom: 0;
+}
+.dsk-store-move p {
+	margin: 6px 0 0;
+}
+.dsk-store-move .progress-l {
+	flex-wrap: wrap;
+	gap: 2px 12px;
+}
+.dsk-store > .banner {
+	margin-bottom: 12px;
+}
+@container app (max-width: 719.98px) {
+	/* the button goes below the text, which would be a word wide beside it */
+	.dsk-store > .banner {
+		flex-wrap: wrap;
+	}
+	.dsk-store > .banner .bt {
+		flex-basis: calc(100% - 36px);
+	}
+}
+
 /* Overview: one card per file system */
 .dsk-fs {
 	list-style: none;

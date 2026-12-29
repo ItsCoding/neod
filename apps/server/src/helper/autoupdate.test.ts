@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
@@ -15,7 +16,7 @@ import { join } from "node:path";
 import { HELPER_OPS } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createAutoUpdateModule } from "./autoupdate.js";
-import type { ChildCall, RunChild } from "./limits.js";
+import { type ChildCall, type RunChild, runChild } from "./limits.js";
 
 // The host bundle of auto-update: the safety copy taken before a host update. The helper writes it as root into a folder of
 // its own (never into neo's tree) and removes the old ones on request.
@@ -120,6 +121,8 @@ describe("autoupdate.bundle.create", () => {
 			join(root, RUN, "etc.tar.gz"),
 			"-C",
 			etcRoot,
+			"--anchored",
+			"--exclude=etc/neo/disk-keys",
 			"etc",
 		]);
 		expect(tars[1]?.args).toEqual([
@@ -139,6 +142,37 @@ describe("autoupdate.bundle.create", () => {
 			"-f=${binary:Package}\\t${Version}\\t${Architecture}\\n",
 		]);
 		for (const call of m.calls) expect(call.timeoutMs).toBeGreaterThan(0);
+	});
+
+	test("it leaves the keys of the data disks out, and nothing else", async () => {
+		const etc = join(etcRoot, "etc");
+		mkdirSync(join(etc, "neo", "disk-keys", "recovery"), { recursive: true });
+		mkdirSync(join(etc, "other", "etc", "neo", "disk-keys"), {
+			recursive: true,
+		});
+		for (const path of [
+			"neo/neo.env",
+			"neo/disk-keys/disk1.key",
+			"neo/disk-keys/recovery/disk1",
+			"other/etc/neo/disk-keys/mine",
+		])
+			writeFileSync(join(etc, path), "x");
+		const fake = fakeRun();
+		const mod = createAutoUpdateModule({
+			run: (call) =>
+				call.file === "/usr/bin/tar" ? runChild(call) : fake.run(call),
+			root,
+			etcRoot,
+			ownerUid: process.getuid?.() ?? 0,
+		});
+		const { dir } = await mod.ops["autoupdate.bundle.create"]({ runId: RUN });
+		const names = execFileSync("/usr/bin/tar", [
+			"-tzf",
+			join(dir, "etc.tar.gz"),
+		]).toString();
+		expect(names).toContain("etc/neo/neo.env\n");
+		expect(names).toContain("etc/other/etc/neo/disk-keys/mine\n");
+		expect(names).not.toMatch(/^etc\/neo\/disk-keys/m);
 	});
 
 	test("the apt sources archive names only the entries that exist", async () => {

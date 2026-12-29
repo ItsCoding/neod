@@ -140,6 +140,7 @@ import { wireBackupItems } from "./backups/items/wiring.js";
 import { attachNeoSelfBackup } from "./backups/neo-self/index.js";
 import { BackupScheduler, dueSoonUser } from "./backups/scheduler.js";
 import { wireBackupServers } from "./backups/servers/wiring.js";
+import { promisedSpace } from "./backups/space.js";
 import { takeoutAttention } from "./backups/takeout/attention.js";
 import { registerTakeoutCsvRoute } from "./backups/takeout/csv-route.js";
 import { wireTakeout } from "./backups/takeout/wiring.js";
@@ -201,7 +202,20 @@ import {
 	registerWallpaperRoutes,
 	WallpaperStore,
 } from "./desktop/wallpaper.js";
+import {
+	dataDiskAttention,
+	dataDiskKeyAttention,
+} from "./disk/data-disks/attention.js";
+import { dropAway, dropDiskUse, dropOnDisks } from "./disk/data-disks/drop.js";
+import { createBlockGate } from "./disk/data-disks/gate.js";
+import { leftBehind } from "./disk/data-disks/going-back.js";
+import type { DataDisks, DiskUser } from "./disk/data-disks/service.js";
+import { DataDiskStore } from "./disk/data-disks/store.js";
+import { promisedByDataMoves } from "./disk/data-move-rooms.js";
+import type { DockerStore } from "./disk/docker-store/service.js";
+import { createDockerStore } from "./disk/docker-store/wiring.js";
 import { createDriveHealth } from "./disk/health/wire.js";
+import { attachDiskNotify } from "./disk/notify.js";
 import { SystemMoveWatch } from "./disk/system-move.js";
 import { createDisk } from "./disk/wiring.js";
 import { createDiskUse } from "./diskuse/wiring.js";
@@ -265,17 +279,21 @@ import { NasService } from "./iso/nas.js";
 import { registerIsoUpload } from "./iso/route.js";
 import { UploadStore } from "./iso/upload.js";
 import { enabledJobKinds } from "./jobs/kinds/index.js";
+import { createDiskMoveJob } from "./jobs/kinds/machine-disk-move.js";
 import { RemoteJobs } from "./jobs/remote-jobs.js";
-import { JobService } from "./jobs/service.js";
+import { type JobImpl, JobService } from "./jobs/service.js";
 import { createLan } from "./lan/wire.js";
 import { LookStore } from "./look/store.js";
 import { restoreCreateClaims } from "./machines/create-claims.js";
+import { DiskMoves } from "./machines/disk-move.js";
 import { MachineEventLog } from "./machines/event-log.js";
 import { registerExportDownload } from "./machines/exports.js";
 import { keepFirmware } from "./machines/firmware-kept.js";
 import { createDiskGuard, permissiveGuard } from "./machines/guard.js";
 import { imagesAfterJob } from "./machines/image-copies.js";
 import { createMoves, type Moves } from "./machines/move-wiring.js";
+import { diskWorkOf, MachinePlaces } from "./machines/places.js";
+import { DiskRooms } from "./machines/rooms.js";
 import { MachineRuntime } from "./machines/runtime.js";
 import { MachineService } from "./machines/service.js";
 import { readStorageSettings } from "./machines/storage-settings.js";
@@ -356,6 +374,9 @@ import type { ServerTerminalTargets } from "./ssh-servers/targets.js";
 import { VsCodeSwitches } from "./ssh-servers/vscode-switch.js";
 import { wireSshServers } from "./ssh-servers/wiring.js";
 import { isElsewhere, type StackBoxes } from "./stacks/boxes.js";
+import { DATA_LABEL } from "./stacks/data/copier.js";
+import { dataPathsFor } from "./stacks/data/placing.js";
+import { createStackData } from "./stacks/data/wire.js";
 import { HomeBinds } from "./stacks/home-binds.js";
 import {
 	LanSubnets,
@@ -364,7 +385,7 @@ import {
 } from "./stacks/ipam.js";
 import { composeViewOf, StackMounts } from "./stacks/mounts.js";
 import { createNasGate, type NasStorage, nfsVolumeSpec } from "./stacks/nas.js";
-import { NasWanted, NasWatch } from "./stacks/nas-watch.js";
+import { countContainers, NasWanted, NasWatch } from "./stacks/nas-watch.js";
 import { policyFrom } from "./stacks/risk.js";
 import { finishedOneShot, StackService } from "./stacks/service.js";
 import { StorageGates } from "./stacks/storage-gate.js";
@@ -658,6 +679,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		hwcheckHolds() ? HWCHECK_BUSY_TEXT : null;
 	// What a restart of neod would cut off, and the hold on new work while a change that ends in one is under way. The
 	// sources are added below, where the services exist.
+	// A drive being set up, formatted or partitioned waits for an update of neod and for a hardware check, and they wait
+	// for it, as does a restart of neod or of the server. The data disks are built later (`dataDisks` is set then).
+	let dataDisks: DataDisks | undefined;
+	let dockerStore: DockerStore | undefined;
+	const diskWork = (): string | null =>
+		dataDisks?.busy() ?? dockerStore?.work() ?? null;
 	const restartGate = deps.services?.restart ?? new RestartGate();
 	const restartHolds = (): string | null =>
 		restartGate.holding() ? HOLDING_TEXT : null;
@@ -667,6 +694,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const reservePercent = () => readStorageSettings(deps.db).reservePercent;
 	const uploadsDir =
 		deps.uploads?.dir ?? join(tmpdir(), `neo-uploads-${process.pid}`);
+	// what work in flight still writes on a disk: machines, apps' data and Docker's images know of each other
+	const rooms = new DiskRooms();
 	const guard =
 		deps.services?.guard ??
 		(machinesOn
@@ -674,6 +703,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					driver: deps.host.vm,
 					reservePercent,
 					stagingDir: uploadsDir,
+					rooms,
 				})
 			: permissiveGuard);
 	const failed = (what: string) => (error: unknown) =>
@@ -693,10 +723,30 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			: undefined);
 	app.addHook("onReady", async () => vmMetrics?.start());
 	app.addHook("onClose", async () => vmMetrics?.stop());
+	// Where the disks of machines can lie. The data disks are looked for when they are needed: they are put together later.
+	const machinePlaces = machinesOn
+		? new MachinePlaces({
+				driver: deps.host.vm,
+				helper: deps.host.helper,
+				disks: () => dataDisks,
+				work: () => diskWorkOf(jobs),
+				startAgain: async (name): Promise<void> => {
+					await machines?.power(name, "start", randomUUID(), { quiet: true });
+				},
+				say: (name, level, text): void => {
+					machines?.record(name, level, "neo", text);
+				},
+				clock: deps.clock,
+				onError: failed("the storage of machines on data disks failed"),
+			})
+		: undefined;
+	app.addHook("onReady", async () => machinePlaces?.start());
+	app.addHook("onClose", async () => machinePlaces?.stop());
 	const machines =
 		deps.services?.machines ??
 		(machinesOn
 			? new MachineService({
+					places: machinePlaces,
 					driver: deps.host.vm,
 					db: deps.db,
 					clock: deps.clock,
@@ -773,6 +823,28 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					autoUpdateBusy: () =>
 						jobs.list({ active: true, kind: "autoupdate.run" }).length > 0,
 					startBlocked: hwcheckBlocks,
+					restartBlocked: diskWork,
+					leftBehind: (dbCopy) =>
+						leftBehind(
+							{
+								db: deps.db,
+								machinesOn: async (slot) =>
+									(await machinePlaces?.keptOn(slot)) ?? [],
+								dockerPlace: async () =>
+									(await dockerStore?.place()) ?? "system",
+								moving: () => [
+									...(stackData?.moves.open().map((n) => n.stack) ?? []),
+									...jobs
+										.activeParams("stack.data-move")
+										.map((j) => (j.params as { stack: string }).stack),
+									...jobs
+										.activeParams("machine.disk-move")
+										.map((j) => (j.params as { name: string }).name),
+								],
+							},
+							dbCopy,
+						),
+					hasDataDisks: () => new DataDiskStore(deps.db).list().length > 0,
 					onError: (what, error) => failed(what)(error),
 				})
 			: undefined);
@@ -1198,6 +1270,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// Docker backups (4.4) need the volume list, and the volume list shows their state: bound after both exist.
 	let dockerBackups: DockerBackupService | undefined =
 		deps.services?.dockerBackups;
+	let stackData = deps.services?.stackData;
 	if (stacks && !dockerServices && !deps.services?.stacks) {
 		dockerServices = new DockerServices({
 			db: deps.db,
@@ -1233,9 +1306,39 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				process.env.NEO_RESTIC_IMAGE ||
 				(process.env.NEO_HOST === "mock" ? MOCK_RESTIC_IMAGE : undefined),
 			backupOf: (volume) => dockerBackups?.volumeInfo(volume) ?? null,
+			dataOf: (name) => stackData?.volumeOf(name) ?? null,
 			onError: failed("docker services failed"),
 		});
 		const docker = dockerServices;
+		// Where apps' data lies, and moving it. A move that was cut off is settled by what the app's containers have mounted.
+		stackData = createStackData({
+			db: deps.db,
+			clock: deps.clock,
+			docker: deps.host.docker,
+			helper: deps.host.helper,
+			stacks,
+			jobs,
+			disks: () => dataDisks,
+			sizes: () => docker.volumes.sizesNow(),
+			statfs: promisedSpace(rooms),
+			...(process.env.NEO_HOST === "mock"
+				? { mockImage: "neo-mock-data-copy", watchMs: 0 }
+				: {}),
+			moved: (stackId, items) => dockerBackups?.dataMoved(stackId, items),
+			say: (stack, message) =>
+				writeAudit(deps.db, deps.clock(), {
+					action: "stack.data.settled",
+					target: stack,
+					detail: { message },
+				}),
+			onError: (what, error) => failed(what)(error),
+		});
+		const { moves: dataMoves } = stackData;
+		rooms.from(() =>
+			promisedByDataMoves(dataMoves.notes.list(), (id) => jobs.get(id)),
+		);
+		app.addHook("onReady", async () => dataMoves.start());
+		app.addHook("onClose", async () => dataMoves.stopLooking());
 		app.addHook("onReady", async () => docker.start());
 		app.addHook("onClose", async () => docker.stop());
 	}
@@ -1270,6 +1373,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	let stackMounts = deps.services?.stackMounts;
 	// A message when storage a stack needs is not ready (the same gate deploys and starts use); the backups ask it too.
 	let stackStorageGate: ((row: StackRow) => Promise<string | null>) | undefined;
+	let stackDiskUse: DiskUser | undefined;
+	let storageWatch: NasWatch | undefined;
 	if (stacks && dockerServices && !stackMounts && !deps.services?.stacks) {
 		const docker = dockerServices;
 		const mounts = new StackMounts({
@@ -1282,6 +1387,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			composeView: composeViewOf(stacks),
 			composeText: (row) => stacks.composeText(row),
 			projectsRoot: stacks.roots.projects,
+			dataPaths: (row, text) =>
+				stackData ? dataPathsFor(stackData.store, row.id, text) : [],
 			overrideText: (row) => {
 				const file = stacks.layoutOf(row).override;
 				try {
@@ -1290,23 +1397,65 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					return null;
 				}
 			},
+			modelText: (row) => {
+				const file = stacks.layoutOf(row).frozen;
+				try {
+					return existsSync(file) ? readFileSync(file, "utf8") : null;
+				} catch {
+					return null;
+				}
+			},
 		});
 		stackMounts = mounts;
+		const data = stackData;
 		const gates = new StorageGates();
 		gates.register("nas", createNasGate(nasStorage));
+		// the data disks are built further down: the gate asks for them when it is asked
+		gates.register(
+			"block",
+			createBlockGate(() => dataDisks, deps.clock),
+		);
 		stackStorageGate = async (row) => {
 			const wanted = await mounts.depsOf(row, gates);
-			return (await gates.firstNotReady(wanted))?.message ?? null;
+			return (
+				(await gates.firstNotReady(wanted))?.message ??
+				// a disk is ready there, and it is not the one with the app's data
+				data?.otherDisk(row) ??
+				null
+			);
 		};
 		// 2c's Disk > NAS shares refuses unmount and remove while a running stack uses the share
 		nasStorage.registerUser((share) => mounts.usersOf(share));
 		const wanted = new NasWanted(deps.db, deps.clock);
+		// a data disk is not taken out of use under a stack that runs on it, or waits for it
+		stackDiskUse = {
+			kind: "app",
+			usedBy: async (slot) => [
+				...new Set([
+					...(await mounts.usersOfDisk(slot, (id) => wanted.has(id))),
+					...(data?.usedBy(slot) ?? []),
+				]),
+			],
+			// also those that are off and have a folder of the owner's own there
+			keptOn: async (slot) => [
+				...new Set([
+					...(await mounts.usersOfDisk(slot, () => true)),
+					...((await data?.keptOn(slot)) ?? []),
+				]),
+			],
+			// a move that was cut names the disk it goes to in its note
+			names: (diskId) =>
+				(data?.moves.notes.list() ?? []).flatMap((n) =>
+					n.toDisk === diskId && n.to !== "system" ? [n.to] : [],
+				),
+		};
 		const watch = new NasWatch({
 			gates,
 			wanted,
 			clock: deps.clock,
 			// `NEO_NAS_WATCH_MS` shortens the poll in tests; the default is 30 s
 			intervalMs: Number(process.env.NEO_NAS_WATCH_MS) || undefined,
+			log: (line) => app.log.warn(line),
 			host: {
 				stacks: () =>
 					stacks.store
@@ -1321,10 +1470,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					const mine = (
 						await deps.host.docker.containers({ all: true })
 					).filter((c) => c.project === name && !finishedOneShot(c));
-					return {
-						total: mine.length,
-						running: mine.filter((c) => c.state === "running").length,
-					};
+					return countContainers(mine);
 				},
 				busy: (name) =>
 					stacks.busyByName().has(name) ||
@@ -1334,15 +1480,22 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						{ name: name as StackName, action: "up", opId: randomUUID() },
 						"automation",
 					),
+				stop: (name) => stacks.stopForStorage(name),
+				sameDisk: (id, slot) =>
+					data?.store
+						.rows(id)
+						.some((r) => r.place === slot && data.moves.knows(r)) ?? false,
 			},
 			onError: failed("nas watch failed"),
 		});
 		stacks.attachNas({
 			gates,
 			depsOf: (row) => mounts.depsOf(row, gates),
-			refused: (row, message) => watch.refused(row.id, message),
+			nextDepsOf: (row, next) => mounts.nextDepsOf(row, gates, next),
+			refused: (row, bad) => watch.refused(row.id, bad),
+			wanted: (row) => wanted.mark(row.id),
 			stopped: (row) => wanted.stopped(row.id, stacks.store.maxRev(row.id)),
-			waiting: (row) => watch.isWaiting(row.id),
+			waiting: (row) => watch.waitingFor(row.id),
 		});
 		// a deploy that succeeded is the owner asking for the stack to run
 		stacks.onDeployed(async (row, revision) => {
@@ -1353,6 +1506,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			wanted.clear(row.id);
 			mounts.forget(row.id);
 		});
+		storageWatch = watch;
 		attentionSources.push(() => watch.attention());
 		app.addHook("onReady", async () => watch.start());
 		app.addHook("onClose", async () => watch.stop());
@@ -1371,7 +1525,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		const mockRestic =
 			process.env.NEO_HOST === "mock" ? new FakeRestic(deps.clock) : undefined;
 		if (mockRestic) {
-			deps.host.docker.runOnce = mockRestic.runOnce;
+			// the copies of apps' data are the mock Docker's own
+			const own = deps.host.docker.runOnce.bind(deps.host.docker);
+			deps.host.docker.runOnce = (spec) =>
+				spec.labels?.[DATA_LABEL] === "1"
+					? own(spec)
+					: mockRestic.runOnce(spec);
 			deps.host.docker.runOnceStream = mockRestic.runOnceStream;
 			mockRestic.synthVolumes = true;
 			// e2e only (B7): `NEO_MOCK_RESTIC_FAIL=backup` makes every backup of the mock fail, so a spec can see the notification
@@ -1412,6 +1571,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				busy: (name) => stacks.busyByName().has(name),
 			},
 			volumes: () => docker.volumes.list(),
+			...(stackData ? { data: stackData } : {}),
 			docker: deps.host.docker,
 			dumps: {
 				containers: (filter) => deps.host.docker.containers(filter),
@@ -3010,21 +3170,27 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					onHostUpgraded: () => maintenanceRef?.vulns.hostUpgraded(),
 					// a preboot host does not reboot into an unlock environment that is incomplete (the guard reads check.json itself), and no
 					// host reboots while the split of /boot is half done. Wired on every host that has the status service: the answer of a plain
-					// host is "no block" (and a status that cannot be read does not block it).
+					// host is "no block" (and a status that cannot be read does not block it). No host reboots while a drive is being
+					// set up or formatted.
+					rebootGuard: async () => {
+						const disks = diskWork();
+						if (disks) return disks;
+						if (deps.services?.preboot)
+							// with the status service (mock host, and the real one too) the helper's facts decide; else the files
+							return rebootBlockerFromStatus(deps.services.preboot);
+						return deps.services?.statelock?.configured
+							? rebootBlocker()
+							: null;
+					},
 					...(deps.services?.preboot || deps.services?.statelock?.configured
 						? {
-								// with the status service (mock host, and the real one too) the helper's facts decide; else the files
-								rebootGuard: () =>
-									deps.services?.preboot
-										? rebootBlockerFromStatus(deps.services.preboot)
-										: rebootBlocker(),
 								rebootNotes: async () =>
 									deps.services?.preboot
 										? rebootNotesFromStatus(deps.services.preboot)
 										: rebootNotes(),
 							}
 						: {}),
-					startBlocked: hwcheckBlocks,
+					startBlocked: () => hwcheckBlocks() ?? diskWork(),
 					onError: (what, error) => failed(what)(error),
 				})
 			: undefined);
@@ -3651,6 +3817,32 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onReady", async () => moves.recovery.start());
 		app.addHook("onClose", async () => moves.recovery.stop());
 	}
+	// Moving one disk of a machine to another place of this server. A move that was cut off is settled by what libvirt says.
+	const diskMoves = machines
+		? new DiskMoves({
+				db: deps.db,
+				clock: deps.clock,
+				driver: deps.host.vm,
+				helper: deps.host.helper,
+				machines,
+				jobs,
+				keepOldDisk: async ({ pool, volume }) =>
+					backups?.keepOldDisk("local", pool, volume),
+				recordOldDisks: async (machine, disks) => {
+					if (!backups) return false;
+					await backups.recordOldDisks("local", machine, disks, {
+						manual: true,
+					});
+					return true;
+				},
+				onError: (what, error) => failed(what)(error),
+			})
+		: undefined;
+	if (diskMoves) {
+		jobs.register(createDiskMoveJob(() => diskMoves) as JobImpl<unknown>);
+		app.addHook("onReady", async () => diskMoves.start());
+		app.addHook("onClose", async () => diskMoves.stop());
+	}
 	// The folder walks of the start (not a hook: no request can reach them); `main.ts` calls this once the app listens.
 	app.decorate("runStartup", () =>
 		runStartup({
@@ -3671,6 +3863,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					clock: deps.clock,
 					jobs,
 					boxes,
+					diskWork,
 					onError: (what, error) => failed(what)(error),
 				})
 			: undefined;
@@ -3684,6 +3877,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onReady", async () => hwcheckParts.start());
 		app.addHook("onClose", async () => hwcheckParts.stop());
 	}
+	const diskBlocked = (): string | null => {
+		if (neoUpdate?.underWay())
+			return "neod is being updated. Wait until that is done.";
+		// a drive operation is not begun once neod is about to restart: its answer would be lost
+		if (restartGate.holding()) return HOLDING_TEXT;
+		return hwcheckBlocks()?.replace(/^busy: a/, "A") ?? null;
+	};
 	// The Disk app: the stored scans, the `disk.scan` job (registered here with its dependencies, replacing the placeholder of
 	// `JOB_KINDS`) and the nightly schedule at 04:00. Always on: it needs only the helper, and a host without one answers
 	// UNAVAILABLE on the first scan.
@@ -3719,11 +3919,43 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					composeGet: (name) => stacks.composeGet(name),
 				}
 			: undefined,
+		dockerStores: () => dockerStore?.folders() ?? [],
 		features: { docker: dockerOn, machines: machinesOn },
 		log: (line) => app.log.info(line),
 		onError: (what, error) => failed(what)(error),
 		override: deps.services?.disk,
+		blocked: diskBlocked,
 	});
+	dataDisks = disk.parts.data;
+	// Docker's images on another disk, and the hold on what asks Docker while they are moved or their disk is away
+	if (dockerOn && !deps.services?.disk) {
+		dockerStore = createDockerStore({
+			db: deps.db,
+			host: deps.host,
+			jobs,
+			disks: () => dataDisks,
+			stacks: () =>
+				stacks && {
+					names: () => stacks.deployedHere(),
+					makeAgain: (name, how) => stacks.makeAgain(name, how),
+				},
+			filesystems: () => disk.parts.service.filesystems(),
+			reservePercent,
+			rooms,
+			blocked: diskBlocked,
+			clock: deps.clock,
+			log: (line) => app.log.info(line),
+			onError: (what, error) => failed(what)(error),
+		});
+		const store = dockerStore;
+		disk.parts.dockerStore = store;
+		dataDisks.registerUser(store);
+		attentionSources.push(() => store.attention());
+		app.addHook("onReady", async () => store.start());
+		app.addHook("onClose", async () => store.stop());
+	}
+	if (stackDiskUse) dataDisks.registerUser(stackDiskUse);
+	if (machinePlaces) dataDisks.registerUser(machinePlaces);
 	attentionSources.push(() => disk.parts.attention.attention());
 	// A move of the system to another disk: "finish the move", "the old disk can be erased", a record that cannot be read.
 	const systemMove = new SystemMoveWatch({
@@ -3796,6 +4028,22 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	attentionSources.push(() => driveHealth.attention());
 	app.addHook("onReady", async () => driveHealth.start());
 	app.addHook("onClose", async () => driveHealth.stop());
+	// The data disks: one item each, and messages for what Home says of them and of the drives' health.
+	const dataDiskItems = () =>
+		dataDiskAttention(
+			dataDisks?.seenNow() ?? [],
+			storageWatch?.waitingByDisk() ?? new Map(),
+		);
+	attentionSources.push(dataDiskItems, () =>
+		dataDiskKeyAttention(dataDisks?.seenNow() ?? []),
+	);
+	const diskNotify = attachDiskNotify({
+		items: () => [...driveHealth.attention(), ...dataDiskItems()],
+		notify,
+		clock: deps.clock,
+		onError: (what, error) => failed(what)(error),
+	});
+	app.addHook("onClose", async () => diskNotify.detach());
 	// neo Drop: the history, devices, uploads and the Drop folder. Always on (a NAS target needs the storage service).
 	const tellDownloaded = createDownloadedNotice({
 		notify,
@@ -3807,6 +4055,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		onDownloaded: (link) => void tellDownloaded(link),
 		auth: deps.auth,
 		storage,
+		disks: dropOnDisks({
+			disks: () => dataDisks,
+			helper: deps.host.helper,
+			clock: deps.clock,
+			mockRoot: deps.drop?.mockDisks,
+		}),
 		clock: deps.clock,
 		secrets,
 		root: deps.drop?.dir ?? join(tmpdir(), `neo-drop-${process.pid}`),
@@ -3821,6 +4075,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		held: restartHolds,
 		log: (message, detail) => app.log.error(detail, message),
 	});
+	dataDisks?.registerUser(
+		dropDiskUse({
+			target: () => readDropSettings(deps.db).target,
+			disks: () => dataDisks,
+			letGo: () => drop.storage.letGo(),
+		}),
+	);
 	// The hourly clean-up of Drop (expired guest items, stale uploads): one run at start, then every hour.
 	app.addHook("onReady", async () => {
 		drop.cleanup.start();
@@ -3842,6 +4103,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			uploads: drop.uploads,
 			storage: drop.storage,
 			settings: () => readDropSettings(deps.db),
+			away: () => dropAway(readDropSettings(deps.db).target, dataDisks),
 			clock: deps.clock,
 		});
 		// A socket that cannot be made (the runtime folder is missing and /run is read-only) costs the public side of Drop
@@ -4019,6 +4281,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		});
 		wireStackIcons(stacks, stackIcons);
 	}
+	// It stays on a data disk, and out of what neod keeps on one.
+	deps.files?.fenceDisks(() => dataDisks?.fences() ?? []);
 	// The file browser leaves a share that does not answer alone, whatever asks it (files/places.ts).
 	if (storage) deps.files?.avoidFrom(() => silentFolders(storage.known()));
 	// What "Where things are" reads: the settings, the shares, the stack folders, the login user's home and the machines' disks.
@@ -4158,6 +4422,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		restart: restartGate,
 		machines,
 		moves,
+		diskMoves,
+		stackData,
 		uploads,
 		nas,
 		exports: exportsDirs,
@@ -4287,6 +4553,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			answering: () => (services.assistant?.activeChat() ?? null) !== null,
 		},
 		drop: drop.uploads,
+		disks: disk.parts.data,
 		hwcheck: hwcheckBlocks,
 	}))
 		restartGate.add(source);

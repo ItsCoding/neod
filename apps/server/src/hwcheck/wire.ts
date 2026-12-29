@@ -16,12 +16,15 @@ import { HwcheckService, type HwcheckServiceDeps } from "./service.js";
  */
 const BUSY_KINDS: ReadonlyArray<readonly [JobKind, string]> = [
 	["machine.create", "A machine creation"],
+	["machine.disk-move", "A move"],
+	["docker.images-move", "A move"],
 	["iso.download", "A download"],
 	["iso.upload", "A download"],
 	["image.pull", "An image job"],
 	["image.update", "An image job"],
 	["image.build", "An image job"],
 	["stack.deploy", "A stack deployment"],
+	["stack.data-move", "A move"],
 	["icloud.sync", "A backup"],
 	["takeout.import", "A move"],
 	["vm.backup", "A backup"],
@@ -45,6 +48,7 @@ const BUSY_KINDS: ReadonlyArray<readonly [JobKind, string]> = [
 	["takeout.apply", "A move"],
 	["disk.scan", "A disk job"],
 	["disk.export", "A disk job"],
+	["disk.attach", "A disk job"],
 	["media.tidy", "A disk job"],
 	["autoupdate.run", "An update"],
 	["maintenance.vm.upgrade", "An update"],
@@ -101,6 +105,8 @@ export interface BusyDeps {
 	boxes?: Pick<BoxService, "list">;
 	/** Whether this server's own update is going on (default: root's status file). */
 	ownUpdateRunning?: () => Promise<boolean>;
+	/** A sentence while a drive of this server is being set up, formatted or partitioned (the last two are no jobs). */
+	diskWork?: () => string | null;
 }
 
 /**
@@ -123,6 +129,8 @@ export function busyReason(
 			}
 			return null;
 		}
+		const disk = d.diskWork?.();
+		if (disk) return disk;
 		const active = d.jobs?.list({ active: true }) ?? [];
 		for (const [kind, text] of BUSY_KINDS) {
 			if (active.some((job) => job.kind === kind))
@@ -150,6 +158,7 @@ export function createHwcheck(
 		clock: () => number;
 		jobs?: Pick<JobService, "list" | "activeOn">;
 		boxes?: BoxService;
+		diskWork?: () => string | null;
 		onError: (what: string, error: unknown) => void;
 	},
 	override: Partial<HwcheckServiceDeps> = {},
@@ -159,7 +168,12 @@ export function createHwcheck(
 		clock: d.clock,
 		local: d.host.helper,
 		boxes: d.boxes,
-		busy: busyReason({ jobs: d.jobs, boxes: d.boxes }),
+		busy: busyReason({
+			jobs: d.jobs,
+			boxes: d.boxes,
+			diskWork: d.diskWork,
+		}),
+		busyNow: (box) => (box === "local" ? (d.diskWork?.() ?? null) : null),
 		runningMachines: async (box) => {
 			if (box !== "local") return 0;
 			try {

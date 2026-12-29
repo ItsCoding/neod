@@ -1,5 +1,12 @@
-import { basename } from "node:path";
-import { IsoName, NeoError } from "@neo/shared";
+import { basename, dirname } from "node:path";
+import {
+	IsoName,
+	isVmDiskPool,
+	NeoError,
+	type VmPoolName,
+	vmFileAt,
+	vmPoolDir,
+} from "@neo/shared";
 import type { VmDriver } from "../ports.js";
 import { LOST_ANSWER } from "./backup-snapshot.js";
 import type { Domains } from "./domains.js";
@@ -9,7 +16,6 @@ import { isNeoOverlay, overlayName as overlayNameOf } from "./overlay-name.js";
 import {
 	type ParsedDisk,
 	type ParsedDomain,
-	POOL_DIRS,
 	parseDomainXml,
 	parseDomstate,
 } from "./parse.js";
@@ -67,6 +73,8 @@ interface Looked {
 	/** The persistent definition as libvirt writes it: what a revert defines again. */
 	inactiveXml: string;
 	disk: ParsedDisk;
+	/** The pool of the disk: the overlay lies next to it. */
+	pool: VmPoolName;
 }
 
 export function createSafetySnapshot(virsh: Virsh, domains: Domains): Methods {
@@ -157,7 +165,7 @@ export function createSafetySnapshot(virsh: Virsh, domains: Domains): Methods {
 			);
 		if (disk.format !== "qcow2")
 			return no(`The disk of ${name} is not a qcow2 image`);
-		if (disk.pool !== "neo-vms" || disk.volume === null)
+		if (!isVmDiskPool(disk.pool) || disk.volume === null)
 			return no(
 				`The disk of ${name} is not in neod's machine storage (a NAS share or another place)`,
 			);
@@ -171,21 +179,28 @@ export function createSafetySnapshot(virsh: Virsh, domains: Domains): Methods {
 			return no(
 				`The UEFI variables of ${name} are not at ${NVRAM_DIR}/${name}_VARS.qcow2, where neod copies them from`,
 			);
-		return { ok: true, ref, parsed, inactiveXml, disk };
+		return { ok: true, ref, parsed, inactiveXml, disk, pool: disk.pool };
 	}
 
-	/** The overlays of one run that are volumes of the machine pool now. */
-	async function overlaysOf(id: string): Promise<string[]> {
-		await virsh.raw(["pool-refresh", "--pool", "neo-vms"]);
+	/** The overlays of one run that are volumes of a pool now. */
+	async function overlaysOf(pool: VmPoolName, id: string): Promise<string[]> {
+		await virsh.raw(["pool-refresh", "--pool", pool]);
 		const suffix = `${MARKER}${id}.qcow2`;
 		return parseVolumeNames(
-			await virsh.run(["vol-list", "--pool", "neo-vms"]),
+			await virsh.run(["vol-list", "--pool", pool]),
 		).filter((n) => n.endsWith(suffix));
 	}
 
-	async function deleteOverlays(id: string): Promise<void> {
-		for (const volume of await overlaysOf(id))
-			await virsh.run(["vol-delete", "--pool", "neo-vms", "--vol", volume]);
+	/** Deletes the overlays of a run in the pools the disks of the machine are in. */
+	async function deleteOverlays(
+		disks: readonly ParsedDisk[],
+		id: string,
+	): Promise<void> {
+		for (const pool of new Set(disks.map((d) => d.pool))) {
+			if (!isVmDiskPool(pool)) continue;
+			for (const volume of await overlaysOf(pool, id))
+				await virsh.run(["vol-delete", "--pool", pool, "--vol", volume]);
+		}
 	}
 
 	return {
@@ -211,7 +226,7 @@ export function createSafetySnapshot(virsh: Virsh, domains: Domains): Methods {
 			await opts?.claim?.([overlay]);
 			const specs = [
 				"--diskspec",
-				`${found.disk.target},snapshot=external,file=${POOL_DIRS["neo-vms"]}/${overlay}`,
+				`${found.disk.target},snapshot=external,file=${vmPoolDir(found.pool)}/${overlay}`,
 			];
 			// every other drive (CDs, read-only disks) is left out, or libvirt tries to snapshot it too
 			for (const d of found.parsed.disks)
@@ -250,7 +265,7 @@ export function createSafetySnapshot(virsh: Virsh, domains: Domains): Methods {
 				);
 			if (answer.code !== 0) throw virshError(answer.stderr);
 			// the overlay is a new file in the pool
-			await virsh.raw(["pool-refresh", "--pool", "neo-vms"]);
+			await virsh.raw(["pool-refresh", "--pool", found.pool]);
 			return { id, overlays: [overlay], savedXml: found.inactiveXml };
 		},
 
@@ -307,7 +322,7 @@ export function createSafetySnapshot(virsh: Virsh, domains: Domains): Methods {
 				return conflict(
 					`${name} was started while its safety snapshot was reverted; the overlay was kept`,
 				);
-			await deleteOverlays(id);
+			await deleteOverlays(saved.disks, id);
 		},
 
 		async releaseSafetySnapshot(name, idIn) {
@@ -331,8 +346,8 @@ export function createSafetySnapshot(virsh: Virsh, domains: Domains): Methods {
 				// owner has no snapshot (an internal one lives in the overlay file, an external one sits on top of it)
 				const base = onOverlay.backing[0];
 				const expected =
-					base && !isNeoOverlay(basename(base))
-						? `${POOL_DIRS["neo-vms"]}/${overlayName(basename(base), id)}`
+					base && vmFileAt(base) && !isNeoOverlay(basename(base))
+						? `${dirname(base)}/${overlayName(basename(base), id)}`
 						: null;
 				if (expected === null || onOverlay.path !== expected)
 					return conflict(
@@ -365,7 +380,7 @@ export function createSafetySnapshot(virsh: Virsh, domains: Domains): Methods {
 						`${name} did not return to its base disk after the merge`,
 					);
 			}
-			await deleteOverlays(id);
+			await deleteOverlays(await disks(), id);
 			domains.invalidate(name);
 		},
 	};

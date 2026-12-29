@@ -85,6 +85,7 @@ export {
 	wallSetupError,
 } from "./docker/errors.js";
 export { parseInspectContainers, parseVolumes } from "./docker/parse.js";
+export { runOnceArgv } from "./docker/run-args.js";
 export {
 	MEDIA_LABEL,
 	MEDIA_LABEL_FILTER,
@@ -296,6 +297,7 @@ export type {
 	ContainerRecord,
 	ContainerSecurity,
 	ContainerStats,
+	DiskFacts,
 	DockerDriver,
 	DockerEvent,
 	DockerInfo,
@@ -641,6 +643,7 @@ export function createHost(
 		helper: createMockHelper({
 			...options.mockHelper,
 			processes,
+			vm,
 			// After the spread: an explicit `undefined` in the options must not split the store from the mock Tailscale.
 			tailscaleRoutes: advertisedRoutes,
 			hostSettings,

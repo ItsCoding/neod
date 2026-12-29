@@ -1,4 +1,4 @@
-import { ImageProjectName, NeoError } from "@neo/shared";
+import { ImageProjectName, NeoError, StackDataPlace } from "@neo/shared";
 import { z } from "zod";
 import { AppName } from "../apps/contract.js";
 import type { AppOffload } from "../apps/offload.js";
@@ -36,7 +36,14 @@ const Loaded = z.object({ loadedBack: z.string().optional() });
 export const appsRouter = router({
 	/** An image project from a template, its dev stack and the preview name; answers the preview address and the template's rules. */
 	create: authedProcedure
-		.input(z.object({ name: AppName, template: z.enum(TEMPLATE_IDS) }))
+		.input(
+			z.object({
+				name: AppName,
+				template: z.enum(TEMPLATE_IDS),
+				/** Where the data of the app goes: the system disk (absent) or a data disk. */
+				dataPlace: StackDataPlace.optional(),
+			}),
+		)
 		.output(z.object({ preview: z.string(), rules: z.string() }))
 		.mutation(({ ctx, input }) =>
 			appsOf(ctx).create({ ...input, actor: actorName(ctx) }),

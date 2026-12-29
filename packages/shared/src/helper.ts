@@ -1,11 +1,42 @@
 import { z } from "zod";
 import { FirmwareFile } from "./backups.js";
 import {
+	DataDiskAttachArgs,
+	DataDiskAttachProgress,
+	DataDiskAttachResult,
+	DataDiskEjectArgs,
+	DataDiskEraseArgs,
+	DataDiskEraseProgress,
+	DataDiskEraseResult,
+	DataDiskFolderArgs,
+	DataDiskHeaderArgs,
+	DataDiskHeaderResult,
+	DataDiskPeekArgs,
+	DataDiskPeekResult,
+	DataDiskRestoreArgs,
+	DataDiskRestoreResult,
+	DataDiskSlotArgs,
+	DataDiskStatus,
+	DataDiskStatusArgs,
+	DataDiskUnlockArgs,
+	DataDiskUnlockResult,
+} from "./data-disks.js";
+import {
 	DISK_SCAN_OP_TIMEOUT_MS,
 	DiskScanArgs,
 	DiskScanProgress,
 	DiskScanResult,
 } from "./disk.js";
+import {
+	DOCKER_STORE_COPY_TIMEOUT_MS,
+	DockerStoreCopyProgress,
+	DockerStoreLeft,
+	DockerStoreMeasured,
+	DockerStoreNoArgs,
+	DockerStorePlaceArgs,
+	DockerStoreStatus,
+	DockerStoreSwitchArgs,
+} from "./docker-store.js";
 import { DriveHealthArgs, DriveReading } from "./drive-health.js";
 import {
 	DriveEjectArgs,
@@ -33,7 +64,14 @@ import {
 	HwcheckStatusResult,
 	SmartReadResult,
 } from "./hwcheck.js";
-import { DomainName, IsoName, MachineUuid } from "./machines.js";
+import {
+	DiskTarget,
+	DomainName,
+	IsoName,
+	MachinePlace,
+	MachineUuid,
+	VmPoolName,
+} from "./machines.js";
 import { NeoSelfRestoreArgs, NeoSelfRestoreResult } from "./neo-self.js";
 import {
 	NeoUpdateApplyArgs,
@@ -140,7 +178,7 @@ export const QemuLogTailResult = z.object({
 
 /** Header facts of one image in the machine pool, read by `qemu-img info` with the format taken from the magic. */
 export const QemuImgInfoArgs = z.strictObject({
-	pool: z.literal("neo-vms"),
+	pool: VmPoolName,
 	volume: IsoName,
 });
 export const QemuImgInfo = z.object({
@@ -394,6 +432,50 @@ export const APT_OP_TIMEOUT_MS = {
 } as const;
 /** Copying, hashing and unpacking a release of a few hundred MB: far longer than a log read. */
 export const NEO_UPDATE_STAGE_TIMEOUT_MS = 10 * 60_000;
+
+/** Device, inode, size, the times of the last write and change, and names of a file: another stamp is another state of it. */
+const FileStamp = z.string().regex(/^\d+(:\d+){5}$/);
+
+const machineDisk = {
+	name: DomainName,
+	uuid: MachineUuid,
+	target: DiskTarget,
+};
+export const MachineDiskLookArgs = z.strictObject(machineDisk);
+export const MachineDiskLook = z.strictObject({
+	/** As the definition has it. */
+	path: z.string().max(4096),
+	format: z.enum(["qcow2", "raw"]),
+	bytes: z.number().int().nonnegative(),
+	/** What the file takes on its disk: the empty parts of it take nothing. */
+	allocatedBytes: z.number().int().nonnegative(),
+	/** The first 64 KiB of a qcow2 file, base64: its header, which the server judges. Empty for a raw one. */
+	head: z.string().max(100_000),
+	stamp: FileStamp,
+});
+export type MachineDiskLook = z.infer<typeof MachineDiskLook>;
+export const MachineDiskFetchArgs = z.strictObject({
+	...machineDisk,
+	place: MachinePlace,
+	volume: IsoName,
+});
+export type MachineDiskFetchArgs = z.infer<typeof MachineDiskFetchArgs>;
+export const MachineDiskFetched = z.strictObject({
+	path: z.string().max(4096),
+	bytes: z.number().int().nonnegative(),
+	/** Of the whole source, as it was read. */
+	sha256: z.string().regex(/^[0-9a-f]{64}$/),
+	/** Of the source when the copy was done: a look that gives the same one says that it was not used since. */
+	stamp: FileStamp,
+});
+export type MachineDiskFetched = z.infer<typeof MachineDiskFetched>;
+export const MachineDiskFetchProgress = z.strictObject({
+	writtenBytes: z.number().int().nonnegative(),
+});
+/** A big disk on a slow drive takes hours. */
+export const MACHINE_DISK_FETCH_TIMEOUT_MS = 24 * 3_600_000;
+/** What the fetch says when a file of that name is there: it is not the caller's to remove. */
+export const DISK_FILE_THERE = "A file of that name is there already";
 
 export const HELPER_OPS = {
 	"helper.ping": { args: HelperPingArgs, result: HelperPingResult },
@@ -710,6 +792,133 @@ export const HELPER_OPS = {
 		args: DrivePartitionArgs,
 		result: DrivePartitionResult,
 		timeoutMs: 20 * 60_000,
+	},
+	// Data disks (helper/data-disks.ts): a second disk mounted at /srv/disks/diskN at every start. The helper reads the drives
+	// again for each of these; `peek` mounts read only where nobody else sees it, `detach` never touches the disk.
+	"datadisk.peek": {
+		args: DataDiskPeekArgs,
+		result: DataDiskPeekResult,
+		timeoutMs: 120_000,
+	},
+	"datadisk.erase": {
+		args: DataDiskEraseArgs,
+		result: DataDiskEraseResult,
+		timeoutMs: 20 * 60_000,
+		progress: DataDiskEraseProgress,
+	},
+	// Longer than its steps together: a big xfs disk the check finds something on is checked twice, with a mount in between.
+	"datadisk.attach": {
+		args: DataDiskAttachArgs,
+		result: DataDiskAttachResult,
+		timeoutMs: 90 * 60_000,
+		progress: DataDiskAttachProgress,
+	},
+	// Opens an encrypted disk with a key of this system, or puts a new one on it with the recovery key root has left for it.
+	"datadisk.unlock": {
+		args: DataDiskUnlockArgs,
+		result: DataDiskUnlockResult,
+		timeoutMs: 25 * 60_000,
+	},
+	"datadisk.start": {
+		args: DataDiskSlotArgs,
+		result: HelperOk,
+		timeoutMs: 300_000,
+	},
+	"datadisk.stop": {
+		args: DataDiskSlotArgs,
+		result: HelperOk,
+		timeoutMs: 300_000,
+	},
+	"datadisk.eject": {
+		args: DataDiskEjectArgs,
+		result: DriveEjectResult,
+		timeoutMs: 300_000,
+	},
+	"datadisk.detach": {
+		args: DataDiskSlotArgs,
+		result: HelperOk,
+		timeoutMs: 420_000,
+	},
+	"datadisk.restore": {
+		args: DataDiskRestoreArgs,
+		result: DataDiskRestoreResult,
+		timeoutMs: 420_000,
+	},
+	"datadisk.folder": {
+		args: DataDiskFolderArgs,
+		result: HelperOk,
+		timeoutMs: 60_000,
+	},
+	"datadisk.header": {
+		args: DataDiskHeaderArgs,
+		result: DataDiskHeaderResult,
+		timeoutMs: 20 * 60_000,
+	},
+	"datadisk.status": {
+		args: DataDiskStatusArgs,
+		result: DataDiskStatus,
+		timeoutMs: 90_000,
+	},
+	// Docker's store on another disk (helper/docker-store.ts). A place is all that is ever sent; the helper knows the paths, looks
+	// again at each step, and copies only while nothing of Docker runs.
+	"docker.store.status": {
+		args: DockerStoreNoArgs,
+		result: DockerStoreStatus,
+		timeoutMs: 90_000,
+	},
+	"docker.store.measure": {
+		args: DockerStorePlaceArgs,
+		result: DockerStoreMeasured,
+		timeoutMs: 30 * 60_000,
+	},
+	"docker.store.stop": {
+		args: DockerStoreNoArgs,
+		result: HelperOk,
+		timeoutMs: 20 * 60_000,
+	},
+	"docker.store.copy": {
+		args: DockerStorePlaceArgs,
+		result: HelperOk,
+		timeoutMs: DOCKER_STORE_COPY_TIMEOUT_MS,
+		progress: DockerStoreCopyProgress,
+	},
+	"docker.store.switch": {
+		args: DockerStoreSwitchArgs,
+		result: HelperOk,
+		timeoutMs: 10 * 60_000,
+	},
+	"docker.store.start": {
+		args: DockerStoreNoArgs,
+		result: HelperOk,
+		timeoutMs: 15 * 60_000,
+	},
+	"docker.store.leave": {
+		args: DockerStoreNoArgs,
+		result: DockerStoreLeft,
+		timeoutMs: 20 * 60_000,
+	},
+	"docker.store.discard": {
+		args: DockerStoreNoArgs,
+		result: HelperOk,
+		timeoutMs: 60 * 60_000,
+	},
+	"docker.store.remove": {
+		args: DockerStorePlaceArgs,
+		result: HelperOk,
+		timeoutMs: 60 * 60_000,
+	},
+	// The disk of a machine that lies in a folder neod does not keep: what its file is, and the copy to a place neod keeps. No path is
+	// ever sent: the helper takes it from libvirt's own definition of that machine.
+	"machine.disk.look": {
+		args: MachineDiskLookArgs,
+		result: MachineDiskLook,
+		timeoutMs: 60_000,
+	},
+	"machine.disk.fetch": {
+		args: MachineDiskFetchArgs,
+		result: MachineDiskFetched,
+		timeoutMs: MACHINE_DISK_FETCH_TIMEOUT_MS,
+		progress: MachineDiskFetchProgress,
 	},
 	// The old system disk after a move (install/tools/system-move/): `erase-plan` says which methods would be tried (read only),
 	// `erase-old` erases it. The helper reads the move record and the drives again; the arguments only name the disk. Hours long on

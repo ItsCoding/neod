@@ -16,6 +16,8 @@ export function neoUpdateAttention(input: {
 	now: number;
 	/** The release is installing: no "available" item then. */
 	active: boolean;
+	/** What not to do while neod is on the release before an undone update; stays until an update holds. */
+	careful?: string | null;
 }): AttentionItem[] {
 	const out: AttentionItem[] = [];
 	const { check, last, now } = input;
@@ -44,6 +46,14 @@ export function neoUpdateAttention(input: {
 			href: HREF,
 		});
 	}
+	if (last && input.careful)
+		out.push({
+			id: `neo-update-careful:${last.id}`,
+			level: "warn",
+			title: "Do not deploy apps until neod is up to date again",
+			detail: input.careful,
+			href: HREF,
+		});
 	if (!check?.ok || input.active) return out;
 	if (check.blocked === "signature-invalid" && check.latestSeen) {
 		out.push({

@@ -64,6 +64,7 @@ test("the files service is told which shares do not answer, by their state of no
 			avoidFrom: (of: () => string[]) => {
 				avoided = of;
 			},
+			fenceDisks: () => {},
 		} as unknown as FilesService,
 		services: { storage: storage as never },
 	});

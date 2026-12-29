@@ -1,5 +1,11 @@
 import { type HelperClient, helperOn, type VmDriver, vmOn } from "@neo/host";
-import { type BoxId, isVmDiskPool, type Snapshot } from "@neo/shared";
+import {
+	type BoxId,
+	isVmDiskPool,
+	type Snapshot,
+	type VmPoolName,
+} from "@neo/shared";
+import { poolsOf } from "./places.js";
 
 export interface SnapshotSizesOptions {
 	driver: Pick<VmDriver, "get" | "pools" | "volumes">;
@@ -97,8 +103,12 @@ export class SnapshotSizes {
 			const external = snapshots.filter((s) => s.kind === "external");
 			if (external.length > 0) {
 				await driver.pools({ refresh: true }).catch(() => []);
-				const volumes = await driver.volumes("neo-vms");
-				const bytes = new Map(volumes.map((v) => [v.name, v.allocationBytes]));
+				// an overlay lies next to its disk, so in any pool the machine has a disk in
+				const pools = poolsOf((await driver.get(name))?.disks ?? []);
+				const bytes = new Map<string, number>();
+				for (const pool of pools)
+					for (const v of await driver.volumes(pool))
+						bytes.set(v.name, v.allocationBytes);
 				// An overlay is `<disk>.<snapshot>.qcow2`, and after earlier snapshots `<disk>.<earlier>...<snapshot>.qcow2`:
 				// the parts between the disk and the snapshot must be names of this machine's snapshots, longest first.
 				const known = snapshots
@@ -167,7 +177,7 @@ export class SnapshotSizes {
 		if (!disk?.volume) return new Map();
 		try {
 			const info = await helper.call("qemu-img.info", {
-				pool: "neo-vms",
+				pool: disk.pool as VmPoolName,
 				volume: disk.volume,
 			});
 			return new Map(info.snapshots.map((s) => [s.name, s.vmStateSize]));

@@ -173,6 +173,8 @@ class World {
 	lsblk: N[];
 	mounts: string[] = [...NVME_MOUNTS];
 	blkid = new Map<string, { code: number; stdout: string }>();
+	/** The table id `blkid` reads on a drive; null: the one `lsblk` shows. */
+	tableOnDrive: string | null = null;
 	/** Exit code a program answers with (by file name); default 0. */
 	exit = new Map<string, number>();
 	nodes = new Set<string>();
@@ -188,8 +190,20 @@ class World {
 	onLsblk: ((runs: number) => void) | undefined;
 	onSfdisk: ((script: string) => void) | undefined;
 	gate: Promise<void> | undefined;
+	/** The kernel's count of the media of a drive. */
+	diskseq = "7";
+	/** Something holds a part of the drive: it cannot be opened for neod alone. */
+	held = false;
+	/** The devices libvirt names; null when its files cannot be read. */
+	machineDisks: string[] | null = [];
+	/** Called when a program starts, by its path. */
+	onRun: ((file: string) => void) | undefined;
 	passwd = `root:x:0:0::/root:/bin/sh\nneo:x:995:994::/var/lib/neo:/bin/false\n`;
 	allowLoop = false;
+	/** The file system ids the data disks of the host are mounted by. */
+	dataUuids = new Set<string>();
+	/** Set: what the host says it is busy with. */
+	hostBusy: string | null = null;
 	/** statfs type of the media folder (a tmpfs, as media-neo.mount makes it) and whether stage 63 left the tmpfs for the next boot. */
 	fsType = TMPFS_MAGIC;
 	deferred = false;
@@ -228,6 +242,9 @@ class World {
 			throw new Error(`not systemd-run: ${call.file}`);
 		this.cmds.push(record);
 		if (this.gate) await this.gate;
+		if (file === DRIVE_BINS.wipefs && args.includes("--no-act"))
+			return { code: this.held ? 1 : 0, stdout: "" };
+		this.onRun?.(file);
 		const code = this.exit.get(file) ?? 0;
 		switch (file) {
 			case DRIVES_FIXED.lsblk:
@@ -239,7 +256,14 @@ class World {
 			case DRIVE_BINS.blkid: {
 				const path = args.at(-1) ?? "";
 				const answer = this.blkid.get(path);
-				return answer ?? { code: 2, stdout: "" };
+				const table =
+					this.tableOnDrive ?? this.lsblk.find((d) => d.path === path)?.ptuuid;
+				return (
+					answer ??
+					(table
+						? { code: 0, stdout: `PTUUID=${table}\n` }
+						: { code: 2, stdout: "" })
+				);
 			}
 			case DRIVE_BINS.test:
 				return { code: this.nodes.has(args.at(-1) ?? "") ? 0 : 1, stdout: "" };
@@ -265,6 +289,8 @@ class World {
 	};
 
 	text = (path: string): string | null => {
+		if (path.endsWith("/diskseq"))
+			return this.diskseq === "" ? null : `${this.diskseq}\n`;
 		if (path === DRIVES_FIXED.mountinfo) return this.mounts.join("\n");
 		if (path === DRIVES_FIXED.swaps)
 			return "Filename\tType\tSize\tUsed\tPriority\n";
@@ -281,7 +307,9 @@ class World {
 			DRIVE_BINS.blkid,
 			DRIVE_BINS.test,
 		]);
-		return this.cmds.filter((c) => !reads.has(c.file));
+		return this.cmds.filter(
+			(c) => !reads.has(c.file) && !c.args.includes("--no-act"),
+		);
 	}
 }
 
@@ -306,6 +334,8 @@ function rig(world: World): {
 		now: () => 1_800_000_000_000,
 		allowLoop: async () => world.allowLoop,
 		exists: async (path) => world.tools.has(path),
+		dataUuids: async () => world.dataUuids,
+		machineDisks: async () => world.machineDisks,
 	};
 	const deps: DriveOpsDeps = {
 		drives,
@@ -324,6 +354,9 @@ function rig(world: World): {
 		rmdir: (p) => rmdir(p),
 		canPowerOff: async () => world.powerOff,
 		sleep: async () => {},
+		hostBusy: async () => {
+			if (world.hostBusy) throw new NeoError("CONFLICT", world.hostBusy);
+		},
 	};
 	const mod = createDriveOpsModule(deps);
 	return { deps, ops: withDigest(world, mod.ops) };
@@ -452,12 +485,14 @@ describe("pure pieces", () => {
 			label: "TRA VEL",
 			uuid: "5E2A-1B7C",
 			pttype: null,
+			ptuuid: null,
 		});
-		expect(parseBlkid("")).toEqual({
+		expect(parseBlkid("PTTYPE=gpt\nPTUUID=1111-aaaa\n")).toEqual({
 			type: null,
 			label: null,
 			uuid: null,
-			pttype: null,
+			pttype: "gpt",
+			ptuuid: "1111-aaaa",
 		});
 	});
 
@@ -1412,6 +1447,40 @@ describe("drive.unmount and drive.eject", () => {
 		expect(w.acts.map((c) => c.file)).toEqual([DRIVE_BINS.umount]);
 	});
 
+	it("still unmounts and ejects when the machines' disks cannot be told, and mounts nothing", async () => {
+		const w = new World(nvme(), stick());
+		w.machineDisks = null;
+		mounted(w);
+		const { ops } = rig(w);
+		await op(
+			ops,
+			"drive.unmount",
+		)({ partition: "/dev/sdc1", driveId: STICK_ID } as never);
+		expect(
+			await op(ops, "drive.eject")({ driveId: STICK_ID } as never),
+		).toEqual({ poweredOff: true });
+		await refused(
+			op(
+				ops,
+				"drive.mount",
+			)({ partition: "/dev/sdc1", driveId: STICK_ID } as never),
+			"CONFLICT",
+			/cannot tell which disks/,
+		);
+	});
+
+	it("leaves a drive a machine does name alone", async () => {
+		const w = new World(nvme(), stick());
+		w.machineDisks = ["/dev/sdc"];
+		const { ops } = rig(w);
+		await refused(
+			op(ops, "drive.eject")({ driveId: STICK_ID } as never),
+			"CONFLICT",
+			/virtual machine/,
+		);
+		expect(w.acts).toEqual([]);
+	});
+
 	it("eject refuses a drive with a partition mounted by someone else", async () => {
 		const w = new World(nvme(), stick());
 		w.mounts.push(mi(40, "8:33", "/srv/data", "/dev/sdc1", "exfat"));
@@ -1428,6 +1497,30 @@ describe("drive.unmount and drive.eject", () => {
 describe("drive.format", () => {
 	const fmt = (target: string, fs: DriveFs, label = "") =>
 		({ target, driveId: STICK_ID, fs, label }) as never;
+
+	it("neither formats nor partitions while neod or the system is being updated", async () => {
+		const w = new World(nvme(), stick());
+		w.hostBusy = "An update is running. Try again when it is done.";
+		const { ops } = rig(w);
+		await refused(
+			op(ops, "drive.format")(fmt("/dev/sdc2", "ext4", "backup")),
+			"CONFLICT",
+			/update is running/,
+		);
+		await refused(
+			op(
+				ops,
+				"drive.partition",
+			)({
+				driveId: STICK_ID,
+				table: "gpt",
+				parts: [{ sizeBytes: "rest", fs: "ext4", label: "" }],
+			} as never),
+			"CONFLICT",
+			/update is running/,
+		);
+		expect(w.acts).toEqual([]);
+	});
 
 	it("clears the signatures first, then makes ext4 owned by neod", async () => {
 		const w = new World(nvme(), stick());
@@ -1453,6 +1546,88 @@ describe("drive.format", () => {
 			expect(c.props).toContain("PrivateNetwork=yes");
 			expect(c.props).toContain("ProtectHome=yes");
 		}
+	});
+
+	it("refuses a drive that is in use", async () => {
+		const w = new World(nvme(), stick());
+		w.held = true;
+		const { ops } = rig(w);
+		await refused(
+			op(ops, "drive.format")(fmt("/dev/sdc2", "ext4", "backup")),
+			"CONFLICT",
+			/Something is using this drive/,
+		);
+		await refused(
+			op(
+				ops,
+				"drive.partition",
+			)({
+				driveId: STICK_ID,
+				table: "gpt",
+				parts: [{ sizeBytes: "rest", fs: "ext4", label: "" }],
+			} as never),
+			"CONFLICT",
+			/Something is using this drive/,
+		);
+		expect(w.acts).toEqual([]);
+		expect(w.cmds.filter((c) => c.args.includes("--no-act"))[0]?.args).toEqual([
+			"--all",
+			"--no-act",
+			"--",
+			"/dev/sdc",
+		]);
+	});
+
+	it("refuses a drive that changed", async () => {
+		const w = new World(nvme(), stick());
+		w.onRun = (file) => {
+			if (file === DRIVE_BINS.wipefs) w.diskseq = "8";
+		};
+		const { ops } = rig(w);
+		await refused(
+			op(ops, "drive.format")(fmt("/dev/sdc2", "ext4", "backup")),
+			"CONFLICT",
+			/drive changed/,
+		);
+		expect(w.acts.map((c) => c.file)).toEqual([DRIVE_BINS.wipefs]);
+	});
+
+	it("refuses a drive whose count of media cannot be read", async () => {
+		const w = new World(nvme(), stick());
+		w.diskseq = "";
+		const { ops } = rig(w);
+		await refused(
+			op(ops, "drive.format")(fmt("/dev/sdc2", "ext4", "backup")),
+			"UNAVAILABLE",
+		);
+		expect(w.acts).toEqual([]);
+	});
+
+	it("never formats, partitions, mounts or ejects a drive that is a data disk", async () => {
+		const w = new World(nvme(), stick());
+		// The ext4 partition of the stick is what a data disk of this host is mounted by.
+		w.dataUuids = new Set(["aaaa-bbbb"]);
+		const { ops } = rig(w);
+		const calls: [keyof typeof ops, unknown][] = [
+			["drive.format", fmt("/dev/sdc1", "ext4")],
+			[
+				"drive.partition",
+				{
+					driveId: STICK_ID,
+					table: "gpt",
+					parts: [{ sizeBytes: "rest", fs: "ext4", label: "" }],
+				},
+			],
+			["drive.mount", { partition: "/dev/sdc1", driveId: STICK_ID }],
+			["drive.eject", { driveId: STICK_ID }],
+		];
+		for (const [name, args] of calls)
+			await refused(
+				op(ops, name)(args as never),
+				"CONFLICT",
+				/A data disk of neod/,
+			);
+		expect(w.acts).toEqual([]);
 	});
 
 	it("a FAT32 label with a dot is refused before wipefs, even when the handler is called past the schema", async () => {
@@ -1595,10 +1770,11 @@ describe("drive.format", () => {
 
 describe("drive.partition", () => {
 	const afterSfdisk = (w: World, parts: { size: number }[]) => {
-		w.onSfdisk = () => {
+		w.onSfdisk = (script) => {
 			w.lsblk = [
 				nvme(),
 				stick({
+					ptuuid: /^label-id: (\S+)$/m.exec(script)?.[1],
 					children: parts.map((p, i) =>
 						part(`sdc${i + 1}`, `8:${33 + i}`, {
 							size: p.size,
@@ -1646,8 +1822,11 @@ describe("drive.partition", () => {
 			"--",
 			"/dev/sdc",
 		]);
+		const [, tableId] = /^label-id: ([0-9a-f-]{36})$/m.exec(
+			sfdisk?.stdin ?? "",
+		) as unknown as string[];
 		expect(sfdisk?.stdin).toBe(
-			`label: gpt\nsize=10240MiB, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4\nsize=${(32 * GIB - 2 * MIB - 10 * GIB) / MIB}MiB, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n`,
+			`label: gpt\nlabel-id: ${tableId}\nsize=10240MiB, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4\nsize=${(32 * GIB - 2 * MIB - 10 * GIB) / MIB}MiB, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n`,
 		);
 		expect(w.acts.map((c) => c.file)).toEqual([
 			DRIVE_BINS.sfdisk,
@@ -1751,6 +1930,64 @@ describe("drive.partition", () => {
 			DRIVE_BINS.sfdisk,
 			DRIVE_BINS.udevadm,
 		]);
+	});
+
+	const one = [{ sizeBytes: "rest", fs: "ext4", label: "" }];
+
+	it("reads the new table's id from the drive itself", async () => {
+		// Where nothing updates the list of devices, `lsblk` still shows the old id.
+		const w = new World(nvme(), stick());
+		afterSfdisk(w, [{ size: 10 * GIB }]);
+		const written = w.onSfdisk;
+		w.onSfdisk = (script) => {
+			written?.(script.replace(/^label-id: .*$/m, "label-id: 1111-aaaa"));
+			w.tableOnDrive = /^label-id: (\S+)$/m.exec(script)?.[1] as string;
+		};
+		const { ops } = rig(w);
+		await op(ops, "drive.partition")(args(one));
+		expect(w.acts.map((c) => c.file)).toContain(DRIVE_BINS.mkfs.ext4);
+	});
+
+	it("refuses a drive that shows another table", async () => {
+		const w = new World(nvme(), stick());
+		afterSfdisk(w, [{ size: 10 * GIB }]);
+		w.tableOnDrive = "3333-cccc";
+		const { ops } = rig(w);
+		await refused(
+			op(ops, "drive.partition")(args(one)),
+			"UNAVAILABLE",
+			/did not appear/,
+		);
+		expect(w.acts.map((c) => c.file)).toEqual([
+			DRIVE_BINS.sfdisk,
+			DRIVE_BINS.udevadm,
+		]);
+	});
+
+	it.each([
+		["before the table is written", DRIVES_FIXED.lsblk, []],
+		["after the table is written", DRIVE_BINS.udevadm, ["sfdisk", "udevadm"]],
+		[
+			"between clearing and formatting",
+			DRIVE_BINS.wipefs,
+			["sfdisk", "udevadm", "wipefs"],
+		],
+	])("refuses a drive that changed, %s", async (_, at, ran) => {
+		const w = new World(nvme(), stick());
+		afterSfdisk(w, [{ size: 10 * GIB }]);
+		let seen = 0;
+		w.onRun = (file) => {
+			// The second reading of the drives is the look right before the write.
+			if (file === at && (at !== DRIVES_FIXED.lsblk || ++seen === 2))
+				w.diskseq = "8";
+		};
+		const { ops } = rig(w);
+		await refused(
+			op(ops, "drive.partition")(args(one)),
+			"CONFLICT",
+			/drive changed/,
+		);
+		expect(w.acts.map((c) => c.file.split("/").at(-1))).toEqual(ran);
 	});
 
 	it("says so when sfdisk fails and formats nothing", async () => {

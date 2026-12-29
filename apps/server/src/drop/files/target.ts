@@ -3,6 +3,7 @@ import {
 	lstat,
 	mkdir,
 	mkdtemp,
+	readlink,
 	realpath,
 	rename,
 	rm,
@@ -11,9 +12,8 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
-import type { DropSettings } from "@neo/shared";
-import { NeoError } from "@neo/shared";
+import { join, relative, sep } from "node:path";
+import { DATA_DISKS_ROOT, type DropSettings, NeoError } from "@neo/shared";
 import { PB_CONF } from "../../preboot/paths.js";
 import { readPrebootConfig } from "../../preboot-host/config.js";
 import type { StorageService } from "../../storage/service.js";
@@ -41,7 +41,30 @@ export interface DropRoot {
 	path: string;
 	/** Whether the folder lies inside the encrypted state. */
 	encrypted: boolean;
-	kind: "local" | "nas";
+	kind: "local" | "nas" | "disk";
+}
+
+/** The data disk the owner chose for Drop. */
+export type DropDiskTarget = Omit<
+	Extract<DropSettings["target"], { kind: "disk" }>,
+	"kind"
+>;
+
+/** The data disks, as Drop needs them. */
+export interface DropDisks {
+	/**
+	 * The chosen disk, with Drop's folder made on it. UNAVAILABLE, with a sentence that names the disk, when it is away, cannot be
+	 * written to, or is not the one at its place any more.
+	 */
+	ready(target: DropDiskTarget): Promise<{
+		name: string;
+		/** Where the disk is mounted, and Drop's folder there. */
+		mount: string;
+		folder: string;
+		encrypted: boolean;
+		/** Changes each time the disk was away: the file process still holds the disk as it was before. */
+		since: string;
+	}>;
 }
 
 /** What the file process serves: the root as neo describes it, the real path of the root and the real path of staging. */
@@ -55,6 +78,8 @@ export interface Placed {
 export interface FilesPlacement {
 	/** The file process is serving the current target's folders, or this throws (UNAVAILABLE: "storage starting"). */
 	ensure(): Promise<Placed>;
+	/** The data disk with the Drop folder is away, or is no longer Drop's: nothing here may hold on to it. */
+	letGo(): Promise<void>;
 	close(): Promise<void>;
 }
 
@@ -63,12 +88,15 @@ const forbidden = (message: string) => new DropError("forbidden", message);
 export interface TargetResolverDeps {
 	settings: () => DropSettings;
 	storage: Pick<StorageService, "ensureMounted" | "pathOf">;
+	disks?: DropDisks;
 	localRoot?: string;
 	stagingRoot?: string;
 	stateRoot?: string;
 	stateLockConf?: string;
 	/** Preboot encryption: /etc/neo/preboot.conf. The whole root file system is encrypted then, not only /var/lib/neo. */
 	prebootConf?: string;
+	/** Where it is said what is wrong on a data disk. */
+	log?: (message: string, detail?: Record<string, unknown>) => void;
 	/** The device of a path (`stat().dev`); tests replace it. */
 	deviceOf?: (path: string) => Promise<number>;
 }
@@ -79,6 +107,8 @@ export interface ResolvedTarget {
 	realRoot: string;
 	/** The real path of the staging folder. */
 	staging: string;
+	/** For a data disk: see `DropDisks.since`. */
+	since?: string;
 }
 
 /**
@@ -126,6 +156,50 @@ export class TargetResolver {
 				staging,
 			};
 		}
+		if (target.kind === "disk") {
+			return { ...(await this.onDisk(target)), staging };
+		}
+		return { ...(await this.local()), staging };
+	}
+
+	/**
+	 * Drop's folder on a data disk. Whatever is wrong there is UNAVAILABLE: the owner reads why, and a guest gets the answer of a link
+	 * that does not exist, never one that comes from the disk.
+	 */
+	private async onDisk(
+		target: DropDiskTarget,
+	): Promise<Omit<ResolvedTarget, "staging">> {
+		let name = "";
+		try {
+			if (!this.deps.disks)
+				throw new NeoError("UNAVAILABLE", "Data disks are not available");
+			const found = await this.deps.disks.ready(target);
+			name = found.name;
+			const real = await ownFolderOn(found.mount, found.folder);
+			return {
+				root: { path: real, encrypted: found.encrypted, kind: "disk" },
+				realRoot: real,
+				since: found.since,
+			};
+		} catch (error) {
+			if (error instanceof NeoError && error.code === "UNAVAILABLE")
+				throw error;
+			this.deps.log?.("Drop's folder on its data disk cannot be used", {
+				error,
+			});
+			throw new NeoError(
+				"UNAVAILABLE",
+				error instanceof DropError || error instanceof NeoError
+					? error.message
+					: name === ""
+						? "Drop cannot get into its folder on its disk"
+						: `Drop cannot get into its folder on the disk ${name}`,
+			);
+		}
+	}
+
+	/** Drop's own folder on the system disk. */
+	async local(): Promise<Omit<ResolvedTarget, "staging">> {
 		const path = this.deps.localRoot ?? DEFAULT_LOCAL_ROOT;
 		await mkdir(path, { recursive: true, mode: 0o700 });
 		const stateRoot = await realpath(
@@ -144,18 +218,34 @@ export class TargetResolver {
 				kind: "local",
 			},
 			realRoot: real,
-			staging,
 		};
 	}
 
 	/** The local folder every upload is staged in (real path, 0700), whatever the Drop target is. */
-	private async stagingBase(): Promise<string> {
+	async stagingBase(): Promise<string> {
 		const path =
 			this.deps.stagingRoot ??
 			`${this.deps.localRoot ?? DEFAULT_LOCAL_ROOT}-staging`;
 		await mkdir(path, { recursive: true, mode: 0o700 });
 		return realpath(path);
 	}
+}
+
+/**
+ * The real path of Drop's folder on a data disk. Every folder from the disk's top to it must be a real one: a disk may come from
+ * another computer, with a link in its place that leads anywhere.
+ */
+async function ownFolderOn(mount: string, folder: string): Promise<string> {
+	const top = await realpath(mount);
+	let current = top;
+	for (const part of relative(mount, folder).split(sep)) {
+		current = join(current, part);
+		if (part === ".." || !(await lstat(current)).isDirectory())
+			throw forbidden("A link is in the way of the Drop folder on the disk");
+	}
+	if ((await realpath(current)) !== current)
+		throw forbidden("The Drop folder is not on its disk");
+	return current;
 }
 
 /**
@@ -232,6 +322,9 @@ export class InProcessPlacement implements FilesPlacement {
 		return this.started as NonNullable<typeof this.started>;
 	}
 
+	/** Nothing is held between two calls. */
+	async letGo(): Promise<void> {}
+
 	async close(): Promise<void> {
 		const started = this.started;
 		this.started = undefined;
@@ -254,6 +347,8 @@ export interface SystemdPlacementDeps {
 	waitMs?: number;
 	/** Where `restart` is not asked again within this time. Default 3 s. */
 	restartGapMs?: number;
+	/** Where the data disks are. Default `/srv/disks`. */
+	disksRoot?: string;
 	clock?: () => number;
 	sleep?: (ms: number) => Promise<void>;
 }
@@ -277,6 +372,10 @@ export class SystemdPlacement implements FilesPlacement {
 	private readonly paths: ReturnType<typeof runPaths>;
 	readonly client: FilesClient;
 	private ready: string | undefined;
+	/** The `since` of the data disk the process was pointed at last; undefined for any other folder. */
+	private held: string | undefined;
+	/** How often a disk was let go of: what was found out about it before that is old. */
+	private lets = 0;
 	private lastRestart = Number.NEGATIVE_INFINITY;
 	private chain: Promise<unknown> = Promise.resolve();
 
@@ -291,10 +390,28 @@ export class SystemdPlacement implements FilesPlacement {
 	}
 
 	async ensure(): Promise<Placed> {
-		const target = await this.deps.resolver.resolve();
+		for (;;) {
+			const lets = this.lets;
+			const target = await this.deps.resolver.resolve();
+			const placed = await this.place(target, () => this.lets === lets);
+			if (placed) return placed;
+		}
+	}
+
+	/** Null when a disk was let go of since `target` was looked up (`still`): it can be the one that left. */
+	private async place(
+		target: ResolvedTarget,
+		still: () => boolean,
+	): Promise<Placed | null> {
 		const rootId = idOf(await lstat(target.realRoot));
 		const stagingId = idOf(await lstat(target.staging));
-		const key = [target.realRoot, rootId, target.staging, stagingId].join("|");
+		const key = [
+			target.realRoot,
+			rootId,
+			target.staging,
+			stagingId,
+			target.since ?? "",
+		].join("|");
 		const placed: Placed = {
 			client: this.client,
 			root: target.root,
@@ -303,21 +420,65 @@ export class SystemdPlacement implements FilesPlacement {
 		if (this.ready === key) return placed;
 		// One provisioning at a time: a second caller waits for the first and then finds the key ready.
 		const run = this.chain.then(async () => {
-			if (this.ready === key) return;
-			await this.provision(target, rootId, stagingId);
+			if (!still()) return false;
+			if (this.ready === key) return true;
+			// The folder may look the same as before, and the process would still see the disk that went away.
+			const again =
+				this.held !== undefined &&
+				target.since !== undefined &&
+				this.held !== target.since;
+			this.held = target.since;
+			await this.provision(target, rootId, stagingId, again);
 			this.ready = key;
+			return true;
+		});
+		this.chain = run.catch(() => {});
+		return (await run) ? placed : null;
+	}
+
+	/**
+	 * A disk that left while the process has its folder open could not be connected again (nor closed, when it is encrypted). The
+	 * process is pointed at the local folder instead; nothing is asked of it there, as every call goes through `ensure`.
+	 */
+	async letGo(): Promise<void> {
+		this.lets += 1;
+		const run = this.chain.then(async () => {
+			if (this.held === undefined && !(await this.leftOnDisk())) return;
+			this.ready = undefined;
+			const { resolver } = this.deps;
+			const target = {
+				...(await resolver.local()),
+				staging: await resolver.stagingBase(),
+			};
+			await this.provision(
+				target,
+				idOf(await lstat(target.realRoot)),
+				idOf(await lstat(target.staging)),
+				false,
+			);
+			this.held = undefined;
 		});
 		this.chain = run.catch(() => {});
 		await run;
-		return placed;
 	}
 
 	async close(): Promise<void> {}
+
+	/**
+	 * An earlier neod pointed the process at a data disk. It starts again together with neod, so it can have the disk open before this
+	 * one has asked for anything.
+	 */
+	private async leftOnDisk(): Promise<boolean> {
+		const at = await readlink(this.paths.rootLink).catch(() => "");
+		return at.startsWith(`${this.deps.disksRoot ?? DATA_DISKS_ROOT}/`);
+	}
 
 	private async provision(
 		target: ResolvedTarget,
 		rootId: string,
 		stagingId: string,
+		/** What the process serves now does not count, whatever it says of itself. */
+		again: boolean,
 	): Promise<void> {
 		const { rootLink, stagingLink, idDir, socketDir } = this.paths;
 		await mkdir(socketDir, { recursive: true, mode: 0o700 });
@@ -340,19 +501,21 @@ export class SystemdPlacement implements FilesPlacement {
 			}
 		};
 		// A process that already serves exactly these folders (neo restarted, the target did not change) is left alone.
-		if (await serving()) return;
+		if (!again && (await serving())) return;
+		let restarted = false;
 		for (;;) {
 			if (now() - this.lastRestart >= (this.deps.restartGapMs ?? 3_000)) {
 				this.lastRestart = now();
 				try {
 					await this.deps.restart();
+					restarted = true;
 				} catch (error) {
 					if (error instanceof NeoError) throw error;
 					throw new NeoError("UNAVAILABLE", "Drop storage is starting");
 				}
 			}
 			await sleep(250);
-			if (await serving()) return;
+			if ((restarted || !again) && (await serving())) return;
 			if (now() >= deadline) {
 				throw new NeoError("UNAVAILABLE", "Drop storage is starting");
 			}

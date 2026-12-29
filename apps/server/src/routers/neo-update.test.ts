@@ -57,8 +57,10 @@ const helper: HelperClient = {
 		return true;
 	},
 	async call(op, args) {
-		// Home's watch of a system move reads the drive list when the app is ready: not part of what these tests count
+		// Home's watch of a system move reads the drive list when the app is ready, and the data disks look at theirs: not part
+		// of what these tests count
 		if (op === "disk.drives") return { drives: [], at: 0 } as never;
+		if (op === "datadisk.status") return { slots: [] } as never;
 		// the apt calls depend on the machine that runs the test (its /etc/apt switches the automatic security updates on or
 		// off, and neod takes that switch over when it starts): not part of what these tests count either
 		if (!op.startsWith("apt.")) helperCalls.push({ op, args });

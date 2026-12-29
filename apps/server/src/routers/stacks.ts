@@ -43,6 +43,7 @@ import {
 	InternalRemoveInput,
 	InternalUpdateInput,
 	JobId,
+	MoveStackDataInput,
 	NeoError,
 	PathBrowseInput,
 	PathEntry,
@@ -57,9 +58,12 @@ import {
 	SleepSettings,
 	Stack,
 	StackActionInput,
+	StackDataCopyInput,
+	StackDataView,
 	StackDetail,
 	StackIconAddressInput,
 	StackIconUploadInput,
+	StackOldData,
 	StackRefInput,
 	StackSettingsInput,
 	StackStorage,
@@ -77,6 +81,8 @@ import { onNotLive } from "../gateway/service.js";
 import type { GitStacks } from "../git/service.js";
 import type { Publishing } from "../publishing/service.js";
 import { BOX_TEXT } from "../stacks/boxes.js";
+import { pieceName } from "../stacks/data/items.js";
+import type { StackData } from "../stacks/data/service.js";
 import type { StackMounts } from "../stacks/mounts.js";
 import type { StackService } from "../stacks/service.js";
 import {
@@ -114,6 +120,13 @@ export function mountsOf(ctx: Context): StackMounts {
 	const mounts = ctx.services.stackMounts;
 	if (!mounts) throw new NeoError("UNAVAILABLE", "Docker is not enabled");
 	return mounts;
+}
+
+/** Where the apps' data lies. */
+export function dataOfApps(ctx: Context): StackData {
+	const data = ctx.services.stackData;
+	if (!data) throw new NeoError("UNAVAILABLE", "Docker is not enabled");
+	return data;
 }
 
 /** The icons and the stack a call is about. */
@@ -583,6 +596,71 @@ export const stacksRouter = router({
 				const value = stacksOf(ctx).env.reveal(input.name, input.key);
 				auditStack(ctx, "stack.secret.reveal", `${input.name} ${input.key}`);
 				return { value };
+			}),
+	}),
+
+	/** Where the app's own data lies: the system disk or a data disk. */
+	data: router({
+		places: authedProcedure
+			.output(StackDataView.shape.places)
+			.query(({ ctx }) => dataOfApps(ctx).places()),
+		get: authedProcedure
+			.input(StackRefInput)
+			.output(StackDataView)
+			.query(({ ctx, input }) => dataOfApps(ctx).view(input.name)),
+		/** Without a job there was nothing to copy: only the place for later data changed. */
+		move: authedProcedure
+			.input(MoveStackDataInput)
+			.output(z.object({ jobId: JobId.nullable() }))
+			.mutation(async ({ ctx, input }) => {
+				const data = dataOfApps(ctx);
+				const { jobId, from } = await data.move(input);
+				const names = from.map((place) => data.moves.nameOf(place));
+				auditStack(
+					ctx,
+					"stack.data.move",
+					`${input.name}${names.length > 0 ? ` from ${names.join(", ")}` : ""} to ${data.moves.nameOf(input.to)}`,
+				);
+				return { jobId: jobId as JobId | null };
+			}),
+		/** The copies no app uses any more, those of deleted apps too. */
+		copies: authedProcedure
+			.output(z.array(StackOldData))
+			.query(({ ctx }) => dataOfApps(ctx).copies()),
+		/** Ends a move that is not over. Deletes nothing: the place the app does not use goes on the list of old copies. */
+		endMove: authedProcedure
+			.input(StackRefInput)
+			.output(
+				z.object({
+					uses: z.array(z.string()),
+					listed: z.array(z.string()),
+				}),
+			)
+			.mutation(async ({ ctx, input }) => {
+				const data = dataOfApps(ctx);
+				const { uses, listed } = await data.endMove(input.name);
+				const names = (at: typeof uses) =>
+					at.map((place) => data.moves.nameOf(place));
+				auditStack(
+					ctx,
+					"stack.data.endMove",
+					`${input.name}: uses ${names(uses).join(", ") || "nothing"}, listed ${names(listed).join(", ") || "nothing"}`,
+				);
+				return { uses: names(uses), listed: names(listed) };
+			}),
+		/** For good; no job for one that is only taken off the list. No tool of the Assistant or of a token calls this. */
+		deleteCopy: authedProcedure
+			.input(StackDataCopyInput)
+			.output(z.object({ jobId: JobId.nullable() }))
+			.mutation(async ({ ctx, input }) => {
+				const data = dataOfApps(ctx);
+				const { jobId, old } = await data.deleteCopy(input.id);
+				auditStack(
+					ctx,
+					"stack.data.deleteCopy",
+					`${old.stackName} ${pieceName(old)} on ${data.moves.nameOf(old.place)}${jobId === null ? ", taken off the list" : ""}`,
+				);
+				return { jobId: jobId as JobId | null };
 			}),
 	}),
 

@@ -137,14 +137,27 @@ describe("the exclusion list", () => {
 			listFor(registry, grant(ceiling, false)).map((entry) => entry.name);
 		for (const ceiling of ["read", "control"] as const) {
 			expect(names(ceiling)).toContain("machine_move_check");
-			expect(names(ceiling)).not.toContain("machine_move");
+			for (const name of TOKEN_ALWAYS)
+				expect(names(ceiling)).not.toContain(name);
 		}
 		expect(names("always")).toContain("machine_move");
 		const move = registry.tool("machine_move");
 		if (!move) throw new Error("no machine_move");
 		expect(move.risk).toBe("control");
 		expect(riskOf(move, { name: "a", to: "b", backup: true })).toBe("always");
-		for (const name of TOKEN_ALWAYS) expect(registry.tool(name)).toBeDefined();
+		for (const name of TOKEN_ALWAYS) expect(names("always")).toContain(name);
+		// a disk's move stops the machine too
+		const disk = registry.tool("machine_disk_move");
+		if (!disk) throw new Error("no machine_disk_move");
+		expect(disk.risk).toBe("control");
+		expect(
+			riskOf(disk, { name: "a", target: "vda", to: "Films", shutDown: true }),
+		).toBe("always");
+		// and so does the move of an app's data
+		const data = registry.tool("stack_data_move");
+		if (!data) throw new Error("no stack_data_move");
+		expect(data.risk).toBe("control");
+		expect(riskOf(data, { name: "a", to: "Films" })).toBe("always");
 	});
 
 	test("every offered tool of the real registry has an object input schema that converts", () => {
@@ -1961,6 +1974,7 @@ const OFFERED: string[] = [
 	"machine_create",
 	"machine_delete",
 	"machine_disk_expand",
+	"machine_disk_move",
 	"machine_exec",
 	"machine_file_read",
 	"machine_file_write",
@@ -1984,6 +1998,7 @@ const OFFERED: string[] = [
 	"snapshot_delete",
 	"snapshot_revert",
 	"stack_create",
+	"stack_data_move",
 	"stack_delete",
 	"stack_deploy",
 	"stack_get",

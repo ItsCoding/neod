@@ -104,7 +104,7 @@ describe("stage 72: the iCloud worker's image", () => {
 	const ID = `sha256:${"ab".repeat(32)}`;
 
 	/** Runs the block on a fake install under `root`; `docker build` writes the ID to the `--iidfile` it is given. */
-	function build(root: string, buildOk = true) {
+	function build(root: string, buildOk = true, away = "") {
 		const release = join(root, "opt/releases/7.7.7/app/icloud");
 		mkdirSync(release, { recursive: true });
 		writeFileSync(join(release, "IMAGE_TAG"), "0123456789ab\n");
@@ -131,7 +131,7 @@ describe("stage 72: the iCloud worker's image", () => {
 			"set -euo pipefail",
 			`PATH='${bin}':$PATH`,
 			`NEO_OPT='${root}/opt' VERSION=7.7.7 HERE='${root}/tarball/install'`,
-			"docker_changed=0",
+			`docker_changed=0 docker_away=${away}`,
 			'log() { echo "log $*"; }; warn() { echo "warn $*"; }; die() { echo "die $*"; exit 1; }',
 			between(WORKER, END),
 			'echo "changed=$docker_changed"',
@@ -160,6 +160,16 @@ describe("stage 72: the iCloud worker's image", () => {
 		const module = `file://${root}/opt/releases/7.7.7/app/dist/backups/icloud/image.js`;
 		expect(icloudContextOf(module)).toBe(`${release}/`);
 		expect(existsSync(join(icloudContextOf(module), "IMAGE_ID"))).toBe(true);
+	});
+
+	// Docker's images are on a data disk that is not there: nothing answers, and the update goes on
+	test("is left alone while Docker waits for its disk", () => {
+		const root = mkdtempSync(join(base, "away-"));
+		const { run, release } = build(root, true, "disk1");
+		expect(run.stderr).toBe("");
+		expect(run.status).toBe(0);
+		expect(existsSync(join(root, "docker.log"))).toBe(false);
+		expect(existsSync(join(release, "IMAGE_ID"))).toBe(false);
 	});
 
 	test("says so when the build fails, and writes no ID", () => {

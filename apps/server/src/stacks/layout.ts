@@ -206,3 +206,14 @@ export function composeProjectOf(
 		),
 	};
 }
+
+/**
+ * Whether the stack's project folder is neo's own: inline and git stacks always (their folder is `<projects>/<name>`), a directory
+ * stack only when its folder is exactly that (a stack detached from git). Any other folder of a directory stack is the owner's.
+ */
+export const ownsProjectDir = (
+	stack: { name: string; source: StackSource },
+	projects: string,
+): boolean =>
+	stack.source.kind !== "directory" ||
+	resolve(stack.source.path) === resolve(projects, stack.name);

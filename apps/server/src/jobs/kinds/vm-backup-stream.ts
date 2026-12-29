@@ -4,9 +4,11 @@ import type { HelperClient, VmDriver } from "@neo/host";
 import {
 	type BackupManifest,
 	type FirmwareReadResult,
+	isVmDiskPool,
 	itemTag,
 	machineItemId,
 	NeoError,
+	type VmPoolName,
 } from "@neo/shared";
 import {
 	backupFolder,
@@ -15,6 +17,7 @@ import {
 	vmTag,
 } from "../../backups/vm-restic.js";
 import { STALL_MS, streamDiskToRestic } from "../../backups/vm-stream.js";
+import { poolsOf } from "../../machines/places.js";
 import type { JobContext } from "../service.js";
 import type { VmBackupJobDeps, VmBackupParams } from "./vm-backup.js";
 import {
@@ -73,7 +76,7 @@ export async function runStreamBackup(
 			throw new NeoError("CONFLICT", `${p.machine} is a different machine now`);
 		const { included, excluded } = disksToBackUp(p, detail);
 		for (const disk of included)
-			if (disk.pool !== "neo-vms" || disk.format !== "qcow2")
+			if (!isVmDiskPool(disk.pool) || disk.format !== "qcow2")
 				throw new NeoError(
 					"CONFLICT",
 					`The disk ${disk.target} of ${p.machine} cannot be read in place (not a qcow2 image in neod's machine storage); try again`,
@@ -104,13 +107,20 @@ export async function runStreamBackup(
 			for (const disk of included) {
 				abort.signal.throwIfAborted();
 				const volume = volumeOf(disk.target);
+				const pool = disk.pool as VmPoolName;
 				const share = 100 / included.length;
 				const from = index * share;
 				const label = `Reading ${disk.target}`;
 				ctx.progress(from, label);
-				const problem = await diskProblem(vm, volume, disk.target, p.machine);
+				const problem = await diskProblem(
+					vm,
+					pool,
+					volume,
+					disk.target,
+					p.machine,
+				);
 				if (problem) throw new NeoError("CONFLICT", problem);
-				const source = await vm.readVolume("neo-vms", volume, {
+				const source = await vm.readVolume(pool, volume, {
 					signal: abort.signal,
 				});
 				const file = `${disk.target}.qcow2`;
@@ -133,7 +143,7 @@ export async function runStreamBackup(
 					target: disk.target,
 					file,
 					format: "qcow2",
-					pool: "neo-vms",
+					pool,
 					virtualSize: disk.capacityBytes,
 					bytes: sent.bytes,
 					sha256: sent.sha256,
@@ -163,7 +173,7 @@ export async function runStreamBackup(
 			// on another box a unit there keeps the layer; here the job does it itself
 			const layer: BackupLayer = boxed
 				? boxLayer(ctx, deps, vm, abort.signal)
-				: localLayer(ctx, deps, vm);
+				: localLayer(ctx, deps, vm, () => poolsOf(included));
 			let failure: unknown;
 			let watch: { stop(): void } | null = null;
 			try {

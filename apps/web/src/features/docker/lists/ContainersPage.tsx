@@ -28,6 +28,7 @@ import {
 	type ContainerOp,
 	useContainerActions,
 } from "@/features/docker/container-actions";
+import { moveDataHref, useDataPlaces } from "@/features/docker/data/queries";
 import {
 	containerBadge,
 	containerLogsHref,
@@ -166,6 +167,7 @@ export function ContainersPage() {
 		}
 	};
 
+	const canMove = useDataPlaces().length > 0;
 	const menu = (c: Container): MenuItem[] => [
 		...(c.stack
 			? [
@@ -207,6 +209,16 @@ export function ContainersPage() {
 					disabled: pending.has(keyOf(c)),
 					onSelect: () => void run([c], "start"),
 				},
+		// the data belongs to the app, not to one container: the dialog says that all of it moves
+		...(c.stack && canMove && (!c.box || c.box === "local")
+			? [
+					{
+						label: "Move the app's data…",
+						icon: "hard-drive" as const,
+						href: moveDataHref(c.stack),
+					},
+				]
+			: []),
 		{ divider: true },
 		{
 			label: isRemovable(c) ? "Remove container…" : "Stop it to remove it",

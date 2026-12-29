@@ -62,6 +62,10 @@ function Footer() {
 	const usage = useUsage();
 	if (!usage.data) return null;
 	const { usedBytes, quotaBytes, encryptionNote, unknownFolders } = usage.data;
+	const folder =
+		usage.data.target === "disk"
+			? "Drop's folder on the disk"
+			: "Drop's NAS folder";
 	// The server words it "not encrypted (NAS share)" or "(state lock off)": jargon for the owner (P-84).
 	const unencrypted =
 		!usage.data.encrypted && /^not encrypted/i.test(encryptionNote ?? "");
@@ -95,8 +99,8 @@ function Footer() {
 			{unknownFolders > 0 ? (
 				<p className="drp-foot-note muted">
 					{unknownFolders === 1
-						? "1 unknown folder in Drop's NAS folder, left alone"
-						: `${unknownFolders} unknown folders in Drop's NAS folder, left alone`}
+						? `1 unknown folder in ${folder}, left alone`
+						: `${unknownFolders} unknown folders in ${folder}, left alone`}
 				</p>
 			) : null}
 		</footer>

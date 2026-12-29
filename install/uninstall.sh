@@ -235,6 +235,12 @@ if [ -e "$NEO_SYSTEMD_DIR/neo-helper.socket" ] || [ -e "$NEO_SYSTEMD_DIR/neo-hel
 	systemctl daemon-reload
 fi
 
+# Docker's images on a data disk: their place goes before the disk does.
+docker_store_remove /srv/disks "$NEO_SYSTEMD_DIR"
+
+# Data disks: after the helper is gone, so nothing mounts one again. Only the mounts and the empty folders go, never a file on a disk.
+data_disks_remove /srv/disks "$NEO_SYSTEMD_DIR"
+
 # The tmpfs on /media/neo (stage 63; the folders of removable drives) holds no state. A drive that is still mounted below it keeps the
 # tmpfs busy: it stays until the drive is gone, but is no longer mounted at boot.
 if [ -e "$NEO_SYSTEMD_DIR/media-neo.mount" ]; then
@@ -487,7 +493,8 @@ if [ "$PURGE" -eq 1 ]; then
 	# /opt/neo goes before the user: this script may be /opt/neo/uninstall.sh itself, its open file survives the unlink.
 	remove_opt_dir
 	log "deleting $NEO_STATE and $NEO_ETC"
-	rm -rf "$NEO_STATE" "$NEO_ETC"
+	rm -rf "$NEO_STATE"
+	neo_etc_remove "$NEO_ETC"
 	# The update folder holds an unpacked release, its status and its log (stage 78).
 	rm -rf /var/lib/neo-update
 	rm -f "$NEO_RECOVERY_FILE"

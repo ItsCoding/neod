@@ -1,6 +1,16 @@
-import { IsoName, NeoError, type PoolName } from "@neo/shared";
+import {
+	IsoName,
+	isVmDiskPool,
+	NeoError,
+	type PoolName,
+	VM_DISK_POOLS,
+	type VmPoolName,
+	vmPoolDir,
+	vmVolumeOfRef,
+	vmVolumeRef,
+} from "@neo/shared";
 import type { VmDriver } from "../ports.js";
-import { POOL_DIRS } from "./parse.js";
+import { poolDir } from "./parse.js";
 import { type El, parseXml } from "./xml/edit.js";
 
 // A qcow2 image names other files in its own header: a backing file (what a snapshot overlay is made of) and, rarely, an external
@@ -8,7 +18,7 @@ import { type El, parseXml } from "./xml/edit.js";
 // opens and relabels whatever it names; QEMU then lets the guest read it. The volumes of a second box are written by box 1, and
 // box 1 may have been taken over, so a volume that is about to be opened as qcow2 (a disk whose definition says qcow2, a copy of a
 // volume said to be qcow2) is looked at first: it must be a qcow2 image, and its header must name nothing, or a volume of the
-// `neo-vms` pool (that is where snapshot overlays and their bases live), whose own header is looked at in turn. Only the first bytes
+// same pool of machine disks (that is where snapshot overlays and their bases live), whose own header is looked at in turn. Only the first bytes
 // of a volume are read.
 //
 // A volume said to be raw is never looked at: no tool decides its format by its content (`storage.ts`, `routeOf`), so whatever a
@@ -102,11 +112,13 @@ export function readQcow2Head(head: Buffer): Qcow2Head {
 }
 
 /**
- * The volume of the `neo-vms` pool a backing file name stands for, or throws. Only a plain file name or its full path in the pool's
- * folder is accepted: no other folder, no `..`, no URL, no `json:` pseudo-file, no protocol prefix.
+ * The volume a backing file name stands for, in the pool of machine disks the image itself is in, or throws. Only a plain file name or
+ * its full path in the pool's folder is accepted: no other folder, no `..`, no URL, no `json:` pseudo-file, no protocol prefix.
  */
 function backingVolume(name: string, pool: PoolName): string {
-	const dir = `${POOL_DIRS["neo-vms"]}/`;
+	if (!isVmDiskPool(pool))
+		throw refuse("it needs a file that is not in the machines' storage pool");
+	const dir = `${vmPoolDir(pool)}/`;
 	if (name.startsWith("/")) {
 		if (
 			name.startsWith(dir) &&
@@ -116,8 +128,7 @@ function backingVolume(name: string, pool: PoolName): string {
 		throw refuse("it needs a file that is not in the machines' storage pool");
 	}
 	// a relative name is relative to the image's own folder
-	if (pool === "neo-vms" && PLAIN_NAME.test(name) && !name.includes(".."))
-		return name;
+	if (PLAIN_NAME.test(name) && !name.includes("..")) return name;
 	throw refuse("it needs a file that is not in the machines' storage pool");
 }
 
@@ -170,7 +181,7 @@ export interface ChainLink {
 export interface GuardOptions {
 	/** Called for every link before its first bytes are read (the agent takes the link's lock there, so nobody writes it meanwhile). */
 	enter?: (link: ChainLink) => Promise<void>;
-	/** Volumes of `neo-vms` that a machine has as a raw disk: its guest writes them, so none may be opened as qcow2. */
+	/** Volumes (`vmVolumeRef`) that a machine has as a raw disk: its guest writes them, so none may be opened as qcow2. */
 	rawDisks?: ReadonlySet<string>;
 }
 
@@ -192,7 +203,11 @@ async function walkChain(
 		seen.add(key);
 		await opts.enter?.(next);
 		opts.visit?.(next);
-		if (next.qcow2 && next.pool === "neo-vms" && opts.rawDisks?.has(next.name))
+		if (
+			next.qcow2 &&
+			isVmDiskPool(next.pool) &&
+			opts.rawDisks?.has(vmVolumeRef(next.pool, next.name))
+		)
 			throw refuse(
 				"a machine uses one of its files as a raw disk, which its guest can write",
 			);
@@ -222,7 +237,7 @@ async function walkChain(
 		if (info.backingFormat !== "qcow2" && info.backingFormat !== "raw")
 			throw refuse("it does not say what format its backing file has");
 		next = {
-			pool: "neo-vms",
+			pool: next.pool,
 			name: backingVolume(info.backing, next.pool),
 			qcow2: info.backingFormat === "qcow2",
 		};
@@ -232,9 +247,9 @@ async function walkChain(
 /**
  * Refuses a volume that is going to be opened as `format` when that is not safe. `raw`: nothing to look at (it is opened as raw,
  * whatever a guest or box 1 wrote into it). `qcow2`: the volume must be a qcow2 image whose header (and that of every base in its
- * chain) names nothing outside the `neo-vms` pool and no data file, and no link that is opened as qcow2 may be a raw disk of a
+ * chain) names nothing outside the pool it is in and no data file, and no link that is opened as qcow2 may be a raw disk of a
  * machine (`opts.rawDisks`). A volume that is not there has nothing to follow (the driver refuses it itself); a base that is not
- * there is refused. Returns the volumes of `neo-vms` that are opened as qcow2 (the volume and its qcow2 bases).
+ * there is refused. Returns the volumes that are opened as qcow2 (the volume and its qcow2 bases), by `vmVolumeRef`.
  */
 export async function assertVolumeSelfContained(
 	vm: Pick<VmDriver, "readVolume">,
@@ -247,7 +262,7 @@ export async function assertVolumeSelfContained(
 	if (format !== "qcow2") throw refuse("its format is neither raw nor qcow2");
 	// the image library holds raw images only: nothing outside the machines' pool is ever opened as qcow2 (a chain that started in
 	// the library could end at a disk of a machine)
-	if (pool !== "neo-vms")
+	if (!isVmDiskPool(pool))
 		throw refuse("only the machines' storage pool holds qcow2 images");
 	const links: string[] = [];
 	await walkChain(
@@ -256,7 +271,8 @@ export async function assertVolumeSelfContained(
 		{
 			...opts,
 			visit: (link) => {
-				if (link.qcow2 && link.pool === "neo-vms") links.push(link.name);
+				if (link.qcow2 && isVmDiskPool(link.pool))
+					links.push(vmVolumeRef(link.pool, link.name));
 			},
 		},
 	);
@@ -264,21 +280,22 @@ export async function assertVolumeSelfContained(
 }
 
 /**
- * The volumes of `neo-vms` a disk needs, as its definition opens it: itself, and for a qcow2 disk the bases of its chain (what a machine
+ * The volumes a disk of the machines' pools needs (`ref`: `vmVolumeRef`), as its definition opens it: itself, and for a qcow2 disk the bases of its chain (what a machine
  * that uses it holds on to). An unsafe or broken chain (INVALID) and a missing volume (NOT_FOUND) end the walk at the last link it
  * reached (each link is listed before it is read); any other error (libvirt busy, a timeout) is thrown, so a caller fails closed
  * instead of missing the bases below the link it could not read.
  */
 export async function chainOf(
 	vm: Pick<VmDriver, "readVolume">,
-	name: string,
+	ref: string,
 	format: DiskFormat | null,
 ): Promise<ChainLink[]> {
-	if (format !== "qcow2") return [{ pool: "neo-vms", name, qcow2: false }];
+	const { pool, volume: name } = vmVolumeOfRef(ref);
+	if (format !== "qcow2") return [{ pool, name, qcow2: false }];
 	const links: ChainLink[] = [];
 	await walkChain(
 		vm,
-		{ pool: "neo-vms", name },
+		{ pool, name },
 		{ visit: (link) => links.push(link) },
 	).catch((error: unknown) => {
 		if (
@@ -295,6 +312,7 @@ const kids = (el: El, name: string): El[] =>
 	el.children.filter((c): c is El => typeof c !== "string" && c.name === name);
 
 export interface DiskUse {
+	/** By `vmVolumeRef`. */
 	volume: string;
 	/** What the definition says the disk is (its `driver type`), or null when it does not say. */
 	format: DiskFormat | null;
@@ -306,9 +324,9 @@ export interface DiskUse {
  */
 export function sourceVolume(
 	source: El,
-	pool: "neo-vms" | "neo-iso",
+	pool: VmPoolName | "neo-iso",
 ): string | null {
-	const dir = `${POOL_DIRS[pool]}/`;
+	const dir = `${poolDir(pool)}/`;
 	const file = source.attrs.file ?? "";
 	const name = file.startsWith(dir)
 		? file.slice(dir.length)
@@ -318,8 +336,17 @@ export function sourceVolume(
 	return name !== "" && IsoName.safeParse(name).success ? name : null;
 }
 
+/** The volume of any pool of machine disks a `<source>` names, by `vmVolumeRef`. */
+export function sourceVmVolume(source: El): string | null {
+	for (const pool of VM_DISK_POOLS) {
+		const volume = sourceVolume(source, pool);
+		if (volume !== null) return vmVolumeRef(pool, volume);
+	}
+	return null;
+}
+
 /**
- * The volumes of the machines' pool that the hard disks of a definition use (other files are for the audit to report). `xml` is a
+ * The volumes of the machines' pools that the hard disks of a definition use (other files are for the audit to report). `xml` is a
  * definition, or a parsed `<domain>` / `<inactiveDomain>` element (of a snapshot).
  */
 export function hardDiskVolumes(xml: string | El): DiskUse[] {
@@ -331,7 +358,7 @@ export function hardDiskVolumes(xml: string | El): DiskUse[] {
 			const type = kids(disk, "driver")[0]?.attrs.type;
 			const format = type === "qcow2" || type === "raw" ? type : null;
 			for (const source of kids(disk, "source")) {
-				const volume = sourceVolume(source, "neo-vms");
+				const volume = sourceVmVolume(source);
 				if (volume !== null) found.push({ volume, format });
 			}
 		}
@@ -340,8 +367,8 @@ export function hardDiskVolumes(xml: string | El): DiskUse[] {
 
 /**
  * Looks at the hard disks of a definition about to be defined or opened (see `assertVolumeSelfContained`; a disk whose format the
- * definition does not give as raw or qcow2 is refused, the audit allows no other). Call it after the audit. Returns the volumes of
- * `neo-vms` that its qcow2 disks open as qcow2.
+ * definition does not give as raw or qcow2 is refused, the audit allows no other). Call it after the audit. Returns the volumes that
+ * its qcow2 disks open as qcow2.
  */
 export async function assertDefinitionDisksSelfContained(
 	vm: Pick<VmDriver, "readVolume">,
@@ -356,10 +383,11 @@ export async function assertDefinitionDisksSelfContained(
 		done.add(key);
 		if (format !== "raw" && format !== "qcow2")
 			throw refuse("its format is neither raw nor qcow2");
+		const at = vmVolumeOfRef(volume);
 		for (const link of await assertVolumeSelfContained(
 			vm,
-			"neo-vms",
-			volume,
+			at.pool,
+			at.volume,
 			format,
 			opts,
 		))

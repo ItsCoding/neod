@@ -1,6 +1,6 @@
 import { statfs } from "node:fs/promises";
 import { OwnerStep, type VmDriver } from "@neo/host";
-import { type LayerEndWire, NeoError } from "@neo/shared";
+import { type LayerEndWire, NeoError, type VmPoolName } from "@neo/shared";
 import { watchOverlay } from "../../backups/overlay-watch.js";
 import type { JobContext } from "../service.js";
 import { GIB } from "./machine-create.js";
@@ -55,6 +55,8 @@ export function localLayer(
 	ctx: JobContext<VmBackupParams>,
 	deps: VmBackupJobDeps,
 	vm: VmDriver,
+	/** The pools of the disks that are read. */
+	pools: () => VmPoolName[] = () => ["neo-vms"],
 ): BackupLayer {
 	const p = ctx.params;
 	return {
@@ -67,9 +69,14 @@ export function localLayer(
 				freeBytes:
 					deps.watch?.freeBytes ??
 					(() =>
-						statfs((deps.poolDirOf ?? poolDir)("neo-vms")).then(
-							(s) => s.bavail * s.bsize,
-						)),
+						// each layer lies next to its disk: the fullest of those file systems counts
+						Promise.all(
+							pools().map((pool) =>
+								statfs((deps.poolDirOf ?? poolDir)(pool)).then(
+									(s) => s.bavail * s.bsize,
+								),
+							),
+						).then((free) => Math.min(...free))),
 				overlayBytes: () => vm.backupOverlayBytes(p.machine, ctx.id),
 				floorBytes: FLOOR_BYTES,
 				everyMs: deps.watch?.everyMs ?? WATCH_MS,

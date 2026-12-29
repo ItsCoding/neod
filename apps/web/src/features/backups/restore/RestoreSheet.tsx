@@ -1,8 +1,4 @@
-import {
-	type BackupItemView,
-	type ItemConfig,
-	VM_DISK_POOLS,
-} from "@neo/shared";
+import type { BackupItemView, ItemConfig } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Icon } from "@/components/icons";
@@ -17,6 +13,7 @@ import {
 	STILL_LOOKING,
 	useOnlyCopy,
 } from "@/features/machines/move/OnlyCopyNotice";
+import { hasChoice, usePlaces } from "@/features/machines/places";
 import { addedBoxes, useBoxes } from "@/features/settings/boxes/queries";
 import { errorText } from "@/features/settings/format";
 import { useFeatures } from "@/lib/features";
@@ -63,6 +60,9 @@ import { ConfirmStep } from "./steps/ConfirmStep";
 import { WhatStep } from "./steps/WhatStep";
 import { WhereStep } from "./steps/WhereStep";
 import type { RestoreContext, StepProps } from "./types";
+
+/** No choice here: the server puts each disk back where it lay, or on the system disk when that data disk is not there. */
+const DISK_POOLS: readonly string[] = ["neo-vms"];
 
 function useMachineFacts(item: BackupItemView): MachineFacts | undefined {
 	const detail = useQuery({
@@ -328,6 +328,7 @@ export function RestoreSheet({
 	const points = usePoints(item.id);
 	const config = useItemConfig(item.id);
 	const machine = useMachineFacts(item);
+	const places = usePlaces(isMachine(item)).data;
 	const { restore } = useItemActions();
 	const [draft, setDraft] = useState<RestoreDraft>(() =>
 		initialDraft(item, initial),
@@ -389,7 +390,8 @@ export function RestoreSheet({
 		machine,
 		blocker,
 		overBlock,
-		pools: VM_DISK_POOLS,
+		pools: DISK_POOLS,
+		dataDisks: hasChoice(places),
 		boxes: otherBoxes,
 		serverName,
 		zone,
@@ -444,7 +446,7 @@ export function RestoreSheet({
 	const start = async () => {
 		setError(undefined);
 		const request = buildRequest(item, effective, {
-			poolChoice: VM_DISK_POOLS.length > 1,
+			poolChoice: DISK_POOLS.length > 1,
 			loadDumps:
 				dumpsAfterFiles(
 					item,

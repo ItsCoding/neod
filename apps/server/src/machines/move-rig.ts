@@ -8,7 +8,7 @@ import {
 	type MockVm,
 	qcow2Header,
 } from "@neo/host";
-import type { BoxId, MachineDetail } from "@neo/shared";
+import type { BoxId, MachineDetail, VmPoolName } from "@neo/shared";
 import { minimalSpec } from "../../../../packages/host/src/contract/vm.contract.js";
 import { startTestBox, type TestBox } from "../agent/test-rig.js";
 import { boxHelper } from "../backups/box-test-helper.js";
@@ -29,6 +29,7 @@ import {
 	startMoveBack,
 } from "./move-start.js";
 import { OriginalStore } from "./originals.js";
+import { rigDisks } from "./places-rig.js";
 
 // Two boxes for the tests of a move: box 1 (a mock host, with its own firmware helper) and box 2 (the real agent in this process behind a
 // pipe, with its own firmware helper), a composite driver over both, the backup rig with its machine service and jobs, and the move jobs.
@@ -59,6 +60,8 @@ export interface MoveRigOptions {
 	poolBytesTwo?: number;
 	/** No firmware state for the machine (a BIOS machine). */
 	noFirmware?: boolean;
+	/** The pool of a data disk of box 1 the machine's disk lies in (default: the machine storage). */
+	pool?: Exclude<VmPoolName, "neo-vms">;
 	/** The machine has a TPM (default: its definition says none). */
 	tpm?: boolean;
 	/** The machine boots with Secure Boot (firmware `uefi-secure`). */
@@ -111,14 +114,20 @@ async function addBridged(
 	name: string,
 	tpm = false,
 	secureBoot = false,
+	pool: VmPoolName = "neo-vms",
 ): Promise<void> {
 	const caps = await vm.capabilities();
-	await vm.createVolume("neo-vms", `${name}-disk0.qcow2`, 64 * MIB, "qcow2");
+	if (pool !== "neo-vms") await vm.setDiskPool(pool, true);
+	await vm.createVolume(pool, `${name}-disk0.qcow2`, 64 * MIB, "qcow2");
 	const spec = minimalSpec(name, caps, { tpm });
 	await vm.define({
 		...spec,
 		firmware: { kind: "uefi", secureBoot },
-		disks: spec.disks.map((d) => ({ ...d, volume: `${name}-disk0.qcow2` })),
+		disks: spec.disks.map((d) => ({
+			...d,
+			pool,
+			volume: `${name}-disk0.qcow2`,
+		})),
 		nics: spec.nics.map((n) => ({
 			...n,
 			source: { kind: "bridge", bridge: "br0" },
@@ -245,7 +254,7 @@ export async function moveRig(o: MoveRigOptions = {}): Promise<MoveRig> {
 	);
 	const src = o.onBox2 ? remote : local;
 	const dst = o.onBox2 ? local : remote;
-	await addBridged(src, MV, o.tpm, o.secureBoot);
+	await addBridged(src, MV, o.tpm, o.secureBoot, o.pool);
 	const uuid = (await src.get(MV))?.id as string;
 	if (!o.noFirmware) {
 		const hs = o.onBox2 ? h2 : h1;
@@ -258,7 +267,7 @@ export async function moveRig(o: MoveRigOptions = {}): Promise<MoveRig> {
 		Buffer.alloc(3 * MIB + 17, 7),
 	]);
 	await src.writeVolume(
-		"neo-vms",
+		o.pool ?? "neo-vms",
 		disk,
 		content.length,
 		Readable.from(content),
@@ -270,6 +279,7 @@ export async function moveRig(o: MoveRigOptions = {}): Promise<MoveRig> {
 		boxName: () => "box 2",
 		awayWait: FAST,
 		hostHelper: clientOf(h1),
+		...(o.pool ? { disks: rigDisks() } : {}),
 	});
 	await rig.machines.refresh();
 	const srcBox: BoxId = o.onBox2 ? box.id : "local";

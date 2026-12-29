@@ -7,6 +7,7 @@ import { BoxId } from "./ids.js";
 import { JobId } from "./jobs.js";
 import { HostnameSpec, Port, SetDirectInput } from "./publishing.js";
 import { StackSleepBadge } from "./sleep.js";
+import { StackDataPlace } from "./stack-data.js";
 import { EnvVarInput } from "./stack-env.js";
 import {
 	NewStackName,
@@ -236,6 +237,7 @@ export const StackState = z.enum([
 	"stopping",
 	"updating",
 	"waiting-nas",
+	"waiting-disk",
 ]);
 export type StackState = z.infer<typeof StackState>;
 
@@ -253,6 +255,7 @@ export const StackOp = z.enum([
 	"restore",
 	"pause",
 	"unpause",
+	"data-move",
 ]);
 export type StackOp = z.infer<typeof StackOp>;
 
@@ -610,6 +613,8 @@ export const CreateStackInput = z
 		gitDraftId: GitDraftId.optional(),
 		/** The computer the stack runs on (absent: this server). Fixed once the stack is made. */
 		box: BoxId.optional(),
+		/** Where the app's data goes: the system disk (absent) or a data disk of this server. */
+		dataPlace: StackDataPlace.optional(),
 		/**
 		 * A stack on another box: the one port opened on that box's LAN address with its first deploy (it is how the app is
 		 * reached there). Refused for a stack of this server, which has its Publishing tab and internal name.

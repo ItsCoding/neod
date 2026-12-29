@@ -408,11 +408,15 @@ describe("6b: what /etc/fstab names (m6)", () => {
 
 	test("the fixture's fstab is fine, and so are lines of other disks and of the network", () => {
 		m = moveHost();
+		m.h.set("lsblk/sdb1.UUID", "99999999-AAAA-4bbb-8ccc-0000000000ff");
+		m.h.set("lsblk/sdc1.PARTUUID", "bbbbbbbb-0000-4000-8000-000000000002");
+		m.h.set("lsblk/sdc2.LABEL", "my\\x20films");
 		m.put(
 			"etc/fstab",
 			fstab([
 				"UUID=99999999-aaaa-4bbb-8ccc-0000000000ff /mnt/other ext4 defaults 0 2",
 				"PARTUUID=bbbbbbbb-0000-4000-8000-000000000002 /mnt/usb ext4 defaults 0 2",
+				"LABEL=my\\040films /mnt/films ext4 defaults 0 2",
 				"tmpfs /tmp tmpfs defaults 0 0",
 			]),
 		);
@@ -456,6 +460,60 @@ describe("6b: what /etc/fstab names (m6)", () => {
 		expect(r.status).toBe(1);
 		expect(problems(r.stdout)).toContain("partitions of the old disk");
 		expect(problems(r.stdout)).toContain(shown);
+	});
+
+	const GONE = "UUID=99999999-aaaa-4bbb-8ccc-0000000000ff";
+	test.each([
+		["the UUID an emptied disk had", `${GONE} /mnt/ssd ext4 defaults 0 2`],
+		["in quotes", 'UUID="99999999-aaaa-4bbb-8ccc-0000000000ff" /mnt/ssd ext4'],
+		["a label", "LABEL=films /mnt/ssd ext4 defaults,noatime 0 2"],
+		["a volume that is not open", "/dev/mapper/films /mnt/ssd ext4 defaults"],
+	])("a line for a disk that is gone is a problem: %s", (_n, line) => {
+		m = moveHost();
+		m.put("etc/fstab", fstab([line]));
+		const r = check();
+		expect(r.status).toBe(1);
+		expect(problems(r.stdout)).toContain(
+			"for a disk that is not here: /mnt/ssd",
+		);
+		expect(problems(r.stdout)).toContain("systemctl daemon-reload");
+	});
+
+	test.each(["nofail", "defaults,noauto", "x-systemd.automount,ro"])(
+		"a line for a disk that is gone that no start waits for (%s) is fine",
+		(options) => {
+			m = moveHost();
+			m.put("etc/fstab", fstab([`${GONE} /mnt/ssd ext4 ${options} 0 2`]));
+			expect(problems(check().stdout)).toBe("");
+		},
+	);
+
+	test.each([
+		[`${GONE} /mnt/ssd ext4 defaults 0 2`],
+		[`${GONE} /mnt/ssd ext4 nofail 0 2`],
+		["LABEL=fast /mnt/ssd ext4 nofail 0 2"],
+	])("a line for the new disk is a problem, also with nofail: %s", (line) => {
+		m = moveHost();
+		m.h.set("lsblk/nvme0n1.UUID", "99999999-aaaa-4bbb-8ccc-0000000000ff");
+		m.h.set("lsblk/nvme0n1.LABEL", "fast");
+		m.put("etc/fstab", fstab([line]));
+		const r = check();
+		expect(r.status).toBe(1);
+		expect(problems(r.stdout)).toMatch(
+			/lines for the new disk \S*nvme0n1: \/mnt\/ssd/,
+		);
+	});
+
+	test("a by-id path of the new disk is a problem: after the move it is another partition", () => {
+		m = moveHost();
+		const serial = readFileSync(join(m.h.fx, "lsblk/nvme0n1.SERIAL"), "utf8");
+		m.put(
+			"etc/fstab",
+			fstab([
+				`/dev/disk/by-id/nvme-SSD_${serial.trim()}-part1 /mnt/ssd ext4 nofail`,
+			]),
+		);
+		expect(problems(check().stdout)).toContain("lines for the new disk");
 	});
 
 	test("a / line that is not UUID= of the old root is found by check, not in the downtime", () => {
@@ -686,6 +744,99 @@ describe("15: other local file systems below / (I6)", () => {
 		expect(p).not.toContain("/mnt/neo");
 		expect(p).not.toContain("overlay2");
 		expect(m.writes().filter((c) => WRITING.test(c))).toEqual([]);
+	});
+
+	test("a data disk of neod that is connected is named, with what to do", () => {
+		m = moveHost();
+		const units = join(m.h.root, "etc/systemd/system");
+		mkdirSync(units, { recursive: true });
+		for (const n of [1, 2])
+			writeFileSync(join(units, `srv-disks-disk${n}.mount`), "");
+		const disks = [
+			"/srv/disks/disk1 /dev/mapper/neo-disk1 ext4",
+			"/srv/disks/disk2 /dev/sdb1 ext4",
+		];
+		m.h.set("findmnt-all", `${[...MOUNTS, ...disks].join("\n")}\n`);
+		const r = check();
+		expect(r.status).toBe(1);
+		const p = problems(r.stdout);
+		expect(p).toContain(
+			"these data disks of neod are connected: /srv/disks/disk1, /srv/disks/disk2",
+		);
+		expect(p).toContain("Stop each one in neod");
+		expect(p).not.toContain("single root file system");
+		// without neod's unit it is any other mount
+		m.h.set(
+			"findmnt-all",
+			`${[...MOUNTS, "/srv/disks/disk3 /dev/sdc1 ext4"].join("\n")}\n`,
+		);
+		expect(problems(check().stdout)).toContain("/srv/disks/disk3 (/dev/sdc1)");
+	});
+
+	test("a data disk that is stopped is no problem", () => {
+		m = moveHost();
+		const units = join(m.h.root, "etc/systemd/system");
+		mkdirSync(units, { recursive: true });
+		writeFileSync(join(units, "srv-disks-disk1.mount"), "");
+		m.h.set("findmnt-all", `${MOUNTS.join("\n")}\n`);
+		expect(check().status).toBe(0);
+	});
+
+	test.each([
+		["plain", "What=/dev/disk/by-uuid/"],
+		["encrypted", "# encrypted volume "],
+	])("a stopped data disk (%s) is never the new disk", (_kind, line) => {
+		m = moveHost();
+		const id = "dddddddd-0000-4000-8000-00000000000A";
+		const units = join(m.h.root, "etc/systemd/system");
+		mkdirSync(units, { recursive: true });
+		writeFileSync(
+			join(units, "srv-disks-disk2.mount"),
+			`[Mount]\n${line}${id.toLowerCase()}\n`,
+		);
+		m.h.set("findmnt-all", `${MOUNTS.join("\n")}\n`);
+		m.h.set(
+			"lsblk-parts/nvme0n1",
+			`nvme0n1 disk 0 ${1e12}\nnvme0n1p1 part 2048 ${1e11}\n`,
+		);
+		m.h.set("lsblk/nvme0n1p1.TYPE", "part");
+		m.h.set("lsblk/nvme0n1p1.PKNAME", "nvme0n1");
+		m.h.set("lsblk/nvme0n1p1.UUID", id);
+		const r = check();
+		expect(r.status).toBe(1);
+		expect(problems(r.stdout)).toContain(
+			"is a data disk of neod (/srv/disks/disk2), also while it is stopped",
+		);
+		expect(m.writes().filter((c) => WRITING.test(c))).toEqual([]);
+		// another disk with files on it is refused as before, and is not called one
+		m.h.set("lsblk/nvme0n1p1.UUID", "eeeeeeee-0000-4000-8000-000000000001");
+		const other = check();
+		expect(other.status).toBe(1);
+		expect(problems(other.stdout)).not.toContain("data disk of neod");
+	});
+
+	test("Docker's images on a data disk are named first, connected or not", () => {
+		m = moveHost();
+		const units = join(m.h.root, "etc/systemd/system");
+		mkdirSync(join(units, "containerd.service.d"), { recursive: true });
+		writeFileSync(join(units, "neo-docker-store.service"), "");
+		// the unit alone is what a cut on the way back leaves
+		m.h.set("findmnt-all", `${MOUNTS.join("\n")}\n`);
+		expect(check().status).toBe(0);
+		writeFileSync(
+			join(units, "containerd.service.d/60-neo-docker-store.conf"),
+			"",
+		);
+		m.h.set(
+			"findmnt-all",
+			`${[...MOUNTS, "/var/lib/containerd /dev/sdb1[/neod/docker/containerd] ext4"].join("\n")}\n`,
+		);
+		const r = check();
+		expect(r.status).toBe(1);
+		const p = problems(r.stdout);
+		expect(p).toContain("Docker's images are on a data disk of neod");
+		expect(p).toContain("Move them back to the system disk first");
+		expect(p).not.toContain("single root file system");
 	});
 
 	test("copy and cutover refuse it too, before anything is written or stopped", () => {

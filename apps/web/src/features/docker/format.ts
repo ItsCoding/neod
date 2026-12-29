@@ -51,6 +51,7 @@ export const STATE_BADGE: Record<
 	stopping: { kind: "info", label: "Stopping" },
 	updating: { kind: "info", label: "Deploying" },
 	"waiting-nas": { kind: "warn", label: "Waiting for NAS" },
+	"waiting-disk": { kind: "warn", label: "Waiting for a disk" },
 };
 
 /** How long something has lasted: "5 min", "2 h", "4 d"; empty under a minute. */
@@ -97,6 +98,7 @@ export const BUSY_TEXT: Record<StackOp, string> = {
 	restore: "Restoring…",
 	pause: "Pausing…",
 	unpause: "Resuming…",
+	"data-move": "Moving its data…",
 };
 
 /** A stack on another box that cannot be asked now: what is shown of it is what it was. */
@@ -116,6 +118,7 @@ export const needsAttention = (stack: Stack) =>
 	(stack.state === "crashloop" ||
 		stack.state === "partial" ||
 		stack.state === "waiting-nas" ||
+		stack.state === "waiting-disk" ||
 		stack.pendingApproval ||
 		isCutOff(stack));
 

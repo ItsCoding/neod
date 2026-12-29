@@ -38,10 +38,34 @@ export const HEADER_FOLDER = "neo-luks-header";
 /** `neo-luks-header-<yyyymmdd>-<hhmmss>.bin.enc` (UTC): no host, stack, VM or share name in it. */
 export const HEADER_FILE = /^neo-luks-header-\d{8}-\d{6}\.bin\.enc$/;
 
-export function headerBackupName(ms: number): string {
+const dated = (name: string, ms: number): string => {
 	const iso = new Date(ms).toISOString();
-	return `neo-luks-header-${iso.slice(0, 4)}${iso.slice(5, 7)}${iso.slice(8, 10)}-${iso.slice(11, 13)}${iso.slice(14, 16)}${iso.slice(17, 19)}.bin.enc`;
+	return `${name}-${iso.slice(0, 4)}${iso.slice(5, 7)}${iso.slice(8, 10)}-${iso.slice(11, 13)}${iso.slice(14, 16)}${iso.slice(17, 19)}.bin.enc`;
+};
+export const headerBackupName = (ms: number): string =>
+	dated("neo-luks-header", ms);
+
+/** Whose header a copy is: what its key is made for, how its file is called, and which files are copies of the same one. */
+export interface HeaderKind {
+	info: string;
+	name: (ms: number) => string;
+	file: RegExp;
 }
+export const SYSTEM_HEADER: HeaderKind = {
+	info: HEADER_INFO,
+	name: headerBackupName,
+	file: HEADER_FILE,
+};
+
+/** The copies of the data disks' headers: a folder of their own, so that nothing that tidies the system's ever meets one. */
+export const DATA_HEADER_FOLDER = "neo-disk-headers";
+export const DATA_HEADER_INFO = "neo-data-disk-header";
+/** `neo-disk-header-<id of the volume>-<yyyymmdd>-<hhmmss>.bin.enc`: whose it is can be read without a key. */
+export const dataHeader = (volume: string): HeaderKind => ({
+	info: DATA_HEADER_INFO,
+	name: (ms) => dated(`neo-disk-header-${volume}`, ms),
+	file: new RegExp(`^neo-disk-header-${volume}-\\d{8}-\\d{6}\\.bin\\.enc$`),
+});
 
 export class HeaderBackupError extends Error {
 	constructor(message: string) {
@@ -50,20 +74,28 @@ export class HeaderBackupError extends Error {
 	}
 }
 
-function headerKey(recoveryKey: Buffer): Buffer {
+function headerKey(recoveryKey: Buffer, info: string): Buffer {
 	if (recoveryKey.length !== 32)
 		throw new HeaderBackupError("a recovery key is 32 bytes");
 	return Buffer.from(
-		hkdfSync("sha256", recoveryKey, Buffer.alloc(0), HEADER_INFO, 32),
+		hkdfSync("sha256", recoveryKey, Buffer.alloc(0), info, 32),
 	);
 }
 
 /** Encrypts a header backup (the bytes `cryptsetup luksHeaderBackup` wrote). */
-export function encryptHeader(header: Buffer, recoveryKey: Buffer): Buffer {
+export function encryptHeader(
+	header: Buffer,
+	recoveryKey: Buffer,
+	info: string = HEADER_INFO,
+): Buffer {
 	if (header.length === 0 || header.length > HEADER_MAX_BYTES)
 		throw new HeaderBackupError("that is not a LUKS header backup");
 	const nonce = randomBytes(NONCE_BYTES);
-	const cipher = createCipheriv("aes-256-gcm", headerKey(recoveryKey), nonce);
+	const cipher = createCipheriv(
+		"aes-256-gcm",
+		headerKey(recoveryKey, info),
+		nonce,
+	);
 	cipher.setAAD(HEADER_MAGIC);
 	return Buffer.concat([
 		HEADER_MAGIC,
@@ -75,7 +107,11 @@ export function encryptHeader(header: Buffer, recoveryKey: Buffer): Buffer {
 }
 
 /** The header out of an encrypted copy. A wrong key and a damaged file fail the same way, and say so. */
-export function decryptHeader(file: Buffer, recoveryKey: Buffer): Buffer {
+export function decryptHeader(
+	file: Buffer,
+	recoveryKey: Buffer,
+	info: string = HEADER_INFO,
+): Buffer {
 	const fail = () =>
 		new HeaderBackupError(
 			"the recovery key does not open this file, or the file is damaged",
@@ -94,7 +130,7 @@ export function decryptHeader(file: Buffer, recoveryKey: Buffer): Buffer {
 	try {
 		const decipher = createDecipheriv(
 			"aes-256-gcm",
-			headerKey(recoveryKey),
+			headerKey(recoveryKey, info),
 			nonce,
 			{ authTagLength: TAG_BYTES },
 		);
@@ -188,41 +224,59 @@ export async function writeHeaderBackup(
 			throw new HeaderBackupError(
 				`cryptsetup could not read the LUKS header (exit code ${code})`,
 			);
-		const header = await readFile(plain);
-		const encrypted = encryptHeader(header, recoveryKey);
-		const name = headerBackupName(deps.now());
-		await deps.store.write(name, encrypted);
-		// Read back from the share and compared with the header cryptsetup wrote: a rename that succeeded does not prove that the
-		// bytes are on the NAS. Only a copy that reads back is a backup; the caller deletes the older ones after this returns.
-		let same = false;
-		try {
-			same = decryptHeader(await deps.store.read(name), recoveryKey).equals(
-				header,
-			);
-		} catch {
-			same = false;
-		}
-		if (!same) {
-			await deps.store.remove(name).catch(() => {});
-			throw new HeaderBackupError(
-				"the copy on the share does not read back the same as the header",
-			);
-		}
-		return name;
+		return await storeHeader(
+			deps.store,
+			await readFile(plain),
+			recoveryKey,
+			SYSTEM_HEADER,
+			deps.now(),
+		);
 	} finally {
 		await dir.remove();
 	}
 }
 
-/** Deletes every header backup of the store except `keep`; returns the names removed. A copy that cannot be deleted is named in the error. */
+/**
+ * Encrypts a header and writes it to the store. Read back from the share and compared with the header cryptsetup wrote: a rename
+ * that succeeded does not prove that the bytes are on the NAS. Only a copy that reads back is a backup; the caller deletes the older
+ * ones after this returns. Returns the file name.
+ */
+export async function storeHeader(
+	store: HeaderStore,
+	header: Buffer,
+	recoveryKey: Buffer,
+	kind: HeaderKind,
+	now: number,
+): Promise<string> {
+	const name = kind.name(now);
+	await store.write(name, encryptHeader(header, recoveryKey, kind.info));
+	let same = false;
+	try {
+		same = decryptHeader(await store.read(name), recoveryKey, kind.info).equals(
+			header,
+		);
+	} catch {
+		same = false;
+	}
+	if (!same) {
+		await store.remove(name).catch(() => {});
+		throw new HeaderBackupError(
+			"the copy on the share does not read back the same as the header",
+		);
+	}
+	return name;
+}
+
+/** Deletes every header backup of that kind in the store except `keep`; returns the names removed. A copy that cannot be deleted is named in the error. */
 export async function removeOtherHeaderBackups(
 	store: HeaderStore,
 	keep: string,
+	kind: HeaderKind = SYSTEM_HEADER,
 ): Promise<string[]> {
 	const removed: string[] = [];
 	const failed: string[] = [];
 	for (const entry of await store.list()) {
-		if (entry.name === keep || !HEADER_FILE.test(entry.name)) continue;
+		if (entry.name === keep || !kind.file.test(entry.name)) continue;
 		try {
 			await store.remove(entry.name);
 			removed.push(entry.name);

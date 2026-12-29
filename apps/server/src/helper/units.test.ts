@@ -11,7 +11,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { RunChild } from "./limits.js";
 import {
@@ -316,6 +316,38 @@ describe("with a persistent folder (the state lock)", () => {
 			code: "UNAVAILABLE",
 		});
 		expect(readdirSync(runDir())).toEqual([]);
+	});
+});
+
+describe("drop-ins", () => {
+	const NAME = "dev-disk-by\\x2duuid-ab.device.d/50-neo-timeout.conf";
+	const allow = [/^dev-disk-by\\x2duuid-ab\.device\.d\/50-neo-timeout\.conf$/];
+
+	test("a drop-in gets its folder, and both go again", async () => {
+		const store = make({ allow });
+		await store.writeOwnedUnit(NAME, GOOD);
+		expect(readFileSync(join(dir, NAME), "utf8")).toBe(GOOD);
+		expect(statSync(dirname(join(dir, NAME))).mode & 0o777).toBe(0o755);
+		expect(await store.removeOwnedUnit(NAME)).toBe(true);
+		expect(readdirSync(dir)).toEqual([]);
+	});
+
+	test("a link where the folder goes is refused and nothing is written through it", async () => {
+		const elsewhere = join(dir, "elsewhere");
+		mkdirSync(elsewhere);
+		symlinkSync(elsewhere, dirname(join(dir, NAME)));
+		await expect(
+			make({ allow }).writeOwnedUnit(NAME, GOOD),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(readdirSync(elsewhere)).toEqual([]);
+	});
+
+	test("a folder that holds somebody else's drop-in stays", async () => {
+		const store = make({ allow });
+		await store.writeOwnedUnit(NAME, GOOD);
+		writeFileSync(join(dirname(join(dir, NAME)), "90-mine.conf"), "[Unit]\n");
+		await store.removeOwnedUnit(NAME);
+		expect(readdirSync(dirname(join(dir, NAME)))).toEqual(["90-mine.conf"]);
 	});
 });
 

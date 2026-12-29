@@ -27,7 +27,7 @@ import {
 	LABEL_HELP,
 	labelProblem,
 } from "./FormatDialog";
-import { deviceName, driveTitle } from "./format";
+import { confirmPhrase, deviceName, driveTitle } from "./format";
 
 interface Row {
 	/** Gigabytes as typed (decimal, like every size on the page); the last row takes what is left. */
@@ -47,7 +47,7 @@ export function bytesOfGb(text: string): number | null {
 
 /**
  * Make a new table of one to four partitions on a drive and a file system on each: sizes of all but the last; the last takes the
- * rest. Everything on the drive is erased: the device name is typed by hand and the sign-in is asked for when the owner presses
+ * rest. Everything on the drive is erased: the phrase is typed by hand and the sign-in is asked for when the owner presses
  * the button. The helper checks that the sizes fit and judges the drive again as root.
  */
 export function PartitionDialog({
@@ -65,6 +65,7 @@ export function PartitionDialog({
 	const toast = useToast();
 	const available = formatsOf(formats);
 	const device = deviceName(drive.path);
+	const { phrase, help } = confirmPhrase(drive);
 	const firstFs: DriveFs =
 		drive.removable && available.includes("exfat") ? "exfat" : "ext4";
 	const [rows, setRows] = useState<Row[]>([
@@ -100,7 +101,7 @@ export function PartitionDialog({
 	const ready =
 		fit?.ok === true &&
 		labelProblems.every((p) => p === undefined) &&
-		typed.trim() === device;
+		typed.trim() === phrase;
 
 	const submit = async () => {
 		if (!ready || busy || fit?.ok !== true) return;
@@ -292,15 +293,15 @@ export function PartitionDialog({
 					</p>
 				) : null}
 				<Field
-					label={`Type ${device} to confirm`}
+					label={`Type ${phrase} to confirm`}
 					htmlFor="part-typed"
-					help="The name of the drive, as it is listed on the card."
+					help={help}
 				>
 					<Input
 						id="part-typed"
 						mono
 						value={typed}
-						placeholder={device}
+						placeholder={phrase}
 						autoComplete="off"
 						spellCheck={false}
 						disabled={busy}

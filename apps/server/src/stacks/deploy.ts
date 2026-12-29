@@ -8,6 +8,7 @@ import {
 import type { StackDeployParams } from "../jobs/kinds/stack-deploy.js";
 import type { JobService } from "../jobs/service.js";
 import { isFinal } from "../jobs/store.js";
+import { busyText } from "./busy.js";
 import { sha256Hex } from "./compose-file.js";
 import type { StackEnv } from "./env.js";
 import { pruneDeployments } from "./history.js";
@@ -40,7 +41,7 @@ export interface DeployHost {
 	/** The box of a stack that is not on this server, as the job is told; throws while it takes no work. */
 	box?(row: StackRow): StackDeployParams["box"];
 	/** Throws when storage the stack needs is not there (3.18): nothing is created and no job starts. */
-	gate?(row: StackRow): Promise<void>;
+	gate?(row: StackRow, next?: { fromRev?: number }): Promise<void>;
 	/**
 	 * The look at every path of the stack in the login user's home folder (the job cannot see /home): null without a home
 	 * folder; "down": the file helper does not answer (the job refuses every home path). The job refuses a home path that is
@@ -97,11 +98,7 @@ export class Deployer {
 
 	private ensureIdle(name: string): void {
 		const busy = this.host.busy(name);
-		if (busy)
-			throw new NeoError(
-				"CONFLICT",
-				`The stack is busy (${busy.op}); wait for it to finish`,
-			);
+		if (busy) throw new NeoError("CONFLICT", busyText(busy.op));
 	}
 
 	/**
@@ -137,7 +134,7 @@ export class Deployer {
 		const box = this.host.box?.(row);
 		await this.host.putBackDone(row.name);
 		this.ensureIdle(row.name);
-		await this.host.gate?.(row);
+		await this.host.gate?.(row, { fromRev: input.fromRev });
 		const { store } = this.host;
 		const snapshot = this.host.env.snapshotOf(row);
 		let composeText: string;
@@ -285,14 +282,26 @@ export class Deployer {
 		return "started";
 	}
 
+	/** The stop jobs neod itself asked for, by stack: the owner's stop goes with one that still runs. */
+	private readonly ownStops = new Map<string, string>();
+
 	/** `stack.action`: the job is watched only to tell the views when it is over. */
 	async action(
 		row: StackRow,
 		input: { action: StackOp; service?: ServiceName },
+		/** neod's own stop: the owner's wish to have the stack running is left as it is. */
+		opts: { keepWish?: boolean; recreate?: "started" | "stopped" } = {},
 	): Promise<{ jobId: string }> {
 		// first: while a stack's box is away, that is why nothing starts (not what waits for it)
 		const box = this.host.box?.(row);
 		await this.host.putBackDone(row.name);
+		const own = this.ownStops.get(row.name);
+		if (own && !opts.keepWish && this.host.busy(row.name)) {
+			// the owner's stop always counts, also while neod's runs
+			if (input.action === "stop" || input.action === "down")
+				this.host.stopped?.(row);
+			if (input.action === "stop") return { jobId: own };
+		}
 		this.ensureIdle(row.name);
 		if (
 			input.action === "up" ||
@@ -300,18 +309,25 @@ export class Deployer {
 			input.action === "restart"
 		)
 			await this.host.gate?.(row);
-		else if (input.action === "stop" || input.action === "down")
+		else if (
+			!opts.keepWish &&
+			(input.action === "stop" || input.action === "down")
+		)
 			this.host.stopped?.(row);
 		const job = await this.host.jobs.start("stack.action", {
 			stack: row.name,
 			stackId: row.id,
 			action: input.action,
 			...(input.service ? { service: input.service } : {}),
+			...(opts.recreate ? { recreate: opts.recreate } : {}),
 			...(box ? { box: { id: box.id, name: box.name } } : {}),
 		});
+		if (opts.keepWish) this.ownStops.set(row.name, job.id);
 		const unwatch = this.host.jobs.watch(job.id, (view) => {
 			if (!isFinal(view.state)) return;
 			queueMicrotask(() => unwatch());
+			if (this.ownStops.get(row.name) === job.id)
+				this.ownStops.delete(row.name);
 			this.prune(row.name);
 			this.host.touch(row.name);
 			void this.next(row.name);

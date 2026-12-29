@@ -4,10 +4,12 @@ import {
 	type MachineDetail,
 	type MachineState,
 	NeoError,
+	type OffReason,
 	type OsFamily,
 	type PausedReason,
 	type PowerAction,
 	type SnapshotSupport,
+	slotOfPool,
 } from "@neo/shared";
 import { type ParsedDomain, parseDomainXml, parseDomstate } from "./parse.js";
 import { assertDomainName, isAmbiguousDomainRef, type Virsh } from "./virsh.js";
@@ -94,11 +96,12 @@ function osOf(parsed: ParsedDomain): { family: OsFamily; label: string } {
 			.filter(Boolean)
 			.map((part) => part.charAt(0).toUpperCase() + part.slice(1))
 			.join(" ");
-		const family: OsFamily = host.includes("microsoft.com")
-			? "windows"
-			: LINUX_VENDORS.some((v) => host.endsWith(v))
-				? "linux"
-				: "other";
+		const family: OsFamily =
+			host === "microsoft.com" || host.endsWith(".microsoft.com")
+				? "windows"
+				: LINUX_VENDORS.some((v) => host.endsWith(v))
+					? "linux"
+					: "other";
 		return { family, label };
 	}
 	return { family: "other", label: "Unknown OS" };
@@ -119,13 +122,21 @@ export interface DomainSnapshotData {
 	parsed: ParsedDomain;
 	state: MachineState;
 	pausedReason: PausedReason | null;
+	offReason?: OffReason;
 	autostart: boolean;
 	disks: Disk[];
 }
 
+/** What the disks on data disks can grow to: that is not promised by the machine storage. */
+export const onDataDisks = (
+	disks: Pick<Disk, "pool" | "capacityBytes">[],
+): number =>
+	disks.reduce((sum, d) => sum + (slotOfPool(d.pool) ? d.capacityBytes : 0), 0);
+
 export function toMachine(data: DomainSnapshotData): Machine {
 	const { parsed, disks } = data;
 	const writable = disks.filter((d) => !d.readonly);
+	const dataDiskBytes = onDataDisks(writable);
 	return {
 		id: parsed.uuid,
 		name: parsed.name,
@@ -135,11 +146,13 @@ export function toMachine(data: DomainSnapshotData): Machine {
 		os: osOf(parsed),
 		state: data.state,
 		pausedReason: data.pausedReason,
+		...(data.offReason ? { offReason: data.offReason } : {}),
 		busy: null,
 		vcpus: parsed.vcpus,
 		memoryMiB: Math.round(parsed.currentMemoryKiB / 1024),
 		maxMemoryMiB: Math.round(parsed.memoryKiB / 1024),
 		diskCapacityBytes: writable.reduce((sum, d) => sum + d.capacityBytes, 0),
+		...(dataDiskBytes > 0 ? { dataDiskBytes } : {}),
 		diskAllocationBytes: writable.reduce(
 			(sum, d) => sum + d.allocationBytes,
 			0,
@@ -333,12 +346,13 @@ export function createDomains(
 			definition(name, ref, fresh),
 			virsh.run(["dominfo", "--domain", ref]),
 		]);
-		const { state: s, pausedReason } = parseDomstate(state);
+		const { state: s, pausedReason, offReason } = parseDomstate(state);
 		const disks = await readDisks(parsed, ref, s !== "stopped");
 		return {
 			parsed,
 			state: s,
 			pausedReason,
+			...(offReason ? { offReason } : {}),
 			autostart: /^Autostart:\s+enable/m.test(info),
 			disks,
 		};
@@ -432,12 +446,13 @@ export function createDomains(
 							definition(row.name, ref, false),
 							virsh.run(["dominfo", "--domain", ref]),
 						]);
-						const { state: s, pausedReason } = parseDomstate(state);
+						const { state: s, pausedReason, offReason } = parseDomstate(state);
 						const disks = await readDisks(parsed, ref, s !== "stopped");
 						machines[i] = toMachine({
 							parsed,
 							state: s,
 							pausedReason,
+							...(offReason ? { offReason } : {}),
 							autostart: /^Autostart:\s+enable/m.test(info),
 							disks,
 						});

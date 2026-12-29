@@ -24,16 +24,20 @@ describe("operation timers", () => {
 		expect(helperClientTimeoutMs("slow.op" as HelperOp, ops)).toBe(125_000);
 	});
 
-	test("every declared timer in the allow-list is a positive whole number of at most an hour (disk.scan: a NAS walk lasts 2 hours, so at most 3; system-move.erase-old: a zero fill of a big disk lasts hours, so at most 24)", () => {
+	test("every declared timer in the allow-list is a positive whole number of at most an hour (disk.scan: a NAS walk lasts 2 hours, so at most 3; system-move.erase-old: a zero fill of a big disk lasts hours, so at most 24; datadisk.attach: the checks of a big disk, so at most 2; machine.disk.fetch and docker.store.copy: a copy of a big disk, so at most 24)", () => {
 		for (const op of Object.keys(HELPER_OPS) as HelperOp[]) {
 			const ms = helperOpTimeoutMs(op);
 			if (ms === undefined) continue;
 			const cap =
-				op === "system-move.erase-old"
+				op === "system-move.erase-old" ||
+				op === "machine.disk.fetch" ||
+				op === "docker.store.copy"
 					? 24 * 3_600_000
 					: op === "disk.scan"
 						? 3 * 3_600_000
-						: 3_600_000;
+						: op === "datadisk.attach"
+							? 2 * 3_600_000
+							: 3_600_000;
 			expect(Number.isInteger(ms) && ms > 0 && ms <= cap, op).toBe(true);
 		}
 	});
@@ -130,8 +134,42 @@ describe("progress lines", () => {
 			schema?.safeParse({ bytes: 1, entries: 2, folder: "", extra: 1 }).success,
 		).toBe(false);
 		for (const op of Object.keys(HELPER_OPS) as HelperOp[])
-			if (op !== "disk.scan" && op !== "system-move.erase-old")
+			if (
+				![
+					"disk.scan",
+					"system-move.erase-old",
+					"datadisk.erase",
+					"datadisk.attach",
+					"machine.disk.fetch",
+					"docker.store.copy",
+				].includes(op)
+			)
 				expect(helperProgressSchema(op), op).toBeUndefined();
+		expect(
+			helperProgressSchema("machine.disk.fetch")?.safeParse({
+				writtenBytes: 5,
+				path: "/mnt/x",
+			}).success,
+		).toBe(false);
+		// no name out of an image either
+		expect(
+			helperProgressSchema("docker.store.copy")?.safeParse({
+				step: "copy",
+				writtenBytes: 5,
+				file: "x",
+			}).success,
+		).toBe(false);
+		// Data disks report only which of their steps they are at.
+		expect(
+			helperProgressSchema("datadisk.attach")?.safeParse({ step: "connect" })
+				.success,
+		).toBe(true);
+		expect(
+			helperProgressSchema("datadisk.erase")?.safeParse({
+				step: "erase",
+				name: "x",
+			}).success,
+		).toBe(false);
 		const erase = helperProgressSchema("system-move.erase-old");
 		expect(
 			erase?.safeParse({ step: "Writing zeros", bytes: 5, total: 10 }).success,

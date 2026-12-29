@@ -9,10 +9,17 @@ their own pages as they land.)
 | Kind | What it is | Where it lives | Owner |
 |---|---|---|---|
 | **yours** | your files | the login user's home folder, the **Home share** on the NAS | the login user |
-| **apps** | what Docker stacks and built apps keep | `/srv/stacks/<stack>`, Docker volumes, `<neo share>/<box>/docker/<stack>` | the app, or `neo` |
-| **neod** | what neod itself needs | `/var/lib/neo`, `/var/lib/libvirt` (with `neo-firmware`: kept UEFI and TPM files, root only), `/opt/neo`, `/etc/neo`, `<neo share>/<box>/{backups,machines,images,memory}`, `<notes share>/neo-notes` (Notes: attachments and the backup copies of pages, versions and databases; in the database also the list of which page names what, which is made from the pages and can be made again) | `neo` or root |
+| **apps** | what Docker stacks and built apps keep | `/srv/stacks/<stack>`, Docker volumes, `/srv/disks/<disk>/neod/apps/<stack>` (volumes and folders of apps that lie on a data disk, see [stack-data.md](stack-data.md)), `<neo share>/<box>/docker/<stack>` | the app, or `neo` |
+| **neod** | what neod itself needs | `/var/lib/neo`, `/var/lib/libvirt` (with `neo-firmware`: kept UEFI and TPM files, root only), `/srv/disks/<disk>/neod/machines` (the disks of machines that lie on a data disk), `/srv/disks/<disk>/neod/drop` (Drop's files when they are kept there), `/opt/neo`, `/etc/neo`, `<neo share>/<box>/{backups,machines,images,memory}`, `<notes share>/neo-notes` (Notes: attachments and the backup copies of pages, versions and databases; in the database also the list of which page names what, which is made from the pages and can be made again) | `neo` or root |
 
 A new feature says which kind its data is, and puts it there.
+
+On a data disk (`/srv/disks/<disk>`, docs/disk.md) everything outside the folder `neod` is **yours**, whatever put it there. An app of yours may
+use a folder of the disk, but not the whole disk, the folder `neod` or the marker `.neod-disk`; Files does not open the folder `neod`.
+
+Docker's own store (images, layers, build cache) is kind **apps**. It is `/var/lib/containerd`, or `/srv/disks/<disk>/neod/docker` when the owner
+moved it to a data disk (docs/disk.md); the path Docker uses stays the same. It is in no backup: images come from their registries, and
+the containers from the files of their stacks.
 
 Memory (the stored Claude Code sessions) is kind **neod**: `/var/lib/neo/memory/`, or `<neo share>/<box>/memory` when it was
 moved to the NAS, always sealed with one key per project. neod writes the NAS folder only through the bind the root helper

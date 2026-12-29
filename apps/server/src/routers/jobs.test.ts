@@ -222,6 +222,7 @@ const KINDS_OF: Array<[readonly AppId[], readonly JobKind[]]> = [
 			"disk.export",
 			"machine.move",
 			"machine.moveback",
+			"machine.disk-move",
 			"vm.export.remove",
 		],
 	],
@@ -242,6 +243,8 @@ const KINDS_OF: Array<[readonly AppId[], readonly JobKind[]]> = [
 			"catalog.refresh",
 			"catalog.folder",
 			"stack.deploy",
+			"stack.data-move",
+			"stack.data-delete",
 			"stack.action",
 			"stack.delete",
 			"stack.apply",
@@ -253,7 +256,7 @@ const KINDS_OF: Array<[readonly AppId[], readonly JobKind[]]> = [
 	],
 	[
 		["docker", "settings"],
-		["volume.backup", "volume.restore", "dump.restore"],
+		["volume.backup", "volume.restore", "dump.restore", "docker.images-move"],
 	],
 	[
 		["settings"],
@@ -273,6 +276,7 @@ const KINDS_OF: Array<[readonly AppId[], readonly JobKind[]]> = [
 			"autoupdate.run",
 			"preboot.refresh",
 			"system-move.erase",
+			"disk.attach",
 			"icloud.sync",
 			"icloud.test",
 			"icloud.folder",

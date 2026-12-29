@@ -238,6 +238,16 @@ function RunningCard({
 				</div>
 			) : null}
 			{last && !data.active ? <LastResult run={last} /> : null}
+			{data.careful && !data.active ? (
+				<div className="mt12">
+					<Banner
+						kind="warn"
+						title="Do not deploy apps until neod is up to date again"
+					>
+						{data.careful}
+					</Banner>
+				</div>
+			) : null}
 			{reconnecting && data.active ? (
 				<p className="muted t12 mt8">
 					neod is not answering right now; this page keeps asking.

@@ -94,12 +94,15 @@ export function stackLiveVolumes(
 		name: string;
 		stack: string | null;
 		nfs: unknown;
+		data?: { state: string; name: string } | undefined;
 	}[],
 	uses: StackUses,
 ): LiveStackVolume[] {
 	const named: LiveStackVolume[] = [];
 	const unnamed: (LiveStackVolume & { at: VolumeUse[] })[] = [];
 	for (const v of volumes) {
+		// an old copy of the app's data is not the app's data
+		if (v.data && v.data.state !== "used") continue;
 		const at = uses.get(v.name);
 		if (
 			at?.length &&
@@ -108,7 +111,11 @@ export function stackLiveVolumes(
 		)
 			unnamed.push({ name: v.name, nfs: v.nfs !== null, mounts: at, at });
 		else if (v.stack === stack)
-			named.push({ name: v.name, nfs: v.nfs !== null });
+			named.push({
+				name: v.name,
+				nfs: v.nfs !== null,
+				...(v.data ? { label: v.data.name } : {}),
+			});
 	}
 	// two volumes that would read the same are told apart by their containers, as Files does it
 	const words = (v: { at: VolumeUse[] }) => placeWords(v.at[0] as VolumeUse);
@@ -260,6 +267,8 @@ export interface VolumeRestorePlan {
 	into: string;
 	/** Where the unnamed volume was; null for a named one, which is restored by its name. */
 	place: StackVolumePlace | null;
+	/** neod has given the volume another place since: what the app calls it. */
+	data?: string;
 	/** In place: the containers that hold `into` there, to be asked for again right before anything is moved. */
 	at?: VolumeAt[];
 }

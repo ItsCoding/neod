@@ -5,7 +5,7 @@ import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { stack } from "../db/schema.js";
 import type { Checkout } from "./fetch.js";
-import { CatalogService } from "./service.js";
+import { assertFolders, CatalogService } from "./service.js";
 
 const DAY = 24 * 3600_000;
 const cleanup: (() => void | Promise<void>)[] = [];
@@ -74,6 +74,20 @@ const keys = (s: CatalogService) =>
 		.list()
 		.apps.map((a) => a.key)
 		.sort();
+
+describe("the folders chosen for an app", () => {
+	test("neither a whole data disk nor what neod keeps on one, each with its sentence", () => {
+		const locations = [
+			{ id: "all", label: "All", path: "/srv", freeBytes: null },
+		];
+		const choose = (path: string) => () =>
+			assertFolders([{ id: "data", path }], locations);
+		expect(choose("/srv/disks/disk1/photos")).not.toThrow();
+		expect(choose("/srv/disks/disk1")).toThrow(/not the whole disk/);
+		expect(choose("/srv/disks/disk1/neod/drop")).toThrow(/keeps its own/);
+		expect(choose("/data/x")).toThrow(/one of the places neod lists/);
+	});
+});
 
 describe("CatalogService.refresh", () => {
 	test("lets other work run between two templates", async () => {

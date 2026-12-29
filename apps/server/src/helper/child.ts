@@ -19,7 +19,8 @@ export interface ChildCall {
 	maxOutputBytes: number;
 	/**
 	 * Keep this many bytes of the program's stderr and return them as `stderr` (default: none; stderr is dropped). Only for a
-	 * program whose first error line the helper may show the owner; the text is plain data, cut to this size.
+	 * program whose first error line the helper may show the owner, or whose warnings it has to read; the text is plain data,
+	 * cut to this size.
 	 */
 	stderrBytes?: number;
 	/** The program's name in error messages (`<label> did not finish in time`); never its output. */

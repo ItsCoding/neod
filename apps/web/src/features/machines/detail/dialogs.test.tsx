@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
 	list: vi.fn(),
 	watch: vi.fn(),
 	create: vi.fn(),
+	places: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -33,6 +34,7 @@ vi.mock("@/lib/trpc", () => ({
 			list: { query: mocks.list },
 			watch: { subscribe: mocks.watch },
 			create: { mutate: mocks.create },
+			places: { query: mocks.places },
 		},
 	},
 }));
@@ -242,6 +244,57 @@ describe("clone input", () => {
 			diskGiB: 100,
 			startAfter: false,
 		});
+	});
+});
+
+describe("deleting a machine with a disk on a data disk", () => {
+	it("says that the file stays there, until its disks are to go too", async () => {
+		mocks.places.mockResolvedValue([
+			{
+				place: "disk1",
+				name: "Films",
+				ready: true,
+				totalBytes: 1,
+				freeBytes: 1,
+			},
+		]);
+		const machine = detailOf(STOPPED);
+		const disk: Disk = {
+			target: "vda",
+			bus: "virtio",
+			pool: "neo-disk1",
+			volume: "vm-1.qcow2",
+			path: "/srv/disks/disk1/neod/machines/vm-1.qcow2",
+			format: "qcow2",
+			capacityBytes: 1,
+			allocationBytes: 1,
+			readonly: false,
+		};
+		render(
+			<QueryClientProvider client={queryClient}>
+				<ToastProvider>
+					<DeleteDialog
+						machine={{
+							...machine,
+							box: "local",
+							disks: [disk],
+						}}
+						onClose={() => {}}
+						onDeleted={() => {}}
+					/>
+				</ToastProvider>
+			</QueryClientProvider>,
+		);
+		const dialog = screen.getByRole("dialog");
+		await waitFor(() =>
+			expect(dialog.textContent).toContain(
+				"vm-1.qcow2 stays on Films and takes space there.",
+			),
+		);
+		await userEvent.click(
+			screen.getByRole("checkbox", { name: /Also delete its disks/ }),
+		);
+		expect(dialog.textContent).not.toContain("stays on Films");
 	});
 });
 

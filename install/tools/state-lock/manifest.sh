@@ -101,6 +101,8 @@ t_lines() { # base
 # X lines: the extended attributes of the entries named in a NUL separated list (the live system's getfattr; a host without it is refused, the
 # tests skip it). Not `getfattr -R`: that walks into every file system below the target (a NAS share under /mnt/neo, over the network, with ACLs
 # that the copy does not have); the list is the one `find -xdev` made (review 10, m-A), so a path that is not part of the manifest is never asked.
+# The folder a share is mounted on is on that list, and an NFSv4 or SMB share answers for it with an ACL of its own (`system.nfs4_acl`,
+# `system.cifs_acl`): no local file system has that attribute and nothing can copy it, so it is left out.
 x_lines() { # base list0
 	local base="$1" list0="$2"
 	if ! command -v getfattr >/dev/null 2>&1; then
@@ -113,6 +115,7 @@ x_lines() { # base list0
 	{ xargs -0 -n 256 getfattr -h -d -m - -e hex --absolute-names -- <"$list0" 2>/dev/null || true; } | awk -v base="$base" '
 		function flush() { if (path != "" && attrs != "") printf "X\t%s\t%s\n", substr(path, length(base) + 1), attrs; attrs = "" }
 		/^# file: / { flush(); path = substr($0, 9); next }
+		/^system\.(nfs4|cifs|smb3)_/ { next }
 		/^[^#]/ && NF { if (path != "") attrs = attrs (attrs == "" ? "" : ";") $0 }
 		END { flush() }'
 }

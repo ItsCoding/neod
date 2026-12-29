@@ -15,8 +15,14 @@ import {
 
 // What the mock helper answers to `disk.drives`: a believable small server, the same every time. A system NVMe, a data SATA disk
 // with LVM that holds the disks of the machines, an unused SATA disk and, when the mock flag `NEO_MOCK_DRIVES=usb` is set, a USB
-// stick that is plugged in. `changeable` and `lockedReason` are what the real helper's rule (`eligibility`) gives for these drives;
+// stick that is plugged in (and with `data` a blank USB disk, to try the data disk flow). `changeable` and `lockedReason` are what the real helper's rule (`eligibility`) gives for these drives;
 // a test in apps/server checks that the two agree.
+
+import {
+	createMockDataDisks,
+	type MockDataDisks,
+	type MockDataDiskTroubles,
+} from "./data-disks.js";
 
 const GIB = 1000 ** 3;
 const MIB = 2 ** 20;
@@ -167,6 +173,25 @@ const USB_STICK: Drive = {
 			uuid: "5E2A-1B7C",
 		}),
 	],
+	use: [],
+	changeable: true,
+	lockedReason: null,
+};
+
+/** A new, blank USB disk (the flag `data`): what "Use this disk" offers to prepare. */
+const USB_BLANK: Drive = {
+	id: "Samsung_PSSD_T7-S6WJNS0T123456-1000204886016",
+	path: "/dev/sdd",
+	model: "PSSD T7",
+	vendor: "Samsung",
+	serial: "S6WJNS0T123456",
+	bus: "usb",
+	sizeBytes: 1000 * GIB,
+	removable: true,
+	readOnly: false,
+	table: null,
+	tableId: null,
+	partitions: [],
 	use: [],
 	changeable: true,
 	lockedReason: null,
@@ -343,12 +368,28 @@ export const MOCK_DRIVE_IDS = {
 	second: SECOND_NVME.id,
 } as const;
 
-/** True when the mock flag asks for the USB stick:`NEO_MOCK_DRIVES=usb` (a comma list of flags; only `usb` is known). */
+/** True when the mock flag asks for the USB stick:`NEO_MOCK_DRIVES=usb` (a comma list of flags; this one reads `usb`). */
 export function mockDrivesFlag(env: string | undefined): boolean {
 	return (env ?? "")
 		.split(",")
 		.map((s) => s.trim())
 		.includes("usb");
+}
+
+/** True with the flag `data`: a blank USB disk is plugged in as well, to try the data disk flow on. */
+export function mockBlankDiskFlag(env: string | undefined): boolean {
+	return (env ?? "")
+		.split(",")
+		.map((s) => s.trim())
+		.includes("data");
+}
+
+/** True with the flag `encrypted`: the system of the mock host is encrypted, so a disk it erases is too. */
+export function mockEncryptedFlag(env: string | undefined): boolean {
+	return (env ?? "")
+		.split(",")
+		.map((s) => s.trim())
+		.includes("encrypted");
 }
 
 /** The file systems of the mock host: all three, or ext4 only with the flag `ext4only` (a host where exfatprogs and dosfstools are missing). */
@@ -405,6 +446,14 @@ const MOUNTABLE_FS = new Set([
 
 export interface MockDriveHostOptions {
 	usb: boolean;
+	/** A blank USB disk as well (`NEO_MOCK_DRIVES=data`). */
+	blankDisk?: boolean;
+	/** How long each step of a mock data disk job takes (default 300 ms). */
+	dataStepMs?: number;
+	/** What is wrong with the data disks now (`NEO_MOCK_DATA_DISKS`). */
+	dataTroubles?: () => MockDataDiskTroubles;
+	/** The system is encrypted (`NEO_MOCK_DRIVES=encrypted`). */
+	encrypted?: boolean;
 	/** A system move in the mock host (`NEO_MOCK_SYSTEM_MOVE`): a second internal disk and a record. Default: none. */
 	systemMove?: MockSystemMoveMode;
 	/** The clock the keep period is counted from (default: the real one). */
@@ -423,6 +472,8 @@ export interface MockDriveHostOptions {
 }
 
 export interface MockDriveHost {
+	/** The data disks on these drives (`datadisk.*`). */
+	data: MockDataDisks;
 	list(at: number): DriveList;
 	mount(args: { partition: string; driveId: string; expect: string }): {
 		mountPoint: string;
@@ -490,6 +541,7 @@ export function createMockDriveHost(opts: MockDriveHostOptions): MockDriveHost {
 					SATA_DATA,
 					SATA_SPARE,
 					...(opts.usb ? [USB_STICK] : []),
+					...(opts.blankDisk ? [USB_BLANK] : []),
 					...(moveMode === "source-preparing" ? [NEW_SYSTEM_DISK] : []),
 					...(oldKept ? [oldKept] : []),
 				],
@@ -642,7 +694,28 @@ export function createMockDriveHost(opts: MockDriveHostOptions): MockDriveHost {
 
 	for (const d of drives) refresh(d);
 
+	const data = createMockDataDisks(
+		{
+			drives: () => drives,
+			find,
+			refresh,
+			lock: (driveId, reason) => {
+				const base = BASE_LOCK[driveId];
+				if (reason === null) {
+					if (base === undefined) delete baseLock[driveId];
+					else baseLock[driveId] = base;
+				} else baseLock[driveId] = reason;
+			},
+		},
+		{
+			stepMs: opts.dataStepMs ?? 300,
+			encrypted: opts.encrypted === true,
+			...(opts.dataTroubles ? { troubles: opts.dataTroubles } : {}),
+		},
+	);
+
 	return {
+		data,
 		list(at) {
 			return {
 				drives: structuredClone(drives),

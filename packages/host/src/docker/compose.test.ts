@@ -236,6 +236,83 @@ describe("the runner", () => {
 		]);
 	});
 
+	test("up can make the containers without starting one, and then waits for nothing", async () => {
+		const calls: string[][] = [];
+		const { spawn } = streamingSpawn(calls, 0);
+		const r = createComposeRunner(
+			createDockerCli(async () => ({ code: 0, stdout: "", stderr: "" }), spawn),
+		);
+		await r.up(project, {
+			pull: "never",
+			build: false,
+			noStart: true,
+			wait: true,
+			waitTimeoutS: 90,
+			onLine: () => {},
+		});
+		expect(calls[0]?.slice(calls[0].indexOf("up"))).toEqual([
+			"up",
+			"--detach",
+			"--remove-orphans",
+			"--pull",
+			"never",
+			"--no-start",
+			"--force-recreate",
+		]);
+	});
+
+	test("up can do what comes before the start alone: nothing is made anew that is as it should be, and it waits for nothing", async () => {
+		const calls: string[][] = [];
+		const { spawn } = streamingSpawn(calls, 0);
+		const r = createComposeRunner(
+			createDockerCli(async () => ({ code: 0, stdout: "", stderr: "" }), spawn),
+		);
+		await r.up(project, {
+			pull: "never",
+			build: false,
+			createOnly: true,
+			wait: true,
+			waitTimeoutS: 90,
+			services: ["web"],
+			onLine: () => {},
+		});
+		expect(calls[0]?.slice(calls[0].indexOf("up"))).toEqual([
+			"up",
+			"--detach",
+			"--remove-orphans",
+			"--pull",
+			"never",
+			"--no-start",
+			"--",
+			"web",
+		]);
+	});
+
+	test("up makes every container again when their layers are gone, started or not", async () => {
+		const calls: string[][] = [];
+		const { spawn } = streamingSpawn(calls, 0);
+		const r = createComposeRunner(
+			createDockerCli(async () => ({ code: 0, stdout: "", stderr: "" }), spawn),
+		);
+		const how = {
+			pull: "missing" as const,
+			build: false,
+			wait: true,
+			waitTimeoutS: 90,
+			onLine: () => {},
+		};
+		await r.up(project, { ...how, recreate: true });
+		await r.up(project, { ...how, recreate: true, noStart: true });
+		const [started, off] = calls.map((argv) => argv.slice(argv.indexOf("up")));
+		expect(started).toContain("--force-recreate");
+		expect(started).toContain("--wait");
+		expect(started).not.toContain("--no-start");
+		expect(off?.filter((a) => a === "--force-recreate")).toHaveLength(1);
+		expect(off).toContain("--no-start");
+		// a container that is not started never gets healthy
+		expect(off).not.toContain("--wait");
+	});
+
 	test("down maps --volumes and a failure to the mapped error", async () => {
 		const calls: string[][] = [];
 		const { spawn } = streamingSpawn(

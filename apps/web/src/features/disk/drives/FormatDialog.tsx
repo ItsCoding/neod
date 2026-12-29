@@ -26,7 +26,7 @@ import {
 	FS_PACKAGE,
 	formatsOf,
 } from "./actions";
-import { deviceName, driveTitle, partitionName } from "./format";
+import { confirmPhrase, deviceName, driveTitle, partitionName } from "./format";
 
 const ALL_FS: readonly DriveFs[] = ["ext4", "exfat", "vfat"];
 
@@ -94,7 +94,7 @@ export function erasedLines(drive: Drive, target?: DrivePartition): string[] {
 }
 
 /**
- * Format a whole drive (`target` undefined: the partition table goes too) or one partition. Needs the device name typed by hand and
+ * Format a whole drive (`target` undefined: the partition table goes too) or one partition. Needs the phrase typed by hand and
  * the sign-in confirmation (asked when the owner presses the button); the helper judges the drive again as root.
  */
 export function FormatDialog({
@@ -114,7 +114,7 @@ export function FormatDialog({
 	const toast = useToast();
 	const available = formatsOf(formats);
 	const path = target?.path ?? drive.path;
-	const device = deviceName(drive.path);
+	const { phrase, help } = confirmPhrase(drive);
 	const [fs, setFs] = useState<DriveFs>(
 		drive.removable && available.includes("exfat") ? "exfat" : "ext4",
 	);
@@ -125,7 +125,7 @@ export function FormatDialog({
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 	const problem = labelProblem(fs, label);
-	const ready = problem === undefined && typed.trim() === device;
+	const ready = problem === undefined && typed.trim() === phrase;
 
 	const submit = async () => {
 		if (!ready || busy) return;
@@ -245,15 +245,15 @@ export function FormatDialog({
 					/>
 				</Field>
 				<Field
-					label={`Type ${device} to confirm`}
+					label={`Type ${phrase} to confirm`}
 					htmlFor="format-typed"
-					help="The name of the drive, as it is listed on the card."
+					help={help}
 				>
 					<Input
 						id="format-typed"
 						mono
 						value={typed}
-						placeholder={device}
+						placeholder={phrase}
 						autoComplete="off"
 						spellCheck={false}
 						disabled={busy}

@@ -35,6 +35,17 @@ describe("computeCapacity", () => {
 		);
 	});
 
+	test("a disk on a data disk is not promised by the machine storage", async () => {
+		const { caps, pools } = await seed();
+		const vm = createMockVm();
+		await vm.setDiskPool("neo-disk1", true);
+		const before = computeCapacity(caps, await vm.list(), pools, 10);
+		await vm.addDisk("haos", 2000 * 2 ** 30, "virtio", { pool: "neo-disk1" });
+		const after = computeCapacity(caps, await vm.list(), pools, 10);
+		expect(after.provisionedBytes).toBe(before.provisionedBytes);
+		expect(after.overcommitted).toBe(false);
+	});
+
 	test("overcommitted when the disks could grow beyond the pool", async () => {
 		const { caps, machines, pools } = await seed();
 		const small = pools.map((p) => ({ ...p, capacityBytes: 100 * 2 ** 30 }));

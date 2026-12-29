@@ -17,6 +17,7 @@ import type { TileDef } from "./registry";
 const RANK: Record<StackState, number> = {
 	crashloop: 0,
 	"waiting-nas": 1,
+	"waiting-disk": 1,
 	partial: 2,
 	starting: 3,
 	stopping: 3,

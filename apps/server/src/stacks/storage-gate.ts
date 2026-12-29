@@ -1,9 +1,9 @@
-import type { MountName } from "@neo/shared";
+import type { DataSlot, MountName } from "@neo/shared";
 
-// Storage gates (3.18, R-B7): a stack may depend on storage that is not always there (a NAS share now, block storage
-// later). A gate says which of a stack's paths need it, whether it is ready, and tells when it becomes ready. The
-// deploy, the start/up/restart actions and the NAS watch iterate every registered gate, so the block-storage add-on
-// registers one more and nothing else changes.
+// Storage gates (3.18, R-B7): a stack may depend on storage that is not always there (a NAS share, a data disk). A gate
+// says which of a stack's paths need it, whether it is ready, and tells when it becomes ready. The deploy, the
+// start/up/restart actions and the storage watch iterate every registered gate, so another kind of storage registers one
+// more and nothing else changes.
 
 export type StackStorageDep =
 	| {
@@ -12,7 +12,8 @@ export type StackStorageDep =
 			/** Only the stack's own folder is on the share: it has to be mounted, whatever it is set up for. */
 			folderOnly?: true;
 	  }
-	| { kind: "block" };
+	/** A data disk, by its place. */
+	| { kind: "block"; slot?: DataSlot };
 
 export interface StorageGate {
 	/** The dependencies the stack's host paths (bind sources, `device` of local volumes) have on this gate's storage. */
@@ -23,10 +24,21 @@ export interface StorageGate {
 		opts?: { start?: boolean },
 	): Promise<{ ok: boolean; message: string | null }>;
 	onReady(listener: (dep: StackStorageDep) => void): () => void;
+	/**
+	 * Why the storage is gone, so that what runs on it has to stop; null while it is there. A gate without it never stops
+	 * anything (a stalled NFS mount holds reads and writes itself).
+	 */
+	lost?(dep: StackStorageDep): Promise<string | null>;
+	/** Whether other storage was put at that place after `since`: what waits for the old one is not started on it unasked. */
+	newer?(dep: StackStorageDep, since: number): Promise<boolean>;
 }
 
 export const depKey = (dep: StackStorageDep): string =>
-	dep.kind === "nas" ? `nas:${dep.share}` : dep.kind;
+	dep.kind === "nas"
+		? `nas:${dep.share}`
+		: dep.slot
+			? `block:${dep.slot}`
+			: dep.kind;
 
 export interface NotReady {
 	dep: StackStorageDep;
@@ -75,6 +87,28 @@ export class StorageGates {
 					message: result.message ?? `nas-down: ${depKey(dep)} is not ready`,
 				};
 		}
+		return null;
+	}
+
+	/** The first dependency whose storage is gone, or null. A gate that cannot say counts as still there. */
+	async firstLost(deps: StackStorageDep[]): Promise<NotReady | null> {
+		for (const dep of deps) {
+			const message = await this.gates
+				.get(dep.kind)
+				?.lost?.(dep)
+				.catch(() => null);
+			if (message) return { dep, message };
+		}
+		return null;
+	}
+
+	/** The first dependency with other storage at its place than at `since`, or null. */
+	async firstNewer(
+		deps: StackStorageDep[],
+		since: number,
+	): Promise<StackStorageDep | null> {
+		for (const dep of deps)
+			if (await this.gates.get(dep.kind)?.newer?.(dep, since)) return dep;
 		return null;
 	}
 

@@ -20,6 +20,7 @@ import {
 	HostnameTestResult,
 	HostnameUpdateInput,
 	ISO_UPLOAD,
+	isVmDiskPool,
 	JobId,
 	Machine,
 	MachineColorSetInput,
@@ -27,12 +28,14 @@ import {
 	MachineHostnameAddInput,
 	MachineLogLine,
 	MachineLogsInput,
+	MachinePlaceView,
 	MachineRefInput,
 	type MachinesEvent,
 	MachineUuid,
 	MoveBackInput,
 	MoveCheckInput,
 	MoveCheckResult,
+	MoveDiskInput,
 	MoveInput,
 	MoveSettleInput,
 	MoveSettlePlan,
@@ -54,6 +57,7 @@ import {
 	TerminalAccess,
 	TerminalEnrollInput,
 	TerminalInstallTmuxInput,
+	type VmPoolName,
 	VmStatsInput,
 	type VmStatsLiveEvent,
 	VmStatsPoint,
@@ -74,7 +78,7 @@ import { newJobId } from "../jobs/service.js";
 import { holdUntilEnded, reportWritten } from "../machines/create-claims.js";
 import { planImages } from "../machines/create-image.js";
 import { deleteExport, listExports } from "../machines/exports.js";
-import { boxNeed, type Release } from "../machines/guard.js";
+import { boxNeed, poolNeed, type Release } from "../machines/guard.js";
 import {
 	boxNameOf,
 	dropImageCopies,
@@ -93,6 +97,7 @@ import {
 } from "../machines/move-start.js";
 import type { Moves } from "../machines/move-wiring.js";
 import { FirmwareKind } from "../machines/originals.js";
+import { assertPlaceOnBox, poolsOf } from "../machines/places.js";
 import type { MachineService } from "../machines/service.js";
 import { startExport } from "../machines/start-export.js";
 import {
@@ -240,6 +245,31 @@ function metricsOf(ctx: Context) {
 }
 
 /**
+ * The room a snapshot may take in each pool: a quarter of what the disks there use, plus the RAM of a running machine, which goes to
+ * the pool of its first disk.
+ */
+function snapshotRoom(
+	detail: MachineDetail,
+): { pool: VmPoolName; bytes: number }[] {
+	const ram = detail.state === "stopped" ? 0 : detail.memoryMiB * 2 ** 20;
+	const pools = poolsOf(detail.disks);
+	const [only = "neo-vms"] = pools;
+	if (pools.length < 2)
+		return [
+			{ pool: only, bytes: Math.round(detail.diskAllocationBytes / 4) + ram },
+		];
+	return pools.map((pool, i) => ({
+		pool,
+		bytes:
+			Math.round(
+				detail.disks
+					.filter((d) => d.pool === pool)
+					.reduce((sum, d) => sum + d.allocationBytes, 0) / 4,
+			) + (i === 0 ? ram : 0),
+	}));
+}
+
+/**
  * Asks the guard for the room a snapshot may need (a quarter of what the disks use, plus the RAM of a running
  * machine), then takes it. Runs inside the machine's queued operation.
  */
@@ -267,21 +297,24 @@ async function takeSnapshot(
 				memoryFeature &&
 				detail.snapshots.live.memoryOptional === true
 			: input.memory;
-	const unspace = await machines.guard.check({
-		bytes:
-			Math.round(detail.diskAllocationBytes / 4) +
-			(running ? detail.memoryMiB * 2 ** 20 : 0),
-		purpose: "snapshot",
-		...boxNeed(detail.box),
-	});
+	const held: Release[] = [];
 	try {
+		for (const { pool, bytes } of snapshotRoom(detail))
+			held.push(
+				await machines.guard.check({
+					bytes,
+					purpose: "snapshot",
+					...boxNeed(detail.box),
+					...poolNeed(pool),
+				}),
+			);
 		return await machines.driver.createSnapshot(input.name, {
 			snapshot: input.snapshot,
 			description: input.description,
 			memory,
 		});
 	} finally {
-		unspace();
+		for (const release of held) release();
 	}
 }
 
@@ -337,10 +370,10 @@ async function startCreateClaimed(
 ): Promise<{ jobId: string }> {
 	const { name } = input;
 	const { box, driver, unreserve } = claimed;
+	assertPlaceOnBox(input.place, box);
+	const pool = await machines.places.ready(input.place ?? "system");
 	if (
-		(await driver.volumes("neo-vms")).some(
-			(v) => v.name === `${name}-disk0.qcow2`,
-		)
+		(await driver.volumes(pool)).some((v) => v.name === `${name}-disk0.qcow2`)
 	)
 		throw new NeoError(
 			"CONFLICT",
@@ -393,6 +426,8 @@ async function startCreateClaimed(
 	// How much room the machine needs: its disk, or the disks it is copied from.
 	let bytes = input.diskGiB * GIB;
 	let release: (() => void) | null = null;
+	// an import is unpacked on the system disk, also when the machine's disk goes to another
+	let stagingBytes = 0;
 	try {
 		if (input.source.kind === "iso" || input.source.kind === "import") {
 			const { image } = input.source;
@@ -403,13 +438,12 @@ async function startCreateClaimed(
 				// The staging area holds the copy of the image, the decompressed image (an .xz grows a lot), the converted
 				// file, and then the volume in the pool is made: several times the size of the image.
 				const xz = /\.xz$/i.test(image.volume);
-				bytes = Math.max(
-					bytes,
-					Math.min(
-						found.capacityBytes * (xz ? 8 : 3),
-						2 * ISO_UPLOAD.MAX_BYTES,
-					),
+				const unpacked = Math.min(
+					found.capacityBytes * (xz ? 8 : 3),
+					2 * ISO_UPLOAD.MAX_BYTES,
 				);
+				if (pool === "neo-vms") bytes = Math.max(bytes, unpacked);
+				else stagingBytes = unpacked;
 			}
 		} else if (input.source.kind === "clone") {
 			const from = input.source.from;
@@ -422,6 +456,7 @@ async function startCreateClaimed(
 					`Shut down ${source.name} before cloning`,
 				);
 			bytes = Math.max(bytes, source.diskCapacityBytes);
+			await machines.places.readyFor((await driver.get(from))?.disks ?? []);
 			// The source cannot be started or changed while it is being copied.
 			release = await machines.hold(
 				source.name,
@@ -434,6 +469,7 @@ async function startCreateClaimed(
 			bytes,
 			purpose: "create",
 			...boxNeed(box),
+			...poolNeed(pool),
 		});
 		// an image that is copied into the box's library takes room there, in another pool than the disk
 		const imageBytes = plan.copies.reduce(
@@ -441,6 +477,17 @@ async function startCreateClaimed(
 			0,
 		);
 		let unimage: Release = () => {};
+		let unstage: Release = () => {};
+		if (stagingBytes > 0)
+			try {
+				unstage = await machines.guard.check({
+					bytes: stagingBytes,
+					purpose: "create",
+				});
+			} catch (error) {
+				undisk();
+				throw error;
+			}
 		if (imageBytes > 0)
 			try {
 				unimage = await machines.guard.check({
@@ -450,10 +497,12 @@ async function startCreateClaimed(
 				});
 			} catch (error) {
 				undisk();
+				unstage();
 				throw error;
 			}
 		const unspace = () => {
 			undisk();
+			unstage();
 			unimage();
 		};
 		const { opId: _opId, ...rest } = input;
@@ -810,11 +859,16 @@ export const machinesRouter = router({
 		.mutation(async ({ ctx, input }) => {
 			const machines = machinesOf(ctx);
 			const gone = machines.list().find((m) => m.name === input.name);
-			await machines.run(input.name, "delete", input.opId, () => {
+			await machines.run(input.name, "delete", input.opId, async () => {
+				// a file on a data disk that is not there cannot be deleted: said with the disk's name, before anything is gone
+				if (input.deleteDisks)
+					await machines.places.readyFor(
+						(await machines.driver.get(input.name))?.disks ?? [],
+					);
 				// a machine that was moved here: its move cannot count on it any more, also when the answer to this is lost
 				if (gone && machines.originals.get(gone.id)?.state === "kept")
 					machines.originals.setFacts(gone.id, { copyGone: true });
-				return machines.driver.deleteMachine(input.name, {
+				return await machines.driver.deleteMachine(input.name, {
 					deleteDisks: input.deleteDisks,
 				});
 			});
@@ -926,6 +980,11 @@ export const machinesRouter = router({
 			}),
 	}),
 
+	/** The places a machine's disk can lie in on this server, with their room. */
+	places: authedProcedure
+		.output(z.array(MachinePlaceView))
+		.query(({ ctx }) => machinesOf(ctx).places.list()),
+
 	disks: router({
 		expand: authedProcedure
 			.input(ExpandDiskInput)
@@ -944,6 +1003,9 @@ export const machinesRouter = router({
 									bytes: newBytes - current.capacityBytes,
 									purpose: "disk",
 									...boxNeed(machines.boxOf(input.name)),
+									...poolNeed(
+										isVmDiskPool(current.pool) ? current.pool : "neo-vms",
+									),
 								})
 							: undefined;
 					try {
@@ -977,21 +1039,26 @@ export const machinesRouter = router({
 						"NVMe disks are not available: libvirt 11 cannot attach an emulated NVMe disk to a machine",
 					);
 				const sizeBytes = input.sizeGiB * GIB;
+				const box = machines.boxOf(input.name);
+				assertPlaceOnBox(input.place, box);
 				const target = await machines.run(
 					input.name,
 					"disk",
 					input.opId,
 					async () => {
+						const pool = await machines.places.ready(input.place ?? "system");
 						const unspace = await machines.guard.check({
 							bytes: sizeBytes,
 							purpose: "disk",
-							...boxNeed(machines.boxOf(input.name)),
+							...boxNeed(box),
+							...poolNeed(pool),
 						});
 						try {
 							return await machines.driver.addDisk(
 								input.name,
 								sizeBytes,
 								input.bus,
+								...(pool === "neo-vms" ? [] : [{ pool }]),
 							);
 						} finally {
 							unspace();
@@ -1000,10 +1067,28 @@ export const machinesRouter = router({
 				);
 				auditMachine(
 					ctx,
-					`machine.disk.add ${target} ${input.sizeGiB}GiB ${input.bus}`,
+					`machine.disk.add ${target} ${input.sizeGiB}GiB ${input.bus}${input.place && input.place !== "system" ? ` on ${input.place}` : ""}`,
 					input.name,
 				);
 				return { target };
+			}),
+		/** Moves one disk to another place of this server, or brings in one that lies outside neod's folders. */
+		move: authedProcedure
+			.input(MoveDiskInput)
+			.output(z.object({ jobId: JobId }))
+			.mutation(async ({ ctx, input }) => {
+				machinesOf(ctx);
+				const moves = ctx.services.diskMoves;
+				if (!moves)
+					throw new NeoError("UNAVAILABLE", "Moving disks is not enabled");
+				const { jobId, from } = await moves.move(input);
+				// a folder neod does not manage is not named: the path is the owner's
+				auditMachine(
+					ctx,
+					`machine.disk.move ${input.target} from ${from ?? "outside"} to ${input.to}`,
+					input.name,
+				);
+				return { jobId };
 			}),
 	}),
 

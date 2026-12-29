@@ -20,6 +20,7 @@ import {
 import type { ComposeModel, NetworkRecord, VolumeRecord } from "@neo/host";
 import {
 	type ComposeIssue,
+	dataDiskBindProblem,
 	hideAddress,
 	hideRiskValue,
 	hideUserinfo,
@@ -174,6 +175,7 @@ export function neoFolders(
 
 export const isRefusedPath = (path: string): boolean =>
 	matchRefused(path) ||
+	dataDiskBindProblem(path) !== null ||
 	neoFolders().some((folder) => isInside(folder, resolve("/", path)));
 
 /**
@@ -958,7 +960,9 @@ export function refusedPaths(
 			issue(
 				"refused-path",
 				service,
-				`${what} ${raw} is not allowed (${path} belongs to neod or to the host's system${startNote})`,
+				dataDiskBindProblem(path)
+					? `${what} ${raw} is not allowed${startNote}. ${dataDiskBindProblem(path)}`
+					: `${what} ${raw} is not allowed (${path} belongs to neod or to the host's system${startNote})`,
 			),
 		);
 	for (const ref of hostRefs(model, { root: projectDir, base })) {

@@ -1,16 +1,23 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+	type DataSlot,
+	DISK_FILE_THERE,
 	type DiskScanProgress,
 	type DiskScanResult,
+	type DockerPlace,
+	type DockerStoreCopyProgress,
 	HELPER_OPS,
 	isHelperSafeRoute,
+	type MachineDiskFetchArgs,
 	NeoError,
 	type NfsMountSpec,
 	type NfsMountState,
 	type PowerReadResult,
 	type ProcessRow,
 	type ProcTopResult,
+	poolOfPlace,
 	type QemuImgInfo,
 } from "@neo/shared";
 import type { HelperClient } from "../ports.js";
@@ -20,17 +27,21 @@ import {
 	type MockAptOptions,
 	mockAptCheckLog,
 } from "./apt.js";
+import { type MockDataDiskTroubles, readMockDataDisks } from "./data-disks.js";
 import { type MockDiskMount, mockDiskScan } from "./disk.js";
 import {
 	type MockDriveScenario,
 	mockDriveReading,
 	mockDriveScenario,
 } from "./disk-use.js";
+import { createMockDockerStore } from "./docker-store.js";
 import {
 	createMockDriveHost,
 	type MockSystemMoveMode,
+	mockBlankDiskFlag,
 	mockDriveFormats,
 	mockDrivesFlag,
+	mockEncryptedFlag,
 	mockSystemMoveMode,
 } from "./drives.js";
 import { createMockHwcheck, type MockHwcheckOptions } from "./hwcheck.js";
@@ -49,8 +60,11 @@ import {
 	type MockAdvertisedRoutes,
 } from "./tailscale.js";
 import { createMockHostSettings, type MockHostSettings } from "./time.js";
+import type { MockVm } from "./vm.js";
 
 export interface MockHelperOptions {
+	/** The machines whose disks `machine.disk.look` and `machine.disk.fetch` work on; without them there is no machine. */
+	vm?: Pick<MockVm, "diskFacts" | "hostFiles" | "putVolume" | "volumes">;
 	/** Machines whose QEMU log exists. Default: the three of the click dummy. */
 	machines?: string[];
 	/** Volumes of the machine pool by name. Default: `<machine>-disk0.qcow2` of each machine above. */
@@ -83,10 +97,16 @@ export interface MockHelperOptions {
 	secondBox?: boolean;
 	/** What the drives say (`drive.health`). Default: the `NEO_MOCK_DRIVE_HEALTH` of the environment, else `healthy`. */
 	driveHealth?: MockDriveScenario;
+	/** How long each step of a data disk job takes, in ms (default 300). */
+	dataStepMs?: number;
+	/** The system of the mock host is encrypted. Default: the `NEO_MOCK_DRIVES=encrypted` flag of the environment. */
+	encryptedSystem?: boolean;
 	/** How long a `drive.health` takes, in ms (default 500). */
 	driveHealthMs?: number;
 	/** Where a mounted drive's folder is made (`drive.mount`); default: no folder is made (the mount point is only a name). */
 	mediaRoot?: string;
+	/** What is wrong with the data disks now. Default: what the file `NEO_MOCK_DATA_DISKS` says. */
+	dataTroubles?: () => MockDataDiskTroubles;
 	/** The file systems the mock can make (default: the `NEO_MOCK_DRIVES=ext4only` flag says ext4 only, else all three). */
 	driveFormats?: ("ext4" | "exfat" | "vfat")[];
 	/** A system move of the mock host: a second internal disk and the record of the move (`disk.drives`). Default: the `NEO_MOCK_SYSTEM_MOVE` flag of the environment, else none. */
@@ -389,6 +409,13 @@ export function createMockHelperHandle(
 	const driveHost = createMockDriveHost({
 		secondBox: opts.secondBox,
 		usb: opts.usbStick ?? mockDrivesFlag(process.env.NEO_MOCK_DRIVES),
+		blankDisk: mockBlankDiskFlag(process.env.NEO_MOCK_DRIVES),
+		encrypted:
+			opts.encryptedSystem ?? mockEncryptedFlag(process.env.NEO_MOCK_DRIVES),
+		...(opts.dataStepMs !== undefined ? { dataStepMs: opts.dataStepMs } : {}),
+		dataTroubles:
+			opts.dataTroubles ??
+			(() => readMockDataDisks(process.env.NEO_MOCK_DATA_DISKS)),
 		formats: opts.driveFormats ?? mockDriveFormats(process.env.NEO_MOCK_DRIVES),
 		systemMove:
 			opts.systemMove ?? mockSystemMoveMode(process.env.NEO_MOCK_SYSTEM_MOVE),
@@ -415,6 +442,10 @@ export function createMockHelperHandle(
 						),
 				}
 			: {}),
+	});
+	const dockerStore = createMockDockerStore({
+		disks: () => driveHost.data.status(),
+		stepMs: opts.dataStepMs ?? 300,
 	});
 	const now = opts.now ?? Date.now;
 	const processes = opts.processes ?? createProcessScenario(now);
@@ -667,6 +698,99 @@ export function createMockHelperHandle(
 				return driveHost.format(checked.data as never) as never;
 			if (op === "drive.partition")
 				return driveHost.partition(checked.data as never) as never;
+			if (op.startsWith("datadisk.")) {
+				const data = driveHost.data;
+				const args = checked.data as never;
+				const progress = callOpts?.onProgress as
+					| ((p: unknown) => void)
+					| undefined;
+				const answers: Record<string, () => unknown> = {
+					"datadisk.peek": () => data.peek(args),
+					"datadisk.erase": () => data.erase(args, progress),
+					"datadisk.attach": () => data.attach(args, progress),
+					"datadisk.unlock": () => data.unlock(args),
+					"datadisk.start": () => data.start(args),
+					"datadisk.stop": () => data.stop(args),
+					"datadisk.eject": () => data.eject(args),
+					"datadisk.detach": () => data.detach(args),
+					"datadisk.restore": () => data.restore(args),
+					"datadisk.folder": () => data.folder(args),
+					"datadisk.header": () => data.header(args),
+					"datadisk.status": () => data.status(),
+				};
+				const answer = answers[op];
+				if (["datadisk.stop", "datadisk.eject", "datadisk.detach"].includes(op))
+					dockerStore.requireNotOn((checked.data as { slot: DataSlot }).slot);
+				if (answer)
+					return HELPER_OPS[op as "datadisk.status"].result.parse(
+						await answer(),
+					) as never;
+			}
+			if (op.startsWith("docker.store.")) {
+				const args = checked.data as { place: DockerPlace };
+				const answers: Record<string, () => unknown> = {
+					"docker.store.status": () => dockerStore.status(),
+					"docker.store.measure": () => dockerStore.measure(args),
+					"docker.store.stop": () => dockerStore.stop(),
+					"docker.store.copy": () =>
+						dockerStore.copy(
+							args,
+							callOpts?.onProgress as (p: DockerStoreCopyProgress) => void,
+							callOpts?.signal,
+						),
+					"docker.store.switch": () => dockerStore.switch(args),
+					"docker.store.start": () => dockerStore.start(),
+					"docker.store.leave": () => dockerStore.leave(),
+					"docker.store.discard": () => dockerStore.discard(),
+					"docker.store.remove": () => dockerStore.remove(args),
+				};
+				const answer = answers[op];
+				if (answer)
+					return HELPER_OPS[op as "docker.store.status"].result.parse(
+						await answer(),
+					) as never;
+			}
+			if (op === "machine.disk.look" || op === "machine.disk.fetch") {
+				const args = checked.data as MachineDiskFetchArgs;
+				const facts = await opts.vm?.diskFacts(args.name, args.target);
+				if (!opts.vm || !facts || facts.uuid !== args.uuid)
+					throw new NeoError("NOT_FOUND", `There is no machine ${args.name}`);
+				const data = opts.vm.hostFiles.get(facts.path ?? "");
+				if (!facts.path || !data)
+					throw new NeoError("CONFLICT", "The disk's file is not there");
+				if (facts.others.length > 0)
+					throw new NeoError("CONFLICT", "Another machine uses the same file");
+				// the mock keeps no times of these files: another content is another stamp
+				const sha256 = createHash("sha256").update(data).digest("hex");
+				const stamp = `1:1:${data.length}:${BigInt(`0x${sha256.slice(0, 16)}`)}:1:1`;
+				if (op === "machine.disk.look")
+					return {
+						path: facts.path,
+						format: facts.format === "raw" ? "raw" : "qcow2",
+						bytes: data.length,
+						allocatedBytes: data.length,
+						head:
+							facts.format === "raw"
+								? ""
+								: data.subarray(0, 65_536).toString("base64"),
+						stamp,
+					} as never;
+				if (facts.running)
+					throw new NeoError(
+						"CONFLICT",
+						`${args.name} is running. Shut it down first.`,
+					);
+				const pool = poolOfPlace(args.place);
+				if ((await opts.vm.volumes(pool)).some((v) => v.name === args.volume))
+					throw new NeoError("CONFLICT", DISK_FILE_THERE);
+				opts.vm.putVolume(pool, args.volume, Buffer.from(data));
+				return {
+					path: facts.path,
+					bytes: data.length,
+					sha256,
+					stamp,
+				} as never;
+			}
 			if (op === "system-move.erase-plan")
 				return driveHost.erasePlan(checked.data as never) as never;
 			if (op === "system-move.erase-old")

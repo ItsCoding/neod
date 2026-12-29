@@ -6,6 +6,7 @@ import { NotBackedUp } from "@/components/NotBackedUp";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { Input } from "@/components/ui/fields";
 import { Kebab, type MenuItem } from "@/components/ui/menu";
@@ -27,6 +28,12 @@ import {
 	onItsBox,
 	useBoxFilter,
 } from "@/features/docker/boxes";
+import {
+	DeleteCopyDialog,
+	type OldCopy,
+	useCopyDeletion,
+} from "@/features/docker/data/DeleteCopyDialog";
+import { dataText, useDataCopies } from "@/features/docker/data/queries";
 import { formatVolumeSize, formatWhen } from "@/features/docker/format";
 import { CreateVolumeDialog } from "@/features/docker/lists/CreateVolumeDialog";
 import { UsedBy } from "@/features/docker/lists/StackChip";
@@ -64,7 +71,7 @@ const plural = (n: number) => `${n} volume${n === 1 ? "" : "s"}`;
  * its volumes but leaves them without a container, so they look unused: they hold the stack's data and are never pruned in bulk.
  */
 const prunableVolumes = (all: DockerVolume[]) =>
-	all.filter((v) => !v.inUse && v.stack === null);
+	all.filter((v) => !v.inUse && v.stack === null && !v.data);
 
 function BackupCell({
 	v,
@@ -135,12 +142,36 @@ export function VolumesPage() {
 	const [creating, setCreating] = useState(false);
 	const [browsing, setBrowsing] = useState<string | null>(null);
 	const [deleting, setDeleting] = useState<DockerVolume | null>(null);
+	const [oldCopy, setOldCopy] = useState<OldCopy | null>(null);
+	const [copyJob, setCopyJob] = useState<string | null>(null);
+	useCopyDeletion(copyJob, () => setCopyJob(null));
+	const copies = useDataCopies().data ?? [];
 	/** The volumes the prune dialog was opened with: it deletes these or fewer, never another. */
 	const [pruning, setPruning] = useState<DockerVolume[] | null>(null);
 	/** What an earlier try of that dialog left out: a second try no longer looks at it. */
 	const [leftBefore, setLeftBefore] = useState<string[]>([]);
 
 	const all = volumes.data ?? [];
+	/** Kept data Docker has no volume for any more (somebody removed it there): its folder is still on the disk. */
+	const lost = copies.filter(
+		(c) => !c.stackThere && !all.some((v) => v.data?.copy === c.id),
+	);
+	const copyOf = (v: DockerVolume): OldCopy | null => {
+		const { data } = v;
+		if (!data?.copy) return null;
+		const listed = copies.find((c) => c.id === data.copy);
+		return {
+			id: data.copy,
+			stack: data.stack,
+			name: data.name,
+			placeName: data.placeName,
+			bytes: listed?.bytes ?? null,
+			gone: listed?.gone ?? false,
+			last: listed?.last ?? false,
+			held: listed?.held ?? null,
+			why: data.state === "used" ? "moved" : data.state,
+		};
+	};
 	const q = query.trim().toLowerCase();
 	const rows = all.filter(
 		(v) =>
@@ -268,15 +299,23 @@ export function VolumesPage() {
 					{ divider: true as const },
 				]
 			: []),
-		{
-			label: v.inUse
-				? `In use by ${v.stack ?? "a container"}`
-				: "Delete volume…",
-			icon: "trash",
-			danger: !v.inUse,
-			disabled: v.inUse,
-			onSelect: () => setDeleting(v),
-		},
+		v.data?.copy
+			? {
+					label: "Delete the old copy…",
+					icon: "trash",
+					danger: true,
+					onSelect: () => setOldCopy(copyOf(v)),
+				}
+			: {
+					label:
+						v.inUse || v.data
+							? `In use by ${v.data?.stack ?? v.stack ?? "a container"}`
+							: "Delete volume…",
+					icon: "trash",
+					danger: !v.inUse && !v.data,
+					disabled: v.inUse || v.data !== undefined,
+					onSelect: () => setDeleting(v),
+				},
 	];
 
 	/** The row's menu; for a box that is away a button that says why there is none. */
@@ -502,10 +541,10 @@ export function VolumesPage() {
 											) : (
 												<b className="mono">{v.name}</b>
 											)}
-											<span className="mono">
+											<span className={v.data ? undefined : "mono"}>
 												{v.nfs
 													? `nfs · ${v.nfs.mount}/${v.nfs.subdir}`
-													: v.mountpoint}
+													: (dataText(v) ?? v.mountpoint)}
 											</span>
 										</div>
 									</div>
@@ -579,7 +618,7 @@ export function VolumesPage() {
 												</b>
 												<span>
 													{formatVolumeSize(v.sizeBytes)} ·{" "}
-													{v.stack ?? "unused"}
+													{dataText(v) ?? v.stack ?? "unused"}
 													{features.backups
 														? v.backup?.lastAt
 															? ` · backed up ${formatWhen(v.backup.lastAt, Date.now(), timeZone)}`
@@ -597,6 +636,48 @@ export function VolumesPage() {
 					</div>
 				)}
 			</div>
+			{lost.length > 0 ? (
+				<Card className="mt12">
+					<div className="list">
+						{lost.map((c) => (
+							<div className="lrow" key={c.id}>
+								<Tile icon="archive" />
+								<div className="name-2">
+									<b>
+										Kept from the deleted app {c.stack}: {c.name}
+									</b>
+									<span>
+										{[
+											c.placeName,
+											c.bytes === null ? null : formatVolumeSize(c.bytes),
+											formatWhen(c.at, Date.now(), timeZone),
+										]
+											.filter(Boolean)
+											.join(" · ")}
+									</span>
+								</div>
+								<Button
+									size="sm"
+									variant={c.gone ? "secondary" : "danger"}
+									disabledReason={
+										copyJob ? "Another copy is being deleted" : undefined
+									}
+									onClick={() => setOldCopy(c)}
+								>
+									{c.gone ? "Take off the list" : "Delete the old copy"}
+								</Button>
+							</div>
+						))}
+					</div>
+				</Card>
+			) : null}
+			{oldCopy ? (
+				<DeleteCopyDialog
+					copy={oldCopy}
+					onClose={() => setOldCopy(null)}
+					onStarted={setCopyJob}
+				/>
+			) : null}
 			{browsing ? (
 				<VolumeBrowserDialog
 					volume={browsing}

@@ -4512,3 +4512,105 @@ export const oidcKey = sqliteTable("oidc_key", {
 	/** Null while nothing replaces it. */
 	retiredAt: integer("retired_at"),
 });
+
+// Data disks (0166): one row for each place a second disk has under /srv/disks (`disk/data-disks/store.ts`).
+export const dataDisk = sqliteTable(
+	"data_disk",
+	{
+		slot: text("slot").primaryKey(),
+		/** neod's own id of the disk, also in its marker. */
+		diskId: text("disk_id").notNull(),
+		name: text("name").notNull(),
+		/** Null until a set up that erases the drive is through. */
+		fsType: text("fs_type"),
+		fsUuid: text("fs_uuid"),
+		/** neod encrypted it. Nothing of the encryption itself is kept here: no key, no path of one, no id of the volume. */
+		encrypted: integer("encrypted", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		/** Encrypted only: there is a copy of its header on this system, and the share that got one last. */
+		headerHere: integer("header_here", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		headerShare: text("header_share"),
+		/** The drive it was last seen on. */
+		driveId: text("drive_id").notNull(),
+		removable: integer("removable", { mode: "boolean" }).notNull(),
+		/** `erased` (neod made the file system) or `kept` (the files that were there). */
+		origin: text("origin").notNull(),
+		/** The owner took it out of use: neod does not connect it by itself and does not miss it. */
+		ejected: integer("ejected", { mode: "boolean" }).notNull().default(false),
+		/** False while it is being set up, and afterwards when that was cut off. */
+		finished: integer("finished", { mode: "boolean" }).notNull().default(false),
+		createdAt: integer("created_at").notNull(),
+		lastMountedAt: integer("last_mounted_at"),
+	},
+	(table) => [uniqueIndex("data_disk_fs_uuid_idx").on(table.fsUuid)],
+);
+
+/** The owner said that the recovery key of the encrypted disk at this place is written down. Never the key. */
+export const dataDiskKey = sqliteTable("data_disk_key", {
+	slot: text("slot").primaryKey(),
+	/** The disk that was meant (`data_disk.disk_id`). */
+	diskId: text("disk_id").notNull(),
+	confirmedAt: integer("confirmed_at").notNull(),
+	confirmedBy: text("confirmed_by").notNull(),
+});
+
+// The place of an app's data (0167, `stacks/data/store.ts`).
+/** Where new data of an app goes; no row: the system disk. */
+export const stackDataPlace = sqliteTable("stack_data_place", {
+	stackId: text("stack_id").primaryKey(),
+	/** `system`, or the place of a data disk. */
+	place: text("place").notNull(),
+	/** `data_disk.disk_id` of the disk there when the place was chosen; null on the system disk. */
+	disk: text("disk_id"),
+});
+
+/** A volume or folder of an app that neod has placed. One without a row is where the compose file puts it. */
+export const stackData = sqliteTable(
+	"stack_data",
+	{
+		stackId: text("stack_id").notNull(),
+		/** `StackDataId`. */
+		item: text("item").notNull(),
+		/** `volume` or `folder`. */
+		kind: text("kind").notNull(),
+		/** The volume's name in the compose file, or the folder's path inside the stack's folder. */
+		key: text("key").notNull(),
+		place: text("place").notNull(),
+		/** `data_disk.disk_id`: another disk may get this place later. Null on the system disk. */
+		disk: text("disk_id"),
+		/** The Docker volume it is; null: as the compose file has it (it was there before the app got its place). */
+		volume: text("volume"),
+		/** The folder on the data disk; null on the system disk. */
+		path: text("path"),
+		at: integer("at").notNull(),
+	},
+	(t) => [
+		primaryKey({ columns: [t.stackId, t.item] }),
+		uniqueIndex("stack_data_volume_idx").on(t.volume),
+	],
+);
+
+/** A copy no app uses any more. Only the owner deletes one. */
+export const stackDataOld = sqliteTable("stack_data_old", {
+	id: text("id").primaryKey(),
+	stackId: text("stack_id").notNull(),
+	stackName: text("stack_name").notNull(),
+	item: text("item").notNull(),
+	kind: text("kind").notNull(),
+	key: text("key").notNull(),
+	place: text("place").notNull(),
+	/** `data_disk.disk_id`; null on the system disk. */
+	disk: text("disk_id"),
+	/** The Docker volume it is; null for a folder that lies in the stack's folder. */
+	volume: text("volume"),
+	/** The folder on a data disk, or the one in the stack's folder; null for a volume Docker keeps itself. */
+	path: text("path"),
+	/** What it takes; null where nobody has counted. */
+	bytes: integer("bytes"),
+	at: integer("at").notNull(),
+	/** `moved` or `kept`. */
+	why: text("why").notNull(),
+});

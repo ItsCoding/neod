@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DataDiskId, DataSlot } from "./data-disks.js";
 import { FilePath, FilesWhere } from "./files.js";
 import { MountName } from "./storage.js";
 
@@ -87,6 +88,15 @@ const NasSubdir = z
 export const DropTarget = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("local") }),
 	z.object({ kind: z.literal("nas"), share: MountName, subdir: NasSubdir }),
+	/**
+	 * A data disk (Disk > Drives), by its place and its own id: Drop has a folder of its own there. Another disk that gets the place
+	 * later is not Drop's until the owner chooses it.
+	 */
+	z.object({
+		kind: z.literal("disk"),
+		disk: DataSlot,
+		diskId: DataDiskId,
+	}),
 ]);
 export type DropTarget = z.infer<typeof DropTarget>;
 
@@ -114,7 +124,10 @@ export const DropSettingsInput = DropSettingsSchema.omit({
 });
 export type DropSettingsInput = z.infer<typeof DropSettingsInput>;
 /** What one save changes. The rest stays as it is stored, also when another card or device changed it meanwhile. */
-export const DropSettingsChange = DropSettingsInput.partial();
+export const DropSettingsChange = DropSettingsInput.partial().extend({
+	/** The owner knows that the chosen data disk is not encrypted; without it such a disk is refused. Not stored. */
+	acceptPlain: z.literal(true).optional(),
+});
 export type DropSettingsChange = z.infer<typeof DropSettingsChange>;
 
 /** The relative path of one file of a folder upload, and its size. The chunks are the files' bytes in this order. */
@@ -175,8 +188,8 @@ export const DropUsage = z.object({
 	encrypted: z.boolean(),
 	/** Why it is not (shown under the bar). */
 	encryptionNote: z.string().nullable(),
-	target: z.enum(["local", "nas"]),
-	/** Folders in the NAS target's items folder that neo has no record of (the hourly clean-up counts them and leaves them alone). */
+	target: z.enum(["local", "nas", "disk"]),
+	/** Folders in the items folder of a share or a data disk that neo has no record of (the hourly clean-up counts them and leaves them alone). */
 	unknownFolders: z.number().int().nonnegative(),
 });
 export type DropUsage = z.infer<typeof DropUsage>;

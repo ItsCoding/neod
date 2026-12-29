@@ -43,6 +43,7 @@ const mocks = vi.hoisted(() => ({
 	list: vi.fn(),
 	watch: vi.fn(),
 	capacity: vi.fn(),
+	places: vi.fn(),
 	isoList: vi.fn(),
 	create: vi.fn(),
 	jobWatch: vi.fn(),
@@ -58,6 +59,7 @@ vi.mock("@/lib/trpc", () => ({
 			list: { query: mocks.list },
 			watch: { subscribe: mocks.watch },
 			capacity: { query: mocks.capacity },
+			places: { query: mocks.places },
 			create: { mutate: mocks.create },
 			statsLive: { subscribe: mocks.statsLive },
 		},
@@ -78,6 +80,15 @@ type Observer = {
 let jobObserver: Observer | undefined;
 
 const JOB_ID = "abcdefghijkl";
+
+const SYSTEM = {
+	place: "system",
+	name: "System disk",
+	ready: true,
+	totalBytes: 900e9,
+	freeBytes: 500e9,
+};
+const FILMS = { ...SYSTEM, place: "disk1", name: "Films", freeBytes: 600e9 };
 
 function job(state: JobView["state"], steps: JobView["steps"]): JobView {
 	return {
@@ -168,6 +179,7 @@ beforeEach(() => {
 	mocks.list.mockReset().mockResolvedValue(SEED_MACHINES);
 	mocks.watch.mockReset().mockImplementation(() => ({ unsubscribe: () => {} }));
 	mocks.capacity.mockReset().mockResolvedValue(CAPACITY);
+	mocks.places.mockReset().mockResolvedValue([SYSTEM]);
 	mocks.isoList.mockReset().mockResolvedValue(ISO_IMAGES);
 	mocks.features.mockReset().mockResolvedValue(["machines"]);
 	mocks.boxesList.mockReset().mockResolvedValue([]);
@@ -211,6 +223,47 @@ describe("NewMachineWizard", () => {
 			}),
 		);
 		expect(mocks.create.mock.calls[0]?.[0]).not.toHaveProperty("mac");
+	});
+
+	it("asks for the place only with a data disk, checks the room there, and sends it", async () => {
+		mocks.places.mockResolvedValue([
+			SYSTEM,
+			FILMS,
+			{ ...FILMS, place: "disk2", name: "Games", freeBytes: 1e9 },
+			{ ...FILMS, place: "disk3", name: "Away", ready: false },
+		]);
+		renderWizard("/machines/new");
+		const user = await next(3);
+		const place = await screen.findByRole("combobox", { name: "Place" });
+		expect(
+			within(place).getByRole<HTMLOptionElement>("option", {
+				name: "Away · not connected",
+			}).disabled,
+		).toBe(true);
+		await user.selectOptions(place, "disk2");
+		expect(
+			screen.getByText(/Not enough space: .* free on Games\./),
+		).toBeTruthy();
+		await user.selectOptions(place, "disk1");
+		expect(screen.getByText(/^Films has 600 GB free/)).toBeTruthy();
+		await user.click(screen.getByRole("button", { name: "Next" }));
+		await next(1);
+		expect(await screen.findByText(/qcow2 thin · Films$/)).toBeTruthy();
+		await user.click(screen.getByRole("button", { name: "Create machine" }));
+		await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+		expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({ place: "disk1" });
+	});
+
+	it("with the system disk alone nothing is asked and no place is sent", async () => {
+		renderWizard("/machines/new");
+		const user = await next(3);
+		await screen.findByRole("slider", { name: "Disk size" });
+		expect(screen.queryByRole("combobox", { name: "Place" })).toBeNull();
+		await user.click(screen.getByRole("button", { name: "Next" }));
+		await next(1);
+		await user.click(screen.getByRole("button", { name: "Create machine" }));
+		await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+		expect(mocks.create.mock.calls[0]?.[0]).not.toHaveProperty("place");
 	});
 
 	it("the sliders and the texts next to them read in the same decimal units, and the values sent stay GiB and MiB", async () => {
@@ -510,6 +563,31 @@ describe("NewMachineWizard with a second box", () => {
 		);
 		await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
 		expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({ box: SECOND.id });
+	});
+
+	it("a data disk that was chosen before another box is not sent there", async () => {
+		mocks.capacity.mockResolvedValue(CAPACITY);
+		mocks.places.mockResolvedValue([SYSTEM, FILMS]);
+		renderWizard("/machines/new");
+		let user = await next(3);
+		await user.selectOptions(
+			await screen.findByRole("combobox", { name: "Place" }),
+			"disk1",
+		);
+		user = await next(1);
+		const group = await screen.findByRole("radiogroup", { name: "Box" });
+		await waitFor(() =>
+			expect(within(group).getAllByText(/Fits\./)).toHaveLength(2),
+		);
+		await user.click(within(group).getByRole("radio", { name: /box-2/ }));
+		await user.click(screen.getByRole("button", { name: "Next" }));
+		await next(1);
+		await user.click(
+			await screen.findByRole("button", { name: "Create machine" }),
+		);
+		await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+		expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({ box: SECOND.id });
+		expect(mocks.create.mock.calls[0]?.[0]).not.toHaveProperty("place");
 	});
 
 	it("does not send a box for this box", async () => {

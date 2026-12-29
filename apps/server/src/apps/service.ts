@@ -12,6 +12,7 @@ import {
 	type CreateStackInput,
 	NeoError,
 	type RiskCode,
+	type StackDataPlace,
 	splitRiskKey,
 } from "@neo/shared";
 import { reachesHostOf } from "../access/container-risk.js";
@@ -90,6 +91,7 @@ export interface AppDeps {
 		| "composeGet"
 		| "delete"
 		| "store"
+		| "dataPlaces"
 	>;
 	publishing: Pick<Publishing, "addInternal">;
 	jobs: Pick<JobService, "ended" | "get" | "logLines">;
@@ -131,6 +133,8 @@ export interface AppService {
 		name: string;
 		template: string;
 		actor: string;
+		/** Where the app's data goes (default: the system disk). */
+		dataPlace?: StackDataPlace;
 	}): Promise<{ preview: string; rules: string; loadedBack?: string }>;
 	release(input: {
 		name: string;
@@ -516,6 +520,11 @@ export function createAppService(deps: AppDeps): AppService {
 		if (net) await docker.removeNetwork(net.name);
 	}
 
+	const dataPlaceOf = (stack: string): StackDataPlace => {
+		const row = stacks.store.byName(stack);
+		return (row && stacks.dataPlaces?.of(row.id)) ?? "system";
+	};
+
 	/**
 	 * Makes the dev stack `<name>-dev` (not deployed yet) with its internal name behind the neo sign-in, and returns what the deploy
 	 * acknowledges. What the owner acknowledges is read from the compose check, not assumed: it must be the bind of this folder
@@ -525,6 +534,7 @@ export function createAppService(deps: AppDeps): AppService {
 		name: string,
 		appFolder: string,
 		made: { dev: boolean },
+		dataPlace: StackDataPlace,
 	): Promise<Ticks> {
 		const devName = devStackName(name);
 		const previewIp = await ensurePreviewNetwork(name);
@@ -546,6 +556,7 @@ export function createAppService(deps: AppDeps): AppService {
 			internal: null,
 			publicHostname: null,
 			deploy: false,
+			...(dataPlace === "system" ? {} : { dataPlace }),
 		} as CreateStackInput);
 		made.dev = true;
 		// the address of the preview is on the app's own network; the route goes there, and the deploy does not put `dev` on neo-proxy
@@ -826,7 +837,12 @@ export function createAppService(deps: AppDeps): AppService {
 			const appFolder = folderOfRow(requireApp(name));
 			const made = { dev: false };
 			try {
-				const ticks = await makeDevStack(name, appFolder, made);
+				const ticks = await makeDevStack(
+					name,
+					appFolder,
+					made,
+					dataPlaceOf(name),
+				);
 				await deployAndWait(devStackName(name), ticks, "loaded back");
 			} catch (error) {
 				if (made.dev)
@@ -845,7 +861,7 @@ export function createAppService(deps: AppDeps): AppService {
 			}
 		},
 
-		async create({ name, template, actor }) {
+		async create({ name, template, actor, dataPlace = "system" }) {
 			const parsedName = AppName.safeParse(name);
 			if (!parsedName.success)
 				throw new NeoError(
@@ -857,6 +873,7 @@ export function createAppService(deps: AppDeps): AppService {
 					"INVALID",
 					`Unknown template ${template}; use one of ${TEMPLATE_IDS.join(", ")}.`,
 				);
+			if (dataPlace !== "system") await stacks.dataPlaces?.check(dataPlace);
 			const devName = devStackName(name);
 			// `shop-dev` is the dev stack of `shop`: an app of that name could never be released
 			if (name.endsWith("-dev") || images.exists(devName))
@@ -892,7 +909,7 @@ export function createAppService(deps: AppDeps): AppService {
 				await copyTemplate(template as TemplateId, appFolder);
 				// a set that cannot be versioned is no reason to refuse the app; `app_undo` then lists nothing
 				await snapshot(name, `created from ${template}`);
-				ticks = await makeDevStack(name, appFolder, made);
+				ticks = await makeDevStack(name, appFolder, made, dataPlace);
 			} catch (error) {
 				const left = await rollback(name, made.dev);
 				if (left && error instanceof NeoError)
@@ -944,6 +961,8 @@ export function createAppService(deps: AppDeps): AppService {
 					internal: null,
 					publicHostname: null,
 					deploy: false,
+					// the place chosen for the app is the one of its dev stack
+					dataPlace: dataPlaceOf(devStackName(name)),
 				} as CreateStackInput);
 				await deps.publishing.addInternal({
 					name,

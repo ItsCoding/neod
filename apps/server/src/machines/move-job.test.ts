@@ -1,6 +1,7 @@
 import { Readable } from "node:stream";
 import { qcow2Header } from "@neo/host";
 import { afterEach, describe, expect, test } from "vitest";
+import { minimalSpec } from "../../../../packages/host/src/contract/vm.contract.js";
 import { finished } from "../backups/test-rig.js";
 import { type MoveRig, MV, moveRig, NVRAM, TPM } from "./move-rig.js";
 
@@ -54,6 +55,66 @@ describe("a move that works", () => {
 		expect(await m.src.get(MV)).toBeNull();
 		expect(m.rig.machines.originals.get(m.uuid)?.startAfter).toBe(true);
 		expect(m.startDeps.speed("local", m.box.id)).not.toBeNull();
+	});
+});
+
+describe("a machine whose disk lies on a data disk of box 1", () => {
+	const fileIn = async (vm: MoveRig["src"], pool: "neo-vms" | "neo-disk1") => {
+		const parts: Buffer[] = [];
+		for await (const part of (await vm.readVolume(pool, `${MV}-disk0.qcow2`))
+			.stream)
+			parts.push(part as Buffer);
+		return Buffer.concat(parts);
+	};
+
+	test("it lands in the machine storage of box 2, and the original stays on the data disk until it goes back", async () => {
+		m = await moveRig({ pool: "neo-disk1", running: true });
+		const before = await fileIn(m.src, "neo-disk1");
+		const view = await run();
+		expect(view.state, view.message).toBe("succeeded");
+		const there = await m.dst.get(MV);
+		expect(there).toMatchObject({ id: m.uuid, state: "running" });
+		expect(there?.disks.map((d) => d.pool)).toEqual(["neo-vms"]);
+		expect(await m.dst.dumpXml(MV)).not.toContain("/srv/disks/");
+		expect((await fileIn(m.dst, "neo-vms")).equals(before)).toBe(true);
+		expect((await fileIn(m.src, "neo-disk1")).equals(before)).toBe(true);
+		expect(await volumes(m.src)).not.toContain(`${MV}-disk0.qcow2`);
+
+		const back = await finished(m.rig.jobs, (await m.moveBack()).jobId);
+		expect(back.state, back.message).toBe("succeeded");
+		expect((await m.src.get(MV))?.disks.map((d) => d.pool)).toEqual([
+			"neo-disk1",
+		]);
+		expect(await m.dst.get(MV)).toBeNull();
+	});
+
+	test("two disks with one file name in two places are refused: they would be one file on box 2", async () => {
+		m = await moveRig({ pool: "neo-disk1" });
+		await m.src.createVolume(
+			"neo-vms",
+			`${MV}-disk0.qcow2`,
+			64 * 2 ** 20,
+			"qcow2",
+		);
+		const spec = minimalSpec(MV, await m.src.capabilities());
+		await m.src.deleteMachine(MV, { deleteDisks: false });
+		await m.src.define({
+			...spec,
+			disks: (["neo-disk1", "neo-vms"] as const).flatMap((pool, i) =>
+				spec.disks.map((d) => ({
+					...d,
+					pool,
+					volume: `${MV}-disk0.qcow2`,
+					target: i === 0 ? d.target : "vdb",
+				})),
+			),
+		});
+		await m.rig.machines.refresh();
+		await expect(m.move()).rejects.toThrow(
+			"Two disks of the machine have files of one name",
+		);
+		expect(await m.src.get(MV)).not.toBeNull();
+		expect(await m.dst.get(MV)).toBeNull();
 	});
 });
 

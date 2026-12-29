@@ -93,9 +93,14 @@ export type TokenFloor = "control" | "always";
 
 /**
  * Tools that a chat on Auto runs without asking but that only a token with the Always ceiling gets. Moving a machine stops it and
- * copies its disks (owner decision 2026-12-26: full rights move at once; a token needs Always).
+ * copies its disks (owner decision 2026-12-26: full rights move at once; a token needs Always). Moving one disk of it does the same,
+ * and so does moving the data of an app.
  */
-export const TOKEN_ALWAYS: readonly string[] = ["machine_move"];
+export const TOKEN_ALWAYS: readonly string[] = [
+	"machine_move",
+	"machine_disk_move",
+	"stack_data_move",
+];
 
 /**
  * What a call's class may depend on besides its input: facts about the stored state, looked up before the class is decided (the

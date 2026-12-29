@@ -193,6 +193,21 @@ describe("manifest.sh records more than the content (review 9, m1)", () => {
 		expect(b.stdout).not.toBe(a.stdout);
 	});
 
+	test("the ACL a network share shows for the folder it is mounted on is left out: the copy cannot have it", () => {
+		const t = tree();
+		const bin = mkdtempSync(join(base, "bin-"));
+		writeFileSync(
+			join(bin, "getfattr"),
+			'#!/bin/bash\nseen=0\nfor a in "$@"; do\n  if [ "$seen" = 1 ]; then case "$a" in */var/lib/neo) printf "# file: %s\\nsystem.nfs4_acl=0x00\\n\\n" "$a" ;; */var/lib/neo/sub) printf "# file: %s\\nsystem.cifs_acl=0x01\\nsystem.posix_acl_access=0x02\\nuser.a=0x03\\n\\n" "$a" ;; esac; fi\n  [ "$a" = -- ] && seen=1\ndone\n',
+		);
+		chmodSync(join(bin, "getfattr"), 0o755);
+		const r = manifest(t, { PATH: `${bin}:${process.env.PATH ?? ""}` });
+		expect(r.status, r.stderr).toBe(0);
+		expect(r.stdout.split("\n").filter((l) => l.startsWith("X\t"))).toEqual([
+			"X\t/var/lib/neo/sub\tsystem.posix_acl_access=0x02;user.a=0x03",
+		]);
+	});
+
 	test("getfattr is asked only about the paths the find -xdev walk named: never -R, never a volatile path (review 10, m-A)", () => {
 		const t = tree();
 		const bin = mkdtempSync(join(base, "bin-"));

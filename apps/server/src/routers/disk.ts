@@ -29,7 +29,6 @@ import {
 	SystemMoveErasePlan,
 } from "@neo/shared";
 import { z } from "zod";
-import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
 import { compare } from "../disk/compare.js";
 import { checkTypedName, driveActions } from "../disk/drive-actions.js";
@@ -38,6 +37,9 @@ import type { DiskScanRow } from "../disk/store.js";
 import { checkEraseInput, erasePlan } from "../disk/system-move.js";
 import { driveKey } from "../diskuse/contract.js";
 import { authedProcedure, criticalStep, router } from "../trpc.js";
+import { audit, audited, auditRefused } from "./disk-audit.js";
+import { dataDiskRouter } from "./disk-data.js";
+import { dockerStoreRouter } from "./disk-docker.js";
 import { driveHealthRouter } from "./disk-health.js";
 
 const diskOf = (ctx: Context) => {
@@ -46,40 +48,42 @@ const diskOf = (ctx: Context) => {
 	return disk;
 };
 
-const audit = (
+/**
+ * Before the password of a format or a partition: not while neod is being updated, and the typed phrase (the drive's name,
+ * with `erase ` before it when the drive holds files).
+ */
+async function checkDriveWork(
 	ctx: Context,
-	action: string,
-	target: string,
-	detail?: Record<string, unknown>,
-) =>
-	writeAudit(ctx.deps.db, ctx.deps.clock(), {
-		...auditActor(ctx),
-		action,
-		target,
-		ip: ctx.ip,
-		...(detail ? { detail } : {}),
-	});
+	input: { driveId: string; confirm: string; expect: string },
+): Promise<void> {
+	const blocked = ctx.services.disk?.data.refusal();
+	if (blocked) throw new NeoError("CONFLICT", blocked);
+	await checkTypedName(
+		ctx.deps.host.helper,
+		input.driveId,
+		input.confirm,
+		input.expect,
+	);
+}
 
-/** Runs a drive operation and writes the audit row: `<action>` when it worked, `<action>.refused` with the reason when it did not. */
-async function audited<T>(
+/** `checkDriveWork`, with an audit row when it refuses; what was typed is not written. */
+async function checkedDriveWork(
 	ctx: Context,
 	action: string,
 	target: string,
-	detail: Record<string, unknown>,
-	run: () => Promise<T>,
-): Promise<T> {
+	input: { driveId: string; confirm: string; expect: string },
+): Promise<void> {
 	try {
-		const result = await run();
-		audit(ctx, action, target, detail);
-		return result;
+		await checkDriveWork(ctx, input);
 	} catch (error) {
-		audit(ctx, `${action}.refused`, target, {
-			...detail,
-			reason: error instanceof NeoError ? error.message : "failed",
-		});
+		auditRefused(ctx, action, target, { drive: input.driveId }, error);
 		throw error;
 	}
 }
+
+/** A format or a partition: neod is not updated or restarted while it runs. */
+const whileWorking = <T>(ctx: Context, run: () => Promise<T>): Promise<T> =>
+	ctx.services.disk?.data.hold(run) ?? run();
 
 /**
  * A drive operation. Every one carries the layout digest of the drive the page showed (`expect`). A page from before the update (a
@@ -114,6 +118,12 @@ const scanOf = (ctx: Context, id: number) => {
 export const diskRouter = router({
 	/** `disk.health.*`: the health of the drives. */
 	health: driveHealthRouter,
+
+	/** `disk.data.*`: the data disks. */
+	data: dataDiskRouter,
+
+	/** `disk.docker.*`: which disk Docker's images are on. */
+	docker: dockerStoreRouter,
 
 	/** The local file systems and mounted NAS shares with their space. */
 	filesystems: authedProcedure
@@ -200,8 +210,8 @@ export const diskRouter = router({
 	/**
 	 * What the owner does to a drive (Disk > Drives): mount, unmount and eject a removable one, format and partition a changeable one.
 	 * The helper does the work and judges the drive again as root. Format and partition are critical calls: the sign-in confirmation
-	 * of `auth.confirm` (an API token or an Assistant run never passes) and the device name typed by hand (`confirm`). Every call is
-	 * audited, the refused ones too.
+	 * of `auth.confirm` (an API token or an Assistant run never passes) and the phrase typed by hand (`confirm`,
+	 * `erasePhrase`). Every call is audited, the refused ones too.
 	 */
 	drive: router({
 		mount: driveProcedure
@@ -239,16 +249,11 @@ export const diskRouter = router({
 				),
 			),
 
-		// The typed name is judged first, then the confirmation is spent: a typo does not use up the owner's sign-in.
+		// The typed phrase is judged first, then the confirmation is spent: a typo does not use up the owner's sign-in.
 		format: driveProcedure
 			.input(DriveFormatInput)
 			.use(async ({ ctx, input, next }) => {
-				await checkTypedName(
-					ctx.deps.host.helper,
-					input.driveId,
-					input.confirm,
-					input.expect,
-				);
+				await checkedDriveWork(ctx, "disk.drive.format", input.target, input);
 				return next();
 			})
 			.use(criticalStep)
@@ -259,18 +264,21 @@ export const diskRouter = router({
 					"disk.drive.format",
 					input.target,
 					{ drive: input.driveId, fs: input.fs, label: input.label },
-					() => driveActions(ctx.deps.host.helper).format(input),
+					() =>
+						whileWorking(ctx, () =>
+							driveActions(ctx.deps.host.helper).format(input),
+						),
 				),
 			),
 
 		partition: driveProcedure
 			.input(DrivePartitionInput)
 			.use(async ({ ctx, input, next }) => {
-				await checkTypedName(
-					ctx.deps.host.helper,
+				await checkedDriveWork(
+					ctx,
+					"disk.drive.partition",
 					input.driveId,
-					input.confirm,
-					input.expect,
+					input,
 				);
 				return next();
 			})
@@ -289,7 +297,10 @@ export const diskRouter = router({
 							label: p.label,
 						})),
 					},
-					() => driveActions(ctx.deps.host.helper).partition(input),
+					() =>
+						whileWorking(ctx, () =>
+							driveActions(ctx.deps.host.helper).partition(input),
+						),
 				),
 			),
 	}),

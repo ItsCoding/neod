@@ -31,7 +31,11 @@ import {
 	STATE_MOUNT_POINT,
 	UNLOCK_RUN_DIR,
 } from "./config.js";
-import { HEADER_FOLDER, type HeaderStore } from "./header-backup.js";
+import {
+	DATA_HEADER_FOLDER,
+	HEADER_FOLDER,
+	type HeaderStore,
+} from "./header-backup.js";
 import { headerPendingPath } from "./header-list.js";
 import type { RecoveryDeps } from "./recovery-cli.js";
 
@@ -154,11 +158,16 @@ export interface FolderStoreOptions {
 }
 
 /** The identity of a file's owner for the duration of `fn`: effective gid and uid are set, then put back. */
-export function runAsOwnerOf(
+export const runAsOwnerOf = (
 	path: string,
+): (<T>(fn: () => Promise<T>) => Promise<T>) => runAsUser(() => stat(path));
+
+/** The same for an identity that is asked for each time. */
+export function runAsUser(
+	who: () => Promise<{ uid: number; gid: number }>,
 ): <T>(fn: () => Promise<T>) => Promise<T> {
 	return async (fn) => {
-		const owner = await stat(path);
+		const owner = await who();
 		const euid = process.geteuid?.();
 		const egid = process.getegid?.();
 		// Not root (a test, a dev machine) or already that user: nothing to switch.
@@ -236,6 +245,22 @@ export function folderHeaderStore(
 	};
 }
 
+/** The copies of the data disks' headers on a share, written as neod's user and only while the share is mounted. */
+export function dataHeaderStore(
+	mount: string,
+	owner: { uid: number; gid: number },
+): HeaderStore {
+	const share = join(MOUNT_ROOT, mount);
+	return folderHeaderStore(
+		join(share, DATA_HEADER_FOLDER),
+		`${mount}/${DATA_HEADER_FOLDER}`,
+		{
+			runAs: runAsUser(async () => owner),
+			mounted: () => shareMounted(share),
+		},
+	);
+}
+
 /** The folder of the header backups on the share, in the host's view: `<mount root>/<share of the Docker backups>/neo-luks-header`. */
 export function headerFolderOf(
 	mount: string,
@@ -291,7 +316,8 @@ export class RecoveryFolderError extends Error {
 	}
 }
 
-const readPrivate = async (
+/** A small text of root's own in a private folder; null when it is not there, an error when somebody else could read it. */
+export const readPrivate = async (
 	dir: string,
 	name: string,
 ): Promise<string | null> => {

@@ -56,6 +56,7 @@ function make(over: Record<string, unknown> = {}) {
 			start: async () => ({ id: "abcdefghijkl" }) as never,
 			list: () => [],
 			cancel: async () => {},
+			activeParams: () => [],
 		},
 		storage: {
 			list: async () =>
@@ -102,7 +103,7 @@ function make(over: Record<string, unknown> = {}) {
 describe("createDisk", () => {
 	test("registers the scan job, which runs against the helper with the managed NAS mount points and no foreign ones", async () => {
 		const { wiring, registered, calls } = make();
-		expect(registered.map((j) => j.kind)).toEqual(["disk.scan"]);
+		expect(registered.map((j) => j.kind)).toEqual(["disk.scan", "disk.attach"]);
 		const job = registered[0] as JobImpl<{
 			roots: { root: string; kind: "local" | "nas" }[];
 		}>;

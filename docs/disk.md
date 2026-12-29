@@ -14,7 +14,7 @@ Open it from the Dock (or the phone's app library). It is on every host. Only th
 | Space | The Treemap, Sunburst or List of one scanned disk, folder by folder. |
 | NAS shares | The NFS shares neod mounts (add, mount, unmount, purposes, browse). Each share has a **role** (neod's share, the Home share, or none) and a **display name** under "Name and role"; the mount name never changes. Was Settings > Storage. |
 | Where things are | Every folder neod uses, in three tables by kind (yours, apps, neod): name, path (copyable), size and when it was scanned, what it is for, who uses it, and whether the backup holds it ("yes" only when nothing in it is left out, else "partly" or "no"; a folder no backup item speaks of is "not known"). System folders are marked **Fixed place**: the installer and updates expect them there, so they are not moved. This server's folder on neod's share is shown at the top; its name can be changed only while the folder is empty, and the server refuses the change otherwise. |
-| Drives | The physical drives of this server and of an added box: a card each with health, wear, what is written per day and how long it lasts ("Drive health" below), device, bus, size, what may be done with it, a partition bar and a table of partitions, and the mounted NAS shares below (read-only). Was Mounts. |
+| Drives | The physical drives of this server and of an added box: a card each with health, wear, what is written per day and how long it lasts ("Drive health" below), device, bus, size, what may be done with it, a partition bar and a table of partitions, the data disks with what uses them ("Data disks" below), and the mounted NAS shares (read-only). Was Mounts. |
 | VM reserve | The share of the machines' pool that is kept free. Was on Settings > Storage. |
 
 The old addresses `/settings/storage` and `/settings/storage/<section>` (also with a query) open the matching page here, so
@@ -34,6 +34,10 @@ uses, and **locked** with a sentence otherwise:
 | `/`, `/boot`, `/boot/efi`, `/usr`, `/var` or `/etc` is on it (also through LVM, LUKS or RAID) | Holds the system |
 | neod's data (`/var/lib/neo`, the encrypted state volume) is on it | Holds neod's own data |
 | the machines' disks are on it | Holds the disks of the machines |
+| it is one of neod's data disks | A data disk of neod |
+| a virtual machine has the drive or a partition of it | A virtual machine uses this disk |
+| the machines' disks cannot be read (Unmount and Eject still work) | neod cannot tell which disks the virtual machines use |
+| it is a member of ZFS, bcache, Ceph, DRBD, bcachefs, Stratis or a btrfs over several disks | For example: A ZFS disk, alone or part of a pool. Clear it elsewhere first, then neod can use it. |
 | a partition is mounted (also a bind mount, or under the NAS folder) | A partition is mounted at /srv |
 | swap, an LVM physical volume, a RAID member, an open LUKS container | A partition is used as swap, Part of an LVM volume group, ... |
 | the medium is missing, the drive is write protected | There is no medium in this drive, The drive is write protected |
@@ -41,7 +45,9 @@ uses, and **locked** with a sentence otherwise:
 
 A drive the helper cannot place is locked, never offered. The rule is one pure function (`apps/server/src/helper/drive-eligibility.ts`)
 so the operations that change a drive can run it again at the time of the operation. On the mock host `NEO_MOCK_DRIVES=usb` plugs
-in a USB stick (add `ext4only` for a host without the exFAT and FAT32 tools).
+in a USB stick (add `ext4only` for a host without the exFAT and FAT32 tools, `data` for an empty USB disk, `encrypted` for one whose system is encrypted).
+`NEO_MOCK_DATA_DISKS` names a file that is read at every look: a line `disk1 missing` (or `failed`, `read-only`, `wrong`, `connecting`,
+`unreadable`) puts a data disk into that state, `peek errors` (or `foreign` and the other answers) sets what a look at a drive finds.
 
 ### Changing a drive
 
@@ -54,7 +60,7 @@ in a USB stick (add `ext4only` for a host without the exFAT and FAT32 tools).
 | **Format...** | a changeable drive or one of its partitions | Makes ext4, exFAT or FAT32 (the last two only where `exfatprogs` and `dosfstools` are installed; the dialog says so when not). A FAT32 label has no dot (`mkfs.fat` refuses it after the old contents are already cleared), so the page, the server and the helper refuse it up front. |
 | **Partition...** | a changeable drive | A new GPT of 1 to 4 partitions (sizes in whole MiB, the last takes the rest) and a file system on each. |
 
-Format and Partition erase the drive: the dialog lists what is erased, wants the device name typed by hand (`sdb`) and asks for the
+Format and Partition erase the drive: the dialog lists what is erased, wants a phrase typed by hand (`erase sdb`, or `sdb` when the drive is empty) and asks for the
 sign-in confirmation (`auth.confirm`; an API token or an Assistant run never passes). A drive that is mounted by anyone, or is the
 system's, in use by LVM, RAID or swap, is refused with its reason, and no button is shown.
 
@@ -207,6 +213,263 @@ stacks (started by hand) links to Docker's container list, since there is no sta
 
 If Docker or libvirt cannot be asked, those owners are left out and the rest still show.
 
+## Data disks
+
+A data disk is a second disk that neod connects at every start of the server, for your own files, the disks of virtual machines, the
+data of apps, Docker's images and Drop. There can be eight. The files of the first one are at `/srv/disks/disk1`, whatever you call
+it. neod keeps its own things in the folder `neod` on it and touches nothing outside that folder.
+
+Data disks are set up in the panel, by the owner signed in with a browser. An API token and the Assistant can do none of it. A second
+box has no data disks.
+
+### Set up a data disk
+
+Open **Disk > Drives** and press **Set up as data disk...** on the card of a drive that nothing uses.
+
+1. neod looks at the disk, read only, and says what is on it: the size, and the names in its top folder. They are stored nowhere.
+2. You choose what happens to it:
+   - **Keep the files**: for a disk that was made for Linux (ext4 or XFS) and has no errors. Your folders stay as they are. If the disk was not
+     shut down cleanly, neod first finishes writing what was still waiting. Files that belong to another user can be read only for neod.
+   - **Erase and start empty**: everything on the whole disk goes for good. The page names every part of the disk, also one that
+     neod did not look into or cannot read, with its size, and what is in the part it looked at. You tick that you have a copy,
+     type the phrase (`erase sdb`, or `sdb` when the disk is empty) and give your password.
+3. You give it a name, which can be changed later.
+4. neod checks the disk again, erases or checks the files, connects the disk and adds its folder. You can close the window: the card
+   shows how far it is.
+
+When something fails, the page says whether your files are unchanged or the disk is half made. A disk whose set up was cut off stays on the page as **Not
+finished**: set it up again, or take it off the list. Taking it off changes nothing on the disk.
+
+An encrypted disk of another neod, or of this server before it was installed again, is recognised: the page shows the command that
+uses it again with its files, `sudo neo disks use-again disk1 /dev/sdb1`, to be run in the terminal of the server.
+
+### Encryption and the recovery key
+
+When the server's own disk is encrypted, a disk that neod erases is encrypted too, always. A disk whose files you keep is not, and
+the page has you confirm that. When the server's own disk is not encrypted, data disks are not either.
+
+An encrypted disk opens by itself in this server. Anywhere else, or when this server breaks, only its **recovery key** opens it. It cannot
+be guessed or made again, so write it down:
+
+```
+sudo neo disks recovery-key disk1
+```
+
+neod shows the key only there, in the terminal of the server. No page, log, message or backup of neod has it. Afterwards press **I wrote it
+down** on the disk's card. Until then the card and Home remind you. You can take that back when you lose the note, and it is asked again when
+the disk is erased again, because it then has another key.
+
+The card also says whether there are **safety copies of the disk's lock**, the small part of the disk that its keys open: one on this server
+and one on the backup share. `sudo neo disks header-backup disk1` makes a missing one. More on both is under "An encrypted data disk" below.
+
+### Use it
+
+The card names what uses the disk, with a link to each, and leads to the places where you can put more on it:
+
+| What | Where you choose the disk |
+|---|---|
+| Your own files | **Files**, under **Disks**: one place per disk. neod's own folder on it is shown and cannot be opened there |
+| The disk of a virtual machine | when you make the machine, or **Move disk** on its Hardware tab |
+| The data of an app | when you install the app, or its **Storage** tab |
+| Docker's images | **Docker's images** on the same page |
+| Drop | **Drop > Settings**, where its files are kept |
+
+A stack of your own may also use any folder of yours on the disk (`/srv/disks/disk1/photos`), but not the whole disk and nothing in
+neod's folder. For Drop, a disk that is not encrypted has to be accepted with a tick. The server itself never moves onto a data disk
+([system-disk-move.md](system-disk-move.md)).
+
+### When the disk is away
+
+A stack with a folder on a data disk does not start while the disk is not connected, so it never starts on the empty folder
+below. When the disk goes while the stack runs, neod stops the stack, and starts it again once the disk has been back for half a
+minute. A stack you stopped yourself stays stopped. Home has one item for the disk that says how many apps wait for it. A
+removable disk that nothing uses is quiet.
+
+While it is away nothing is written in its place, so the system disk does not fill up. Machines with a disk on it do not start, Files says why it
+cannot open it, and Drop is off: guests with a link see the same page as for a link that does not exist. The card says what waits for the disk and what
+to do. neod looks every half a minute and connects the disk when it is back; **Look again** does it at once.
+
+| The card says | What it means |
+|---|---|
+| Missing | The disk is not there. Check its cable and power |
+| Being checked | It is there and is being connected. That can take minutes on a large disk |
+| Not connected | It is there and could not be connected. It may have errors; neod does not repair disks |
+| Locked | It is encrypted, and this server's key does not open it. See "An encrypted data disk" |
+| Read only | It had errors and can only be read now. Copy what you need, and look at **Health details** |
+| Wrong disk | Another disk is in its place. neod does not touch it |
+| Not set up here | neod remembers it, but this system does not connect it, for example after the system was installed again: `sudo neo disks repair` |
+| Cannot be read | The file that connects it was changed by hand. The card says which one to remove |
+
+### When the disk is broken
+
+Copy what can still be read. neod keeps the disk on the list, so what used it goes on waiting, and nothing starts on an empty place. To go on
+without it, keep to this order. **Forget the disk last, and set up no new disk before that**: until then neod knows what was on it, and
+keeps the old copies.
+
+1. Docker's images: **Use the system disk again**, on the same page. Without them no app runs.
+2. **Look at what is left**: the old copies on the **Storage** tab of each app, the old disk files on the machine's page in **Backups**, and
+   the backups themselves. An old copy is the data from before the move, and it may be all there is. Delete none of them now.
+3. **Set up again or restore.** Apps: the four steps in [stack-data.md](stack-data.md), under "When the disk is away". Machines: restore them
+   from their backup; without the data disk they go to the system disk.
+4. **Forget the disk**: `sudo neo disks forget disk1` names what still has its things there: machines and apps, also those that are off, apps
+   with a folder of your own on it, and old copies that lie there. With `--yes` it takes the disk off the list all the same. Only the
+   command line can do that.
+5. Drop then asks for another place. Now you can set up a new disk.
+
+The card of a disk that is missing or cannot be connected says the same and shows the command of step 4.
+
+A disk that you set up afterwards may get the same place (`/srv/disks/disk1`). It is another disk for neod: Drop does not go to it until you
+choose it, with the tick when it is not encrypted, and a stack that waited for the old one is not started on it by itself. Start the stack
+once its files are there.
+
+When you connect the **same disk** again with its files kept, neod knows it by the mark on it as long as an app's data, an old copy or Drop
+is still to be found there. It gets its place back when that is free, and what neod put there can be used again. When another disk has the
+place by then, it gets a free one, and the app says how to bring it back. Erased, it is a new disk.
+
+### Take it out
+
+- **Stop using...** disconnects the disk until you press **Use again**, also over a restart of the server. Every file stays on it. While something runs on it the page names
+  what that is, with links; what is off and has its things there is named too, and does not start until the disk is back.
+- **Eject** is for a removable disk: neod writes out what is left and switches it off. It connects by itself when you plug it in again.
+- To give the disk away for good, move or remove what is on it, then `sudo neo disks forget disk1`. The files stay on the disk: erase it
+  with **Format...** if nobody is to read them.
+
+### Machine disks on a data disk
+
+The disks of virtual machines can lie on the system disk or on a data disk (in its folder `neod/machines`, where only root can
+look). You choose the place when you make a machine or add a disk to one. Each disk of a machine says on the machine's
+**Hardware** tab where it lies.
+
+**Move disk** on that tab brings a disk to another place of this server:
+
+- The machine is off while its disk is copied. If it runs, tick that neod may shut it down for this; it is started again afterwards.
+- neod copies the disk, reads the copy back and compares it, and only then points the machine at the new file. The comparison proves
+  that the copy is the same, not that the drive below will hold it. If anything fails before the switch, or neod or the server stops
+  in the middle, the machine stays on its old disk and the unfinished copy is removed.
+- From the switch on neod never deletes the new file by itself. A machine that does not start on it goes back to the old file only
+  when nothing was written to the new one; otherwise it stays on the new one and the job says so. A new file that no machine uses in
+  the end is on the list of old disks. When a cut leaves the machine on its old file although the new one was written to later, neod
+  starts nothing, says so in the machine's log and leaves the choice to you.
+- neod does not move a disk whose definition says more of its file than where it is (encryption by libvirt, a part of a file).
+- The old file is kept. Remove it on the machine's page in **Backups** when everything works.
+- A machine with snapshots has to lose them first: they belong to where the disk lies now. The same goes for a saved state.
+- A disk in a folder neod does not manage (say `/mnt/ssd`, made by hand) is not backed up, and the tab says so. Move disk brings it in.
+  neod does not touch that old file; the end of the move says where it still lies.
+
+When the data disk is not connected, a machine with a disk on it does not start and says which disk is missing. When the
+disk is back, neod starts the machines on it that are set to start with the host and are off because the disk was missing; one you
+turned off, and one where neod does not know for sure why it is off, stays off. While such a machine runs, or neod copies or backs up
+its disks, the data disk cannot be stopped, removed or forgotten. `sudo neo disks forget disk1` names the machines that are off and
+have a disk there, and takes the disk off the list only with `--yes`. A clone and a disk added without a choice lie on the system
+disk. A backup of the machine is restored to the data disk it came from, or to the system disk when that data disk
+is not there. A machine that moves to another box gets its disks in the machine storage there; a second box has no data disks.
+
+### Apps on a data disk
+
+Docker stacks can keep their data on a data disk too (in its folder `neod/apps`). You choose the disk when you make the app and move
+the data later on the app's **Storage** tab. While such an app runs or waits, the disk cannot be stopped, ejected or forgotten.
+`sudo neo disks forget disk1` names the apps that are off and have data there; with `--yes` it takes the disk off all the same, and
+those apps go on waiting for it. All of it is in [stack-data.md](stack-data.md).
+
+### Docker's images on a data disk
+
+Docker keeps its images, the layers of containers and the build cache in `/var/lib/containerd`. **Docker's images** in Disk > Drives
+(shown once there is a data disk) moves all of that to a data disk, into its folder `neod/docker`, and back, or from one data disk
+to another. It is one choice for the whole server. Volumes and the folders of your stacks stay where they are.
+
+What it costs, before you do it:
+
+- **Every app is off while it copies.** neod stops Docker, copies, reads the copy back and compares it, switches, and starts what ran
+  before. Many gigabytes of small files take from minutes to hours.
+- **From then on Docker needs that disk.** While it is not connected Docker does not start, so no app runs, and neod's own work that
+  needs a container (backups to restic, building images, scans) is refused with the reason. The server, neod and the virtual machines run on. Home and the
+  disk page say which disk is missing. When it is back for half a minute, neod starts Docker again.
+- On a disk that is not encrypted, what is in the images and in the layers of containers can be read by whoever has the disk, also when
+  your system disk is encrypted. The page says so.
+
+If something fails before the switch, or you stop the move, or neod or the server stops in the middle, Docker starts again on the old
+place first; the unfinished copy is deleted after that, in the background. When the disk does not let go of it (it can only be read, say), neod tries again every
+ten minutes, and no move to that disk is possible until it is gone; other moves are.
+
+After the switch it goes back when Docker does not have the same images and containers there, or when a container that ran before does
+not start or falls over in its first seconds, also at a second try; the job names it and says why. A container that restarted or was unhealthy shortly before
+the move is started again and does not count, nor does one that Docker removes when it stops (`--rm`). A container that you had stopped
+and that has `restart: always` can run for some seconds when Docker starts, until neod stops it again.
+
+The old copy stays until you press **Delete the old copy**; until then its disk has no more room than before, and nothing can be moved to
+where it lies. An old copy on the system disk also keeps Docker's images from going to a data disk again: delete it first.
+
+It is refused, with the reason, when the disk is not connected or has not enough room, when its file system does not say the type of a
+file in a folder (XFS made with `ftype=0`), with Docker's older image store (`overlay2`; neod moves the one of containerd, which new
+installs have), when Docker or containerd keeps its data somewhere else already, with `live-restore`, without `rsync` 3.4 or newer, and while
+another job uses Docker. To a data disk it needs **Docker 29.4 or newer** (the version that runs): an older one that has to start without that disk forgets its
+containers, and with them which unnamed volume belongs to which app. Back to the system disk it goes with any version. While Docker's images are on a disk, that disk cannot be stopped, ejected or forgotten.
+
+**When that disk is broken**, press **Use the system disk again**, or run `sudo neo disks docker system --yes` on the server:
+
+- When the old copy is still on the system disk and no container was made since the move, Docker starts with it. Lost is what apps wrote
+  outside their volumes since then, and the images fetched or built since.
+- Otherwise Docker starts with no images. neod makes the containers of your stacks again from their files and fetches their images; the
+  stacks that were off stay off. Lost are images built on this server, containers that belong to no stack, and files apps wrote outside their volumes. The page
+  names what it knows of these. Fetched images can be newer than the ones the apps ran with (`:latest`, `postgres:17`), and a newer one may
+  change an app's data; a digest or a full version in the compose file prevents that. A volume without a name stays with the container of
+  its stack; a container you make again by hand gets a new one. An image from a registry you have to sign in to needs that sign-in to be there still.
+
+`sudo neo disks docker` says where Docker's images are, `sudo neo disks docker disk1 --yes` moves them; neod has to run for that.
+
+How it is done: `neo-docker-store.service` puts the folder of the disk over `/var/lib/containerd` (a bind mount) before containerd starts,
+and small additions to the units of containerd and Docker (`/etc/systemd/system/{containerd.service,docker.service,docker.socket}.d/60-neo-docker-store.conf`)
+make them wait for it and refuse to start without it. No file of Docker's packages is changed, so updates of Docker, containerd and
+neod keep the place. neod can be updated while the disk is away or broken: the update leaves out what has to ask Docker and says so. **Uninstalling neod** stops Docker, takes these units away and says where the images lie; to go on with them, move them back first.
+
+### An encrypted data disk
+
+On a system whose own disk is encrypted (the preboot encryption, `docs/encrypted-state.md`), a data disk that neod erases is
+encrypted too: LUKS2 on its one partition, ext4 inside. There is no choice, and no second password: the system opens the disk with a
+key of its own at every start. On a system that is not encrypted, also one with the older state lock, the disk stays plain: a key
+on a disk anyone can read would protect nothing. A disk you keep with its files stays as it is.
+
+- **The keys** are in `/etc/neo/disk-keys`, for root alone, on the encrypted system disk: `disk1.key` opens the disk at the place
+  `disk1`, `recovery/disk1` is its recovery key. neod's backup does not hold them, nor does the copy of `/etc` an update of the system makes:
+  when `/etc` is lost, the disk needs its recovery key.
+- **The recovery key** is what opens the disk when this system is gone. Look at it with `sudo neo disks recovery-key disk1` (it asks for
+  the password of the system disk) and keep it away from the server. It says which disk the key is for, and which earlier disks of
+  that place it has a key of.
+- **The header** of the disk holds what its keys open. When that part of the disk is damaged, nothing opens it without a copy, so neod
+  keeps two: `/etc/neo/disk-keys/disk1.header` on the system disk, and one on the backup share (the one of the Docker backups), in
+  the folder `neo-disk-headers`, encrypted with the disk's own recovery key and named after the id of the encrypted partition. Both are
+  made when a disk is set up or used again, and the older ones of that disk go. When one could not be
+  made, the job says which and why; `sudo neo disks header-backup disk1` makes what is missing then, neod does not try again by itself.
+  How to put one back is below.
+- **On a new system**: `sudo neo disks use-again disk1 /dev/sdb1` asks for the recovery key, gives the disk a key of the new system in
+  place of the old one, and connects it with its files. `lsblk -f` shows the partition (`crypto_LUKS`). neod looks into the disk
+  first and changes nothing on it unless it finds its own marker there, so another encrypted disk, also the system disk of another
+  server, is left as it is. A command that was cut off can be run again and finishes what is left to do. When it was cut at its very
+  end, with the disk connected already, it says so, and `sudo neo disks repair` takes the disk into neod's list.
+- **Forgetting a disk and uninstalling neod** close the disk and leave its keys, also with `--purge-data`: without them only the
+  recovery key opens it. Remove them by hand when you do not need the disk. When another disk is set up at the same place, the older
+  keys go to `/etc/neo/disk-keys/old`. `sudo neo disks use-again` connects a forgotten disk again without the
+  recovery key, at any free place; when neod still knows what is on it and the place it had is free, only there.
+- A disk that is there and could not be opened shows in `sudo neo disks list`; `systemctl status neo-data-disk-open@disk1.service`
+  says why.
+- **At the start of the system** a missing or broken data disk, encrypted or not, never stops it, but it can hold it up. The wait
+  for a disk that is not there ends after ten seconds. A disk that is there and answers badly gets up to a minute to mount; an
+  encrypted one gets half a minute to open before that, and up to 20 seconds more when it has to be given up. A disk that only has a
+  long journal to finish goes on after that minute, and is there when it is done. The same holds when you connect it in the panel: it
+  says that the disk is still being checked.
+
+**Putting the header of a disk back.** Only for an encrypted data disk that does not open although its key is there. A header on
+the wrong partition makes that partition unreadable, so compare the ids first:
+
+1. `sudo cryptsetup luksUUID /etc/neo/disk-keys/disk1.header` says which partition the copy is of. When this system has none, take
+   the one of the share: `sudo -u neo cp /mnt/neo/<share>/neo-disk-headers/<file> /tmp/copy`, then
+   `sudo neo disks read-header /tmp/copy /root/disk1.header`. It asks for the recovery key of the disk and says the id.
+2. `sudo cryptsetup luksUUID /dev/sdb1` must say the same id. When the damaged disk says none, find it by its model and serial number
+   (Disk > Drives) and go on only when you are sure that it is this disk.
+3. `sudo systemctl stop srv-disks-disk1.mount neo-data-disk-open@disk1.service`, then
+   `sudo cryptsetup luksHeaderRestore /dev/sdb1 --header-backup-file <the header>`.
+4. `sudo systemctl start srv-disks-disk1.mount` connects the disk again. Remove the files you made in step 1.
+
 ## Drive health
 
 neod asks every drive of this server and of an added box how it is, with `smartctl` (package `smartmontools`, installed by the
@@ -219,7 +482,9 @@ A drive is shown as asleep only when `smartctl` says it is in standby; one that 
 calls that "SLEEP") is shown as not read.
 
 A drive that warns or is failing, that at the rate it is written to lasts less than a year, or that is past the maker's figure, is
-told on Home (one item per drive) and on its card. Nothing is sent by e-mail or push.
+told on Home (one item per drive) and on its card. A failing drive also goes out by e-mail and push, early wear by e-mail alone
+with a reminder a week later. A data disk that has not been connected for two minutes goes out by e-mail and push. Each of the
+three can be switched off under **Tell me** at the end of Disk > Drives.
 
 ### When a drive is failing, and when it warns
 
@@ -262,7 +527,7 @@ counted, and neod's log says so once a day.
 all its drives together. It is there while the Activity app is on.
 
 Home also has a **Drives** row: how many there are, or how many are failing or warned about. It is left out on a network that may
-not open the Disk app.
+not open the Disk app. A row **Data disks** says how much is free on them, or which one has a problem.
 
 On the mock host `NEO_MOCK_DRIVE_HEALTH` picks the situation: `healthy` (the default), `worn`, `failing`, `unused`, `nowear`,
 `twodays`, `notool` or `boxoff`; `NEO_MOCK_BOX=1` adds a second box with its drive. The apps of Activity › Disk use have days

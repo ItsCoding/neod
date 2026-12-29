@@ -11,6 +11,7 @@ import { resetTransfers } from "./transfers";
 const api = vi.hoisted(() => ({
 	auth: { confirm: { mutate: vi.fn() } },
 	storage: { mounts: { list: { query: vi.fn() } } },
+	disk: { data: { list: { query: vi.fn() } } },
 	notifications: {
 		get: { query: vi.fn() },
 		events: { set: { mutate: vi.fn() } },
@@ -576,6 +577,141 @@ describe("the settings", () => {
 			await within(win).findByText("The quota is at least 1 GB."),
 		).toBeTruthy();
 		expect(api.drop.settings.set.mutate).not.toHaveBeenCalled();
+	});
+
+	const PHOTOS = "a".repeat(32);
+	const OTHER = "b".repeat(32);
+	const dataDisk = (over: object) => ({
+		slot: "disk1",
+		diskId: PHOTOS,
+		name: "Photos",
+		state: "ready",
+		encrypted: false,
+		freeBytes: 2_600_000_000_000,
+		...over,
+	});
+	const withDisks = (...disks: object[]) =>
+		api.disk.data.list.query.mockResolvedValue({
+			disks,
+			leftovers: [],
+			unreadable: [],
+		});
+
+	it("keeps the files on a data disk, once the owner knows that it is not encrypted", async () => {
+		withDisks(
+			dataDisk({}),
+			dataDisk({
+				slot: "disk2",
+				name: "Travel",
+				state: "missing",
+				freeBytes: null,
+			}),
+			dataDisk({ slot: "disk3", name: "Half", state: "not-finished" }),
+		);
+		const user = userEvent.setup();
+		renderNative("/drop/settings", { device: "desktop", features: FEATURES });
+		const where = await screen.findByLabelText("Where Drop keeps its files");
+		await screen.findByRole("option", { name: "A data disk" });
+		await user.selectOptions(where, "disk");
+		const disk = screen.getByRole("combobox", { name: "Disk" });
+		expect(
+			within(disk)
+				.getAllByRole("option")
+				.map((o) => o.textContent),
+		).toEqual(["Choose…", "Photos (2.6 TB free)", "Travel (not connected)"]);
+		await user.selectOptions(disk, `disk1 ${PHOTOS}`);
+		expect(screen.getByText("This disk is not encrypted")).toBeTruthy();
+		const form = where.closest("form") as HTMLFormElement;
+		await user.click(within(form).getByRole("button", { name: /Save/ }));
+		expect(api.drop.settings.set.mutate).not.toHaveBeenCalled();
+		await user.click(
+			screen.getByRole("checkbox", { name: /not encrypted there/ }),
+		);
+		await user.click(within(form).getByRole("button", { name: /Save/ }));
+		await waitFor(() =>
+			expect(api.drop.settings.set.mutate).toHaveBeenCalledWith({
+				target: { kind: "disk", disk: "disk1", diskId: PHOTOS },
+				acceptPlain: true,
+			}),
+		);
+	});
+
+	it("asks nothing for an encrypted disk, and offers no disk where there is none", async () => {
+		withDisks(dataDisk({ encrypted: true }));
+		const user = userEvent.setup();
+		const view = renderNative("/drop/settings", {
+			device: "desktop",
+			features: FEATURES,
+		});
+		await screen.findByRole("option", { name: "A data disk" });
+		await user.selectOptions(
+			screen.getByLabelText("Where Drop keeps its files"),
+			"disk",
+		);
+		await user.selectOptions(
+			screen.getByRole("combobox", { name: "Disk" }),
+			`disk1 ${PHOTOS}`,
+		);
+		expect(screen.queryByText("This disk is not encrypted")).toBeNull();
+		expect(screen.queryByRole("checkbox", { name: /encrypted/ })).toBeNull();
+		view.unmount();
+		withDisks();
+		renderNative("/drop/settings", { device: "desktop", features: FEATURES });
+		await screen.findByLabelText("Where Drop keeps its files");
+		await waitFor(() =>
+			expect(screen.queryByRole("option", { name: "A data disk" })).toBeNull(),
+		);
+	});
+
+	it("says that Drop is off while its disk is away", async () => {
+		settings = {
+			...settings,
+			target: { kind: "disk", disk: "disk1", diskId: PHOTOS },
+		};
+		withDisks(dataDisk({ state: "missing", freeBytes: null }));
+		renderNative("/drop/settings", { device: "desktop", features: FEATURES });
+		expect(
+			await screen.findByText("Drop is off: Photos is not connected"),
+		).toBeTruthy();
+		expect(
+			screen.getByRole("link", { name: "Open Drives" }).getAttribute("href"),
+		).toBe("/disk/drives");
+	});
+
+	it("another disk at the same place is not Drop's: the page says so and asks again, with the tick", async () => {
+		settings = {
+			...settings,
+			target: { kind: "disk", disk: "disk1", diskId: PHOTOS },
+		};
+		withDisks(dataDisk({ diskId: OTHER, name: "New one" }));
+		const user = userEvent.setup();
+		renderNative("/drop/settings", { device: "desktop", features: FEATURES });
+		expect(
+			await screen.findByText(
+				"Drop is off: neod does not know its disk any more",
+			),
+		).toBeTruthy();
+		const disk = await screen.findByRole<HTMLSelectElement>("combobox", {
+			name: "Disk",
+		});
+		expect(disk.selectedOptions[0]?.textContent).toBe("Choose…");
+		await user.selectOptions(disk, `disk1 ${OTHER}`);
+		const save = () =>
+			within(disk.closest("form") as HTMLFormElement).getByRole("button", {
+				name: /Save/,
+			});
+		await user.click(save());
+		expect(api.drop.settings.set.mutate).not.toHaveBeenCalled();
+		await user.click(
+			screen.getByRole("checkbox", { name: /not encrypted there/ }),
+		);
+		await user.click(save());
+		await waitFor(() =>
+			expect(api.drop.settings.set.mutate).toHaveBeenCalledWith({
+				target: { kind: "disk", disk: "disk1", diskId: OTHER },
+				acceptPlain: true,
+			}),
+		);
 	});
 
 	it("saves valid settings in the server's units", async () => {

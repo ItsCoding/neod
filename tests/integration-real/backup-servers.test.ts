@@ -337,8 +337,14 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			sh(
 				`docker rm -f ${BOX} ${BOX}-renamed >/dev/null 2>&1; docker volume rm ${BOX}_data >/dev/null 2>&1; true`,
 			);
+			// systemd keeps the user's manager for ten seconds after the last login, and userdel refuses a user that has a process
+			const removed = run([
+				"bash",
+				"-c",
+				`id ${USER} >/dev/null 2>&1 || exit 0; systemctl stop "user@$(id -u ${USER}).service"; pkill -KILL -u ${USER}; for i in $(seq 1 50); do pgrep -u ${USER} >/dev/null || break; sleep 0.1; done; userdel -r ${USER} 2>&1; ! id ${USER} >/dev/null 2>&1`,
+			]);
 			sh(
-				`userdel -r ${USER} 2>/dev/null; rm -f /etc/sudoers.d/${USER}; rm -rf ${PROJECT_DIR} ${PROJECT_DIR}.neo-* ${ANON_DIR} ${FETCHED} /var/lib/neo/restored /var/lib/neo/backups/mirror; true`,
+				`rm -f /etc/sudoers.d/${USER}; rm -rf ${PROJECT_DIR} ${PROJECT_DIR}.neo-* ${ANON_DIR} ${FETCHED} /var/lib/neo/restored /var/lib/neo/backups/mirror; true`,
 			);
 			cleanupInnerDocker();
 			if (host) removeNeoHost(host);
@@ -346,6 +352,9 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				"systemctl disable --now mnt-neo-nas.automount mnt-neo-nas.mount 2>/dev/null || true; umount -l /mnt/neo/nas 2>/dev/null || true; rm -f /etc/systemd/system/mnt-neo-nas.mount /etc/systemd/system/mnt-neo-nas.automount; rmdir /mnt/neo/nas 2>/dev/null || true; systemctl daemon-reload; true",
 			);
 			onServer(["bash", "-c", `rm -rf ${NFS_EXPORT}/neo-backups ${DATA}*`]);
+			// a user that stays has the number another file of the same shard asks for
+			if (removed.status !== 0)
+				throw new Error(`${USER} is still there: ${removed.out}`);
 		}, 10 * MINUTES);
 
 		it("the installer put rsync here, and the private key is never in an answer", () => {

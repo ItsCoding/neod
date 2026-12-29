@@ -40,6 +40,8 @@ export interface VolumeHost {
 		stack: StackName | null;
 		nfs: boolean;
 	}) => DockerVolume["backup"];
+	/** What neod knows of a volume it put an app's data in, or that an app has left. */
+	dataOf?: (name: string) => NonNullable<DockerVolume["data"]> | null;
 }
 
 /** Volumes: list with sizes (slow, cached 5 minutes), owner stack, NFS info; create local or NFS; remove with a typed name. */
@@ -56,7 +58,8 @@ export class VolumeService {
 		this.shown = h.shown ?? shownRows(() => {});
 	}
 
-	private async sizesNow(): Promise<Record<string, number>> {
+	/** What each volume of this server takes, at most five minutes old. */
+	async sizesNow(): Promise<Record<string, number>> {
 		const now = this.h.clock();
 		if (this.sizes && now - this.sizes.at < SIZE_TTL_MS)
 			return this.sizes.value;
@@ -149,6 +152,7 @@ export class VolumeService {
 			.map((v): DockerVolume => {
 				const project = v.labels["com.docker.compose.project"] ?? null;
 				const nas = v.labels[SYSTEM_LABELS.nas];
+				const data = this.h.dataOf?.(v.name);
 				return {
 					name: v.name,
 					driver: v.driver,
@@ -156,9 +160,12 @@ export class VolumeService {
 					stack: project as StackName | null,
 					mountpoint: v.mountpoint,
 					sizeBytes: sizes[v.name] ?? null,
+					...(data ? { data } : {}),
 					createdAt: v.createdAt,
 					// a volume of a compose project is in use while the project has a container (any state)
-					inUse: project !== null && projects.has(project),
+					inUse: data
+						? data.state === "used" && projects.has(data.stack)
+						: project !== null && projects.has(project),
 					backup:
 						this.h.backupOf?.({
 							name: v.name,
@@ -202,6 +209,14 @@ export class VolumeService {
 		const volumes = await docker.volumes();
 		const volume = volumes.find((v) => v.name === name);
 		if (!volume) throw new NeoError("NOT_FOUND", "No such volume");
+		const data = otherBox(box) ? null : this.h.dataOf?.(name);
+		if (data)
+			throw new NeoError(
+				"CONFLICT",
+				data.state === "used"
+					? `This is the data of the app ${data.stack}, which neod put on ${data.placeName}. It goes when the app is deleted with its data`
+					: `This is an old copy of the data of the app ${data.stack}. The owner deletes it with "Delete the old copy"`,
+			);
 		const project = volume.labels["com.docker.compose.project"];
 		if (project) {
 			const using = (await docker.containers({ all: true })).some(

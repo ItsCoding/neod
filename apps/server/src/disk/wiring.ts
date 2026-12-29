@@ -7,6 +7,7 @@ import type { JobImpl, JobService } from "../jobs/service.js";
 import { OriginalStore } from "../machines/originals.js";
 import type { StorageService } from "../storage/service.js";
 import { DiskAttention } from "./attention.js";
+import { createDataDisks } from "./data-disks/wiring.js";
 import { DiskOwners, type OwnerDeps } from "./owners.js";
 import { DiskService } from "./service.js";
 import { DiskStore } from "./store.js";
@@ -18,7 +19,10 @@ import { DiskStore } from "./store.js";
 export interface DiskWiringDeps {
 	db: Db;
 	host: HostDrivers;
-	jobs: Pick<JobService, "register" | "start" | "list" | "cancel">;
+	jobs: Pick<
+		JobService,
+		"register" | "start" | "list" | "cancel" | "activeParams"
+	>;
 	storage?: Pick<StorageService, "list">;
 	clock: () => number;
 	roots: {
@@ -32,6 +36,8 @@ export interface DiskWiringDeps {
 		notesDir?: string;
 	};
 	stacks?: OwnerDeps["stacks"];
+	/** See `OwnerDeps`. */
+	dockerStores?: OwnerDeps["dockerStores"];
 	features: { docker: boolean; machines: boolean };
 	log: (line: string) => void;
 	onError: (what: string, error: unknown) => void;
@@ -39,6 +45,8 @@ export interface DiskWiringDeps {
 	override?: Partial<DiskParts>;
 	/** False: the nightly schedule does not start anything yet (the catch-up gate after neo started). */
 	gate?: () => boolean;
+	/** Why no data disk may be set up now (neod is being updated), or null. */
+	blocked?: () => string | null;
 }
 
 export interface DiskWiring {
@@ -73,6 +81,7 @@ export function createDisk(deps: DiskWiringDeps): DiskWiring {
 			{
 				docker: deps.features.docker ? deps.host.docker : undefined,
 				dockerRoot: deps.roots.dockerRoot,
+				dockerStores: deps.dockerStores,
 				stacks: deps.stacks,
 				stacksRoot: deps.roots.stacks,
 				vm: deps.features.machines ? deps.host.vm : undefined,
@@ -114,16 +123,29 @@ export function createDisk(deps: DiskWiringDeps): DiskWiring {
 			afterScan: () => attention.refresh(),
 		})) as JobImpl<unknown>,
 	);
+	const data =
+		deps.override?.data ??
+		createDataDisks({
+			db: deps.db,
+			helper: deps.host.helper,
+			jobs: deps.jobs,
+			clock: deps.clock,
+			log: deps.log,
+			onError: deps.onError,
+			...(deps.blocked ? { blocked: deps.blocked } : {}),
+		});
 	return {
-		parts: { service, store, owners, attention },
+		parts: { service, store, owners, attention, data },
 		start() {
 			service.recover();
 			service.start();
 			attention.start();
+			data.start();
 		},
 		stop() {
 			service.stop();
 			attention.stop();
+			data.stopLooking();
 		},
 	};
 }

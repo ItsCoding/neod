@@ -6,6 +6,7 @@ import {
 	type GitAccessResult,
 	type RiskCode,
 	SECRET_KEY_RE,
+	type StackDataPlace,
 	type StackSource,
 	tryParseGitUrl,
 } from "@neo/shared";
@@ -58,6 +59,8 @@ export type WizardState = {
 	touchedName: boolean;
 	tags: string[];
 	description: string;
+	/** The disk of the app's data. */
+	dataPlace: StackDataPlace;
 	env: EnvRow[];
 	/** Which source the env rows were seeded for, so changing the source reseeds them. */
 	envFor: string;
@@ -110,6 +113,7 @@ export const initialState = (): WizardState => ({
 	name: "",
 	touchedName: false,
 	tags: [],
+	dataPlace: "system",
 	description: "",
 	env: [],
 	envFor: "",
@@ -231,6 +235,7 @@ export function buildCreateInput(
 		name: s.name,
 		source,
 		...(far ? { box: s.box } : {}),
+		...(!far && s.dataPlace !== "system" ? { dataPlace: s.dataPlace } : {}),
 		...(far && direct ? { direct } : {}),
 		// with a pasted file go the ticks of Review, for what was shown there and nothing else
 		...(s.src === "inline"

@@ -420,6 +420,30 @@ describe("restoring a machine", () => {
 		expect(screen.getByLabelText("Disk pool")).toBeTruthy();
 	});
 
+	it("says where the disks go when this server has a data disk, and only for a machine made here", () => {
+		const draft = initialDraft(machine, { pointId: "p" });
+		const view = (ctx: Partial<RestoreContext>, box: string | null = null) => (
+			<WhereStep
+				item={machine}
+				draft={{ ...draft, box }}
+				update={() => {}}
+				ctx={ctxOf(ctx)}
+			/>
+		);
+		const { rerender } = render(view({}));
+		const said = () => screen.queryByText(/or to the system disk/);
+		expect(said()).toBeNull();
+		rerender(view({ dataDisks: true }));
+		expect(said()).toBeTruthy();
+		rerender(
+			view(
+				{ dataDisks: true, boxes: [{ id: "box-00000b02", name: "Two" }] },
+				"box-00000b02",
+			),
+		);
+		expect(said()).toBeNull();
+	});
+
 	it("refuses over the machine while it runs or has snapshots", () => {
 		const facts = {
 			id: "m-1",

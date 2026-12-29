@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { MOUNT_ROOT } from "@neo/shared";
 import { resticPasswordOf, shareMounted } from "./recovery-host.js";
@@ -18,6 +19,8 @@ export interface ConversionCheckDeps {
 	mounted: (mount: string) => Promise<boolean>;
 	/** Whether the restic password is in neo's vault. */
 	passwordPresent: () => Promise<boolean>;
+	/** Docker's images are on a data disk, or their copy from before that still lies on the root. */
+	dockerStoreMoved: () => Promise<boolean>;
 }
 
 /** What is missing before the conversion may start; an empty list means the repository is ready. */
@@ -46,6 +49,11 @@ export async function conversionProblems(
 		problems.push(
 			"the backup repository password is not in neod's vault, so the recovery kit could not show it",
 		);
+	// the copy is no folder of binds.list: it would stay readable on the root, and the images on the disk are not converted
+	if (await d.dockerStoreMoved())
+		problems.push(
+			"Docker's images are on a data disk, or their old copy is still on this disk: move them back to the system disk and delete the old copy first (Disk > Drives)",
+		);
 	return problems;
 }
 
@@ -56,7 +64,17 @@ export interface RealConversionCheckOptions {
 	mountRoot?: string;
 	/** Whether a path is a mounted network share (a test's stand-in); default `shareMounted`. */
 	mountedAt?: (path: string) => Promise<boolean>;
+	/** Whether something is at a path (a test's stand-in). */
+	exists?: (path: string) => boolean;
 }
+
+/** What decides that containerd waits for a data disk: the unit beside it can be left over from a move back that was cut off. */
+const DOCKER_ON_DATA_DISK =
+	"/etc/systemd/system/containerd.service.d/60-neo-docker-store.conf";
+const DOCKER_OLD_COPIES = [
+	"/var/lib/containerd.neo-old",
+	"/var/lib/containerd.neo-older",
+];
 
 export function realConversionCheckDeps(
 	o: RealConversionCheckOptions,
@@ -86,5 +104,7 @@ export function realConversionCheckDeps(
 			(o.mountedAt ?? shareMounted)(join(o.mountRoot ?? MOUNT_ROOT, mount)),
 		passwordPresent: async () =>
 			(await resticPasswordOf(o.dbPath, o.keyPath)) !== null,
+		dockerStoreMoved: async () =>
+			[DOCKER_ON_DATA_DISK, ...DOCKER_OLD_COPIES].some(o.exists ?? existsSync),
 	};
 }

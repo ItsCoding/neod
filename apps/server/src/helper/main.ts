@@ -27,8 +27,9 @@ const audit = (line: string): void => {
 	process.stdout.write(`${line}\n`);
 };
 
+const atStart: (() => Promise<void>)[] = [];
 const helper = createHelperServer({
-	handlers: createOps(defaultOpsDeps(version)),
+	handlers: createOps(defaultOpsDeps(version), atStart),
 	audit,
 });
 
@@ -39,6 +40,7 @@ const activated =
 	process.env.LISTEN_PID === String(process.pid);
 const devSocket = process.env.NEO_HELPER_SOCKET;
 if (activated) {
+	for (const work of atStart) void work().catch(() => {});
 	helper.server.listen({ fd: 3 });
 } else if (devSocket) {
 	if (existsSync(devSocket)) unlinkSync(devSocket);

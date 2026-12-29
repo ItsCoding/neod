@@ -1,7 +1,9 @@
-import { existsSync, statfsSync, statSync } from "node:fs";
-import { dirname } from "node:path";
+import { statfsSync } from "node:fs";
 import { type VmDriver, vmOn } from "@neo/host";
-import { type BoxId, NeoError } from "@neo/shared";
+import { type BoxId, NeoError, type VmPoolName } from "@neo/shared";
+import { DiskRooms, nearestExisting } from "./rooms.js";
+
+export { sharesSpaceAcrossDevices } from "./rooms.js";
 
 /**
  * Gives the reserved space back; safe to call more than once. `progress(writtenBytes)` tells the guard how much of the
@@ -19,6 +21,8 @@ export type SpaceNeed =
 			purpose: "create" | "disk" | "snapshot" | "upload" | "image";
 			/** The box whose pool the bytes go to; box 1 when absent. */
 			box?: BoxId;
+			/** The place of a machine's disk the bytes go to (`create`, `disk`, `snapshot`); the system disk when absent. */
+			pool?: VmPoolName;
 	  }
 	| {
 			/**
@@ -57,14 +61,14 @@ export interface DiskGuard {
 	/**
 	 * Whether a directory is on the file system of the VM pool, so that both draw on one pool of free space (a backup of a
 	 * running machine has the pool copy of a disk and the staged copies side by side). A file system that cannot be told
-	 * counts as shared. A guard without it (the permissive one) says no.
+	 * counts as shared. A guard without it (the permissive one) says no. `pool`: the place of the disk, the system disk when absent.
 	 */
-	samePool?(dir: string): Promise<boolean>;
+	samePool?(dir: string, pool?: VmPoolName): Promise<boolean>;
 	/**
 	 * The bytes of the VM pool's file system that Disk > VM reserve keeps free right now. A caller that adds up the room a job
 	 * needs on that file system adds this too, so that it agrees with `check`. A guard without it (the permissive one) keeps none.
 	 */
-	reserveBytes?(): Promise<number>;
+	reserveBytes?(pool?: VmPoolName): Promise<number>;
 }
 
 /** Lets everything through (tests and the mock without a pool). */
@@ -83,6 +87,8 @@ export const permissiveGuard: DiskGuard = {
 export interface Space {
 	capacityBytes: number;
 	availableBytes: number;
+	/** What of it work in flight was promised (`DiskRooms`); nothing when absent. */
+	promisedBytes?: number;
 }
 
 export interface DiskGuardOptions {
@@ -99,13 +105,9 @@ export interface DiskGuardOptions {
 	 * datasets): the places are then assumed to share their space.
 	 */
 	deviceOf?: (path: string) => string | number | undefined;
+	/** The room promised to work in flight, shared with everything else that writes much on a disk. Its own when absent. */
+	rooms?: DiskRooms;
 }
-
-/** `statfs.type` magic numbers of file systems whose sub-volumes have their own device id but one pool of space. */
-const BTRFS_MAGIC = 0x9123683e;
-const ZFS_MAGIC = 0x2fc12fc1;
-export const sharesSpaceAcrossDevices = (fsType: number): boolean =>
-	fsType === BTRFS_MAGIC || fsType === ZFS_MAGIC;
 
 const GIB = 2 ** 30;
 const gib = (bytes: number): string => (bytes / GIB).toFixed(1);
@@ -124,14 +126,12 @@ export function spaceProblem(
 	const reserve = Math.floor((space.capacityBytes * reservePercent) / 100);
 	const free = space.availableBytes - reserved;
 	if (free - bytes >= reserve) return null;
-	return `Not enough free disk space: ${gib(bytes)} GB needed, ${gib(Math.max(free, 0))} GB free, ${gib(reserve)} GB are kept free (Disk > VM reserve ${reservePercent} %)`;
-}
-
-/** The nearest directory that exists: a staging directory is created on the first upload. */
-function nearestExisting(path: string): string {
-	let dir = path;
-	while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir);
-	return dir;
+	// it would fit without the other work: then waiting is all there is to do
+	const wait =
+		reserved > 0 && space.availableBytes - bytes >= reserve
+			? `. Another ${gib(reserved)} GB there are for work that is still going on: try again when it is done`
+			: "";
+	return `Not enough free disk space: ${gib(bytes)} GB needed, ${gib(Math.max(free, 0))} GB free, ${gib(reserve)} GB are kept free (Disk > VM reserve ${reservePercent} %)${wait}`;
 }
 
 function filesystemSpace(path: string): Space {
@@ -142,35 +142,16 @@ function filesystemSpace(path: string): Space {
 	};
 }
 
-function filesystemDevice(path: string): number | undefined {
-	try {
-		const dir = nearestExisting(path);
-		if (sharesSpaceAcrossDevices(statfsSync(dir).type)) return undefined;
-		return statSync(dir).dev;
-	} catch {
-		return undefined;
-	}
-}
-
 /**
  * The real check. A place refuses when `available - reserved - bytes` would drop below `capacity * reserve / 100`
- * (exactly at the reserve is allowed). Creates, disks and snapshots are asked of the `neo-vms` pool; uploads of the
+ * (exactly at the reserve is allowed). Creates, disks and snapshots are asked of the pool they go to; uploads of the
  * `neo-iso` pool and of the filesystem the staging directory lives on. Places on one filesystem share their free space
  * and their reservations.
  */
 export function createDiskGuard(opts: DiskGuardOptions): DiskGuard {
 	const statfs = opts.statfs ?? filesystemSpace;
-	const deviceOf = opts.deviceOf ?? filesystemDevice;
-	/** Bytes promised to work still in flight, per filesystem. */
-	const reserved = new Map<string, number>();
-
-	/** Places with the same key are one filesystem. An unknown device gets a key of its own and counts as shared. */
-	function keyOf(path: string): { key: string; known: boolean } {
-		const dev = deviceOf(path);
-		return dev === undefined
-			? { key: "unknown", known: false }
-			: { key: `dev:${dev}`, known: true };
-	}
+	const rooms = opts.rooms ?? new DiskRooms(opts.deviceOf);
+	const keyOf = (path: string) => rooms.keyOf(path);
 
 	interface Place {
 		key: string;
@@ -194,13 +175,13 @@ export function createDiskGuard(opts: DiskGuardOptions): DiskGuard {
 			space,
 			bytes,
 			opts.reservePercent(),
-			reserved.get(key) ?? 0,
+			rooms.promised(key),
 		);
 		if (problem) throw new NeoError("CONFLICT", problem);
 	}
 
 	async function pool(
-		name: "neo-vms" | "neo-iso",
+		name: VmPoolName | "neo-iso",
 		box: BoxId = "local",
 	): Promise<{ space: Space; key: string; known: boolean }> {
 		// The cached numbers of a pool lag behind work that has finished: read the directory again.
@@ -270,6 +251,7 @@ export function createDiskGuard(opts: DiskGuardOptions): DiskGuard {
 			staging?: string;
 			output?: string;
 			box?: BoxId;
+			pool?: VmPoolName;
 		},
 	): Promise<(bytes: number) => Place[]> {
 		if (need.purpose === "export") {
@@ -285,7 +267,7 @@ export function createDiskGuard(opts: DiskGuardOptions): DiskGuard {
 			return (bytes) => [{ key: iso.key, space: iso.space, bytes, start: 0 }];
 		}
 		if (need.purpose !== "upload") {
-			const vms = await pool("neo-vms", need.box);
+			const vms = await pool(need.pool ?? "neo-vms", need.box);
 			return (bytes) => [{ key: vms.key, space: vms.space, bytes, start: 0 }];
 		}
 		const iso = await pool("neo-iso", need.box);
@@ -311,11 +293,8 @@ export function createDiskGuard(opts: DiskGuardOptions): DiskGuard {
 		}
 	};
 
-	const addReserved = (key: string, delta: number): void => {
-		const next = (reserved.get(key) ?? 0) + delta;
-		if (next > 0) reserved.set(key, next);
-		else reserved.delete(key);
-	};
+	const addReserved = (key: string, delta: number): void =>
+		rooms.add(key, delta);
 
 	/** Takes the room of `places` (no await between the check and this call) and hands back its release. */
 	function take(places: Place[]): Release {
@@ -370,14 +349,14 @@ export function createDiskGuard(opts: DiskGuardOptions): DiskGuard {
 			return release;
 		},
 
-		async samePool(dir) {
-			const vms = await pool("neo-vms");
+		async samePool(dir, name = "neo-vms") {
+			const vms = await pool(name);
 			const there = keyOf(dir);
 			return !vms.known || !there.known || vms.key === there.key;
 		},
 
-		async reserveBytes() {
-			const vms = await pool("neo-vms");
+		async reserveBytes(name = "neo-vms") {
+			const vms = await pool(name);
 			return Math.floor(
 				(vms.space.capacityBytes * opts.reservePercent()) / 100,
 			);
@@ -401,3 +380,7 @@ export function createDiskGuard(opts: DiskGuardOptions): DiskGuard {
 /** The `box` of a `SpaceNeed`: left out for box 1, so that a request on one box looks exactly as it always did. */
 export const boxNeed = (box: BoxId): { box?: BoxId } =>
 	box === "local" ? {} : { box };
+
+/** The same for the `pool`: left out for the system disk. */
+export const poolNeed = (pool: VmPoolName): { pool?: VmPoolName } =>
+	pool === "neo-vms" ? {} : { pool };

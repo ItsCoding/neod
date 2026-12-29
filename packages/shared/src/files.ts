@@ -286,10 +286,10 @@ export type FileReadInput = z.infer<typeof FileReadInput>;
  * served by the neo user (in a sandbox that sees the live mounts), so a share can be written to.
  */
 export const FilePlace = z.object({
-	/** `home`, `fav:<n>` (the n-th favorite), `home-share`, `share:<name>`, `shares`, `drive:<n>`, `stacks`, `neo-docker`, `host`, `images`, `neo-share`. */
+	/** `home`, `fav:<n>` (the n-th favorite), `disk:<slot>`, `home-share`, `share:<name>`, `shares`, `drive:<n>`, `stacks`, `neo-docker`, `host`, `images`, `neo-share`. */
 	id: z.string().regex(/^[a-z][a-z0-9:-]{0,63}$/),
 	/** The group of the sidebar; the places come in the order they are shown. */
-	group: z.enum(["favorites", "locations", "apps", "system"]),
+	group: z.enum(["favorites", "disks", "locations", "apps", "system"]),
 	kind: StorageKind,
 	label: z.string(),
 	path: z.string(),

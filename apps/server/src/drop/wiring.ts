@@ -9,7 +9,11 @@ import { type AddressSecrets, DropAddresses } from "./addresses.js";
 import { DropCleanup } from "./cleanup.js";
 import { DropDevices } from "./devices.js";
 import { DropEvents } from "./events.js";
-import { SystemdPlacement, TargetResolver } from "./files/target.js";
+import {
+	type DropDisks,
+	SystemdPlacement,
+	TargetResolver,
+} from "./files/target.js";
 import { DropItems } from "./items.js";
 import { DropLinks } from "./links.js";
 import { DropRooms } from "./rooms.js";
@@ -21,6 +25,8 @@ export interface DropWiringDeps {
 	auth: Pick<Auth, "isActive">;
 	/** The NAS shares; absent when the storage feature is off (a NAS target is then UNAVAILABLE). */
 	storage?: Pick<StorageService, "ensureMounted" | "pathOf">;
+	/** The data disks; absent: a target on one is UNAVAILABLE. */
+	disks?: DropDisks;
 	clock: () => number;
 	/** neod's secret store, for the addresses of open links and rooms; without it none is kept. */
 	secrets?: AddressSecrets;
@@ -63,6 +69,8 @@ export function createDrop(deps: DropWiringDeps): DropParts {
 			db: deps.db,
 			settings,
 			storage: nas,
+			disks: deps.disks,
+			log: deps.log,
 			localRoot: deps.root,
 			stateLockConf: deps.stateLockConf,
 			files: deps.files
@@ -70,6 +78,8 @@ export function createDrop(deps: DropWiringDeps): DropParts {
 						resolver: new TargetResolver({
 							settings,
 							storage: nas,
+							disks: deps.disks,
+							log: deps.log,
 							localRoot: deps.root,
 							stateLockConf: deps.stateLockConf,
 						}),

@@ -10,10 +10,12 @@ import { z } from "zod";
 import { applyStack } from "../../stacks/apply.js";
 import { recoverApplyState } from "../../stacks/apply-journal.js";
 import { boxOf } from "../../stacks/boxes.js";
+import { StackDataStore } from "../../stacks/data/store.js";
 import { StackEnv } from "../../stacks/env.js";
 import { HandOverOpen, handOver } from "../../stacks/hand-over.js";
 import { envJobDeps, type StackJobDeps } from "../../stacks/job-deps.js";
 import { stackLayout } from "../../stacks/layout.js";
+import { lifecycleInput } from "../../stacks/lifecycle-input.js";
 import { StackStore } from "../../stacks/store.js";
 import { defineJob } from "../service.js";
 
@@ -31,6 +33,8 @@ export const StackActionParams = z.object({
 		"unpause",
 	]),
 	service: ServiceName.optional(),
+	/** With `up` on this server: see `StackApplyInput.recreate`. Only neod itself asks for it. */
+	recreate: z.enum(["started", "stopped"]).optional(),
 	// set for a stack on another box: this job only hands the action over to a unit there
 	box: z.object({ id: BoxId, name: z.string().max(100) }).optional(),
 });
@@ -113,30 +117,18 @@ export function createStackActionJob(getDeps: () => StackJobDeps) {
 			ctx.step(0, "running");
 			ctx.progress(null, ACTION_LABEL[p.action]);
 			await applyStack(
-				{
-					v: 1,
+				lifecycleInput(row, {
 					jobId: ctx.id,
-					stackId: row.id,
-					name: row.name,
 					action: p.action,
-					revision: null,
-					sourceKind: row.source.kind,
-					commit: null,
-					env: { plain: {}, secret },
-					frozen: { services: {} },
-					frozenEnv: "",
-					override: "",
-					hooks: { pre: "", post: "" },
-					recreateNetworks: false,
-					registryAuth: [],
-					snapshot: null,
-					proxyIps: {},
-					remove: null,
+					secret,
 					service: p.service ?? null,
-				},
+					...(p.recreate ? { recreate: p.recreate } : {}),
+				}),
 				{
 					docker: ctx.host.docker,
 					layout,
+					dataNotHere: (volume) =>
+						new StackDataStore(deps.db).volumeNotHere(volume),
 					log: ctx.log,
 					signal: ctx.signal,
 					clock: deps.clock,

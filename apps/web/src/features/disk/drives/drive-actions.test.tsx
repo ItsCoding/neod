@@ -370,7 +370,7 @@ describe("Format", () => {
 		return { user, dialog };
 	};
 
-	it("says what is erased and keeps Format off until the device name is typed", async () => {
+	it("says what is erased and keeps Format off until the phrase is typed", async () => {
 		const { user, dialog } = await openFormat([stick()]);
 		expect(within(dialog).getByText("Everything on it is erased")).toBeTruthy();
 		const erased = within(dialog).getByRole("list", { name: "What is erased" });
@@ -378,14 +378,16 @@ describe("Format", () => {
 		const format = within(dialog).getByRole("button", { name: "Format" });
 		expect((format as HTMLButtonElement).disabled).toBe(true);
 		await user.type(
-			within(dialog).getByLabelText("Type sdc to confirm"),
+			within(dialog).getByLabelText("Type erase sdc to confirm"),
 			"sdb",
 		);
 		expect((format as HTMLButtonElement).disabled).toBe(true);
-		await user.clear(within(dialog).getByLabelText("Type sdc to confirm"));
+		await user.clear(
+			within(dialog).getByLabelText("Type erase sdc to confirm"),
+		);
 		await user.type(
-			within(dialog).getByLabelText("Type sdc to confirm"),
-			"sdc",
+			within(dialog).getByLabelText("Type erase sdc to confirm"),
+			"erase sdc",
 		);
 		expect((format as HTMLButtonElement).disabled).toBe(false);
 	});
@@ -401,8 +403,8 @@ describe("Format", () => {
 		);
 		await user.type(within(dialog).getByLabelText(/^Label/), "backup");
 		await user.type(
-			within(dialog).getByLabelText("Type sdc to confirm"),
-			"sdc",
+			within(dialog).getByLabelText("Type erase sdc to confirm"),
+			"erase sdc",
 		);
 		await user.click(within(dialog).getByRole("button", { name: "Format" }));
 		await user.type(await screen.findByLabelText("Password"), "pw");
@@ -416,7 +418,7 @@ describe("Format", () => {
 			expect: SEEN,
 			fs: "ext4",
 			label: "backup",
-			confirm: "sdc",
+			confirm: "erase sdc",
 		});
 		expect(api.auth.confirm.mutate).toHaveBeenCalledWith({ password: "pw" });
 		expect(
@@ -443,8 +445,8 @@ describe("Format", () => {
 			).toBeTruthy(),
 		);
 		await user.type(
-			within(dialog).getByLabelText("Type sdc to confirm"),
-			"sdc",
+			within(dialog).getByLabelText("Type erase sdc to confirm"),
+			"erase sdc",
 		);
 		await user.click(within(dialog).getByRole("button", { name: "Format" }));
 		await waitFor(() =>
@@ -467,8 +469,8 @@ describe("Format", () => {
 			within(dialog).getByText("A partition of SanDisk Ultra Fit"),
 		).toBeTruthy();
 		await user.type(
-			within(dialog).getByLabelText("Type sdc to confirm"),
-			"sdc",
+			within(dialog).getByLabelText("Type erase sdc to confirm"),
+			"erase sdc",
 		);
 		await user.click(within(dialog).getByRole("button", { name: "Format" }));
 		await waitFor(() =>
@@ -491,8 +493,8 @@ describe("Format", () => {
 			within(dialog).getByText(/FAT32 labels cannot hold a dot/),
 		).toBeTruthy();
 		await user.type(
-			within(dialog).getByLabelText("Type sdc to confirm"),
-			"sdc",
+			within(dialog).getByLabelText("Type erase sdc to confirm"),
+			"erase sdc",
 		);
 		expect(
 			(
@@ -534,8 +536,8 @@ describe("Format", () => {
 		await user.type(within(dialog).getByLabelText(/^Label/), "my stick");
 		expect(within(dialog).getByText(/Use letters, digits/)).toBeTruthy();
 		await user.type(
-			within(dialog).getByLabelText("Type sdc to confirm"),
-			"sdc",
+			within(dialog).getByLabelText("Type erase sdc to confirm"),
+			"erase sdc",
 		);
 		expect(
 			(
@@ -571,8 +573,8 @@ describe("Format", () => {
 		);
 		const { user, dialog } = await openFormat([stick()]);
 		await user.type(
-			within(dialog).getByLabelText("Type sdc to confirm"),
-			"sdc",
+			within(dialog).getByLabelText("Type erase sdc to confirm"),
+			"erase sdc",
 		);
 		await user.click(within(dialog).getByRole("button", { name: "Format" }));
 		expect(await within(dialog).findByText("Not formatted")).toBeTruthy();
@@ -583,8 +585,8 @@ describe("Format", () => {
 		api.disk.drive.format.mutate.mockRejectedValue(confirmRequiredError());
 		const { user, dialog } = await openFormat([stick()]);
 		await user.type(
-			within(dialog).getByLabelText("Type sdc to confirm"),
-			"sdc",
+			within(dialog).getByLabelText("Type erase sdc to confirm"),
+			"erase sdc",
 		);
 		await user.click(within(dialog).getByRole("button", { name: "Format" }));
 		const confirm = await screen.findByRole("dialog", {
@@ -645,8 +647,8 @@ describe("Partition", () => {
 			"ext4 10 GB · exFAT 22 GB",
 		);
 		await user.type(
-			within(dialog).getByLabelText("Type sdc to confirm"),
-			"sdc",
+			within(dialog).getByLabelText("Type erase sdc to confirm"),
+			"erase sdc",
 		);
 		expect((partition as HTMLButtonElement).disabled).toBe(false);
 		await user.click(partition);
@@ -660,7 +662,7 @@ describe("Partition", () => {
 			driveId: "sandisk",
 			expect: SEEN,
 			table: "gpt",
-			confirm: "sdc",
+			confirm: "erase sdc",
 		});
 		expect(sent.parts).toEqual([
 			{ sizeBytes: bytesOfGb("10"), fs: "ext4", label: "files" },
@@ -680,8 +682,8 @@ describe("Partition", () => {
 		);
 		expect(within(dialog).getByText("The sizes do not fit")).toBeTruthy();
 		await user.type(
-			within(dialog).getByLabelText("Type sdc to confirm"),
-			"sdc",
+			within(dialog).getByLabelText("Type erase sdc to confirm"),
+			"erase sdc",
 		);
 		expect(
 			(
@@ -725,8 +727,8 @@ describe("Partition", () => {
 			"10",
 		);
 		await user.type(
-			within(dialog).getByLabelText("Type sdc to confirm"),
-			"sdc",
+			within(dialog).getByLabelText("Type erase sdc to confirm"),
+			"erase sdc",
 		);
 		await user.click(within(dialog).getByRole("button", { name: "Partition" }));
 		await user.type(await screen.findByLabelText("Password"), "pw");

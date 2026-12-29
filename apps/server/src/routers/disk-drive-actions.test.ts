@@ -211,7 +211,7 @@ describe("mount, unmount and eject", () => {
 						driveId: STICK,
 						fs: "ext4",
 						label: "",
-						confirm: "sdc",
+						confirm: "erase sdc",
 					} as never),
 			],
 			[
@@ -221,7 +221,7 @@ describe("mount, unmount and eject", () => {
 						driveId: STICK,
 						table: "gpt",
 						parts: [{ sizeBytes: "rest", fs: "ext4", label: "" }],
-						confirm: "sdc",
+						confirm: "erase sdc",
 					} as never),
 			],
 		];
@@ -272,7 +272,7 @@ describe("format and partition", () => {
 		expect: await seen(helper, STICK),
 		fs: "ext4" as const,
 		label: "backup",
-		confirm: "sdc",
+		confirm: "erase sdc",
 	});
 	const partition = async (helper: Helper) => ({
 		driveId: STICK,
@@ -282,7 +282,7 @@ describe("format and partition", () => {
 			{ sizeBytes: 10 * 2 ** 30, fs: "ext4" as const, label: "files" },
 			{ sizeBytes: "rest" as const, fs: "exfat" as const, label: "SHARE" },
 		],
-		confirm: "sdc",
+		confirm: "erase sdc",
 	});
 
 	test("need the sign-in confirmation, one for each call", async () => {
@@ -339,7 +339,7 @@ describe("format and partition", () => {
 		});
 	});
 
-	test("the typed device name must be the drive's, and a typo does not spend the confirmation", async () => {
+	test("the typed phrase must be the drive's, and a typo does not spend the confirmation", async () => {
 		const helper = mock();
 		const c = caller(helper);
 		const args = await format(helper);
@@ -351,8 +351,28 @@ describe("format and partition", () => {
 		}
 		expect(confirmations).toBe(1);
 		await expect(
-			c.disk.drive.format({ ...args, confirm: "sdc" }),
+			c.disk.drive.format({ ...args, confirm: "erase sdc" }),
 		).resolves.toEqual({ ok: true });
+	});
+
+	test("a wrong phrase for a format or a partition is audited, without what was typed", async () => {
+		const helper = mock();
+		const c = caller(helper);
+		confirmations = 1;
+		const args = await format(helper);
+		await expect(
+			c.disk.drive.format({ ...args, confirm: "typed by hand" }),
+		).rejects.toBeTruthy();
+		const parts = await partition(helper);
+		await expect(
+			c.disk.drive.partition({ ...parts, confirm: "typed by hand" }),
+		).rejects.toBeTruthy();
+		expect(audits().map((a) => [a.action, a.target])).toEqual([
+			["disk.drive.format.refused", args.target],
+			["disk.drive.partition.refused", parts.driveId],
+		]);
+		expect(JSON.stringify(audits())).not.toContain("typed by hand");
+		expect(confirmations).toBe(1);
 	});
 
 	test("a drive that is gone is not found, before the confirmation is spent", async () => {
@@ -409,7 +429,7 @@ describe("format and partition", () => {
 				expect: await seen(helper, SYSTEM),
 				fs: "ext4",
 				label: "",
-				confirm: "nvme0n1",
+				confirm: "erase nvme0n1",
 			}),
 		).rejects.toMatchObject({
 			code: "CONFLICT",

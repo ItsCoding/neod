@@ -2485,6 +2485,11 @@
 	}
 	.mch-disk-top {
 		align-items: flex-start;
+		flex-wrap: wrap;
+	}
+	/* the buttons go below: beside them the path would be a narrow column */
+	.mch-disk-top > .grow {
+		flex-basis: 100%;
 	}
 	.mch-boot {
 		gap: 8px;

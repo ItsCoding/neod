@@ -4,10 +4,13 @@ import {
 	IsoName,
 	isNasPool,
 	isVmDiskPool,
-	type NasPoolName,
 	NeoError,
 	NormalisedAbsolutePath,
 	PoolName,
+	slotOfPool,
+	vmFileAt,
+	vmPoolDir,
+	vmVolumeRef,
 } from "@neo/shared";
 import { XMLParser } from "fast-xml-parser";
 import { spawnStream } from "../exec.js";
@@ -15,7 +18,7 @@ import type { PoolInfo, SpawnStream, VmDriver, VolumeInfo } from "../ports.js";
 import { keptOnLayer, onBackupLayer } from "./backup-layer.js";
 import { type Domains, domainRef } from "./domains.js";
 import { virshError } from "./errors.js";
-import { POOL_DIRS, parseDomainXml } from "./parse.js";
+import { parseDomainXml, poolDir, poolOf as poolOfPath } from "./parse.js";
 import { VIRSH_URI, type Virsh } from "./virsh.js";
 import { escapeXml } from "./xml/escape.js";
 
@@ -30,6 +33,7 @@ type StorageMethods = Pick<
 	VmDriver,
 	| "pools"
 	| "setNasPools"
+	| "setDiskPool"
 	| "volumes"
 	| "createVolume"
 	| "deleteVolume"
@@ -372,22 +376,17 @@ export function createStorage(
 		);
 	}
 
-	/** Every volume name that some domain's definition (saved or running) still points at, per pool. */
+	/** Every volume that some domain's definition (saved or running) still points at: machine disks by `vmVolumeRef`. */
 	async function referenced(
 		except: string,
 	): Promise<{ vms: Set<string>; iso: Set<string> }> {
 		const vms = new Set<string>();
 		const iso = new Set<string>();
-		const add = (
-			file: string | null,
-			pool: string | null,
-			volume: string | null,
-		) => {
-			const name = volume ?? file?.split("/").pop() ?? null;
-			if (!name) return;
-			const dir = file?.slice(0, file.lastIndexOf("/")) ?? null;
-			if (pool === "neo-vms" || dir === POOL_DIRS["neo-vms"]) vms.add(name);
-			if (pool === "neo-iso" || dir === POOL_DIRS["neo-iso"]) iso.add(name);
+		// the parser has told the pool of every file that lies in one
+		const add = (pool: PoolName | null, volume: string | null) => {
+			if (!pool || !volume) return;
+			if (pool === "neo-iso") iso.add(volume);
+			else if (isVmDiskPool(pool)) vms.add(vmVolumeRef(pool, volume));
 		};
 		const list = await virsh.run(["list", "--all", "--uuid", "--name"]);
 		for (const line of list.split("\n")) {
@@ -402,9 +401,18 @@ export function createStorage(
 				]);
 				if (raw.code !== 0) continue;
 				const parsed = parseDomainXml(raw.stdout);
-				for (const d of parsed.disks) add(d.path || null, d.pool, d.volume);
-				for (const c of parsed.cdroms)
-					add(c.path, c.image?.pool ?? null, c.image?.volume ?? null);
+				for (const d of parsed.disks) {
+					add(d.pool, d.volume);
+					for (const file of d.backing) {
+						const at = vmFileAt(file);
+						if (at) add(at.pool, at.volume);
+					}
+				}
+				for (const c of parsed.cdroms) {
+					add(c.image?.pool ?? null, c.image?.volume ?? null);
+					const at = c.path ? poolOfPath(c.path) : null;
+					if (at) add(at.pool, at.volume);
+				}
 			}
 		}
 		return { vms, iso };
@@ -415,21 +423,26 @@ export function createStorage(
 			const rows = (await virsh.run(["pool-list", "--all"]))
 				.split("\n")
 				.map((line) =>
-					/^\s*(neo-vms|neo-iso|neo-nas(?:-[0-9a-f]{8})?)\s+(\S+)/.exec(line),
+					/^\s*(neo-vms|neo-iso|neo-disk[1-8]|neo-nas(?:-[0-9a-f]{8})?)\s+(\S+)/.exec(
+						line,
+					),
 				);
 			const names = rows
 				.filter((m): m is RegExpExecArray => m !== null)
 				.map((m) => ({
-					name: m[1] as "neo-vms" | "neo-iso" | NasPoolName,
+					name: m[1] as PoolName,
 					active: m[2] === "active",
 				}));
 			const infos: PoolInfo[] = [];
 			for (const { name, active } of names) {
 				// An inactive pool cannot be refreshed. NAS folders are not refreshed: a hung mount would stall every check.
-				if (opts?.refresh && active && !isNasPool(name))
+				// A data disk may have gone: libvirt then stops its pool, and the others are answered all the same.
+				if (opts?.refresh && active && slotOfPool(name))
+					await virsh.raw(["pool-refresh", "--pool", name]);
+				else if (opts?.refresh && active && !isNasPool(name))
 					await virsh.run(["pool-refresh", "--pool", name]);
 				const info = await virsh.run(["pool-info", "--pool", name, "--bytes"]);
-				let path: string = isNasPool(name) ? "" : POOL_DIRS[name];
+				let path: string = isNasPool(name) ? "" : poolDir(name);
 				if (isNasPool(name)) {
 					const dump = xml.parse(
 						await virsh.run(["pool-dumpxml", "--pool", name]),
@@ -508,6 +521,41 @@ export function createStorage(
 					throw error;
 				}
 			}
+		},
+
+		async setDiskPool(pool, on) {
+			if (!slotOfPool(pool)) invalid(`Not the pool of a data disk: ${pool}`);
+			const dir = poolDir(pool);
+			const info = await virsh.raw(["pool-info", "--pool", pool]);
+			const active = /^State:\s+running/m.test(info.stdout);
+			if (!on) {
+				if (info.code === 0 && active)
+					await virsh.run(["pool-destroy", "--pool", pool]);
+				return;
+			}
+			if (info.code !== 0) {
+				await virsh.run([
+					"pool-define-as",
+					"--name",
+					pool,
+					"--type",
+					"dir",
+					"--target",
+					dir,
+				]);
+			} else {
+				const dump = xml.parse(
+					await virsh.run(["pool-dumpxml", "--pool", pool]),
+				) as { pool?: { target?: { path?: string } } };
+				if (dump.pool?.target?.path !== dir)
+					throw new NeoError(
+						"CONFLICT",
+						`The storage pool ${pool} was made by something else`,
+					);
+				if (/^Autostart:\s+yes/m.test(info.stdout))
+					await virsh.run(["pool-autostart", "--pool", pool, "--disable"]);
+			}
+			if (!active) await virsh.run(["pool-start", "--pool", pool]);
 		},
 
 		async volumes(pool, opts) {
@@ -794,6 +842,11 @@ export function createStorage(
 				if (onBackupLayer([...live, ...inactive.disks]))
 					throw new NeoError("CONFLICT", keptOnLayer(name));
 			}
+			// its files on a data disk that is away could not go with it, and nothing would remember them
+			if (opts.deleteDisks)
+				for (const pool of new Set(inactive.disks.map((d) => d.pool)))
+					if (slotOfPool(pool))
+						await virsh.run(["pool-refresh", "--pool", pool as PoolName]);
 			if (state !== "stopped") await virsh.run(["destroy", "--domain", ref]);
 			// L5: the real delete takes the NVRAM, the vTPM, the snapshot metadata and a managed save with it.
 			await virsh.run([
@@ -820,51 +873,61 @@ export function createStorage(
 						throw error;
 				}
 			};
-			const diskVolumes = inactive.disks
-				.filter((d) => isVmDiskPool(d.pool) && d.volume !== null)
-				.map((d) => d.volume as string);
+			const disks = inactive.disks.flatMap((d) =>
+				isVmDiskPool(d.pool) && d.volume !== null
+					? [{ pool: d.pool, volume: d.volume }]
+					: [],
+			);
 			// Another domain may read the same volume (attached by hand with virsh, or the base of an overlay): it stays.
 			const used = await referenced(inactive.name);
-			// An external snapshot makes the machine's disk an overlay: the images it sits on are the machine's too (L9).
-			// libvirt made the overlay of a revert itself, so the pool has to look at the directory again first.
-			await virsh
-				.run(["pool-refresh", "--pool", "neo-vms"])
-				.catch(() => undefined);
-			const prefix = `${POOL_DIRS["neo-vms"]}/`;
-			for (const top of [...diskVolumes]) {
-				let current = top;
-				for (let depth = 0; depth < 32; depth++) {
-					const xml = await virsh
-						.run(["vol-dumpxml", "--pool", "neo-vms", "--vol", current])
-						.catch(() => "");
-					const path = /<backingStore>\s*<path>([^<]+)<\/path>/.exec(xml)?.[1];
-					if (!path?.startsWith(prefix)) break;
-					const base = path.slice(prefix.length);
-					if (base.includes("/") || diskVolumes.includes(base)) break;
-					diskVolumes.push(base);
-					current = base;
-				}
-			}
-			for (const volume of diskVolumes)
-				if (IsoName.safeParse(volume).success && !used.vms.has(volume))
-					await tolerate("neo-vms", volume);
-
-			// Leftovers of external snapshots and reverts (L9): `<base>.<epoch>` and `<base>.<snapshot>.qcow2`, unless another
-			// domain still uses them. CD overlays sit next to the ISO as `<iso base>.<epoch>`.
-			const vmsOverlays = new RegExp(
-				`^(?:${diskVolumes.map((v) => escapeRe(baseOf(v))).join("|")})\\.(?:\\d{10}|[a-z0-9][a-z0-9._-]*\\.qcow2)$`,
-			);
 			// The memory files of external snapshots, `<machine>.<snapshot>.mem` (taking the metadata away leaves them).
 			const memoryFiles = new RegExp(
 				`^${escapeRe(inactive.name)}\\.[a-z0-9][a-z0-9._-]*\\.mem$`,
 			);
-			if (diskVolumes.length > 0)
-				for (const volume of await volumeNames("neo-vms"))
+			for (const pool of new Set(disks.map((d) => d.pool))) {
+				// An external snapshot makes the machine's disk an overlay: the images it sits on are the machine's too (L9).
+				// libvirt made the overlay of a revert itself, so the pool has to look at the directory again first.
+				await virsh
+					.run(["pool-refresh", "--pool", pool])
+					.catch(() => undefined);
+				const kept = (volume: string) =>
+					used.vms.has(vmVolumeRef(pool, volume));
+				const prefix = `${vmPoolDir(pool)}/`;
+				const diskVolumes = disks
+					.filter((d) => d.pool === pool)
+					.map((d) => d.volume);
+				for (const top of [...diskVolumes]) {
+					let current = top;
+					for (let depth = 0; depth < 32; depth++) {
+						const xml = await virsh
+							.run(["vol-dumpxml", "--pool", pool, "--vol", current])
+							.catch(() => "");
+						const path = /<backingStore>\s*<path>([^<]+)<\/path>/.exec(
+							xml,
+						)?.[1];
+						if (!path?.startsWith(prefix)) break;
+						const base = path.slice(prefix.length);
+						if (base.includes("/") || diskVolumes.includes(base)) break;
+						diskVolumes.push(base);
+						current = base;
+					}
+				}
+				for (const volume of diskVolumes)
+					if (IsoName.safeParse(volume).success && !kept(volume))
+						await tolerate(pool, volume);
+
+				// Leftovers of external snapshots and reverts (L9): `<base>.<epoch>` and `<base>.<snapshot>.qcow2`, unless another
+				// domain still uses them. CD overlays sit next to the ISO as `<iso base>.<epoch>`.
+				const vmsOverlays = new RegExp(
+					`^(?:${diskVolumes.map((v) => escapeRe(baseOf(v))).join("|")})\\.(?:\\d{10}|[a-z0-9][a-z0-9._-]*\\.qcow2)$`,
+				);
+				for (const volume of await volumeNames(pool))
 					if (
 						(vmsOverlays.test(volume) || memoryFiles.test(volume)) &&
-						!used.vms.has(volume)
+						!kept(volume)
 					)
-						await tolerate("neo-vms", volume);
+						await tolerate(pool, volume);
+			}
 			const isoBases = inactive.cdroms
 				.filter((c) => c.image?.pool === "neo-iso")
 				.map((c) => escapeRe(baseOf((c.image as { volume: string }).volume)));

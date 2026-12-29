@@ -75,8 +75,21 @@ export interface NeoUpdateServiceDeps {
 	autoUpdateBusy?: () => Promise<boolean> | boolean;
 	/** A reason no update of neod may start now (a hardware check runs on this box), or null. Rolling back is always allowed. */
 	startBlocked?: () => string | null;
+	/** Why neod must not be restarted now (work a restart would cut off), or null: no update and no rollback starts. */
+	restartBlocked?: () => string | null;
+	/**
+	 * Going back puts the database copy of that name in place (null: there is none): why that is refused now, or null. An older neod
+	 * that does not know what lies on the data disks would start apps on old data.
+	 */
+	leftBehind?: (dbCopy: string | null) => Promise<string | null>;
+	/** Whether this server has a data disk: an update that was undone then says what to be careful with. */
+	hasDataDisks?: () => boolean;
 	onError?: (what: string, error: unknown) => void;
 }
+
+/** What the page and Home say after an update that changed the database was undone, on a server with data disks. */
+export const CAREFUL =
+	"Until neod is up to date again, do not deploy, update or change apps whose data was moved: the neod that runs now may not know where all their data lies. What runs now goes on.";
 
 /** `check` was asked again within a minute. The router makes it TOO_MANY_REQUESTS. */
 export class CheckTooSoon extends Error {
@@ -443,7 +456,8 @@ export class NeoUpdateService {
 			runningVersion: running.version,
 			runningMigrations: running.migrations,
 			releases,
-			rollback: this.d.enabled ? await this.rollbackTarget(releases) : null,
+			rollback: this.d.enabled ? await this.rollbackShown(releases) : null,
+			...(this.careful() ? { careful: CAREFUL } : {}),
 			pending: pending?.summary ?? null,
 			upload,
 			active: active ? toRun(active) : null,
@@ -471,6 +485,7 @@ export class NeoUpdateService {
 			last: this.lastRun(),
 			now: this.d.clock(),
 			active: this.activeRow() !== undefined,
+			careful: this.careful() ? CAREFUL : null,
 		});
 	}
 
@@ -579,12 +594,54 @@ export class NeoUpdateService {
 		};
 	}
 
+	private async rollbackShown(
+		releases: NeoUpdateState["releases"],
+	): Promise<NeoUpdateState["rollback"]> {
+		const target = await this.rollbackTarget(releases);
+		// without the database copy nothing is forgotten; the owner may still ask for it, and is answered then
+		if (!target?.needsDatabaseCopy) return target;
+		const refused = await this.leftBehind(target.dbCopy);
+		return refused ? { ...target, refused: refused.slice(0, 4000) } : target;
+	}
+
+	private async leftBehind(dbCopy: string | null): Promise<string | null> {
+		return (
+			(await this.d.leftBehind?.(dbCopy).catch((error) => {
+				this.d.onError?.("the data disks could not be looked at", error);
+				return "neod cannot tell now what lies on the data disks, and an older neod may not know it. Try again when Docker, the machines and the disks answer";
+			})) ?? null
+		);
+	}
+
+	/** The last update was undone by itself, and the release that is gone had changed the database. */
+	private careful(): boolean {
+		const last = this.lastRun();
+		return (
+			last?.kind === "update" &&
+			last.state === "rolled-back" &&
+			last.toMigrations > last.fromMigrations &&
+			this.d.hasDataDisks?.() === true
+		);
+	}
+
 	// ---- apply ----
 
 	/** neod does not update itself while something else holds the box (a hardware check): it would restart the check's server and stop its follower. */
 	private refuseWhileBlocked(): void {
 		const blocked = this.d.startBlocked?.();
 		if (blocked) throw new NeoError("CONFLICT", blocked);
+		this.refuseWhileRestartCuts();
+	}
+
+	/** An update and a rollback both end in a restart of neod. */
+	private refuseWhileRestartCuts(): void {
+		const blocked = this.d.restartBlocked?.();
+		if (blocked) throw new NeoError("CONFLICT", blocked);
+	}
+
+	/** Whether an update or a rollback of neod is under way. */
+	underWay(): boolean {
+		return this.activeRow() !== undefined;
 	}
 
 	/** The owner's go for the pending release. Returns at once; the work goes on in the background. */
@@ -718,6 +775,15 @@ export class NeoUpdateService {
 			downloadId = begun.uploadId;
 		}
 		const id = randomBytes(8).toString("hex");
+		// asked again with nothing awaited before the row, which is what work of the other side looks for
+		try {
+			this.refuseWhileRestartCuts();
+		} catch (error) {
+			// the place taken for the download above is given back, or the next try would find it taken
+			if (downloadId !== null)
+				await this.d.uploads.abandon(downloadId).catch(() => undefined);
+			throw error;
+		}
 		this.d.db
 			.insert(neoUpdate)
 			.values({
@@ -853,6 +919,7 @@ export class NeoUpdateService {
 		this.requireEnabled();
 		if (this.activeRow())
 			throw new NeoError("CONFLICT", "An update is already running");
+		this.refuseWhileRestartCuts();
 		const releases = await listReleases(this.d.folders);
 		const target = await this.rollbackTarget(releases);
 		if (!target)
@@ -875,7 +942,14 @@ export class NeoUpdateService {
 				"NOT_FOUND",
 				"There is no database copy for that release",
 			);
+		if (restoreDatabase) {
+			const left = await this.leftBehind(target.dbCopy);
+			if (left) throw new NeoError("CONFLICT", left);
+			if (this.activeRow())
+				throw new NeoError("CONFLICT", "An update is already running");
+		}
 		const id = randomBytes(8).toString("hex");
+		this.refuseWhileRestartCuts();
 		this.d.db
 			.insert(neoUpdate)
 			.values({
@@ -898,8 +972,12 @@ export class NeoUpdateService {
 		);
 		this.track(id, "neod rollback failed before it started", who, async () => {
 			// The data written since the update is about to be replaced by the copy: keep it too.
-			if (restoreDatabase)
+			if (restoreDatabase) {
 				await this.backupDatabase("pre-rollback", this.d.running.version);
+				// that took its time: something may have been moved to a disk meanwhile
+				const left = await this.leftBehind(target.dbCopy);
+				if (left) throw new NeoError("CONFLICT", left);
+			}
 			const { runId } = await this.d.helper.call("neo.update.rollback", {
 				release: target.version as ReleaseVersion,
 				restoreDatabase,

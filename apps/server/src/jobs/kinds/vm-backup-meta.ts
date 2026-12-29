@@ -8,6 +8,8 @@ import {
 	type MachineDetail,
 	NeoError,
 	type PoolName,
+	type VmPoolName,
+	vmPoolDir,
 } from "@neo/shared";
 import { sealFirmware } from "../../backups/key.js";
 import {
@@ -30,11 +32,12 @@ import { GIB, MAX_DISK_GIB } from "./machine-create.js";
  */
 export async function diskProblem(
 	vm: Pick<VmDriver, "readVolume">,
+	pool: VmPoolName,
 	volume: string,
 	target: string,
 	machine: string,
 ): Promise<string | null> {
-	const head = await headOf(vm, "neo-vms", volume);
+	const head = await headOf(vm, pool, volume);
 	// A qcow2 file of no bytes is a disk a crash truncated (it always has a header): saving it as an empty disk would hide the
 	// damage.
 	if (head.length === 0)
@@ -65,6 +68,7 @@ export const FIRMWARE_KEY_FILE = "firmware.key";
 
 /** The directory of a pool that holds machine disks. */
 export function poolDir(pool: PoolName): string {
+	if (isVmDiskPool(pool)) return vmPoolDir(pool);
 	const dir = (POOL_DIRS as Record<string, string | undefined>)[pool];
 	if (!dir)
 		throw new NeoError("INVALID", `No directory is known for the pool ${pool}`);
@@ -115,7 +119,7 @@ export function diskRefusal(
 	const name = `The disk ${disk.target} of ${machine}`;
 	if (!isVmDiskPool(disk.pool) || !disk.volume) {
 		const at = disk.path ? `lies at ${disk.path},` : "is";
-		return `${name} cannot be backed up: it ${at} outside neod's machine storage. Move it to ${POOL_DIRS["neo-vms"]} and point the machine at it there, or leave this disk out of the backup.`;
+		return `${name} cannot be backed up: it ${at} outside neod's machine storage. Bring it in with "Move disk" on the machine's Hardware tab, or leave this disk out of the backup.`;
 	}
 	return disk.readonly
 		? `${name} is read-only and cannot be backed up; leave it out of the backup.`

@@ -324,10 +324,12 @@ describe("item folders on a NAS target", () => {
 			release = resolve;
 		});
 		const real = h.storage.commitInto.bind(h.storage);
-		vi.spyOn(h.storage, "commitInto").mockImplementation(async (...args) => {
-			await gate;
-			return real(...args);
-		});
+		const copy = vi
+			.spyOn(h.storage, "commitInto")
+			.mockImplementation(async (...args) => {
+				await gate;
+				return real(...args);
+			});
 		// a retry is running: it already removed the leftover and writes into the same recorded folder
 		await h.uploads.commitInBackground(
 			id,
@@ -335,6 +337,7 @@ describe("item folders on a NAS target", () => {
 			{ by: "owner", deviceId: "dev1" },
 			null,
 		);
+		await vi.waitFor(() => expect(copy).toHaveBeenCalled());
 		mkdirSync(join(nasRoot(), "items", "RecordedCopy2"), { recursive: true });
 		utimesSync(join(nasRoot(), "items", "RecordedCopy2"), old(), old());
 		const counts = await h.dropCleanup.run(Date.now());

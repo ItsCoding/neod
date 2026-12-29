@@ -1,5 +1,5 @@
 import { dirname, join, relative } from "node:path";
-import type { ComposeModel, DockerDriver } from "@neo/host";
+import type { ComposeModel, DockerDriver, HelperClient } from "@neo/host";
 import {
 	type BoxId,
 	type ComposeIssue,
@@ -48,6 +48,9 @@ import {
 	writeFileAtomic,
 } from "./compose-file.js";
 import { rawRefIssues, variableRefIssues } from "./compose-refs.js";
+import { dataSourceOf } from "./data/items.js";
+import { placeForDeploy } from "./data/placing.js";
+import { StackDataStore } from "./data/store.js";
 import type { StackEnv } from "./env.js";
 import { protectedForBox, protectedPaths } from "./files-protect.js";
 import { bindExclusions, bindSourcesOf } from "./files-set.js";
@@ -55,7 +58,11 @@ import type { StackFiles } from "./files-snapshot.js";
 import { deployedFootprints } from "./footprint.js";
 import { LanSubnets, ProxyIpam } from "./ipam.js";
 import type { StackJobDeps } from "./job-deps.js";
-import { composeProjectOf, type StackLayout } from "./layout.js";
+import {
+	composeProjectOf,
+	ownsProjectDir,
+	type StackLayout,
+} from "./layout.js";
 import { modelHashOf } from "./model-hash.js";
 import {
 	nasMountError,
@@ -144,6 +151,8 @@ export interface PlanEnv extends StepSink {
 	layout: StackLayout;
 	box?: PlanBox;
 	docker: DockerDriver;
+	/** Makes the folders of the app's data on a data disk. */
+	helper: Pick<HelperClient, "call">;
 	signal: AbortSignal;
 	log(line: string): void;
 	redactor: ValueRedactor;
@@ -695,8 +704,28 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 				log(`The image of ${service} is not held at the version it had then`);
 		pins = named;
 	}
+	// where the app's data lies: what neod has placed stays there, new data goes to the app's place
+	const data = box
+		? []
+		: await placeForDeploy(
+				{ store: new StackDataStore(deps.db), docker, helper: e.helper },
+				{
+					stack: row,
+					model,
+					source: dataSourceOf(
+						row,
+						at,
+						ownsProjectDir(row, deps.roots.projects),
+						neoMounts,
+						new StackDataStore(deps.db).placedItems(row.id),
+					),
+					now: deps.clock(),
+					log,
+				},
+			);
 	const built = buildOverride({
 		model,
+		data,
 		stackId: row.id,
 		stackName: row.name,
 		published,

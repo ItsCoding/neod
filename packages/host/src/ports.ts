@@ -6,6 +6,7 @@ import type {
 	Container,
 	DiskBus,
 	DiskCounters,
+	DiskPoolName,
 	ExportFormat,
 	FailedUnit,
 	GuestExecRequest,
@@ -34,6 +35,7 @@ import type {
 	TailscaleStatus,
 	TerminalTarget,
 	VideoModel,
+	VmPoolName,
 } from "@neo/shared";
 import type { NeoError } from "@neo/shared/errors";
 import type { BoxedDocker } from "./box/boxed-docker.js";
@@ -739,7 +741,7 @@ export interface DomainSpec {
 	disks: {
 		target: string;
 		bus: DiskBus;
-		pool: "neo-vms";
+		pool: VmPoolName;
 		volume: string;
 		format: "qcow2" | "raw";
 	}[];
@@ -806,6 +808,29 @@ export interface KeptDefinition {
 	xml: string;
 }
 
+/** One disk of a machine as its definition for the next start has it (`VmDriver.diskFacts`). */
+export interface DiskFacts {
+	uuid: string;
+	running: boolean;
+	/** The file, from the definition as libvirt gives it; "" for a source that is no path. */
+	path: string;
+	/** The file the machine has open now, which a change of its definition does not move; null while it is off, "" when not known. */
+	livePath: string | null;
+	/** What the definition says of the file besides its name (`encryption`, `slices`, ...): a change of the file would lose it. */
+	sourceParts: string[];
+	/** `file`, `block`, `volume`, `network`, ... */
+	type: string;
+	/** What the definition says the format is, never what the file looks like. */
+	format: string;
+	readonly: boolean;
+	shareable: boolean;
+	/** The memory of the machine was saved when it was stopped; the next start takes that up, with the disks it had then. */
+	savedState: boolean;
+	snapshots: number;
+	/** Other machines any of whose definitions name the same file. */
+	others: string[];
+}
+
 /** The definitions of a machine of this box (only a box's own driver has them: they are not asked across boxes). */
 export interface VmKeptDefinitions {
 	/** Every definition libvirt keeps for the machine; NOT_FOUND when it is not there. */
@@ -842,7 +867,7 @@ export interface BackupSnapshot {
 	id: string;
 	disks: {
 		target: string;
-		/** The frozen base volume in `neo-vms`. */
+		/** The frozen base volume, in the pool of the disk. */
 		base: string;
 		basePath: string;
 		/** The overlay volume the machine writes into meanwhile. */
@@ -941,6 +966,17 @@ export interface VmDriver {
 	 */
 	setNasPools(dirs: { pool: NasPoolName; path: string }[]): Promise<void>;
 	/**
+	 * The pool of machine disks on a data disk (`neo-<slot>`, over a folder of its own that the helper made). `on`: it is defined when it is
+	 * not there and started; off: it is stopped, its definition and its files stay. It never starts by itself with the host: libvirt would
+	 * start it over the empty folder of a disk that is away, so neod starts it once the disk is there. This server only.
+	 */
+	setDiskPool(pool: DiskPoolName, on: boolean): Promise<void>;
+	/**
+	 * What libvirt says about one disk of a machine of this server, asked now and from every definition it keeps: what a move of the disk
+	 * is decided by. NOT_FOUND for a machine or a disk that is not there.
+	 */
+	diskFacts(name: string, target: string): Promise<DiskFacts>;
+	/**
 	 * The files of a pool. A NAS pool is not re-read unless `refresh` is true (a stalled share would hang every call):
 	 * the list is what the pool saw when it was started or last refreshed. Other pools are always re-read.
 	 */
@@ -975,7 +1011,7 @@ export interface VmDriver {
 	 * system reports a write error, when no readable path of it is found, or when it has not confirmed within `waitMs`; the `sync` is
 	 * stopped then and not waited for (the kernel goes on writing).
 	 */
-	flushPool(pool: "neo-vms", opts: { waitMs: number }): Promise<void>;
+	flushPool(pool: VmPoolName, opts: { waitMs: number }): Promise<void>;
 	/**
 	 * Resize, copy and convert take the volume's format from the caller (`format`: the `driver type` of the disk that uses it, or
 	 * what the volume was made as), never from its content: libvirt keeps no format for a file of a directory pool and decides by
@@ -1143,7 +1179,8 @@ export interface VmDriver {
 		name: string,
 		sizeBytes: number,
 		bus: DiskBus,
-		opts?: { claim?: VolumeClaim },
+		/** `pool`: where the new disk goes; `neo-vms` when left out. */
+		opts?: { claim?: VolumeClaim; pool?: VmPoolName },
 	): Promise<string>;
 	setCdrom(
 		name: string,
@@ -1361,6 +1398,8 @@ export interface ContainerSecurity {
 
 /** The shared `Container` without live stats, plus the raw labels. */
 export type ContainerRecord = Omit<Container, "cpuPercent" | "memoryBytes"> & {
+	/** Started with `--rm`: Docker removes it when it stops. */
+	autoRemove?: boolean;
 	labels: Record<string, string>;
 	/** What `docker inspect` lists under `Mounts` (binds and named volumes). Absent when the driver cannot tell. */
 	mounts?: ContainerMount[];
@@ -1507,6 +1546,15 @@ export interface ComposeRunner {
 			builds?: ComposeBuilds;
 			/** A missing image is not built: the start then fails on it (`--no-build`). */
 			noBuild?: boolean;
+			/** Every container is made anew and none is started (`--no-start --force-recreate`). It waits for nothing. */
+			noStart?: boolean;
+			/**
+			 * What `up` does before it starts anything, and no more (`--no-start`): a container that is as the model says stays as it is,
+			 * running or not, and one that is too many goes. It waits for nothing.
+			 */
+			createOnly?: boolean;
+			/** Every container is made anew, also one that is as the model says (its layers are gone). Anonymous volumes go over. */
+			recreate?: boolean;
 			onLine(line: string): void;
 			signal?: AbortSignal;
 		},
@@ -1542,6 +1590,15 @@ export interface ComposeRunner {
 	/** The command as the owner can run it without neo (shell-quoted). */
 	commandLine(p: ComposeProject, verb: string): string;
 }
+
+/** What root in a confined container may be allowed about files: read and write any, give them their owner, rights and attributes. */
+export type FileRight =
+	| "CHOWN"
+	| "DAC_OVERRIDE"
+	| "DAC_READ_SEARCH"
+	| "FOWNER"
+	| "FSETID"
+	| "SETFCAP";
 
 export interface RunOnceSpec {
 	image: string;
@@ -1579,7 +1636,13 @@ export interface RunOnceSpec {
 	 * For a program that handles secrets or talks to the internet: read-only root, no capabilities, no new privileges, no
 	 * Docker log, hard limits, and bind mounts without what is mounted below them.
 	 */
-	confined?: { memoryMiB: number; pids: number; cpus: number };
+	confined?: {
+		memoryMiB: number;
+		pids: number;
+		cpus: number;
+		/** The rights a program needs that copies files of other owners. Nothing else can be given. */
+		rights?: readonly FileRight[];
+	};
 	/** An existing network of another container to join instead of `network`. */
 	joinNetwork?: string;
 	onLine(line: string): void;

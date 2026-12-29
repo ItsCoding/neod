@@ -1,0 +1,56 @@
+import { DiskTarget, DomainName, MachineUuid, VmPoolName } from "@neo/shared";
+import { z } from "zod";
+import type { Db } from "../db/open.js";
+import { MoveNotes } from "../jobs/move-notes.js";
+
+// What a move of a machine's disk writes down before each step that a cut would leave half done. Whoever finds a note after a restart
+// asks libvirt which file the machine names now, and settles by that: the note only says what there is to look for.
+
+export const DiskMoveNote = z.object({
+	jobId: z.string(),
+	name: DomainName,
+	uuid: MachineUuid,
+	target: DiskTarget,
+	/** The file the machine was on. `pool` and `volume` are null for one in a folder neod does not keep. */
+	from: z.object({
+		path: z.string(),
+		pool: VmPoolName.nullable(),
+		volume: z.string().nullable(),
+		format: z.enum(["qcow2", "raw"]),
+	}),
+	/** The new file; null until its name is chosen. */
+	to: z
+		.object({
+			pool: VmPoolName,
+			volume: z.string(),
+			/** The move made it. A file of that name that is not empty and was not made by it is somebody else's. */
+			made: z.boolean(),
+		})
+		.nullable(),
+	/** The machine ran and was shut down for this: it is to run again. */
+	start: z.boolean(),
+	/**
+	 * Written before the machine is given the new file. From then on that file may be the only one with what the machine wrote last, so
+	 * no move removes it any more, however it ends.
+	 */
+	switched: z.boolean().default(false),
+	/** What the new file looked like when it was found to be the same as the old one (`volumePicture`); null when that was not known. */
+	picture: z.string().nullable().default(null),
+	/** The move is done and said to be; only the machine could not be started yet, because its disk is not there. */
+	done: z.boolean().default(false),
+	since: z.number(),
+});
+export type DiskMoveNote = z.infer<typeof DiskMoveNote>;
+
+export class DiskMoveNotes extends MoveNotes<DiskMoveNote> {
+	/** A move that is not over works on this file: nobody else removes it. */
+	names(at: { pool: string; volume: string }): boolean {
+		return this.list().some(({ from, to }) =>
+			[from, to].some((f) => f?.pool === at.pool && f.volume === at.volume),
+		);
+	}
+
+	constructor(db: Db, clock: () => number) {
+		super(db, clock, "machines.disk_moves", DiskMoveNote);
+	}
+}

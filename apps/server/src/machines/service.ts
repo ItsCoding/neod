@@ -20,6 +20,7 @@ import {
 	NeoError,
 	type PowerAction,
 	type Snapshot,
+	slotOfPool,
 } from "@neo/shared";
 import type { Db } from "../db/open.js";
 import { LookStore } from "../look/store.js";
@@ -27,6 +28,7 @@ import { computeCapacity, DEFAULT_RESERVE_PERCENT } from "./capacity.js";
 import type { MachineEventLog } from "./event-log.js";
 import type { DiskGuard } from "./guard.js";
 import { OriginalStore } from "./originals.js";
+import { type MachinePlaces, SYSTEM_PLACE } from "./places.js";
 import { OpQueue } from "./queue.js";
 import { AddressTracker, type MachineRuntime } from "./runtime.js";
 import { SnapshotSizes } from "./snapshot-sizes.js";
@@ -64,6 +66,8 @@ export interface MachineServiceOptions {
 	helper?: HelperClient;
 	/** How long a snapshot list waits for sizes (default 2 s). */
 	sizeTimeoutMs?: number;
+	/** The places of this server a disk can lie in; without it there is the system disk only. */
+	places?: MachinePlaces;
 }
 
 /** How a neo action reads in the Logs tab. */
@@ -106,6 +110,21 @@ export function lifecycleLine(
 	return null;
 }
 
+/** The places of a server without data disks. */
+const SYSTEM_ONLY: MachineService["places"] = {
+	nameOf: () => SYSTEM_PLACE,
+	list: async () => [],
+	leaveOff: () => {},
+	async ready(place) {
+		if (place === "system") return "neo-vms";
+		throw new NeoError("NOT_FOUND", "There is no disk there");
+	},
+	async readyFor(disks) {
+		if (disks.some((d) => slotOfPool(d.pool)))
+			throw new NeoError("UNAVAILABLE", "The data disks are not looked at yet");
+	},
+};
+
 /** What reads or replaces a machine's disk files as a whole. */
 const COPIES_DISKS: ReadonlySet<MachineOp> = new Set([
 	"export",
@@ -134,6 +153,7 @@ export class OnBackupLayer extends NeoError {
 export class MachineService {
 	readonly driver: VmDriver;
 	readonly guard: DiskGuard;
+	private readonly placesKnown?: MachinePlaces;
 	/** The originals of machines that were moved to another box: their volumes and names are kept (see `originals.ts`). */
 	readonly originals: OriginalStore;
 	/** The colours the owner gave machines: every view carries its own (`color`, null: like its box). */
@@ -187,6 +207,7 @@ export class MachineService {
 		this.events.setMaxListeners(0);
 		this.driver = opts.driver;
 		this.guard = opts.guard;
+		this.placesKnown = opts.places;
 		this.originals = new OriginalStore(opts.db, opts.clock);
 		this.look = new LookStore(opts.db, opts.clock);
 		this.reservePercent = opts.reservePercent;
@@ -329,12 +350,20 @@ export class MachineService {
 		await this.readOne(name);
 	}
 
+	get places(): Pick<
+		MachinePlaces,
+		"ready" | "readyFor" | "list" | "nameOf" | "leaveOff"
+	> {
+		return this.placesKnown ?? SYSTEM_ONLY;
+	}
+
 	/** Runs a mutation of one machine: one at a time per machine, the same `opId` once, the machine re-read after. */
 	run<T>(
 		name: string,
 		op: MachineOp,
 		opId: string,
 		fn: () => Promise<T>,
+		opts: { quiet?: boolean } = {},
 	): Promise<T> {
 		const held = this.holds.get(name);
 		// A machine that is being created is not the owner's to start or change yet (the job would undo it under them).
@@ -355,7 +384,8 @@ export class MachineService {
 				return result;
 			} catch (error) {
 				const why = error instanceof Error ? error.message : "failed";
-				this.record(name, "warn", "neo", `${OP_LABEL[op]} failed: ${why}`);
+				if (!opts.quiet)
+					this.record(name, "warn", "neo", `${OP_LABEL[op]} failed: ${why}`);
 				throw error;
 			} finally {
 				// No event follows some operations (snapshots, resize), so the machine is read again.
@@ -452,21 +482,31 @@ export class MachineService {
 		return this.reserved.has(name) || this.originals.nameReserved(name);
 	}
 
-	async power(name: string, action: PowerAction, opId: string): Promise<void> {
+	/** `quiet`: a failure is the caller's to log. */
+	async power(
+		name: string,
+		action: PowerAction,
+		opId: string,
+		opts: { quiet?: boolean } = {},
+	): Promise<void> {
 		if (action === "start") {
 			const blocked = this.startBlocked?.();
 			if (blocked) throw new NeoError("CONFLICT", blocked);
 		}
-		await this.run(name, action, opId, async () => {
+		const act = async () => {
 			const current = await this.driver.get(name);
 			if (!current)
 				throw new NeoError("NOT_FOUND", `The machine ${name} does not exist`);
 			const refusal = powerRefusal(name, current.state, action);
 			if (refusal) throw new NeoError("CONFLICT", refusal);
-			if (action === "start") await this.assertMoveOver(current, "start");
+			if (action === "start") {
+				await this.assertMoveOver(current, "start");
+				await this.places.readyFor(current.disks);
+			}
 			await this.driver.power(name, action);
 			if (action === "shutdown") this.waitForShutdown(name);
-		});
+		};
+		await this.run(name, action, opId, act, opts);
 	}
 
 	/** Changes the hardware of a machine; autostart is not switched on for a copy whose move is not over (libvirt would start it). */

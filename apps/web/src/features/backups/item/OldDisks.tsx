@@ -5,12 +5,13 @@ import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { errorText } from "@/features/settings/format";
 import { trpcClient } from "@/lib/trpc";
+import { formatBytes } from "../shell/format";
 
 const KEY = ["backups", "old-disks"] as const;
 
 /**
- * The old disks a restore over this machine had to leave in a pool (another machine or a snapshot still used them). They stay until
- * nothing uses them, when neod removes them itself; until then they take space and can be removed here by hand.
+ * The files this machine left in a pool. After a restore over it something still used them, and neod removes them itself when nothing
+ * does; after a move of the disk they stay until the owner removes them. Either way they take space and can be removed here by hand.
  */
 export function OldDisks({ item }: { item: BackupItemView }) {
 	const queryClient = useQueryClient();
@@ -37,13 +38,18 @@ export function OldDisks({ item }: { item: BackupItemView }) {
 	});
 	if (!disks.data || disks.data.length === 0) return null;
 	return (
-		<Banner kind="warn" title="Old disks of this machine are still in the pool">
+		<Banner kind="warn" title="Old disks of this machine still take space">
 			<ul className="stack-8">
 				{disks.data.map((d) => {
 					const key = `${d.box}/${d.pool}/${d.volume}`;
 					return (
 						<li key={key}>
-							<span className="mono">{d.volume}</span> stays because {d.why}.{" "}
+							<span className="mono">{d.volume}</span>
+							{d.capacityBytes === null
+								? null
+								: ` (up to ${formatBytes(d.capacityBytes)})`}{" "}
+							{d.manual ? "is kept until you remove it:" : "stays because"}{" "}
+							{d.why}.{" "}
 							{asking === key ? (
 								<>
 									Remove it for good?{" "}

@@ -1451,6 +1451,36 @@ for drives_tool in "${drives_tools[@]}"; do
 	fi
 done
 
+# Data disks (stage 63): the empty folders the disks are connected at are immutable, so nothing is written to the system disk in the place of a
+# disk that is away. neod does not use a place without that, so it is a warning: no fault of this version. Prints a line per place that is not so.
+data_disk_places_open() { # <slot root>
+	local n dir
+	for n in 1 2 3 4 5 6 7 8; do
+		dir="$1/disk$n"
+		# under a disk that is connected the folder cannot be seen from here
+		! data_disk_mounted "$dir" || continue
+		if [ -L "$dir" ] || [ ! -d "$dir" ]; then
+			echo "$dir is missing"
+		elif [ -n "$(ls -A -- "$dir")" ]; then
+			echo "$dir holds something on the system disk: move it away"
+		elif ! lsattr -d -- "$dir" 2>/dev/null | cut -d' ' -f1 | grep -q i; then
+			echo "$dir is not protected"
+		fi
+	done
+}
+data_disks_open="$(data_disk_places_open /srv/disks)"
+if [ -z "$data_disks_open" ]; then
+	pass "data disks: the empty folders below /srv/disks are protected (nothing is written there while a disk is away)"
+else
+	while read -r data_disks_line; do
+		warn_check "data disks: $data_disks_line. neod does not use that place; run install.sh again"
+	done <<<"$data_disks_open"
+fi
+# The keys of encrypted data disks: there only once such a disk was set up.
+if [ -e "$NEO_ETC/disk-keys" ]; then
+	check "$NEO_ETC/disk-keys is 0700 root:root (the keys of the encrypted data disks)" "$NEO_ETC/disk-keys has the wrong mode or owner: others can read what opens the data disks. Run: chown root:root $NEO_ETC/disk-keys && chmod 0700 $NEO_ETC/disk-keys" mode_is "$NEO_ETC/disk-keys" 700 root:root
+fi
+
 # Backup tools (stage 64): rsync copies the files of another server into neo's mirror (an optional part: reported, not failed).
 if command -v rsync >/dev/null 2>&1; then
 	pass "backup tools: rsync is installed (Backups > Other servers can copy from another server)"
@@ -1499,7 +1529,10 @@ fi
 restic_image_is_pinned() {
 	[[ "$(env_get "$NEO_ENV_FILE" NEO_RESTIC_IMAGE)" =~ ^[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]
 }
-if [ "$(env_get "$NEO_ENV_FILE" NEO_DOCKER)" = 1 ]; then
+# Its images are on a data disk that is not connected or does not work: Docker cannot run, which is no fault of this version, so nothing is rolled back for it.
+if [ "$(env_get "$NEO_ENV_FILE" NEO_DOCKER)" = 1 ] && ! docker info >/dev/null 2>&1 && docker_away="$(docker_store_away)"; then
+	warn_check "Docker does not run: its images are on the data disk at /srv/disks/$docker_away, which is not connected or does not work. Nothing about Docker was checked. Connect the disk, or use the system disk again (neod: Disk > Drives, or: sudo neo disks docker system)"
+elif [ "$(env_get "$NEO_ENV_FILE" NEO_DOCKER)" = 1 ]; then
 	docker_engine_verify
 	icloud_dir_verify
 	takeout_dir_verify

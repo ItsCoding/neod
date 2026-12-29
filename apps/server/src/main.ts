@@ -611,6 +611,7 @@ const app = await createApp({
 		confined:
 			env.NEO_DROP_FILES === "confined" ||
 			(env.NEO_DROP_FILES === "auto" && env.NEO_HOST === "real"),
+		...(env.NEO_HOST === "mock" ? { mockDisks: mockFilesRoot } : {}),
 		publicSocket: env.NEO_DROP_PUBLIC_SOCKET,
 		apiSocket:
 			env.NEO_DROP_API_SOCKET ??

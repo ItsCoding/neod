@@ -292,6 +292,93 @@ describe("drop router", () => {
 			).toContain("drop.settings");
 		});
 
+		test("a data disk: it has to be there, and one that is not encrypted has to be accepted", async () => {
+			const ctx = await signIn(MAC);
+			const idOf = (slot: string) => slot.slice(4).repeat(32);
+			const disks: Record<
+				string,
+				{ diskId: string; name: string; encrypted: boolean }
+			> = {
+				disk1: { diskId: idOf("disk1"), name: "Photos", encrypted: false },
+				disk2: { diskId: idOf("disk2"), name: "Films", encrypted: true },
+			};
+			let away = false;
+			const data = {
+				about: (slot: string) => disks[slot] ?? null,
+				ensureMounted: async (slot: string) => {
+					if (away)
+						throw new NeoError(
+							"UNAVAILABLE",
+							`The disk ${disks[slot]?.name} is not connected`,
+						);
+					return `/srv/disks/${slot}`;
+				},
+			};
+			const with_ = {
+				...ctx,
+				services: { ...ctx.services, disk: { data } },
+			} as unknown as Context;
+			const choose = (disk: string, acceptPlain?: true) =>
+				call(with_).drop.settings.set({
+					target: {
+						kind: "disk",
+						disk: disk as "disk1",
+						diskId: idOf(disk),
+					},
+					...(acceptPlain ? { acceptPlain } : {}),
+				});
+			await expect(choose("disk3", true)).rejects.toThrow(/does not exist/);
+			await expect(choose("disk1")).rejects.toThrow(/Photos is not encrypted/);
+			away = true;
+			await expect(choose("disk1", true)).rejects.toThrow(/not connected/);
+			expect((await call(with_).drop.settings.get()).target).toEqual({
+				kind: "local",
+			});
+			away = false;
+			const stored = await choose("disk1", true);
+			expect(stored.target).toMatchObject({ kind: "disk", disk: "disk1" });
+			expect(stored).not.toHaveProperty("acceptPlain");
+			expect(h.db.select().from(audit).all().at(-1)).toMatchObject({
+				action: "drop.settings",
+				target: "disk disk1",
+				detail: { plainAccepted: true },
+			});
+			await choose("disk2");
+			// what lies on a disk keeps Drop there, until neod forgets that disk
+			await call(ctx).drop.items.addText({ text: "on the disk" });
+			const home = { target: { kind: "local" as const } };
+			await expect(call(with_).drop.settings.set(home)).rejects.toThrow(
+				/Delete the items in Drop first/,
+			);
+			// a page that shows the disk before, or a new disk at the place Drop was put on
+			disks.disk2 = {
+				diskId: "c".repeat(32),
+				name: "New",
+				encrypted: false,
+			};
+			await expect(choose("disk2", true)).rejects.toThrow(/does not exist/);
+			const anew = {
+				kind: "disk" as const,
+				disk: "disk2" as const,
+				diskId: "c".repeat(32),
+			};
+			await expect(
+				call(with_).drop.settings.set({ target: anew }),
+			).rejects.toThrow(/New is not encrypted/);
+			expect(
+				(
+					await call(with_).drop.settings.set({
+						target: anew,
+						acceptPlain: true,
+					})
+				).target,
+			).toEqual(anew);
+			delete disks.disk2;
+			expect((await call(with_).drop.settings.set(home)).target).toEqual(
+				home.target,
+			);
+		});
+
 		test("set changes what it is given and leaves the rest as it is stored, also with two at once", async () => {
 			const ctx = await signIn(MAC);
 			await Promise.all([

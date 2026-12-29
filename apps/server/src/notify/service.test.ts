@@ -658,6 +658,51 @@ describe("reconcile", () => {
 		expect(r.mails[2]?.subject).toBe("[neod] The backup of a failed");
 	});
 
+	test("each watcher ends only its own conditions", async () => {
+		const r = rig();
+		r.service.setSmtp(smtp);
+		const disk: NotifyEvent = {
+			key: "disk.missing:disk1",
+			kind: "disk.missing",
+			title: "The disk Films is missing",
+			body: "Nothing is written elsewhere.",
+			href: "/disk/drives",
+		};
+		await r.service.reconcile([failed("a")], { prefix: "backup." });
+		await r.service.reconcile([disk], { prefix: "disk." });
+		await r.service.reconcile([failed("a")], { prefix: "backup." });
+		await r.service.reconcile([disk], { prefix: "disk." });
+		expect(r.mails).toHaveLength(2);
+		await r.service.reconcile([], { prefix: "disk." });
+		await r.service.reconcile([failed("a")], { prefix: "backup." });
+		expect(r.mails).toHaveLength(2);
+	});
+
+	test("an event for e-mail alone sends no push, and may remind later than a day", async () => {
+		const r = rig();
+		r.service.setSmtp(smtp);
+		await r.service.vapidPublicKey();
+		r.service.subscribe(sub(1));
+		const wear: NotifyEvent = {
+			key: "disk.wear:a",
+			kind: "disk.wear",
+			title: "A drive shows wear",
+			body: "Check it.",
+			href: "/disk/drives",
+			only: "email",
+			remindMs: 7 * 24 * HOUR,
+		};
+		await r.service.reconcile([wear]);
+		expect(r.mails).toHaveLength(1);
+		expect(r.service.log().map((x) => x.channel)).toEqual(["email"]);
+		r.now.t += 25 * HOUR;
+		await r.service.reconcile([wear]);
+		expect(r.mails).toHaveLength(1);
+		r.now.t += 6 * 24 * HOUR;
+		await r.service.reconcile([wear]);
+		expect(r.mails).toHaveLength(2);
+	});
+
 	test("each condition has its own message", async () => {
 		const r = rig();
 		r.service.setSmtp(smtp);

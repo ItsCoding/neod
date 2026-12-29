@@ -133,7 +133,10 @@ After=media-neo.mount
 #     when LVM is installed (in this sandbox it may see no devices and say nothing: the lsblk tree shows LVM too), and reads
 #     /proc/swaps, /proc/self/mountinfo, /proc/mdstat and /sys/block/<drive>/[<partition>/]holders. Every answer is parsed with
 #     zod and bounded; a drive the helper cannot place is reported as locked. It needs no capability and no new path. A good
-#     answer writes no journal line (the page asks every 5 s while it is open).
+#     answer writes no journal line (the page asks every 5 s while it is open). It also reads the *.xml files of
+#     /etc/libvirt/qemu, /run/libvirt/qemu and /etc/libvirt/storage for the /dev paths they name, and follows links of those
+#     paths in the host's /dev (/proc/1/root): a drive a virtual machine has is locked, and if this cannot be read, every drive
+#     that is not locked for another reason.
 #   - the drive operations (drive.mount, drive.unmount, drive.eject, drive.format, drive.partition: Disk > Drives, milestone D2).
 #     They are the most destructive thing the helper does, and none of them runs a program in THIS sandbox (it has no device
 #     nodes, no CAP_SYS_ADMIN and no mount rights, and must not get them). Every operation names a drive by the id of
@@ -147,6 +150,18 @@ After=media-neo.mount
 #     new ReadWritePaths entry above; /media/neo is a tmpfs that is root's (media-neo.mount, install stage 63, mode 0755) and the helper checks that, and that the
 #     new folder is root's, before every mount. Only removable drives are mounted, with nosuid,nodev (and neo's uid and gid on FAT
 #     and exFAT). One operation per drive at a time; every call is journaled with its arguments (no quiet success).
+#     Data disks (datadisk.*) use the same transient units, with lsattr, e2fsck, xfs_repair and dumpe2fs besides. The helper
+#     writes their mount units here. The slot folders /srv/disks/disk1 to disk8 are made by the installer (stage 63) and never
+#     changed by the helper, which has no write access there; what is on a disk is read and written only by disk-child.js, in a
+#     unit whose one writable path is that disk. On an encrypted system they also run cryptsetup, and disk-key-child.js, the only code
+#     that reads or writes a key (/etc/neo/disk-keys, which this sandbox cannot write). The helper itself never holds a key: it
+#     names one by its path, and no key is in an argument, an answer or a journal line. datadisk.unlock takes no key either:
+#     the recovery key is left by root's own command in /run/neo-disk-unlock. datadisk.header has that child put an encrypted copy of
+#     the disk's header on the backup share, written as neo's user. A child that changes a key or a keyslot runs under flock on
+#     /etc/neo: it outlives a helper that is killed, and the next one must not work beside it.
+#     The disk of a machine outside neod's folders (machine.disk.look, machine.disk.fetch) uses them too. The caller names a machine and a
+#     disk of it, the path comes from libvirt's own definition in /etc/libvirt/qemu. It is read by machine-disk-child.js, in a unit whose
+#     one writable path is the folder the copy goes to; the old file is never written, renamed or removed.
 #   - a second box (box.release, system.poweroff; the worker role of the installer, stage 59): on a host whose neo.env says
 #     NEO_ROLE=worker, box.release deletes the two key files /etc/neo/ssh/agent.keys and /etc/neo/ssh/terminal.keys (the only way in
 #     for box 1) and nothing else; the folder is root's and the helper checks that before it deletes. That folder is the one new

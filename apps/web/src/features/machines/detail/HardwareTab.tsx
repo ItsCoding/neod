@@ -25,9 +25,19 @@ import { AddDiskDialog } from "@/features/machines/detail/AddDiskDialog";
 import { CdromDialog } from "@/features/machines/detail/CdromDialog";
 import { ExpandDiskDialog } from "@/features/machines/detail/ExpandDiskDialog";
 import { useDetailActions } from "@/features/machines/detail/MachineDetailPage";
+import {
+	MoveDiskDialog,
+	useDiskMoves,
+} from "@/features/machines/detail/MoveDiskDialog";
 import { detailKey, messageOf } from "@/features/machines/detail/queries";
 import { formatBytes, formatMemorySlider } from "@/features/machines/format";
 import { usePowerControl } from "@/features/machines/PowerButtons";
+import {
+	movable,
+	placeOfDisk,
+	placeText,
+	usePlaces,
+} from "@/features/machines/places";
 import { refreshCapacity } from "@/features/machines/queries";
 import { trpcClient } from "@/lib/trpc";
 
@@ -289,6 +299,13 @@ function MemoryCard({
 function DisksCard({ m }: { m: MachineDetail }) {
 	const [expanding, setExpanding] = useState<Disk | null>(null);
 	const [adding, setAdding] = useState(false);
+	const [moving, setMoving] = useState<Disk | null>(null);
+	// the other box has one place for the disks of its machines, so nothing is asked or moved there
+	const here = m.box === "local";
+	const places = usePlaces(here).data;
+	const moves = useDiskMoves(here).data;
+	const moveOf = (disk: Disk) =>
+		moves?.find((j) => j.target === `${m.name} ${disk.target}`);
 	return (
 		<HwCard title="Disks" icon="hard-drive">
 			<ul className="list">
@@ -297,6 +314,10 @@ function DisksCard({ m }: { m: MachineDetail }) {
 						disk.capacityBytes > 0
 							? Math.round((disk.allocationBytes / disk.capacityBytes) * 100)
 							: 0;
+					const place = placeOfDisk(disk);
+					const foreign = here && place === null && !disk.readonly;
+					const move = moveOf(disk);
+					const elsewhere = places?.some((p) => p.place !== place) === true;
 					return (
 						<li key={disk.target} className="mch-disk">
 							<div className="mch-disk-top">
@@ -306,6 +327,14 @@ function DisksCard({ m }: { m: MachineDetail }) {
 										{disk.bus} · {disk.format}
 									</span>
 									<br />
+									{here && place ? (
+										<>
+											<span className="dim">
+												Lies on {placeText(place, places)}
+											</span>
+											<br />
+										</>
+									) : null}
 									<span className="mono dim mch-path">{disk.path}</span>
 								</span>
 								<span className="mch-disk-act">
@@ -318,6 +347,15 @@ function DisksCard({ m }: { m: MachineDetail }) {
 									>
 										Expand
 									</Button>
+									{here && movable(disk) && (elsewhere || move) ? (
+										<Button
+											size="sm"
+											aria-label={`Move disk ${disk.target}`}
+											onClick={() => setMoving(disk)}
+										>
+											Move disk
+										</Button>
+									) : null}
 								</span>
 							</div>
 							{disk.readonly ? null : (
@@ -335,6 +373,26 @@ function DisksCard({ m }: { m: MachineDetail }) {
 									</span>
 								</div>
 							)}
+							{foreign ? (
+								<p className="help mt8">
+									This disk lies outside the folders neod manages, so it is not
+									backed up.{" "}
+									{movable(disk)
+										? "Move disk brings it in."
+										: "It is not a disk file neod can move."}
+								</p>
+							) : null}
+							{move ? (
+								<div className="mt8">
+									<Progress
+										value={move.progress ?? 0}
+										max={100}
+										indeterminate={move.progress == null}
+										label="Moving this disk"
+										right={move.message}
+									/>
+								</div>
+							) : null}
 						</li>
 					);
 				})}
@@ -352,7 +410,20 @@ function DisksCard({ m }: { m: MachineDetail }) {
 				/>
 			) : null}
 			{adding ? (
-				<AddDiskDialog machine={m} onClose={() => setAdding(false)} />
+				<AddDiskDialog
+					machine={m}
+					places={places}
+					onClose={() => setAdding(false)}
+				/>
+			) : null}
+			{moving && places ? (
+				<MoveDiskDialog
+					machine={m}
+					disk={moving}
+					places={places}
+					running={moveOf(moving)?.id}
+					onClose={() => setMoving(null)}
+				/>
 			) : null}
 		</HwCard>
 	);

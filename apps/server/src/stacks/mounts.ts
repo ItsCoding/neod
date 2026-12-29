@@ -3,7 +3,11 @@ import { isAbsolute, join, normalize } from "node:path";
 import type { DockerDriver } from "@neo/host";
 import {
 	type AddMountInput,
+	DATA_DISKS_ROOT,
+	type DataSlot,
 	type DockerVolume,
+	dataDiskBindProblem,
+	dataDiskPath,
 	MOUNT_ROOT,
 	type MountView,
 	NeoError,
@@ -16,6 +20,7 @@ import type { Db } from "../db/open.js";
 import { stackMount } from "../db/schema.js";
 import { firstSilent, mustAnswer } from "./answers.js";
 import { isElsewhere } from "./boxes.js";
+import { looseYaml } from "./compose-yaml.js";
 import type { HomeBinds, HomeReport } from "./home-binds.js";
 import { homeClass, plainPath } from "./home-path.js";
 import { isInside } from "./layout.js";
@@ -38,6 +43,39 @@ const BIND_ROOTS = ["/srv", "/mnt", "/media"];
 const REFUSED_TARGETS = ["/proc", "/sys", "/dev"];
 const VOLUME_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 export const NAS_TOKEN = /\/mnt\/neo\/[^\s"'`:,}\]#]+/g;
+/** A path on a data disk anywhere in a text. */
+const DISK_TOKEN = /\/srv\/disks\/[^\s"'`:,}\]#]+/g;
+
+/** `$$`, `$NAME` and `${NAME}`, with `${NAME:-default}` and its kin. */
+const VARIABLE =
+	/\$(?:(\$)|([A-Za-z_]\w*)|\{([A-Za-z_]\w*)(?:(:?[-?+])([^}]*))?\})/g;
+
+/** The text with the stack's plain variables filled in, as far as Compose's simple forms go. */
+const filled = (text: string, env: Record<string, string>): string =>
+	text.replace(
+		VARIABLE,
+		(all, dollar, bare, braced, how: string | undefined, other: string) => {
+			if (dollar) return all;
+			const value = env[bare ?? braced];
+			if (how?.endsWith("-"))
+				return (how === "-" ? value !== undefined : value)
+					? (value ?? "")
+					: other;
+			return value ?? all;
+		},
+	);
+
+/** The names of the volumes a compose file or a resolved model declares (`name`, else the key). */
+function volumeNamesOf(text: string | null): string[] {
+	const volumes = text
+		? (looseYaml(text)?.doc as { volumes?: unknown } | null)?.volumes
+		: null;
+	if (typeof volumes !== "object" || volumes === null) return [];
+	return Object.entries(volumes).map(([key, value]) => {
+		const name = (value as { name?: unknown } | null)?.name;
+		return typeof name === "string" ? name : key;
+	});
+}
 
 /**
  * The services and their mounts as the panel mounts are judged against. An addition or a change (`acting`) throws where
@@ -97,8 +135,10 @@ export function panelMountsOf(
 export function panelSourceProblem(source: string): string | null {
 	const written = normalize(source);
 	const real = realPath(written);
-	if (isRefusedPath(written) || isRefusedPath(real))
-		return `the panel mount ${source} cannot be mounted any more`;
+	if (isRefusedPath(written) || isRefusedPath(real)) {
+		const onDisk = dataDiskBindProblem(written) ?? dataDiskBindProblem(real);
+		return `the panel mount ${source} cannot be mounted any more${onDisk ? `. ${onDisk}` : ""}`;
+	}
 	if (real !== written)
 		return `the panel mount ${source} now points to ${real}; remove it, and add ${real} instead if that is the folder you mean`;
 	return null;
@@ -175,11 +215,24 @@ export interface MountsDeps {
 	) => Promise<{ services: string[]; mounts: MountView[] } | null>;
 	composeText: (row: StackRow) => Promise<string | null>;
 	overrideText: (row: StackRow) => string | null;
+	/** The model of the deploy that runs, as Compose resolved it; null before the first one. */
+	modelText?: (row: StackRow) => string | null;
+	/** Where neod has put the stack's data and would put what `composeText` brings: folders on data disks (`data/placing.ts`). */
+	dataPaths?: (row: StackRow, composeText: string) => string[];
 	/** The projects root (`/srv/stacks`): no panel source may lie inside it. */
 	projectsRoot?: string;
 	/** A folder below the login user's home folder may be a source, looked at through the file helper (never by `realPath`). */
 	homeBinds?: HomeBinds;
 }
+
+/** The paths a stack mentions, with the compose file in its own folder apart. */
+interface PathsByKind {
+	named: string[];
+	folder: string | null;
+}
+
+const flat = ({ named, folder }: PathsByKind): string[] =>
+	folder === null || named.includes(folder) ? named : [...named, folder];
 
 /** A bind source as it is stored, and whether it lies in the login user's home folder (judged by `HomeBinds`, not on disk). */
 interface BindSource {
@@ -321,7 +374,12 @@ export class StackMounts {
 				"A folder of a NAS share is added as a NAS folder",
 			);
 		if (isRefusedPath(source) || isRefusedPath(realPath(source)))
-			throw new NeoError("INVALID", "That folder cannot be mounted");
+			throw new NeoError(
+				"INVALID",
+				dataDiskBindProblem(source) ??
+					dataDiskBindProblem(realPath(source)) ??
+					"That folder cannot be mounted",
+			);
 		// G1-6: a project folder is a writer nobody judges here (a git checkout, a container with a writable bind)
 		const projects = this.d.projectsRoot;
 		if (
@@ -507,20 +565,40 @@ export class StackMounts {
 	}
 
 	/**
-	 * Every host path of the stack that may be on a NAS share: bind sources of the compose file and of the generated
-	 * override, the folders added in the panel, and `/mnt/neo/<share>/` for each NFS volume of the stack. Text only: a
-	 * path that is mentioned counts, which is the safe side (a stack waits for a share it only names in a comment).
+	 * Every host path of what runs of the stack that may be on a NAS share or a data disk: the model of the last deploy
+	 * that worked and its override, and `/mnt/neo/<share>/` for each NFS volume it mounts. A saved compose file and a
+	 * mount that is not deployed yet do not count. Text only: a path that is mentioned counts, which is the safe side.
 	 */
 	async pathsOf(row: StackRow): Promise<string[]> {
-		const { named, folder } = await this.pathsByKind(row);
-		return folder === null || named.includes(folder)
-			? named
-			: [...named, folder];
+		return flat(await this.running(row));
 	}
 
-	/** What the stack waits for on `gates`. A share that only the stack's own folder names just has to be mounted. */
+	/** `pathsOf` for what a deploy of `composeText` would mount: that text and the folders added in the panel. */
+	async nextPathsOf(
+		row: StackRow,
+		next: { composeText: string | null; env: Record<string, string> },
+	): Promise<string[]> {
+		return flat(await this.next(row, next));
+	}
+
+	/** What the running stack waits for on `gates`. A share that only the stack's own folder names just has to be mounted. */
 	async depsOf(row: StackRow, gates: StorageGates): Promise<StackStorageDep[]> {
-		const { named, folder } = await this.pathsByKind(row);
+		return this.depsOn(await this.running(row), gates);
+	}
+
+	/** `depsOf` for what a deploy would mount. */
+	async nextDepsOf(
+		row: StackRow,
+		gates: StorageGates,
+		next: { composeText: string | null; env: Record<string, string> },
+	): Promise<StackStorageDep[]> {
+		return this.depsOn(await this.next(row, next), gates);
+	}
+
+	private depsOn(
+		{ named, folder }: PathsByKind,
+		gates: StorageGates,
+	): StackStorageDep[] {
 		const deps = gates.depsOf(named);
 		if (folder === null) return deps;
 		const have = new Set(deps.map(depKey));
@@ -530,45 +608,112 @@ export class StackMounts {
 		return deps;
 	}
 
-	/** `pathsOf`, with the stack's own compose file apart. */
-	private async pathsByKind(
+	/** The paths of what runs. */
+	private async running(row: StackRow): Promise<PathsByKind> {
+		const override = this.d.overrideText(row);
+		// the model has every source resolved, also one the file names through a variable
+		let model = this.d.modelText?.(row) ?? null;
+		const texts = [override];
+		if (model === null) {
+			// no resolved model: the text of the revision that was deployed, and of a stack neod never deployed the file
+			model =
+				row.deployedRev === null
+					? await this.d.composeText(row).catch(() => null)
+					: (this.d.store.revision(row.id, row.deployedRev)?.composeText ??
+						null);
+		}
+		texts.push(model);
+		const mounted = new Set([
+			...volumeNamesOf(model),
+			...volumeNamesOf(override),
+		]);
+		const volumes = await this.d.volumes().catch(() => []);
+		const nfs = volumes
+			.filter((v) => v.nfs && (v.stack === row.name || mounted.has(v.name)))
+			.map((v) => `${MOUNT_ROOT}/${v.nfs?.mount}/`);
+		return this.pathsIn(row, texts, nfs);
+	}
+
+	/** The paths of what a deploy would mount. */
+	private async next(
 		row: StackRow,
-	): Promise<{ named: string[]; folder: string | null }> {
-		const found = new Set<string>();
-		const scan = (text: string | null) => {
-			for (const m of text?.match(NAS_TOKEN) ?? []) found.add(m);
+		next: { composeText: string | null; env: Record<string, string> },
+	): Promise<PathsByKind> {
+		const text = next.composeText;
+		const texts = text === null ? [] : [filled(text, next.env)];
+		const volumes = await this.d.volumes().catch(() => []);
+		const found = text === null ? [] : (this.d.dataPaths?.(row, text) ?? []);
+		const onShare = (mount: string | undefined) => {
+			if (mount) found.push(`${MOUNT_ROOT}/${mount}/`);
 		};
-		scan(await this.d.composeText(row).catch(() => null));
-		scan(this.d.overrideText(row));
+		for (const m of readNeoMounts(this.d.db, row.id)) {
+			if (m.kind === "bind" || m.kind === "nas") found.push(m.source);
+			if (m.kind === "nfs-volume")
+				onShare(volumes.find((v) => v.name === m.source)?.nfs?.mount);
+		}
+		// volumes of the project that live on a share (a compose file may name a volume the owner made in Docker > Volumes)
+		for (const v of volumes) if (v.stack === row.name) onShare(v.nfs?.mount);
+		return this.pathsIn(row, texts, found);
+	}
+
+	/** The paths the texts mention, `more`, and the stack's own folder apart. */
+	private pathsIn(
+		row: StackRow,
+		texts: (string | null)[],
+		more: string[],
+	): PathsByKind {
+		const found = new Set<string>();
+		for (const text of texts) {
+			for (const m of text?.match(NAS_TOKEN) ?? []) found.add(m);
+			for (const m of text?.match(DISK_TOKEN) ?? []) found.add(m);
+		}
+		for (const path of more) found.add(path);
 		// the stack's own folder, by name: its share is still one it uses while the compose file there cannot be read
 		let folder: string | null = null;
 		if (row.source.kind === "directory" && !isElsewhere(row)) {
 			const file = join(row.source.path, row.source.composeFile);
-			if (file.startsWith(`${MOUNT_ROOT}/`)) folder = file;
+			if (
+				file.startsWith(`${MOUNT_ROOT}/`) ||
+				file.startsWith(`${DATA_DISKS_ROOT}/`)
+			)
+				folder = file;
 		}
-		const volumes = await this.d.volumes().catch(() => []);
-		for (const m of readNeoMounts(this.d.db, row.id)) {
-			if (m.kind === "bind" || m.kind === "nas") found.add(m.source);
-			if (m.kind === "nfs-volume") {
-				const mount = volumes.find((v) => v.name === m.source)?.nfs?.mount;
-				if (mount) found.add(`${MOUNT_ROOT}/${mount}/`);
-			}
-		}
-		// volumes of the project that live on a share (a compose file may name a volume the owner made in Docker > Volumes)
-		for (const v of volumes)
-			if (v.stack === row.name && v.nfs)
-				found.add(`${MOUNT_ROOT}/${v.nfs.mount}/`);
 		return { named: [...found], folder };
+	}
+
+	/**
+	 * `stack <name>` for every stack with a folder on the data disk at `slot` that runs, or is meant to (`wanted`): the
+	 * disk is not taken out of use under it.
+	 */
+	async usersOfDisk(
+		slot: DataSlot,
+		wanted: (stackId: string) => boolean,
+	): Promise<string[]> {
+		const root = dataDiskPath(slot);
+		const running = await this.runningProjects();
+		const out: string[] = [];
+		for (const row of this.d.store.list()) {
+			if (!running.has(row.name) && !wanted(row.id)) continue;
+			const paths = await this.pathsOf(row);
+			if (paths.some((p) => p === root || p.startsWith(`${root}/`)))
+				out.push(`stack ${row.name}`);
+		}
+		return out;
+	}
+
+	/** The projects with a running container. */
+	private async runningProjects(): Promise<Set<string>> {
+		return new Set(
+			(await this.d.docker.containers({ all: false }).catch(() => []))
+				.map((c) => c.project)
+				.filter((p): p is string => p !== null),
+		);
 	}
 
 	/** `stack <name>` for every running stack that uses the share (2c's `inUse`, which blocks unmount and remove). */
 	async usersOf(share: string): Promise<string[]> {
 		const shares = await this.d.storage.list();
-		const running = new Set(
-			(await this.d.docker.containers({ all: false }).catch(() => []))
-				.map((c) => c.project)
-				.filter((p): p is string => p !== null),
-		);
+		const running = await this.runningProjects();
 		const out: string[] = [];
 		for (const row of this.d.store.list()) {
 			if (!running.has(row.name)) continue;

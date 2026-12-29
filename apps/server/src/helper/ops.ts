@@ -6,6 +6,7 @@ import {
 	isHelperOp,
 	NeoError,
 	QemuImgInfo,
+	vmPoolDir,
 } from "@neo/shared";
 import { z } from "zod";
 import { redact } from "../jobs/redact.js";
@@ -17,10 +18,21 @@ import {
 } from "./autoupdate.js";
 import { type BoxOpsDeps, createBoxModule } from "./box.js";
 import {
+	createDataDiskOpsModule,
+	type DataDiskDeps,
+	defaultDataDiskDeps,
+} from "./data-disks.js";
+import {
 	createDiskModule,
 	type DiskDeps,
 	defaultDiskDeps,
 } from "./disk-scan.js";
+import {
+	createDockerStoreModule,
+	type DockerStoreDeps,
+	defaultDockerStoreDeps,
+} from "./docker-store.js";
+import { createDriveKit } from "./drive-kit.js";
 import {
 	createDriveOpsModule,
 	type DriveOpsDeps,
@@ -46,6 +58,11 @@ import {
 	type HwcheckDeps,
 } from "./hwcheck.js";
 import { FIXED, LIMITS, runChild } from "./limits.js";
+import {
+	createMachineDiskFetchModule,
+	defaultMachineDiskFetchDeps,
+	type MachineDiskFetchDeps,
+} from "./machine-disk-fetch.js";
 import {
 	createMemoryBindModule,
 	defaultMemoryBindDeps,
@@ -195,6 +212,11 @@ export interface OpsDeps {
 	smart?: SmartDeps;
 	/** `drive.mount`, `drive.unmount`, `drive.eject`, `drive.format`, `drive.partition` (Disk > Drives); tests replace the programs and the host. */
 	driveOps?: DriveOpsDeps;
+	dataDisks?: DataDiskDeps;
+	/** `docker.store.*` (Docker's images on a data disk); tests replace systemd, Docker and the folders. */
+	dockerStore?: DockerStoreDeps;
+	/** `machine.disk.look`, `machine.disk.fetch` (a machine's disk outside neod's folders); tests replace libvirt's files. */
+	machineDiskFetch?: MachineDiskFetchDeps;
 	/** `system-move.erase-plan`, `system-move.erase-old` (the old system disk after a move); tests replace the programs, the record and the drives. */
 	systemMoveErase?: EraseDeps;
 	/** `hwcheck.*` and `smart.read` (the hardware check); tests replace systemd, the folder and the tools. */
@@ -316,7 +338,11 @@ const RawInfo = z.looseObject({
 
 const QCOW2_MAGIC = Buffer.from([0x51, 0x46, 0x49, 0xfb]);
 
-export function createOps(deps: OpsDeps): Handlers {
+/** `atStart` gets what a module does once when the helper starts, before it answers anything of that module. */
+export function createOps(
+	deps: OpsDeps,
+	atStart: (() => Promise<void>)[] = [],
+): Handlers {
 	const handlers: Partial<Handlers> = {
 		async "helper.ping"() {
 			return { version: deps.version() };
@@ -357,7 +383,7 @@ export function createOps(deps: OpsDeps): Handlers {
 
 		async "qemu-img.info"(args) {
 			const { handle } = await openConfined(
-				deps.imageRoot,
+				args.pool === "neo-vms" ? deps.imageRoot : vmPoolDir(args.pool),
 				args.volume,
 				"",
 				deps.resolveFd,
@@ -491,10 +517,32 @@ export function createOps(deps: OpsDeps): Handlers {
 	);
 	registerOps(handlers, createDiskModule(deps.disk ?? defaultDiskDeps()));
 	registerOps(handlers, createDrivesModule(deps.drives ?? defaultDrivesDeps()));
+	const driveDeps = deps.driveOps ?? defaultDriveOpsDeps();
+	const dataDiskDeps = deps.dataDisks ?? defaultDataDiskDeps();
+	const busyDrives = new Set<string>();
 	registerOps(
 		handlers,
-		createDriveOpsModule(deps.driveOps ?? defaultDriveOpsDeps()),
+		createDriveOpsModule(driveDeps, createDriveKit(driveDeps, busyDrives)),
 	);
+	const dataDiskKit = createDriveKit(dataDiskDeps, busyDrives);
+	registerOps(
+		handlers,
+		createMachineDiskFetchModule(
+			dataDiskKit,
+			deps.machineDiskFetch ??
+				defaultMachineDiskFetchDeps(dataDiskDeps.hostBusy),
+		),
+	);
+	const dataDisks = createDataDiskOpsModule(dataDiskDeps, dataDiskKit);
+	registerOps(handlers, dataDisks);
+	registerOps(
+		handlers,
+		createDockerStoreModule(
+			dataDiskKit,
+			deps.dockerStore ?? defaultDockerStoreDeps(dataDisks.diskAt),
+		),
+	);
+	atStart.push(dataDisks.atStart);
 	registerOps(
 		handlers,
 		createSystemMoveEraseModule(deps.systemMoveErase ?? defaultEraseDeps()),

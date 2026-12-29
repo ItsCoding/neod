@@ -150,6 +150,33 @@ describe("StackMounts.add", () => {
 		expect(readNeoMounts(h.db, idOf())[0]?.source).toBe("/srv/data");
 	});
 
+	test("a folder of a data disk is taken; the whole disk and neod's own folder on it are not", async () => {
+		await add({ source: "/srv/disks/disk1/films", target: "/films" });
+		for (const [source, why] of [
+			["/srv/disks", "not the whole disk"],
+			["/srv/disks/disk1/", "not the whole disk"],
+			["/srv/disks/disk1/films/../neod/apps/blog", "keeps its own things"],
+			["/srv/disks/disk1/.neod-disk", "keeps its own things"],
+		] as const) {
+			await expect(add({ source }), source).rejects.toThrow(why);
+			await expect(
+				mounts.update({
+					name: "blog",
+					service: "web",
+					target: "/films",
+					source,
+					newTarget: "/films",
+					readOnly: false,
+				}),
+				source,
+			).rejects.toThrow(why);
+			expect(panelSourceProblem(source), source).toContain(why);
+		}
+		expect(readNeoMounts(h.db, idOf()).map((m) => m.source)).toEqual([
+			"/srv/disks/disk1/films",
+		]);
+	});
+
 	test("a NAS folder is stored with the path the storage checked", async () => {
 		await add({ kind: "nas", source: "/mnt/neo/nas/media", target: "/media" });
 		// the fake storage keeps its shares in a temp folder; the real one answers /mnt/neo/<share>/...
@@ -563,6 +590,84 @@ describe("StackMounts.remove, pathsOf and usersOf", () => {
 			"/mnt/neo/nas/media",
 			"/mnt/neo/other/db",
 			"/mnt/neo/third/x",
+		]);
+	});
+
+	test("pathsOf finds folders on data disks, also those only the model that runs names", async () => {
+		const row = h.service.store.byName("blog");
+		if (!row) throw new Error("no stack");
+		const m = new StackMounts({
+			db: h.db,
+			store: h.service.store,
+			docker: h.host.docker,
+			storage: nas,
+			volumes: async () => [],
+			composeView: async () => null,
+			composeText: async () => null,
+			overrideText: () => "source: /srv/disks/disk2\n",
+			// what Compose resolved: every source written out, also one the file names through a variable
+			modelText: () =>
+				JSON.stringify({
+					services: {
+						web: {
+							volumes: [
+								{ type: "bind", source: "/srv/disks/disk1/apps/blog" },
+								{ type: "bind", source: "/srv/disks/disk4/films" },
+							],
+						},
+					},
+					volumes: {
+						db: {
+							driver_opts: { o: "bind", device: "/srv/disks/disk3/db" },
+						},
+					},
+				}),
+		});
+		expect((await m.pathsOf({ ...row, deployedRev: 1 })).sort()).toEqual([
+			"/srv/disks/disk1/apps/blog",
+			"/srv/disks/disk2",
+			"/srv/disks/disk3/db",
+			"/srv/disks/disk4/films",
+		]);
+	});
+
+	test("what runs is the model of the last deploy and its override: a saved draft and a mount not deployed yet are not in it", async () => {
+		await add({ source: "/srv/disks/disk5/new", target: "/new" });
+		const row = h.service.store.byName("blog");
+		if (!row) throw new Error("no stack");
+		const deployed: StackRow = { ...row, deployedRev: 1 };
+		const m = new StackMounts({
+			db: h.db,
+			store: h.service.store,
+			docker: h.host.docker,
+			storage: nas,
+			volumes: async () => [volume("archive", "old")],
+			composeView: async () => null,
+			composeText: async () => "x: /srv/disks/disk2/draft /mnt/neo/draft/x\n",
+			overrideText: () =>
+				"volumes:\n  archive:\n    external: true\n# /srv/disks/disk3/added\n",
+			modelText: () =>
+				'{"services":{"web":{"volumes":[{"type":"bind","source":"/mnt/neo/nas/live"}]}}}',
+		});
+		expect((await m.pathsOf(deployed)).sort()).toEqual([
+			"/mnt/neo/nas/live",
+			"/mnt/neo/old/",
+			"/srv/disks/disk3/added",
+		]);
+		// what a deploy of the saved text would mount: the text, with its variables, and the panel mounts
+		expect(
+			(
+				await m.nextPathsOf(deployed, {
+					composeText:
+						"a: ${FILMS}/a\nb: $MUSIC\nc: ${NONE:-/srv/disks/disk4/c}\nd: $${FILMS}\n",
+					env: { FILMS: "/srv/disks/disk6", MUSIC: "/mnt/neo/nas/music" },
+				})
+			).sort(),
+		).toEqual([
+			"/mnt/neo/nas/music",
+			"/srv/disks/disk4/c",
+			"/srv/disks/disk5/new",
+			"/srv/disks/disk6/a",
 		]);
 	});
 

@@ -1,14 +1,17 @@
 import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import {
+	chmod,
 	type FileHandle,
 	lstat,
+	mkdir,
 	open,
 	readdir,
 	rename,
+	rmdir,
 	unlink,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { NeoError } from "@neo/shared";
 import { FIXED, LIMITS, type RunChild, runChild } from "./limits.js";
 
@@ -52,6 +55,8 @@ export interface UnitStore {
 	listUnits(): Promise<string[]>;
 	enableNow(name: string): Promise<void>;
 	disableNow(name: string): Promise<void>;
+	/** Whether systemd starts it by itself (at a start of the host, or with its device); what runs now goes on as it is. */
+	setEnabled(name: string, on: boolean): Promise<void>;
 	start(name: string): Promise<void>;
 	/** Stops units in one `systemctl` call, so systemd orders them. */
 	stop(names: string[]): Promise<void>;
@@ -133,15 +138,32 @@ export function createUnitStore(opts: UnitStoreOptions): UnitStore {
 		}
 	}
 
+	/** The folder of a drop-in; a link or a file in its place is not ours to write into. */
+	async function makeDropInFolder(path: string): Promise<void> {
+		await mkdir(path).catch((error: NodeJS.ErrnoException) => {
+			if (error.code !== "EEXIST") throw error;
+		});
+		if (!(await lstat(path)).isDirectory())
+			throw new NeoError("CONFLICT", "That unit was not written by neod");
+		// The helper runs with UMask=0077; systemd's folders are world-readable.
+		await chmod(path, 0o755);
+	}
+
 	/** Writes `<dir>/<name>` whole or not at all (a temporary file next to it, then a rename). */
 	async function writeFileAtomic(
 		dir: string,
 		name: string,
 		content: string,
 	): Promise<void> {
-		const temp = join(dir, `.${name}.${randomBytes(6).toString("hex")}.tmp`);
+		// A drop-in is `<unit>.d/<file>`: the temporary file goes into the same folder, which is made when it is not there.
+		const target = join(dir, checked(name));
+		const temp = join(
+			dirname(target),
+			`.${basename(target)}.${randomBytes(6).toString("hex")}.tmp`,
+		);
 		let handle: FileHandle | undefined;
 		try {
+			if (name.includes("/")) await makeDropInFolder(dirname(target));
 			handle = await open(
 				temp,
 				constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
@@ -153,7 +175,7 @@ export function createUnitStore(opts: UnitStoreOptions): UnitStore {
 			await handle.sync();
 			await handle.close();
 			handle = undefined;
-			await rename(temp, join(dir, checked(name)));
+			await rename(temp, target);
 		} catch (error) {
 			await handle?.close().catch(() => {});
 			await unlink(temp).catch(() => {});
@@ -193,6 +215,8 @@ export function createUnitStore(opts: UnitStoreOptions): UnitStore {
 			}
 			// The copy systemd loads goes too (after a reboot it is copied back from the volume, so it may be gone already).
 			if (opts.persistDir) await unlink(pathOf(name)).catch(() => {});
+			// An empty drop-in folder goes with its file; one that holds anything else stays.
+			if (name.includes("/")) await rmdir(dirname(path)).catch(() => {});
 			await mustSucceed(["daemon-reload"], "systemd did not reload");
 			return true;
 		},
@@ -225,6 +249,15 @@ export function createUnitStore(opts: UnitStoreOptions): UnitStore {
 					? ["stop", "--", checked(name)]
 					: ["disable", "--now", "--quiet", "--", checked(name)],
 				"The unit could not be disabled",
+			);
+		},
+
+		async setEnabled(name, on) {
+			// see `enableNow`
+			if (opts.persistDir) return;
+			await mustSucceed(
+				[on ? "enable" : "disable", "--quiet", "--", checked(name)],
+				`The unit could not be ${on ? "enabled" : "disabled"}`,
 			);
 		},
 

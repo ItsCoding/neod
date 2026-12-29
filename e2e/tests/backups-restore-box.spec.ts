@@ -91,7 +91,7 @@ test("the old disks of a restore are listed on the machine's page, and the remov
 	});
 	await openItem(page, "haos");
 	const banner = appFrame(page, "backups").getByText(
-		"Old disks of this machine are still in the pool",
+		"Old disks of this machine still take space",
 	);
 	await expect(banner).toBeVisible();
 	await shot(page, "old-disks", isMobile);

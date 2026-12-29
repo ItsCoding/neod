@@ -2,12 +2,17 @@ import { type HostFacts, readQcow2Head, type VmDriver, vmOn } from "@neo/host";
 import {
 	type BoxId,
 	formatSize,
+	isVmDiskPool,
 	type MachineDetail,
 	type MoveCheck,
 	type MoveCheckResult,
 	NeoError,
 } from "@neo/shared";
-import { firmwareNotMoved, firmwareRefused } from "./move-firmware.js";
+import {
+	firmwareNotMoved,
+	firmwareRefused,
+	MOVED_TO,
+} from "./move-firmware.js";
 import type { MachineService } from "./service.js";
 
 // Moving a machine to the other box: what is looked at before anything stops (second box, phase 2, milestone 3). Every check says what
@@ -342,7 +347,12 @@ export async function moveChecks(
 		);
 
 	// ---- disks and devices ----
-	const strange = detail.disks.filter((d) => d.pool !== "neo-vms" || !d.volume);
+	const strange = detail.disks.filter(
+		(d) => !isVmDiskPool(d.pool) || !d.volume,
+	);
+	// all of them go into one pool there
+	const names = detail.disks.map((d) => d.volume);
+	const twins = names.filter((name, i) => names.indexOf(name) !== i);
 	const xml = await sourceVm.dumpXml(input.name);
 	const passthrough =
 		/<hostdev\b|<redirdev\b|<filesystem\b|qemu:commandline|<disk\b[^>]*type=['"]block['"]/.test(
@@ -361,6 +371,14 @@ export async function moveChecks(
 				"disks",
 				`${strange.length === 1 ? "A disk is" : "Some disks are"} not in the machine storage of this box (${strange.map((d) => d.target).join(", ")})`,
 				"Move the disk into the machine pool, or remove it from the machine, and try again",
+			),
+		);
+	else if (twins.length > 0)
+		checks.push(
+			refuse(
+				"disks",
+				`Two disks of the machine have files of one name (${twins[0]}), which cannot lie side by side on the other box`,
+				'Move one of them to the place of the other with "Move disk", which gives it a name of its own, and try again',
 			),
 		);
 	else if (passthrough)
@@ -499,7 +517,7 @@ export async function moveChecks(
 	// the pool is read again, not taken from a list that may be old
 	const targetVolumes = new Set(
 		(
-			(await targetVm.volumes("neo-vms", { refresh: true }).catch(unread)) ?? []
+			(await targetVm.volumes(MOVED_TO, { refresh: true }).catch(unread)) ?? []
 		).map((v) => v.name),
 	);
 	const clash = detail.disks.filter(

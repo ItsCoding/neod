@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { DATA_SLOTS } from "./data-disks.js";
+import { dockerStorePath } from "./docker-store.js";
 import { noControl } from "./terminal.js";
 
 // Folders of this host that a backup item may read (refine round, spec section 8 item 14). The paths are handed to a root
@@ -25,6 +27,10 @@ export const DENIED_HOST_PATHS: readonly string[] = [
 	"/var/lib/neo-caddy",
 	"/var/lib/docker",
 	"/var/lib/containerd",
+	// what a move of it left, and where it is on a data disk
+	"/var/lib/containerd.neo-old",
+	"/var/lib/containerd.neo-older",
+	...DATA_SLOTS.map(dockerStorePath),
 	"/var/lib/libvirt",
 	// the encrypted state volume (STATE_MOUNT_POINT: neo.db, secret.key, Docker's data, root's home live there once the state lock
 	// is on) and neo's releases
@@ -169,7 +175,7 @@ export const BindKey = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/, {
 export type BindKey = z.infer<typeof BindKey>;
 
 /** FNV-1a over the UTF-8 bytes, 32 bits, as 8 hex digits. */
-function fnv1a(text: string): string {
+export function fnv1a(text: string): string {
 	let hash = 0x811c9dc5;
 	for (const byte of new TextEncoder().encode(text)) {
 		hash ^= byte;
@@ -187,9 +193,10 @@ export function bindKey(source: string): string {
 	const slug = source
 		.toLowerCase()
 		.replace(/[^a-z0-9]+/g, "-")
-		.replace(/^-+|-+$/g, "")
+		// one hyphen at each end is all there can be
+		.replace(/^-|-$/g, "")
 		.slice(-40)
-		.replace(/^-+/, "");
+		.replace(/^-/, "");
 	return `${slug === "" ? "bind" : slug}-${fnv1a(source)}`;
 }
 

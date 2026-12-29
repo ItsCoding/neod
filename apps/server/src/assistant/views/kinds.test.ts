@@ -53,7 +53,9 @@ const KINDS: Record<ResultKind, string[]> = {
 		"image_pull",
 		"iso_fetch",
 		"machine_create",
+		"machine_disk_move",
 		"machine_move",
+		"stack_data_move",
 		"stack_deploy",
 		"stack_power",
 	],
@@ -196,7 +198,7 @@ describe("the cards of the tools", () => {
 
 	test("every tool of the registry is here, each with the card of the table", () => {
 		const names = tools.map((tool) => tool.name);
-		expect(names).toHaveLength(101);
+		expect(names).toHaveLength(103);
 		expect(
 			Object.fromEntries(tools.map((tool) => [tool.name, tool.shows])),
 		).toEqual(

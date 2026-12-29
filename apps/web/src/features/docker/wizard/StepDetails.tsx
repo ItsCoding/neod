@@ -2,6 +2,7 @@ import { Icon } from "@/components/icons";
 import { Card } from "@/components/ui/card";
 import { Field, Input } from "@/components/ui/fields";
 import { Kv } from "@/components/ui/kv";
+import { PlaceField } from "@/features/docker/data/PlaceField";
 import { TagEditor } from "@/features/docker/TagEditor";
 import type { WizardState } from "@/features/docker/wizard/state";
 import { nameError } from "@/features/docker/wizard/validate";
@@ -80,6 +81,13 @@ export function StepDetails({
 						onChange={(e) => patch({ description: e.target.value })}
 					/>
 				</Field>
+				<PlaceField
+					id="stack-data-place"
+					on={s.box === "local"}
+					ownFolder={s.src === "inline"}
+					value={s.dataPlace}
+					onChange={(dataPlace) => patch({ dataPlace })}
+				/>
 				<Card>
 					<Kv
 						compact

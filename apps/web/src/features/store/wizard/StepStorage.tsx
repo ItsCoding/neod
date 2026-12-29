@@ -3,6 +3,8 @@ import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, Select, Switch } from "@/components/ui/fields";
+import { PlaceField } from "@/features/docker/data/PlaceField";
+import { useDataPlaces } from "@/features/docker/data/queries";
 import { formatSize } from "@/features/docker/format";
 import { FolderSheet } from "./FolderSheet";
 import { folderPath, joinPath, localOf, setFolder, splitPath } from "./state";
@@ -96,6 +98,7 @@ function FolderChoice({
 export function StepStorage(props: StepProps) {
 	const { ctx, state, update } = props;
 	const volumes = volumesOf(ctx.app.folders);
+	const choice = useDataPlaces().length > 0;
 	const inFolders = volumes.filter(
 		(f) => folderPath(state, ctx.context.locations, f) !== null,
 	);
@@ -111,10 +114,20 @@ export function StepStorage(props: StepProps) {
 						<div>
 							<h3>App data</h3>
 							<p className="muted">
-								Docker volumes, managed by neod. Nothing to choose.
+								Docker volumes, managed by neod.
+								{choice ? "" : " Nothing to choose."}
 							</p>
 						</div>
 						<Badge>automatic</Badge>
+					</div>
+				) : null}
+				{choice && inVolumes.length > 0 ? (
+					<div className="sto-cell">
+						<PlaceField
+							id="install-data-place"
+							value={state.dataPlace}
+							onChange={(dataPlace) => update((s) => ({ ...s, dataPlace }))}
+						/>
 					</div>
 				) : null}
 				{inVolumes.map((folder) => (

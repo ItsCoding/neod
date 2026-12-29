@@ -28,7 +28,13 @@ import os from "node:os";
 import { basename, dirname, join } from "node:path/posix";
 import { Readable } from "node:stream";
 import { createContext, Script } from "node:vm";
-import { type ByteRange, FsError, type HelperRequest } from "./protocol.js";
+import {
+	type ByteRange,
+	type DiskFence,
+	FsError,
+	type HelperRequest,
+	pathsOf,
+} from "./protocol.js";
 import { GLOB_MAX_CHARS, globToRegExp } from "./search.js";
 import {
 	DirChain,
@@ -181,6 +187,8 @@ export interface OpsOptions {
 	accountFiles?: { passwd: string; group: string };
 	/** The device `count` takes an entry to be on; tests replace it, as they cannot mount. */
 	deviceOf?: (st: { dev: bigint; ino: bigint }) => bigint;
+	/** Whether a data disk is mounted at its place; tests replace it, for the same reason. */
+	diskMounted?: (path: string) => Promise<boolean>;
 }
 
 /**
@@ -494,17 +502,6 @@ function buildOps(options: OpsOptions): Ops {
 	const allow = options.allow;
 	const split = options.split ?? [];
 	const stuckMs = options.stuckMs ?? STUCK_MS;
-	/** The paths a request names. */
-	const namedPaths = (request: HelperRequest): string[] =>
-		request.op === "home"
-			? []
-			: request.op === "resolve"
-				? request.paths
-				: request.op === "rename" || request.op === "copy"
-					? [request.from, request.to]
-					: request.op === "upload" || request.op === "archive"
-						? [request.dir]
-						: [request.path];
 	const walked = (path: string, avoid: readonly string[], ms?: number) =>
 		walk(path, {
 			disk: real,
@@ -534,7 +531,7 @@ function buildOps(options: OpsOptions): Ops {
 			request.op === "upload"
 				? [join(checkPath(request.dir), checkName(request.name))]
 				: [];
-		for (const value of [...namedPaths(request), ...over]) {
+		for (const value of [...pathsOf(request), ...over]) {
 			const path = checkPath(value);
 			if (avoid.some((folder) => isIn(folder, path))) throw unanswered();
 			if (walks.includes(request.op) && avoid.some((f) => isIn(path, f))) {
@@ -547,9 +544,98 @@ function buildOps(options: OpsOptions): Ops {
 			if (end.type === "avoided" || end.type === "silent") throw unanswered();
 		}
 	}
+	/**
+	 * The rules of the data disks (`DiskFences`), asked before anything follows a link. Answers what a walk from the request's
+	 * folder leaves out, as paths below it.
+	 */
+	async function heedDisks(
+		request: HelperRequest,
+		disks: readonly DiskFence[],
+	): Promise<string[]> {
+		if (request.op === "home" || request.op === "resolve") return [];
+		const own = disks.flatMap((disk) => disk.own);
+		const leftOut = new Set<string>();
+		// these act on a link itself, so only the folders on the way are followed
+		const itself = [
+			"stat",
+			"info",
+			"create",
+			"remove",
+			"rename",
+			"copy",
+		].includes(request.op);
+		const named = pathsOf(request).map(checkPath);
+		const looked =
+			request.op === "upload"
+				? // an upload over a link replaces what the link points at
+					[...named, join(checkPath(request.dir), checkName(request.name))]
+				: request.op === "extract"
+					? [...named, dirname(checkPath(request.path))]
+					: named;
+		for (const path of looked) {
+			const end = await walked(
+				itself ? dirname(path) : path,
+				request.avoid ?? [],
+				stuckMs,
+			);
+			const leads = itself ? join(end.real, basename(path)) : end.real;
+			const from = disks.find((disk) => isIn(disk.path, path));
+			const to = disks.find((disk) => isIn(disk.path, leads));
+			for (const disk of [from, to]) {
+				if (!disk) continue;
+				if (disk.away !== null) throw new FsError("IO", disk.away);
+				if (!(await diskMounted(disk.path)))
+					throw new FsError("IO", "The disk is not connected");
+			}
+			if (from && from !== to)
+				throw new FsError(
+					"INVALID",
+					"That link leads off the disk, so neod does not follow it",
+				);
+			const ends =
+				request.op === "archive" && Array.isArray(request.names)
+					? [
+							leads,
+							...request.names.map((name) => join(leads, checkName(name))),
+						]
+					: [leads];
+			for (const at of ends) {
+				if (own.some((entry) => isIn(entry, at)))
+					throw new FsError(
+						"PERMISSION",
+						"neod keeps its own things there (the data of apps and machines, Drop's files), so Files does not open it",
+					);
+				const inside = own.filter((entry) => isIn(at, entry));
+				if (inside.length === 0) continue;
+				if (
+					["remove", "rename", "copy"].includes(request.op) ||
+					(request.op === "archive" && at !== leads)
+				)
+					throw new FsError(
+						"INVALID",
+						"neod keeps its own things in this folder. Choose what is inside it instead.",
+					);
+				for (const entry of inside)
+					leftOut.add(entry.slice(at === "/" ? 1 : at.length + 1));
+			}
+		}
+		return [...leftOut];
+	}
+	/** Something is mounted at the place of a data disk. The mock host mounts nothing. */
+	const diskMounted =
+		options.diskMounted ??
+		(root === undefined
+			? async (path: string) => {
+					const [here, above] = await Promise.all([
+						lstat(path),
+						lstat(dirname(path)),
+					]).catch(() => [null, null]);
+					return here !== null && above !== null && here.dev !== above.dev;
+				}
+			: async () => true);
 	/** Refuses a request that names a path outside the served folders (the path checks come first). */
 	const confine = (request: HelperRequest) => {
-		for (const value of namedPaths(request)) {
+		for (const value of pathsOf(request)) {
 			const path = checkPath(value);
 			if (!allow?.some((r) => path === r || path.startsWith(`${r}/`))) {
 				throw new FsError("INVALID", "That place is not served here");
@@ -1670,6 +1756,7 @@ function buildOps(options: OpsOptions): Ops {
 	async function extract(
 		request: Extract<HelperRequest, { op: "extract" }>,
 		body: Body,
+		leftOut: readonly string[],
 	): Promise<Reply> {
 		const path = checkPath(request.path);
 		if (!/\.zip$/i.test(path)) {
@@ -1735,6 +1822,18 @@ function buildOps(options: OpsOptions): Ops {
 			).catch((error) => {
 				throw toFsError(error);
 			});
+
+			const goesTo = (name: string) =>
+				request.target === "folder" ? `${folderName}/${name}` : name;
+			if (
+				entries.some(({ name }) =>
+					leftOut.some((own) => isIn(own, goesTo(name))),
+				)
+			)
+				throw new FsError(
+					"INVALID",
+					"This zip has a folder with the name of the one neod keeps its own things in on this disk. Unpack it into a new folder.",
+				);
 
 			// Where the entries go.
 			const baseRef = await openRoot(real(base));
@@ -2070,6 +2169,7 @@ function buildOps(options: OpsOptions): Ops {
 
 	async function tree(
 		request: Extract<HelperRequest, { op: "tree" }>,
+		leftOut: readonly string[],
 	): Promise<Reply> {
 		const path = checkPath(request.path);
 		const maxDepth = inRange(request.maxDepth, 1, TREE_DEPTH_MAX);
@@ -2123,7 +2223,8 @@ function buildOps(options: OpsOptions): Ops {
 					if (
 						type === "dir" &&
 						segments.length < maxDepth &&
-						st.dev === rootDev
+						st.dev === rootDev &&
+						!leftOut.includes(entry.path)
 					) {
 						queue.push(segments);
 					}
@@ -2183,6 +2284,7 @@ function buildOps(options: OpsOptions): Ops {
 
 	async function count(
 		request: Extract<HelperRequest, { op: "count" }>,
+		leftOut: readonly string[],
 	): Promise<Reply> {
 		const path = checkPath(request.path);
 		const limit = inRange(request.maxEntries, 1, COUNT_ENTRIES_MAX);
@@ -2228,6 +2330,8 @@ function buildOps(options: OpsOptions): Ops {
 						total.folders += 1;
 						// A mount point is counted and not entered.
 						if (deviceOf(st) !== device) continue;
+						if (leftOut.length > 0 && leftOut.includes(textOf([...here, name])))
+							continue;
 						// The walk holds one open folder per level, so the depth has a limit, as for a zip and a search.
 						if (here.length + 1 >= ARCHIVE_DEPTH_MAX) complete = false;
 						else queue.push([...here, name]);
@@ -2284,6 +2388,7 @@ function buildOps(options: OpsOptions): Ops {
 
 	async function grep(
 		request: Extract<HelperRequest, { op: "grep" }>,
+		leftOut: readonly string[],
 	): Promise<Reply> {
 		const path = checkPath(request.path);
 		const pattern = request.pattern;
@@ -2317,7 +2422,7 @@ function buildOps(options: OpsOptions): Ops {
 		if (!Array.isArray(request.skip) || request.skip.length > GREP_SKIP_MAX) {
 			throw new FsError("INVALID", "That is not a valid list of paths to skip");
 		}
-		const skip = new Set(request.skip.map(checkRelative));
+		const skip = new Set([...request.skip.map(checkRelative), ...leftOut]);
 		const skipEnv = request.skipEnv === true;
 		let script: Script | null = null;
 		let sandbox: { pattern: string; text: string; max: number } | null = null;
@@ -2601,10 +2706,13 @@ function buildOps(options: OpsOptions): Ops {
 					throw new FsError("INVALID", "That place is not served here");
 				if (allow !== undefined) confine(request);
 				if (request.avoid?.length) await steerClear(request, request.avoid);
+				const leftOut = request.disks?.length
+					? await heedDisks(request, request.disks)
+					: [];
 				if (allow !== undefined) await confineReal(request);
 				if (
 					options.groupWrite &&
-					namedPaths(request).some((p) =>
+					pathsOf(request).some((p) =>
 						options.groupWrite?.some((r) => p === r || p.startsWith(`${r}/`)),
 					)
 				) {
@@ -2661,19 +2769,19 @@ function buildOps(options: OpsOptions): Ops {
 					case "copy":
 						return await copy(request, body);
 					case "extract":
-						return await extract(request, body);
+						return await extract(request, body, leftOut);
 					case "archive":
 						return await archive(request);
 					case "tree":
-						return await tree(request);
+						return await tree(request, leftOut);
 					case "grep":
-						return await grep(request);
+						return await grep(request, leftOut);
 					case "info":
 						return await info(checkPath(request.path), request.avoid);
 					case "statfs":
 						return await fsStats(checkPath(request.path));
 					case "count":
-						return await count(request);
+						return await count(request, leftOut);
 					default:
 						throw new FsError("INVALID", "Unknown operation");
 				}

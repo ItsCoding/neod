@@ -72,6 +72,8 @@ export type StackApplyInput = {
 	} | null;
 	/** An action on one service (`up`, `restart`, ...). */
 	service: string | null;
+	/** `up` after Docker lost its layers: every container is made again, its image fetched. `stopped`: made, not started. */
+	recreate?: "started" | "stopped";
 	/** For a stack on another box: the files it writes there, the hash of what it was checked with, and its LAN port. */
 	files?: { path: "compose.yaml"; text: string }[];
 	modelHash?: string;

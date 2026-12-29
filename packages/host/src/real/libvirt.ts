@@ -1,6 +1,12 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { DisplayName, NeoError, type Preset } from "@neo/shared";
+import {
+	DisplayName,
+	isVmDiskPool,
+	NeoError,
+	type Preset,
+	vmPoolDir,
+} from "@neo/shared";
 import { XMLParser } from "fast-xml-parser";
 import { execFileResult, spawnStream } from "../exec.js";
 import { createBackup } from "../libvirt/backup.js";
@@ -11,6 +17,7 @@ import {
 } from "../libvirt/backup-layer.js";
 import { createBackupSnapshot } from "../libvirt/backup-snapshot.js";
 import { createConsole } from "../libvirt/console.js";
+import { diskFactsOf } from "../libvirt/disk-facts.js";
 import { createDomains, domainRef, toDetail } from "../libvirt/domains.js";
 import { createEventStream, type EventStream } from "../libvirt/events.js";
 import { flushFileSystem } from "../libvirt/flush.js";
@@ -29,7 +36,7 @@ import {
 	parseProcRoute,
 } from "../libvirt/host-facts.js";
 import { headOf } from "../libvirt/image-guard.js";
-import { POOL_DIRS, parseDomainXml } from "../libvirt/parse.js";
+import { parseDomainXml } from "../libvirt/parse.js";
 import { createSafetySnapshot } from "../libvirt/safety-snapshot.js";
 import { snapshotSupport } from "../libvirt/snapshot-support.js";
 import { createSnapshots } from "../libvirt/snapshots.js";
@@ -442,10 +449,10 @@ export function createRealVm(
 		...snapshotMethods,
 		...createSafetySnapshot(virsh, domains),
 		...createBackupSnapshot(virsh, domains, {
-			readHead: (volume) =>
+			readHead: (pool, volume) =>
 				headOf(
 					{ readVolume: storage.readVolume },
-					"neo-vms",
+					pool,
 					volume,
 					LAYER_HEAD_BYTES,
 				),
@@ -464,10 +471,12 @@ export function createRealVm(
 		firmwareHolders: (who) => firmwareHoldersOf(api, who),
 
 		async flushPool(pool, opts) {
-			if (pool !== "neo-vms")
+			if (!isVmDiskPool(pool))
 				throw new NeoError("INVALID", "Only the machine storage is flushed");
-			await flushFileSystem(POOL_DIRS[pool], opts.waitMs, { exec });
+			await flushFileSystem(vmPoolDir(pool), opts.waitMs, { exec });
 		},
+
+		diskFacts: (name, target) => diskFactsOf(virsh, name, target),
 	};
 	return api;
 }

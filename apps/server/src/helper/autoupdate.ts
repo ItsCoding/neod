@@ -184,7 +184,13 @@ export function createAutoUpdateModule(deps: AutoUpdateDeps): OpsModule & {
 					throw refuse("The bundle folder could not be made");
 				}
 				try {
-					await tar(join(dir, "etc.tar.gz"), ["etc"]);
+					// Not the keys of the data disks: a copy of them would outlive the disk, and an older one unpacked over /etc would put
+					// a key in place that opens nothing. Without /etc their recovery keys open them.
+					await tar(join(dir, "etc.tar.gz"), [
+						"--anchored",
+						"--exclude=etc/neo/disk-keys",
+						"etc",
+					]);
 					const sources: string[] = [];
 					for (const member of [
 						"etc/apt/sources.list",
