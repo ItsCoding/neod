@@ -27,6 +27,7 @@ const GROUPS = {
 	"apps-kill": ["./apps.mjs", "appsKill"],
 	drop: ["./drop.mjs", "drop"],
 	"drop-enc": ["./drop.mjs", "dropEnc"],
+	swap: ["./drop.mjs", "swap"],
 	machines: ["./machines.mjs", "machines"],
 	"machines-enc": ["./machines.mjs", "machinesEnc"],
 	"machines-cut": ["./machines.mjs", "machinesCut"],
