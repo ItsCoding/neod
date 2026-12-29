@@ -56,6 +56,8 @@ export function locked(group) {
 			);
 			vm.sh(
 				`export DEBIAN_FRONTEND=noninteractive
+# a server of its own wants units of the volume while the system is locked, and the installer refuses that
+apt-get purge -y -qq nfs-kernel-server >/dev/null
 apt-get install -y -qq cryptsetup-bin rsync >/dev/null
 d=/dev/${vm.dev("state")}
 echo 'type=linux' | sfdisk -q --label gpt "$d"; udevadm settle

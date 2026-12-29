@@ -90,7 +90,8 @@ export function fixtures(vm, group) {
 	vm.sh(`docker run -d --name byhand --restart unless-stopped -v /unnamed busybox:1.37 sleep 86400 >/dev/null
 docker exec byhand sh -c 'echo byhand >/unnamed/file; echo layer >/layer'
 docker run -d --name shaky --restart always busybox:1.37 sh -c 'sleep 2; exit 1' >/dev/null`);
-	group?.note(vm.sh(buildOn("image"), { timeoutS: 600 }));
+	const said = vm.sh(buildOn("image"), { timeoutS: 600 });
+	group?.note(said);
 	// an image keeps no attribute of a user's own; the layer of a container does
 	vm.sh(`docker run -d --name attrs --restart unless-stopped proof/image sleep 86400 >/dev/null
 docker exec attrs setfattr -n user.proof -v yes /w/stays`);
