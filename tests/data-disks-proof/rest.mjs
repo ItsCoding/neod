@@ -294,11 +294,9 @@ volumes: { many: {} }
 		{ needs: ["R0"] },
 	);
 
-	group.case(
-		"A14",
-		"an app deleted with its data kept on the disk, and made again under its name on the system disk",
-		() => {
-			const compose = (more) => `services:
+	/** `moved`: the first app began on the system disk, so its old volume `shop_data` is still there too, on the list of old copies. */
+	const again = (moved) => () => {
+		const compose = (more) => `services:
   shop:
     image: busybox:1.37
     restart: always
@@ -309,101 +307,137 @@ volumes:
   data: {}
   opt: ${more}
 `;
-			const write = (word) =>
-				vm.sh(
-					`docker exec shop-shop-1 sh -c 'echo ${word} >/data/word; echo ${word} >/opt/word'`,
-				);
-			const volumes = () =>
-				vm.sh(
-					"docker volume ls -q | grep '^shop_' | while read -r v; do docker volume inspect $v --format '{{.Name}} {{json .Options}} {{json .Labels}}'; done",
-				);
-			const remove = (removeVolumes) => {
-				const { id } = vm.neod("query", "stacks.get", { name: "shop" });
-				done("stacks.delete", {
-					name: "shop",
-					id,
-					confirm: "shop",
-					removeVolumes,
-					removeProjectDir: true,
-					opId: "auto",
-				});
-			};
-			stack(vm, "shop", compose("{}"), { place: "disk1" });
-			write("first");
-			group.note(`on the disk:\n${volumes()}`);
-			remove(false);
-			const kept = volumes().split("\n");
-			group.note(`deleted, its data kept:\n${kept.join("\n")}`);
-
-			vm.sh("mkdir -p /srv/proof-opt");
-			stack(
-				vm,
-				"shop",
-				compose(
-					"{ driver_opts: { type: none, o: bind, device: /srv/proof-opt } }",
-				),
+		const write = (word) =>
+			vm.sh(
+				`docker exec shop-shop-1 sh -c 'echo ${word} >/data/word; echo ${word} >/opt/word'`,
 			);
-			write("second");
-			group.note(`made again on the system disk:\n${volumes()}`);
-			const bad = [];
-			const want = (what, is) => {
-				if (!is) bad.push(what);
-			};
-			const labels = (name) =>
-				JSON.parse(
-					vm.sh(`docker volume inspect ${name} --format '{{json .Labels}}'`),
-				) ?? {};
-			for (const key of ["data", "opt"]) {
-				const of = labels(`shop_${key}`);
-				want(
-					`shop_${key} has the labels of its app`,
-					of["com.docker.compose.project"] === "shop" &&
-						of["com.docker.compose.volume"] === key,
-				);
-			}
+		const volumes = () =>
+			vm.sh(
+				"docker volume ls -q | grep '^shop_' | while read -r v; do docker volume inspect $v --format '{{.Name}} {{json .Options}} {{json .Labels}}'; done",
+			);
+		const remove = (removeVolumes) => {
+			const { id } = vm.neod("query", "stacks.get", { name: "shop" });
+			done("stacks.delete", {
+				name: "shop",
+				id,
+				confirm: "shop",
+				removeVolumes,
+				removeProjectDir: true,
+				opId: "auto",
+			});
+		};
+		if (moved) {
+			stack(vm, "shop", compose("{}"));
+			write("oldest");
+			const { jobId } = vm.neod("mutate", "stacks.data.move", {
+				opId: "auto",
+				name: "shop",
+				to: "disk1",
+				stop: true,
+			});
+			const job = vm.neod("job", jobId);
+			assert.equal(job.state, "succeeded", said(job));
+		} else stack(vm, "shop", compose("{}"), { place: "disk1" });
+		write("first");
+		group.note(`on the disk:\n${volumes()}`);
+		remove(false);
+		const kept = volumes()
+			.split("\n")
+			.filter((line) => line.includes(PLACE));
+		assert.equal(kept.length, 2, "both volumes on the disk are kept");
+		group.note(`deleted, its data kept:\n${kept.join("\n")}`);
+
+		vm.sh("mkdir -p /srv/proof-opt");
+		stack(
+			vm,
+			"shop",
+			// a volume that is there already keeps the options it was made with
+			compose(
+				moved
+					? "{}"
+					: "{ driver_opts: { type: none, o: bind, device: /srv/proof-opt } }",
+			),
+		);
+		group.note(
+			`what the new app found: ${vm.sh("docker exec shop-shop-1 sh -c 'cat /data/word /opt/word 2>/dev/null || true'").replaceAll("\n", " ") || "nothing"}`,
+		);
+		write("second");
+		group.note(`made again on the system disk:\n${volumes()}`);
+		const bad = [];
+		const want = (what, is) => {
+			if (!is) bad.push(what);
+		};
+		const labels = (name) =>
+			JSON.parse(
+				vm.sh(`docker volume inspect ${name} --format '{{json .Labels}}'`),
+			) ?? {};
+		for (const key of ["data", "opt"]) {
+			const of = labels(`shop_${key}`);
+			want(
+				`shop_${key} has the labels of its app`,
+				of["com.docker.compose.project"] === "shop" &&
+					of["com.docker.compose.volume"] === key,
+			);
+		}
+		if (!moved)
 			want(
 				"driver_opts of the owner's file count",
 				vm.sh("cat /srv/proof-opt/word 2>/dev/null || true") === "second",
 			);
-			const seen = vm.neod("query", "docker.volumes.list");
-			for (const name of ["shop_data", "shop_opt"])
-				want(
-					`neod counts ${name} to the app`,
-					seen.find((v) => v.name === name)?.stack === "shop",
-				);
-			const items = vm.neod("query", "backups.items.list");
-			const item = items.find((o) => o.kind === "stack" && o.name === "shop");
-			want("the app is in the list of backups", item);
-			if (item) {
-				done("backups.items.runNow", { id: item.id });
-				const points = vm.neod("query", "backups.items.points", {
-					id: item.id,
-				});
-				const [point] = points;
-				group.note(`in the backup: ${JSON.stringify(point?.volumes)}`);
-				want(
-					"shop_data is in the backup",
-					point?.volumes?.some((v) => v.endsWith("shop_data") || v === "data"),
-				);
-			}
-			for (const line of kept) {
-				const name = line.split(" ")[0];
-				want(`${name} is still there`, volumes().includes(`${name} `));
-			}
-			remove(true);
-			const after = volumes();
-			group.note(`deleted with its volumes:\n${after}`);
-			for (const name of ["shop_data", "shop_opt"])
-				want(
-					`${name} went with the app`,
-					!after.split("\n").some((l) => l.startsWith(`${name} `)),
-				);
+		const seen = vm.neod("query", "docker.volumes.list");
+		for (const name of ["shop_data", "shop_opt"])
 			want(
-				"the kept data of the first app is whole",
-				vm.sh(`cat ${PLACE}/neod/apps/shop*/*/word | sort -u`) === "first",
+				`neod counts ${name} to the app`,
+				seen.find((v) => v.name === name)?.stack === "shop",
 			);
-			assert.deepEqual(bad, [], `not so: ${bad.join("; ")}`);
-		},
+		const items = vm.neod("query", "backups.items.list");
+		const item = items.find((o) => o.kind === "stack" && o.name === "shop");
+		want("the app is in the list of backups", item);
+		if (item) {
+			done("backups.items.runNow", { id: item.id });
+			const points = vm.neod("query", "backups.items.points", {
+				id: item.id,
+			});
+			const [point] = points;
+			group.note(`in the backup: ${JSON.stringify(point?.volumes)}`);
+			for (const key of ["data", "opt"])
+				want(
+					`shop_${key} is in the backup`,
+					point?.volumes?.some((v) => v === `shop_${key}` || v === key),
+				);
+		}
+		for (const line of kept) {
+			const name = line.split(" ")[0];
+			want(`${name} is still there`, volumes().includes(`${name} `));
+		}
+		remove(true);
+		const after = volumes();
+		group.note(`deleted with its volumes:\n${after}`);
+		for (const name of ["shop_data", "shop_opt"])
+			want(
+				`${name} went with the app`,
+				!after.split("\n").some((l) => l.startsWith(`${name} `)),
+			);
+		want(
+			"the kept data of the first app is whole",
+			vm.sh(`cat ${PLACE}/neod/apps/shop*/*/word | sort -u`) === "first",
+		);
+		// room for the other form
+		for (const line of kept)
+			vm.sh(`docker volume rm ${line.split(" ")[0]} >/dev/null`);
+		vm.sh(`rm -rf ${PLACE}/neod/apps/shop* /srv/proof-opt`);
+		assert.deepEqual(bad, [], `not so: ${bad.join("; ")}`);
+	};
+	group.case(
+		"A14",
+		"an app deleted with its data kept on the disk, and made again under its name on the system disk",
+		again(false),
+		{ needs: ["R0"] },
+	);
+	group.case(
+		"A14b",
+		"the same when its volume from before the move to the disk is still there",
+		again(true),
 		{ needs: ["R0"] },
 	);
 

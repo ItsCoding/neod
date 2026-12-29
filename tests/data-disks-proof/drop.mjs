@@ -2,8 +2,16 @@
 // go of a disk that leaves, or that disk cannot be connected again.
 
 import assert from "node:assert/strict";
-import { boot, listed, machine, setUp, waitState } from "./apps-kit.mjs";
-import { pause } from "./vm.mjs";
+import {
+	boot,
+	listed,
+	machine,
+	setUp,
+	stack,
+	waitDocker,
+	waitState,
+} from "./apps-kit.mjs";
+import { disk, pause } from "./vm.mjs";
 
 const PLACE = "/srv/disks/disk1";
 const MIB = 1024 * 1024;
@@ -28,9 +36,10 @@ function cases(group, image) {
 				id: vm.neod("query", "drop.items.list", {}).items[0].id,
 			});
 			setUp(vm, "one", "Data one");
-			assert.equal(waitState(vm, "ready").encrypted, image === "encrypted");
+			const { diskId, encrypted } = waitState(vm, "ready");
+			assert.equal(encrypted, image === "encrypted");
 			const change = {
-				target: { kind: "disk", disk: "disk1" },
+				target: { kind: "disk", disk: "disk1", diskId },
 				quotaBytes: 1024 * MIB,
 			};
 			if (image === "plain") {
@@ -106,3 +115,136 @@ function cases(group, image) {
 }
 export const drop = (group) => cases(group, "plain");
 export const dropEnc = (group) => cases(group, "encrypted");
+
+/** P4 and P5: another disk gets the place of the one Drop and an app have their data on, and the first one comes back. */
+export function swap(group) {
+	const other = { id: "two", file: disk("swap-two", { gib: 2 }) };
+	const { vm, data } = machine(group, "swap", "plain", {
+		gib: 4,
+		extra: [other],
+	});
+	let first = "";
+	const runs = () =>
+		vm.sh(
+			"docker inspect own-own-1 --format '{{.State.Running}}' 2>/dev/null || echo gone",
+		);
+	const start = () => {
+		const r = vm.neodTry("mutate", "stacks.action", {
+			name: "own",
+			action: "up",
+			opId: "auto",
+		});
+		return r.answer?.jobId ? vm.neod("job", r.answer.jobId) : r;
+	};
+	const all = () => vm.sh(`cd ${PLACE}; find . -xdev -type f | sort`);
+
+	group.case(
+		"P4",
+		"another disk is set up at the place of the first: neither the app nor Drop goes on it",
+		() => {
+			boot(vm);
+			waitDocker(vm);
+			vm.sh(
+				"install -m 0644 /root/release/neo/install/polkit/51-neo-gateway.rules /etc/polkit-1/rules.d/; systemctl restart polkit",
+			);
+			setUp(vm, "one", "Data one");
+			const { diskId } = waitState(vm, "ready");
+			vm.neod("mutate", "drop.settings.set", {
+				target: { kind: "disk", disk: "disk1", diskId },
+				quotaBytes: 1024 * MIB,
+				acceptPlain: true,
+			});
+			first = vm.neod("drop-put", "first.bin", String(5 * MIB));
+			stack(
+				vm,
+				"own",
+				`services:
+  own:
+    image: busybox:1.37
+    restart: always
+    command: sh -c "echo started >>/data/starts; exec sleep 86400"
+    stop_grace_period: 1s
+    volumes: ["data:/data"]
+volumes: { data: {} }
+`,
+				{ place: "disk1" },
+			);
+			vm.sh("docker exec own-own-1 sh -c 'echo mine >/data/mine; sync'");
+			vm.unplug("one");
+			waitState(vm, "missing");
+			const forget = () =>
+				vm.ssh("sudo neo disks forget disk1 --yes 2>&1", { ok: true });
+			const refused = forget();
+			group.note(`forget while the app is there: ${refused.out}`);
+			assert.notEqual(refused.code, 0);
+			// not by neod: for neod it is an app that shall run and waits for its disk
+			vm.sh("docker stop own-own-1");
+			const gone = forget();
+			group.note(`forget: ${gone.out}`);
+			assert.equal(gone.code, 0);
+			const job = setUp(vm, "two", "Data two");
+			assert.equal(job.slot, "disk1", "it got the same place");
+			waitState(vm, "ready");
+			const before = all();
+			pause(60_000);
+			group.note(`the app: ${runs()}; Start: ${JSON.stringify(start())}`);
+			const put = vm.neodTry("drop-put", "second.bin", String(MIB));
+			group.note(`an upload: ${JSON.stringify(put).slice(0, 400)}`);
+			vm.reboot();
+			vm.waitNeod();
+			waitDocker(vm);
+			waitState(vm, "ready");
+			pause(60_000);
+			group.note(
+				`after a restart, the app: ${runs()}; Start: ${JSON.stringify(start())}`,
+			);
+			group.note(`on the other disk: ${all().replaceAll("\n", " ")}`);
+			assert.notEqual(runs(), "true");
+			assert(put.error);
+			assert.equal(all(), before, "nothing new on the other disk");
+		},
+	);
+	group.case(
+		"P5",
+		"the first disk is back at its place: the app and, once it is chosen, Drop go on with their data",
+		() => {
+			vm.neod("mutate", "disk.data.stop", { slot: "disk1" });
+			waitState(vm, "stopped");
+			vm.ssh("sudo neo disks forget disk1 --yes", { ok: true });
+			vm.unplug("two");
+			vm.plug(data);
+			const part = `/dev/${vm.dev("one")}1`;
+			let job = vm.neod("keep", vm.dev("one"), part, "Data one");
+			if (job.state !== "succeeded") {
+				group.note(`without taking over: ${job.message}`);
+				job = vm.neod("keep", vm.dev("one"), part, "Data one", "takeOver");
+			}
+			assert.equal(job.state, "succeeded", JSON.stringify(job));
+			assert.equal(job.slot, "disk1");
+			waitState(vm, "ready");
+			pause(60_000);
+			group.note(`the app: ${runs()}`);
+			if (runs() !== "true") group.note(`Start: ${JSON.stringify(start())}`);
+			group.note(all());
+			assert.equal(vm.sh("docker exec own-own-1 cat /data/mine"), "mine");
+			// forgotten and connected again it is a new disk for neod, with an id of its own: Drop takes it when it is chosen
+			const get = vm.neodTry("drop-get", "first.bin");
+			group.note(
+				`Drop: ${JSON.stringify(get).slice(0, 400)}\n${JSON.stringify(vm.neodTry("query", "drop.settings.get")).slice(0, 1500)}`,
+			);
+			if (get.answer !== first) {
+				vm.neod("mutate", "drop.settings.set", {
+					target: {
+						kind: "disk",
+						disk: "disk1",
+						diskId: waitState(vm, "ready").diskId,
+					},
+					quotaBytes: 1024 * MIB,
+					acceptPlain: true,
+				});
+				assert.equal(vm.neod("drop-get", "first.bin"), first);
+			}
+		},
+		{ needs: ["P4"] },
+	);
+}

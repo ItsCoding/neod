@@ -1,7 +1,11 @@
 # Move the system to a new disk
 
-**Not used on a real computer yet:** this tool has been run in virtual machines only. Do not use it on a computer you depend on until its
-proof (`install/tools/system-move/MUST-PROVE.md`) has passed.
+**What is proven, and what is not.** In virtual machines (Debian 13, UEFI) the whole move runs, plain and encrypted: the copy, the
+cut-over, the first start, a locked start with the unlock page, `finish`, the way back, and a power cut in the cut-over, in the first start
+and in `finish`. `install/tools/system-move/MUST-PROVE.md` says for every point whether it passed, when, and what was not run again since the
+tool was changed. **Not proven: any real computer.** Nobody has seen yet how a real firmware takes the new boot entry, how long the copy takes on real
+disks, or how a real network card behaves in the unlock environment. So have a fresh backup that is on neither of the two disks, a
+keyboard and a screen at the server for the first start, and a day on which it may be off. The old disk stays the way back.
 
 This is the runbook for moving a running neod host to a new internal disk, and, in the same move, encrypting the whole system. It is for
 the owner at the machine. Follow it in order. At every stop it says what you should see, what to do when it goes wrong, and how to go back.
@@ -166,7 +170,41 @@ The checks that will stop you, and what to do:
 | `the swap ... in /etc/fstab is not a file` | Use a swap file instead of a swap partition. |
 | `/etc/default/grub has a resume= setting` | Remove it. Hibernation does not move. |
 | `smartctl does not report health PASSED` | Do not use that disk. |
-| `the new disk ... holds data` | It is not empty. Check you named the right disk. Nothing will be written to it. |
+| `the new disk ... holds data` | It is not empty. Check you named the right disk. Nothing will be written to it. If it is the right one, empty it first: the steps are below. |
+| `/etc/fstab has lines for the new disk` | It is in use here. Empty it first: the steps are below. |
+| `/etc/fstab has lines for a disk that is not here` | Without `nofail` this server and the new system both stop in emergency mode at their next start. Take the line out: steps 3 and 4 below. |
+
+### Empty the new disk
+
+Only when the new disk was in use until now. **This deletes everything on it.** What you still need has to be somewhere else first, and in a
+backup: disks of machines (neod: the machine, Disks, move to the system disk), files, a Docker folder. The steps are for a disk that is mounted
+at `/mnt/ssd`; use your own names. Do them in this order: a disk that was emptied while its line is still in `/etc/fstab` keeps the server
+from starting.
+
+1. Find the disk **by its serial number**, and write the number down:
+   `lsblk -o NAME,SIZE,SERIAL,FSTYPE,UUID,MOUNTPOINTS`
+2. Unmount it: `sudo umount /mnt/ssd`. When it is busy, something still uses it (`sudo fuser -vm /mnt/ssd`).
+3. Take its line out of `/etc/fstab`, with a copy of the file first. The second command puts a `#` in front of the line, the third shows it:
+
+   ```
+   sudo cp /etc/fstab /etc/fstab.before-the-move
+   sudo sed -i '\#[[:space:]]/mnt/ssd[[:space:]]#s/^/# /' /etc/fstab
+   grep /mnt/ssd /etc/fstab
+   ```
+4. `sudo systemctl daemon-reload`, then restart once: `sudo reboot`. The server has to come up without the disk **before** you empty it. If it
+   does not, the disk is still whole and the line can go back.
+5. Look again which device has your serial number, its name may have changed: `lsblk -o NAME,SERIAL,MOUNTPOINTS`. Nothing of it may be
+   mounted. Then empty it, each partition first and the disk last (here `/dev/sdb` with one partition):
+
+   ```
+   sudo wipefs --all /dev/sdb1
+   sudo wipefs --all /dev/sdb
+   lsblk -f /dev/sdb
+   ```
+
+   The last command shows the disk alone, with no partition and no file system. `check` is content with it now.
+
+"Format" in neod's Disk app does not help here: it makes a new file system, and the disk is not empty again.
 
 **Go for G1 when:** `check` reports no problems (a note that the backups are not fresh enough yet is fine now, not at G3), the day is fixed,
 and you have the Tailscale key and a place for the recovery key.

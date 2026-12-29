@@ -951,11 +951,13 @@ debugfs -w -f journal ${own(disk)}`,
 
 			await helper().call("datadisk.stop", slotArg("disk5"));
 			expect(mountedAt("disk5")).toBe("");
-			expect(sh(`systemctl is-enabled ${unitName("disk5")}`).trim()).toBe(
-				"enabled",
-			);
+			// it stays off over a restart of the host, until it is used again
+			const enabled = () =>
+				sh(`systemctl is-enabled ${unitName("disk5")} || true`).trim();
+			expect(enabled()).toBe("disabled");
 			await helper().call("datadisk.start", slotArg("disk5"));
 			expect(mountedAt("disk5")).toBe(disk.dev);
+			expect(enabled()).toBe("enabled");
 
 			for (const folder of ["apps", "drop"] as const)
 				await helper().call("datadisk.folder", {

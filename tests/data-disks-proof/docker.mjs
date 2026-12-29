@@ -559,8 +559,12 @@ function cuts(group, id, to, points) {
 					`! ls -d ${SYSTEM}.neo-part ${SYSTEM}.neo-gone ${ON_DISK}/containerd.neo-part ${ON_DISK}/containerd.neo-gone 2>/dev/null | grep .`,
 					120,
 				);
-				// and it can be moved from here
+				// and it can be moved from here, also with the empty folder that a cut right after the exchange of the names leaves (or not)
 				if (now.place !== to) {
+					if (what === "the copy is in place")
+						group.note(
+							`${vm.sh(`if [ -d ${SYSTEM}.neo-new ]; then echo "the cut left"; else mkdir -m 0700 ${SYSTEM}.neo-new; echo "made by hand:"; fi`)} an empty ${SYSTEM}.neo-new`,
+						);
 					for (const { place: at } of now.copies) removeCopy(vm, at);
 					const job = move(vm, to);
 					assert.equal(job.state, "succeeded", JSON.stringify(job));
