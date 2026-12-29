@@ -89,7 +89,7 @@ export interface NeoUpdateServiceDeps {
 
 /** What the page and Home say after an update that changed the database was undone, on a server with data disks. */
 export const CAREFUL =
-	"Until neod is up to date again, do not deploy, update or change apps with something on a data disk: the neod that runs now may not know where all their data lies. What runs now goes on.";
+	"Until neod is up to date again, do not deploy, update or change apps whose data was moved: the neod that runs now may not know where all their data lies. What runs now goes on.";
 
 /** `check` was asked again within a minute. The router makes it TOO_MANY_REQUESTS. */
 export class CheckTooSoon extends Error {

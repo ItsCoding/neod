@@ -44,7 +44,11 @@ const disk = (diskId = "a".repeat(32)) => {
 		})
 		.run();
 };
-const app = (name: string, place = "disk1") => {
+const app = (
+	name: string,
+	place = "disk1",
+	volume: string | null = `${name}_db.${place}.1`,
+) => {
 	db.insert(stack)
 		.values({
 			id: `id-${name}`,
@@ -67,7 +71,7 @@ const app = (name: string, place = "disk1") => {
 			kind: "volume",
 			key: "db",
 			place: place as "disk1",
-			volume: `${name}_db.disk1.1`,
+			volume,
 			path: null,
 			at: 1,
 		})
@@ -103,7 +107,7 @@ test("nothing is in the way without a data disk, or while nothing lies on one", 
 	machines = [];
 	disk();
 	expect(await why(oldCopy())).toBeNull();
-	app("web", "system");
+	app("web", "system", null);
 	expect(await why(oldCopy())).toBeNull();
 });
 
@@ -114,7 +118,7 @@ test("everything that an older neod does not know there is named, with what to d
 	machines = ["win11", "dev"];
 	docker = "disk1";
 	const said =
-		"The older neod does not know what lies on your data disks now, and would start apps on old data. Move this back to the system disk first: the data of immich and shop; the disks of the machines dev and win11; Docker's images";
+		"The data of immich and shop was moved and lies in new volumes now, also when it is on the system disk again. The older neod does not know them and would start these apps on old data or on none. Stay on this version while you have them. The older neod does not know what lies on your data disks. Move this back to the system disk first: the disks of the machines dev and win11; Docker's images";
 	expect(await why(oldCopy())).toBe(said);
 	// no copy, or one that is no database, knows nothing either
 	expect(await why(null)).toBe(said);
@@ -130,7 +134,7 @@ test("a copy that knows all of it is no reason to refuse; what was moved since i
 	const path = await copy();
 	expect(await why(path)).toBeNull();
 	app("immich");
-	expect(await why(path)).toMatch(/first: the data of immich$/);
+	expect(await why(path)).toMatch(/^The data of immich was moved/);
 	// nothing is left beside the copy
 	expect(readdirSync(dir).filter((f) => f.startsWith("copy.db"))).toEqual([
 		"copy.db",
@@ -142,12 +146,30 @@ test("another disk at the same place is not the one the copy knows", async () =>
 	app("shop");
 	const path = await copy();
 	disk("b".repeat(32));
-	expect(await why(path)).toMatch(/the data of shop$/);
-	// taken off the list: there is nothing to move back
+	expect(await why(path)).toMatch(/^The data of shop was moved/);
+	// taken off the list
 	db.delete(dataDisk).run();
-	expect(await why(path)).toMatch(
-		/The disk with the data of shop is off the list: set that app up again first$/,
+	expect(await why(path)).toMatch(/^The data of shop was moved/);
+});
+
+test("an app moved back to the system disk has a new volume, which the older neod does not know either", async () => {
+	app("shop", "system");
+	// also when no data disk is left
+	expect(await why(oldCopy())).toMatch(
+		/^The data of shop was moved .* would start this app on old data or on none\. Stay on this version while you have it$/,
 	);
+	const path = await copy();
+	expect(await why(path)).toBeNull();
+	db.update(stackData).set({ volume: "shop_db.system.2" }).run();
+	expect(await why(path)).toMatch(/^The data of shop was moved/);
+});
+
+test("a second move to the same disk is not the one the copy knows", async () => {
+	disk();
+	app("shop");
+	const path = await copy();
+	db.update(stackData).set({ volume: "shop_db.disk1.2" }).run();
+	expect(await why(path)).toMatch(/^The data of shop was moved/);
 });
 
 test("what cannot be told is not taken for nothing, and a move is waited for", async () => {

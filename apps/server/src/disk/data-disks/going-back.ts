@@ -1,13 +1,13 @@
 import { existsSync, rmSync } from "node:fs";
 import { DATA_SLOTS, type DataSlot } from "@neo/shared";
 import Database from "better-sqlite3";
-import { eq, ne } from "drizzle-orm";
+import { eq, isNotNull, ne, or } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import { dataDisk, stack, stackData } from "../../db/schema.js";
 import { UNSEEN_MACHINES } from "../../machines/places.js";
 
-// Before neod goes back to an older release together with the database from before the update: what lies on a data disk now, and is not
-// in that database. The older neod would start such an app on its old data (or on none), would not back up such a machine, and would not
+// Before neod goes back to an older release together with the database from before the update: what lies on a data disk now, or in a volume
+// neod made for a move, and is not in that database. A move back to the system disk makes a new volume too, so it does not undo a move here. The older neod would start such an app on its old data (or on none), would not back up such a machine, and would not
 // know where Docker's images are.
 
 export interface GoingBackDeps {
@@ -20,9 +20,13 @@ export interface GoingBackDeps {
 	moving: () => string[];
 }
 
-/** One piece of an app's data on a disk, as both databases say it. */
-const pieceKey = (r: { stackId: string; item: string; place: string }) =>
-	JSON.stringify([r.stackId, r.item, r.place]);
+/** One piece of an app's data, as both databases say it. The volume counts: a second move to the same disk makes another one. */
+const pieceKey = (r: {
+	stackId: string;
+	item: string;
+	place: string;
+	volume: string | null;
+}) => JSON.stringify([r.stackId, r.item, r.place, r.volume]);
 
 /** What a copy of the database knows: the disks by their own id, and the pieces of apps on them. A table it lacks knows nothing. */
 function knownIn(path: string | null): {
@@ -48,8 +52,10 @@ function knownIn(path: string | null): {
 				none.disks.add(`${r.slot} ${r.diskId}`);
 		if (has("stack_data"))
 			for (const r of copy
-				.prepare("select stack_id as stackId, item, place from stack_data")
-				.all() as { stackId: string; item: string; place: string }[])
+				.prepare(
+					"select stack_id as stackId, item, place, volume from stack_data",
+				)
+				.all() as Parameters<typeof pieceKey>[0][])
 				none.pieces.add(pieceKey(r));
 		return none;
 	} catch {
@@ -78,11 +84,13 @@ export async function leftBehind(
 			stackId: stackData.stackId,
 			item: stackData.item,
 			place: stackData.place,
+			volume: stackData.volume,
 			name: stack.name,
 		})
 		.from(stackData)
 		.innerJoin(stack, eq(stack.id, stackData.stackId))
-		.where(ne(stackData.place, "system"))
+		// on the system disk without a volume of its own: where the compose file has it, as every neod knows it
+		.where(or(ne(stackData.place, "system"), isNotNull(stackData.volume)))
 		.all();
 	const disks = new Map(
 		db
@@ -100,20 +108,18 @@ export async function leftBehind(
 	const knowsDisk = (slot: string) =>
 		disks.has(slot) && known.disks.has(`${slot} ${disks.get(slot)}`);
 
-	const appsOf = (there: boolean) => [
+	const apps = [
 		...new Set(
 			pieces
 				.filter(
 					(p) =>
-						disks.has(p.place) === there &&
-						(!known.pieces.has(pieceKey(p)) || !knowsDisk(p.place)),
+						!known.pieces.has(pieceKey(p)) ||
+						(p.place !== "system" && !knowsDisk(p.place)),
 				)
 				.map((p) => p.name)
 				.sort(),
 		),
 	];
-	const apps = appsOf(true);
-	const lost = appsOf(false);
 	const slots = DATA_SLOTS.filter((s) => disks.has(s) && !knowsDisk(s));
 	const found = (
 		await Promise.all(slots.map((slot) => deps.machinesOn(slot)))
@@ -123,7 +129,6 @@ export async function leftBehind(
 	const machines = [...new Set(found)].sort();
 	const docker = slots.length > 0 ? await deps.dockerPlace() : "system";
 	const what = [
-		...(apps.length > 0 ? [`the data of ${list(apps)}`] : []),
 		...(machines.length > 0
 			? [
 					`the disks of the ${machines.length === 1 ? "machine" : "machines"} ${list(machines)}`,
@@ -131,16 +136,19 @@ export async function leftBehind(
 			: []),
 		...(docker !== "system" && !knowsDisk(docker) ? ["Docker's images"] : []),
 	];
-	if (what.length === 0 && lost.length === 0) return null;
-	return [
-		"The older neod does not know what lies on your data disks now, and would start apps on old data",
-		...(what.length > 0
-			? [`Move this back to the system disk first: ${what.join("; ")}`]
-			: []),
-		...(lost.length > 0
+	const one = apps.length === 1;
+	const said = [
+		// moving it back is no way out: on the system disk it gets a new volume as well
+		...(apps.length > 0
 			? [
-					`The disk with the data of ${list(lost)} is off the list: set ${lost.length === 1 ? "that app" : "those apps"} up again first`,
+					`The data of ${list(apps)} was moved and lies in new volumes now, also when it is on the system disk again. The older neod does not know them and would start ${one ? "this app" : "these apps"} on old data or on none. Stay on this version while you have ${one ? "it" : "them"}`,
 				]
 			: []),
-	].join(". ");
+		...(what.length > 0
+			? [
+					`The older neod does not know what lies on your data disks. Move this back to the system disk first: ${what.join("; ")}`,
+				]
+			: []),
+	];
+	return said.length > 0 ? said.join(". ") : null;
 }

@@ -104,13 +104,16 @@ run wrote is in `/var/lib/neo-update/install.log` (a run finished at boot: `jour
 **Things on a data disk come back first.** An older neod that does not know data disks (v0.1.0-beta.11 and older) puts its database from
 before the update back and knows nothing of what you moved to a disk since: it would start an app on its old data or on none, would not
 back up a machine whose disk is there, and would not know where Docker's images are. So **Roll back** is refused while something is on a
-data disk that the database copy does not know. The page names it; move it back to the system disk first (**Storage** tab of the app,
-**Hardware** tab of the machine, **Docker's images** under Disk > Drives), and give Drop another place, or its files are not seen until
-neod is up to date again. The same goes for what you moved since the update to a neod that does know data disks. The command
-`sudo neo update rollback` does not look at this: do not use it while something is on a data disk.
+data disk that the database copy does not know. The page names it. Move machines (**Hardware** tab) and **Docker's images** (Disk >
+Drives) back to the system disk first, and give Drop another place, or its files are not seen until neod is up to date again.
+
+**An app whose data was moved has no way back to such a version.** Every move puts the data in a new volume, also the move back to the
+system disk, and an older neod looks in the first one: it would find an old copy or nothing. neod refuses **Roll back** while you have
+that app. The same goes for what you moved since the update to a neod that does know data disks. The command
+`sudo neo update rollback` does not look at this: do not use it while something is on a data disk or after an app's data was moved.
 
 An update that does not stay up still goes back by itself. On a server with data disks, when the new release had changed the database, the
-page and Home then say not to deploy, update or change apps with something on a data disk until neod is up to date again.
+page and Home then say not to deploy, update or change apps whose data was moved until neod is up to date again.
 
 **Roll back** on the page goes back to the release the last update left, and asks you to type the version. Going back to
 v0.1.0-beta.2 or older: first set every box and saved ssh server to one of the eight colours that release knows (see "Names and
