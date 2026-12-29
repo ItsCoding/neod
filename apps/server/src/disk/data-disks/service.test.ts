@@ -1938,6 +1938,39 @@ describe("taking a disk out of use", () => {
 		});
 	});
 
+	test("a disk that is not connected can be put aside, and one the helper refuses stays as it was", async () => {
+		let refuses = true;
+		let on = false;
+		const s = setup({
+			call: (op) =>
+				on && refuses && op === "datadisk.stop"
+					? Promise.reject(new NeoError("CONFLICT", "not now"))
+					: undefined,
+			status: (a) =>
+				on
+					? {
+							...a,
+							slots: a.slots.map((x) => ({
+								...x,
+								mounted: false,
+								ours: false,
+							})),
+						}
+					: a,
+		});
+		await done(s, await keep(s, SPARE, "Archive"));
+		on = true;
+		expect(await stateOf(s)).toBe("failed");
+		await expect(s.disks.stop("disk1")).rejects.toThrow("not now");
+		// it was not connected before either: that says nothing about the stop
+		expect(await stateOf(s)).toBe("failed");
+		refuses = false;
+		await s.disks.stop("disk1");
+		expect(await stateOf(s)).toBe("stopped");
+		await s.disks.refresh();
+		expect(dataDiskAttention(s.disks.seenNow(), new Map())).toEqual([]);
+	});
+
 	test("a stop that did not work leaves the disk as it was", async () => {
 		const s = setup({
 			call: (op) =>

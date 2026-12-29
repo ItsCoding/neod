@@ -1540,6 +1540,17 @@ describe("datadisk.start, stop and eject", () => {
 			await refused(start(r), "UNAVAILABLE", /next start of the server/);
 		});
 
+		it("can be put aside again", async () => {
+			const r = await stopped();
+			await refused(start(r), "UNAVAILABLE");
+			expect(await unit(r)).toMatchObject({ comesBack: true, mounted: false });
+			await r.call("datadisk.stop", { slot: "disk1" });
+			expect(await unit(r)).toMatchObject({ comesBack: false });
+			r.world.systemctlExit.clear();
+			await r.world.restart();
+			expect(await unit(r)).toMatchObject({ mounted: false });
+		});
+
 		it("also when its first part cannot be read any more and only its name is left", async () => {
 			const r = await stopped();
 			r.world.byUuid = [];

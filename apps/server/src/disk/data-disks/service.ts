@@ -986,7 +986,7 @@ export class DataDisks {
 	/**
 	 * Marks the disk as taken out of use before the helper is asked, so that nothing connects it again while it is being
 	 * unmounted; when the helper refuses and the disk is still connected, the mark goes back. A disk that was disconnected
-	 * before something else failed stays out of use.
+	 * before something else failed stays out of use; one that was not connected at all stays as it was.
 	 */
 	private async takingOut<T>(
 		slot: DataSlot,
@@ -997,15 +997,15 @@ export class DataDisks {
 		this.requireNotStopping(row, this.stops);
 		this.stopping.add(slot);
 		this.deps.store.update(slot, { ejected: true });
-		let asked = false;
+		let wasMounted = false;
 		try {
-			await this.requireOwnUnit(row);
+			const at = await this.requireOwnUnit(row);
 			await this.closedBy(slot);
-			asked = true;
+			wasMounted = at?.mounted === true;
 			return await work();
 		} catch (error) {
 			const gone =
-				asked &&
+				wasMounted &&
 				(await this.status().then(
 					(s) => !s.slots.find((x) => x.slot === slot)?.mounted,
 					() => false,
