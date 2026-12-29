@@ -41,6 +41,38 @@ export const DATA_DISK_MARKER = ".neod-disk";
 /** neod's own folder on a data disk. Everything outside it is the owner's. */
 export const DATA_DISK_FOLDER = "neod";
 
+/** An address with its `.`, `..` and double slashes worked out, by its text alone. */
+const plain = (path: string): string => {
+	const parts: string[] = [];
+	for (const part of path.split("/"))
+		if (part === "..") parts.pop();
+		else if (part !== "" && part !== ".") parts.push(part);
+	return `/${parts.join("/")}`;
+};
+
+/**
+ * Why an app may not have this folder of a data disk, in one sentence; null when it may, and for a path that is on none. The one
+ * rule for the compose file, for the folders added in the panel and for the App Store. A caller asks for the path as written and
+ * for where it really leads.
+ */
+export function dataDiskBindProblem(path: string): string | null {
+	const at = plain(path);
+	if (at !== DATA_DISKS_ROOT && !at.startsWith(`${DATA_DISKS_ROOT}/`))
+		return null;
+	const [slot, first] = at.slice(DATA_DISKS_ROOT.length + 1).split("/") as [
+		string,
+		string?,
+	];
+	// The whole disk has neod's folder in it, and its place is an empty folder of the system disk while the disk is away.
+	if (slot === "" || (DataSlot.safeParse(slot).success && !first))
+		return "An app can use a folder on a data disk, not the whole disk.";
+	if (!DataSlot.safeParse(slot).success)
+		return "neod has no data disk at that place.";
+	if (first === DATA_DISK_FOLDER || first === DATA_DISK_MARKER)
+		return "neod keeps its own things there on a data disk. Choose another folder of the disk.";
+	return null;
+}
+
 /** The file systems a disk with files can be kept with. neod makes ext4 when it erases one. */
 export const DATA_DISK_FS = ["ext4", "xfs"] as const;
 export const DataDiskFs = z.enum(DATA_DISK_FS);

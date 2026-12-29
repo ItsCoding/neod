@@ -150,6 +150,33 @@ describe("StackMounts.add", () => {
 		expect(readNeoMounts(h.db, idOf())[0]?.source).toBe("/srv/data");
 	});
 
+	test("a folder of a data disk is taken; the whole disk and neod's own folder on it are not", async () => {
+		await add({ source: "/srv/disks/disk1/films", target: "/films" });
+		for (const [source, why] of [
+			["/srv/disks", "not the whole disk"],
+			["/srv/disks/disk1/", "not the whole disk"],
+			["/srv/disks/disk1/films/../neod/apps/blog", "keeps its own things"],
+			["/srv/disks/disk1/.neod-disk", "keeps its own things"],
+		] as const) {
+			await expect(add({ source }), source).rejects.toThrow(why);
+			await expect(
+				mounts.update({
+					name: "blog",
+					service: "web",
+					target: "/films",
+					source,
+					newTarget: "/films",
+					readOnly: false,
+				}),
+				source,
+			).rejects.toThrow(why);
+			expect(panelSourceProblem(source), source).toContain(why);
+		}
+		expect(readNeoMounts(h.db, idOf()).map((m) => m.source)).toEqual([
+			"/srv/disks/disk1/films",
+		]);
+	});
+
 	test("a NAS folder is stored with the path the storage checked", async () => {
 		await add({ kind: "nas", source: "/mnt/neo/nas/media", target: "/media" });
 		// the fake storage keeps its shares in a temp folder; the real one answers /mnt/neo/<share>/...
