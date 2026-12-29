@@ -1398,6 +1398,8 @@ export interface ContainerSecurity {
 
 /** The shared `Container` without live stats, plus the raw labels. */
 export type ContainerRecord = Omit<Container, "cpuPercent" | "memoryBytes"> & {
+	/** Started with `--rm`: Docker removes it when it stops. */
+	autoRemove?: boolean;
 	labels: Record<string, string>;
 	/** What `docker inspect` lists under `Mounts` (binds and named volumes). Absent when the driver cannot tell. */
 	mounts?: ContainerMount[];

@@ -2,6 +2,7 @@ import {
 	DATA_SLOTS,
 	type DataDiskStatus,
 	type DataSlot,
+	DOCKER_OLD_COPY_FIRST,
 	type DockerPlace,
 	type DockerStoreCopyProgress,
 	type DockerStoreLeft,
@@ -89,6 +90,8 @@ export function createMockDockerStore(opts: {
 					"CONFLICT",
 					"There is still an older copy of Docker's images there. Delete it first.",
 				);
+			if (place === "system" && copies.has("system"))
+				throw new NeoError("CONFLICT", DOCKER_OLD_COPY_FIRST);
 			requireThere(to);
 			for (let part = 1; part <= 5; part++) {
 				await wait();

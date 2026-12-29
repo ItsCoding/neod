@@ -1191,7 +1191,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 	const driver: MockDocker = {
 		async info(): Promise<DockerInfo> {
 			return {
-				serverVersion: "28.4.0",
+				serverVersion: "29.4.0",
 				composeVersion: "2.40.1",
 				firewallBackend: "iptables",
 				rootDir: "/var/lib/docker",
