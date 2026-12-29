@@ -111,6 +111,8 @@ export interface ApplyEnv extends StepSink {
 	kill?: KillPoint;
 	/** With the action `up`: every container is made anew, and none is started. */
 	noStart?: boolean;
+	/** With the action `up`: only what `up` does before it starts anything. A container that is as it should be stays as it is. */
+	createOnly?: boolean;
 	/** Why the data disk of this Docker volume is not the one that is there now, or null: then nothing of the app starts. */
 	dataNotHere?: (volume: string) => string | null;
 	/** This is the unit of another box: only the deploy of an inline stack, and nothing that runs outside its containers. */
@@ -444,6 +446,7 @@ async function applyAction(
 					...(builds ? { builds } : {}),
 					...(closed ? { noBuild: true } : {}),
 					...(env.noStart ? { noStart: true } : {}),
+					...(env.createOnly ? { createOnly: true } : {}),
 					pull: input.recreate ? "missing" : "never",
 					build: false,
 					...(input.recreate === "started" ? { recreate: true } : {}),
