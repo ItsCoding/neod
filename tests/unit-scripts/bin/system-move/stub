@@ -189,6 +189,14 @@ lsblk)
 				for n in $names; do cat "$FX/lsblk/$n.PARTUUID" 2>/dev/null || echo; done
 			fi
 			;;
+		UUID | LABEL | PARTLABEL)
+			# the same
+			if [ "$d" = "$field" ]; then
+				cat "$FX"/lsblk/*."$field" 2>/dev/null
+			else
+				for n in $names; do cat "$FX/lsblk/$n.$field" 2>/dev/null || echo; done
+			fi
+			;;
 		*)
 			# fx/mounted-late: the disk is mounted after it was looked at once (someone mounts it while the questions are open)
 			if [ "$field" = MOUNTPOINT ] && [ -f "$FX/mounted-late" ] && [ "$d" = "$(cat "$FX/mounted-late")" ]; then

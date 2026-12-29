@@ -408,11 +408,15 @@ describe("6b: what /etc/fstab names (m6)", () => {
 
 	test("the fixture's fstab is fine, and so are lines of other disks and of the network", () => {
 		m = moveHost();
+		m.h.set("lsblk/sdb1.UUID", "99999999-AAAA-4bbb-8ccc-0000000000ff");
+		m.h.set("lsblk/sdc1.PARTUUID", "bbbbbbbb-0000-4000-8000-000000000002");
+		m.h.set("lsblk/sdc2.LABEL", "my\\x20films");
 		m.put(
 			"etc/fstab",
 			fstab([
 				"UUID=99999999-aaaa-4bbb-8ccc-0000000000ff /mnt/other ext4 defaults 0 2",
 				"PARTUUID=bbbbbbbb-0000-4000-8000-000000000002 /mnt/usb ext4 defaults 0 2",
+				"LABEL=my\\040films /mnt/films ext4 defaults 0 2",
 				"tmpfs /tmp tmpfs defaults 0 0",
 			]),
 		);
@@ -456,6 +460,60 @@ describe("6b: what /etc/fstab names (m6)", () => {
 		expect(r.status).toBe(1);
 		expect(problems(r.stdout)).toContain("partitions of the old disk");
 		expect(problems(r.stdout)).toContain(shown);
+	});
+
+	const GONE = "UUID=99999999-aaaa-4bbb-8ccc-0000000000ff";
+	test.each([
+		["the UUID an emptied disk had", `${GONE} /mnt/ssd ext4 defaults 0 2`],
+		["in quotes", 'UUID="99999999-aaaa-4bbb-8ccc-0000000000ff" /mnt/ssd ext4'],
+		["a label", "LABEL=films /mnt/ssd ext4 defaults,noatime 0 2"],
+		["a volume that is not open", "/dev/mapper/films /mnt/ssd ext4 defaults"],
+	])("a line for a disk that is gone is a problem: %s", (_n, line) => {
+		m = moveHost();
+		m.put("etc/fstab", fstab([line]));
+		const r = check();
+		expect(r.status).toBe(1);
+		expect(problems(r.stdout)).toContain(
+			"for a disk that is not here: /mnt/ssd",
+		);
+		expect(problems(r.stdout)).toContain("systemctl daemon-reload");
+	});
+
+	test.each(["nofail", "defaults,noauto", "x-systemd.automount,ro"])(
+		"a line for a disk that is gone that no start waits for (%s) is fine",
+		(options) => {
+			m = moveHost();
+			m.put("etc/fstab", fstab([`${GONE} /mnt/ssd ext4 ${options} 0 2`]));
+			expect(problems(check().stdout)).toBe("");
+		},
+	);
+
+	test.each([
+		[`${GONE} /mnt/ssd ext4 defaults 0 2`],
+		[`${GONE} /mnt/ssd ext4 nofail 0 2`],
+		["LABEL=fast /mnt/ssd ext4 nofail 0 2"],
+	])("a line for the new disk is a problem, also with nofail: %s", (line) => {
+		m = moveHost();
+		m.h.set("lsblk/nvme0n1.UUID", "99999999-aaaa-4bbb-8ccc-0000000000ff");
+		m.h.set("lsblk/nvme0n1.LABEL", "fast");
+		m.put("etc/fstab", fstab([line]));
+		const r = check();
+		expect(r.status).toBe(1);
+		expect(problems(r.stdout)).toMatch(
+			/lines for the new disk \S*nvme0n1: \/mnt\/ssd/,
+		);
+	});
+
+	test("a by-id path of the new disk is a problem: after the move it is another partition", () => {
+		m = moveHost();
+		const serial = readFileSync(join(m.h.fx, "lsblk/nvme0n1.SERIAL"), "utf8");
+		m.put(
+			"etc/fstab",
+			fstab([
+				`/dev/disk/by-id/nvme-SSD_${serial.trim()}-part1 /mnt/ssd ext4 nofail`,
+			]),
+		);
+		expect(problems(check().stdout)).toContain("lines for the new disk");
 	});
 
 	test("a / line that is not UUID= of the old root is found by check, not in the downtime", () => {

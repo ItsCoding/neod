@@ -291,12 +291,21 @@ chk_boot_settings() {
 	fi
 }
 
+# Whether a partition or file system of this host has that id. <UUID|PARTUUID|LABEL|PARTLABEL> <value>. (No grep -q: it would end the pipe early, and
+# pipefail would call that a no.)
+chk_id_here() {
+	lsblk -nro "$1" 2>/dev/null | tr -d ' ' | case "$1" in UUID | PARTUUID) tr 'A-F' 'a-f' ;; *) cat ;; esac | grep -Fx -- "$2" >/dev/null
+}
+
 # 6b. what /etc/fstab names. The cut-over rewrites the lines of / and /boot/efi (UUID= of the old root and ESP, each exactly once) and /boot; every other
 # line goes over unchanged. So a line that names a partition of --from in another way, or by a UUID, label or id of a partition that is not mounted now
 # (chk_other_mounts sees only mounted ones), would make the new system wait for the old disk, and a / or /boot/efi line in another form stops the
-# cut-over in the middle of the downtime. Both are found here.
-chk_fstab_references() { # from
-	local from="$1" fstab old_root old_esp err uuids partuuids labels partlabels serial ref mpnt type bad="" low real
+# cut-over in the middle of the downtime. Both are found here. So are lines for the new disk, whose partitions the move replaces, and for an id that no
+# disk here has, as a disk leaves behind that was emptied for the move: without nofail the start waits for it, ends in emergency mode, and that on
+# the new system and on this one, which is the way back.
+chk_fstab_references() { # from to
+	local from="$1" to="$2" opts value here soft on_new="" lost="" new_uuids new_partuuids new_labels new_partlabels new_serial
+	local fstab old_root old_esp err uuids partuuids labels partlabels serial ref mpnt type bad="" low real
 	fstab="$(mp /etc/fstab)"
 	[ -f "$fstab" ] || return 0
 	old_root="$(findmnt -no UUID / 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
@@ -315,9 +324,15 @@ chk_fstab_references() { # from
 	labels=" $(lsblk -nro LABEL "$from" 2>/dev/null | tr -d ' ' | tr '\n' ' ') "
 	partlabels=" $(lsblk -nro PARTLABEL "$from" 2>/dev/null | tr -d ' ' | tr '\n' ' ') "
 	serial="$(conv_lsfield SERIAL "$from")"
-	while read -r ref mpnt type _; do
+	new_uuids=" $(lsblk -nro UUID "$to" 2>/dev/null | tr -d ' ' | tr 'A-F' 'a-f' | tr '\n' ' ') "
+	new_partuuids=" $(lsblk -nro PARTUUID "$to" 2>/dev/null | tr -d ' ' | tr 'A-F' 'a-f' | tr '\n' ' ') "
+	new_labels=" $(lsblk -nro LABEL "$to" 2>/dev/null | tr -d ' ' | tr '\n' ' ') "
+	new_partlabels=" $(lsblk -nro PARTLABEL "$to" 2>/dev/null | tr -d ' ' | tr '\n' ' ') "
+	new_serial="$(conv_lsfield SERIAL "$to")"
+	while read -r ref mpnt type opts _; do
 		case "$ref" in '' | '#'*) continue ;; esac
 		case "$mpnt" in / | /boot | /boot/efi) continue ;; esac
+		ref="${ref//\"/}"
 		# a swap partition is the business of conv_swap_problems
 		[ "$type" != swap ] || continue
 		low="$(printf '%s' "${ref#*=}" | tr 'A-F' 'a-f')"
@@ -332,12 +347,40 @@ chk_fstab_references() { # from
 				bad="$bad $mpnt ($ref)"
 			elif [ -n "$serial" ] && [[ "$ref" == *"$serial"* ]]; then
 				bad="$bad $mpnt ($ref)"
+			elif { [ -n "$real" ] && [ "$(conv_parent_disk "$real")" = "$to" ]; } || { [ -n "$new_serial" ] && [[ "$ref" == *"$new_serial"* ]]; }; then
+				on_new="$on_new $mpnt ($ref)"
+				continue
 			fi
 			;;
 		esac
+		case "$bad" in *" $mpnt ($ref)") continue ;; esac
+		# fstab writes a space as \040, lsblk as \x20
+		value="${ref#*=}"
+		value="${value//\\040/\\x20}"
+		here=1
+		case "$ref" in
+		UUID=*) case "$new_uuids" in *" $low "*) here=new ;; *) chk_id_here UUID "$low" || here=0 ;; esac ;;
+		PARTUUID=*) case "$new_partuuids" in *" $low "*) here=new ;; *) chk_id_here PARTUUID "$low" || here=0 ;; esac ;;
+		LABEL=*) case "$new_labels" in *" $value "*) here=new ;; *) chk_id_here LABEL "$value" || here=0 ;; esac ;;
+		PARTLABEL=*) case "$new_partlabels" in *" $value "*) here=new ;; *) chk_id_here PARTLABEL "$value" || here=0 ;; esac ;;
+		/dev/*) [ -e "$(mp "$ref")" ] || here=0 ;;
+		esac
+		soft=0
+		case ",$opts," in *,nofail,* | *,noauto,* | *,x-systemd.automount,*) soft=1 ;; esac
+		if [ "$here" = new ]; then
+			on_new="$on_new $mpnt ($ref)"
+		elif [ "$here" = 0 ] && [ "$soft" = 0 ]; then
+			lost="$lost $mpnt ($ref)"
+		fi
 	done <"$fstab"
 	if [ -n "$bad" ]; then
 		chk_problem "/etc/fstab has lines for partitions of the old disk $from that the new system must not wait for:$bad. Move that data onto the root file system and remove the lines first"
+	fi
+	if [ -n "$on_new" ]; then
+		chk_problem "/etc/fstab has lines for the new disk $to:$on_new. The move replaces what is on that disk. Unmount it, take the lines out of /etc/fstab, run systemctl daemon-reload and restart this server once"
+	fi
+	if [ -n "$lost" ]; then
+		chk_problem "/etc/fstab has lines for a disk that is not here:$lost. A start waits for it and ends in emergency mode, on the new system and on this one. Take the lines out of /etc/fstab (or add nofail to their options), run systemctl daemon-reload and restart this server once"
 	fi
 }
 
@@ -539,7 +582,7 @@ move_check() {
 	chk_secure_boot
 	chk_tools "$mode"
 	chk_boot_settings
-	chk_fstab_references "$from"
+	chk_fstab_references "$from" "$to"
 	chk_smart "$from" "$to" "$MOVE_SELF_TEST"
 	chk_not_encrypted
 	chk_backups "$for"
