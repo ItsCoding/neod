@@ -222,10 +222,13 @@ EOT
 echo "neo-root UUID=$(blkid -s UUID -o value "\${d}3") /etc/proof-root/root.key luks,discard,initramfs" >$t/etc/crypttab
 echo 'KEYFILE_PATTERN="/etc/proof-root/*.key"' >>$t/etc/cryptsetup-initramfs/conf-hook
 echo 'UMASK=0077' >>$t/etc/initramfs-tools/initramfs.conf
+# the cloud image names its root by the id of its partition, which a mapper has not: the kernel's line would say root=PARTUUID= and nothing
+printf 'GRUB_DISABLE_LINUX_PARTUUID=true\\nGRUB_CMDLINE_LINUX="root=/dev/mapper/neo-root"\\n' >$t/etc/default/grub.d/99-proof.cfg
 for m in dev proc sys run; do mount --rbind /$m $t/$m; mount --make-rslave $t/$m; done
 chroot $t update-initramfs -u -k all 2>&1 | tail -n 3
 chroot $t grub-install --target=i386-pc "$d" 2>&1 | tail -n 2
 chroot $t update-grub 2>&1 | tail -n 2
+grep -m 1 'vmlinuz.*root=' $t/boot/grub/grub.cfg
 for m in run sys proc dev; do umount -R -l $t/$m; done
 umount $t/boot $t
 sync
