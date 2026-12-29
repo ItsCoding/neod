@@ -24,11 +24,15 @@ apps-cut-name
 apps-cut-name-back
 apps-cut-idle
 apps-cut-stopped
+apps-cut-twin
+apps-cut-off
+apps-paused
 apps-kill
 drop
 drop-enc
 swap
 swap-app
+swap-copy
 machines
 machines-enc
 machines-cut

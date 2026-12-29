@@ -512,8 +512,12 @@ function cuts(
 		memory: 5120,
 	});
 	let override = "";
-	const stopped = sort === "s";
-	const named = sort === "n" || sort === "i" || stopped;
+	/** With services that do not run: `t` cuts while Compose makes those anew, `s` while it does so with the others. */
+	const stopped = sort === "s" || sort === "t";
+	/** The app is off when it is moved, and started by hand after the cut. */
+	const off = sort === "o";
+	const named = ["n", "i", "o"].includes(sort) || stopped;
+	let twins = 0;
 	const services = named ? "3" : "2";
 	let strangers = "";
 	/** What lies in the writer's volume without a name: Compose hands it on from container to container. */
@@ -618,11 +622,16 @@ systemctl restart neo; sync`);
 	const names = (to) =>
 		(sort === "i"
 			? [["idle", times.idle, true]]
-			: [
-					["db", times.made, false],
-					["db", times.db, true],
-					["writer", times.writer, true],
-				]
+			: sort === "t"
+				? [
+						["halt", times.halt, false],
+						["task", times.task, false],
+					]
+				: [
+						["db", times.made, false],
+						["db", times.db, true],
+						["writer", times.writer, true],
+					]
 		).flatMap(([service, count, removed]) =>
 			Array.from({ length: count }, (_, i) => [
 				`${removed ? `the new ${service} has no name of its own yet` : `the new ${service} is made, the old one is there`} (${i + 1})`,
@@ -644,7 +653,7 @@ systemctl restart neo; sync`);
 		vm.sh(
 			"docker ps -a --filter label=com.docker.compose.project=pg --format '{{.Names}}' | grep '^[0-9a-f]\\{12\\}_' || true",
 		);
-	const all = { "": points, f: closer, n: names, i: names, s: names }[sort];
+	const all = { "": points, f: closer }[sort] ?? names;
 	let n = 0;
 	for (const to of dirs ?? (sort ? ["system", "disk1"] : ["disk1", "system"]))
 		for (const i of all(to).keys()) {
@@ -660,6 +669,7 @@ systemctl restart neo; sync`);
 					waitDocker(vm);
 					const before = grows(vm, 150_000);
 					const volumeBefore = named ? volumeOf() : "";
+					if (off) action(vm, "pg", "stop");
 					const begin = () =>
 						vm.neod("mutate", "stacks.data.move", {
 							opId: "auto",
@@ -683,6 +693,18 @@ systemctl restart neo; sync`);
 						v = view(vm);
 					}
 					const tookS = Math.round((Date.now() - from) / 1000);
+					if (off) {
+						const there = containers();
+						group.note(`off, before Start:\n${there}`);
+						assert.doesNotMatch(there, /running/, "it was off and stays off");
+						assert.equal(
+							there.split("\n").length,
+							Number(services),
+							"one container for each service",
+						);
+						action(vm, "pg", "up");
+						assert.equal(containers(), right(), "after the first Start");
+					}
 					// not before: until it is settled neod may stop the database to finish the switch
 					const now = grows(vm, before, 240);
 					const at = pgOnDisk(vm) ? "disk1" : "system";
@@ -705,10 +727,12 @@ systemctl restart neo; sync`);
 							const left = vm.sh("cat /run/proof-first").split("\n");
 							const now = resting().split("\n");
 							group.note(`${left.join("\n")}\n->\n${now.join("\n")}`);
+							if (left.length > 2) twins++;
 							for (const service of ["halt", "task"])
-								assert(
-									now.some((c) => c.startsWith(`${service} `)),
-									`${service} has a container`,
+								assert.equal(
+									now.filter((c) => c.startsWith(`${service} `)).length,
+									1,
+									`one container of ${service}`,
 								);
 							for (const c of now)
 								assert(
@@ -796,6 +820,15 @@ systemctl restart neo; sync`);
 				{ needs: [`${letter}.0`] },
 			);
 		}
+	if (sort === "t")
+		group.case(
+			`${letter}.twins`,
+			"the cuts did leave two containers of a service that does not run",
+			() => {
+				group.note(`in ${twins} of ${n} cuts`);
+				assert(twins > 0);
+			},
+		);
 }
 export const appsCut = (group) => cuts(group, false);
 export const appsKill = (group) => cuts(group, true);
@@ -807,3 +840,77 @@ export const appsCutNameBack = (group) =>
 export const appsCutIdle = (group) => cuts(group, false, "i");
 export const appsCutStopped = (group) =>
 	cuts(group, false, "s", { times: { made: 1, db: 1, writer: 4 } });
+export const appsCutTwin = (group) =>
+	cuts(group, false, "t", { times: { halt: 3, task: 2 } });
+export const appsCutOff = (group) =>
+	cuts(group, false, "o", { times: { made: 2, db: 1, writer: 2 } });
+
+/** A service the owner pauses while neod is away in the middle of a move: neod leaves it as it is. */
+export function appsPaused(group) {
+	let vm;
+	const idle = () =>
+		vm.sh("docker inspect pg-idle-1 --format '{{.Id}} {{.State.Status}}'");
+	const all = () =>
+		vm.sh(
+			"docker ps -a --filter label=com.docker.compose.project=pg --format '{{.Names}} {{.Status}}' | sort",
+		);
+	group.case(
+		"A15",
+		"a service is paused before neod is back and settles the move: it stays paused, the rest runs",
+		() => {
+			({ vm } = startWith(group, "apps-paused", "plain"));
+			stack(vm, "pg", PG_IDLE);
+			const before = grows(vm, 0);
+			// long enough for the hand that pauses it
+			vm.sh(`mkdir -p /run/systemd/system/neo.service.d
+printf '[Service]\\nRestartSec=120\\n' >/run/systemd/system/neo.service.d/proof.conf; systemctl daemon-reload`);
+			const override = vm.sh(
+				"find / -xdev -name override.yaml -path '*neo*' 2>/dev/null | head -n 1",
+			);
+			assert(
+				vm.cutWhen(
+					`says('${override}', 'neod/apps') and running('pg-idle-1') and running('pg-writer-1')`,
+					() =>
+						vm.neod("mutate", "stacks.data.move", {
+							opId: "auto",
+							name: "pg",
+							to: "disk1",
+							stop: true,
+						}),
+					{ kill: true },
+				),
+				"the moment did not come",
+			);
+			vm.sh("docker pause pg-idle-1");
+			const was = idle();
+			group.note(`paused: ${was}\n${all()}`);
+			assert.match(was, / paused$/);
+			vm.sh(
+				"rm /run/systemd/system/neo.service.d/proof.conf; systemctl daemon-reload; systemctl restart neo",
+			);
+			vm.waitNeod();
+			const from = Date.now();
+			let v = view(vm);
+			while ((v.jobId || v.blocked) && Date.now() - from < 900_000) {
+				pause(5000);
+				v = view(vm);
+			}
+			group.note(
+				`after ${Math.round((Date.now() - from) / 1000)} s: ${JSON.stringify(v)}\n${all()}`,
+			);
+			group.note(
+				vm.sh(
+					"journalctl -b -u neo --no-pager -o short-precise | grep -i 'settle\\|cut off\\|the move\\|looked over' | grep -v 'incoming request\\|request completed' | tail -n 30 | cut -c1-600 || true",
+				),
+			);
+			assert.equal(idle(), was, "the same container, still paused");
+			grows(vm, before);
+			assert(pgOnDisk(vm), "the app is on its new place");
+			assert.equal(v.blocked, null);
+			vm.sh("docker unpause pg-idle-1");
+			const job = move(vm, "system");
+			assert.equal(job.state, "succeeded", JSON.stringify(job));
+			grows(vm, before);
+		},
+	);
+}

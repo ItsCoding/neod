@@ -15,9 +15,9 @@ import { disk, pause } from "./vm.mjs";
 
 const PLACE = "/srv/disks/disk1";
 /** As the owner does it: when neod says that something else is on at that drive, once more a little later. */
-const forget = (vm) => {
+const forget = (vm, slot = "disk1") => {
 	for (let tries = 0; ; tries++) {
-		const r = vm.ssh("sudo neo disks forget disk1 --yes 2>&1", { ok: true });
+		const r = vm.ssh(`sudo neo disks forget ${slot} --yes 2>&1`, { ok: true });
 		if (tries === 12 || !/Another change to this drive/.test(r.out)) return r;
 		pause(5000);
 	}
@@ -403,5 +403,136 @@ volumes: { data: {} }
 			assert.equal(all(), empty);
 		},
 		{ needs: ["P6"] },
+	);
+}
+
+/** P9 and P10: a disk copied file by file, neod's marker with it. The copy is not the disk an app's data is on, whatever its marker says. */
+export function swapCopy(group) {
+	const other = { id: "two", file: disk("swap-copy-two", { gib: 4 }) };
+	const { vm, data } = machine(group, "swap-copy", "plain", {
+		gib: 4,
+		extra: [other],
+	});
+	let firstId = "";
+	const act = (action) => {
+		const r = vm.neodTry("mutate", "stacks.action", {
+			name: "own",
+			action,
+			opId: "auto",
+		});
+		return r.answer?.jobId ? vm.neod("job", r.answer.jobId) : r;
+	};
+	const runs = () =>
+		vm.sh(
+			"docker inspect own-own-1 --format '{{.State.Running}}' 2>/dev/null || echo gone",
+		);
+	const marker = (at) => JSON.parse(vm.sh(`cat ${at}/.neod-disk`));
+	const stopAndForget = (slot) => {
+		vm.neod("mutate", "disk.data.stop", { slot });
+		waitState(vm, "stopped", 90, slot);
+		const gone = forget(vm, slot);
+		group.note(gone.out);
+		assert.equal(gone.code, 0);
+	};
+	/** Set up with its files kept, as the page asks for it. */
+	const keep = (id, name) => {
+		const at = vm.dev(id);
+		const part = `/dev/${at}1`;
+		group.note(
+			`the page sees on ${id}: ${JSON.stringify(vm.neodTry("peek", at, part))}`,
+		);
+		let job = vm.neod("keep", at, part, name);
+		if (job.state !== "succeeded") {
+			group.note(`without taking over: ${job.message}`);
+			job = vm.neod("keep", at, part, name, "takeOver");
+		}
+		assert.equal(job.state, "succeeded", JSON.stringify(job));
+		return waitState(vm, "ready", 90, job.slot);
+	};
+	group.case(
+		"P9",
+		"a disk copied file by file, the first one forgotten, the copy set up with its files: it is another disk",
+		() => {
+			boot(vm);
+			waitDocker(vm);
+			setUp(vm, "one", "Data one");
+			firstId = waitState(vm, "ready").diskId;
+			stack(
+				vm,
+				"own",
+				`services:
+  own:
+    image: busybox:1.37
+    restart: always
+    command: sh -c "echo started >>/data/starts; exec sleep 86400"
+    stop_grace_period: 1s
+    volumes: ["data:/data"]
+volumes: { data: {} }
+`,
+				{ place: "disk1" },
+			);
+			vm.sh("docker exec own-own-1 sh -c 'echo mine >/data/mine; sync'");
+			assert.equal(act("stop").state, "succeeded");
+			const at = vm.dev("two");
+			vm.sh(`echo 'type=linux' | sfdisk -q --label gpt /dev/${at}; udevadm settle
+mkfs.ext4 -q /dev/${at}1; mkdir -p /mnt/copy; mount /dev/${at}1 /mnt/copy
+rsync -aHAX ${PLACE}/ /mnt/copy/; sync`);
+			assert.deepEqual(marker("/mnt/copy"), marker(PLACE));
+			vm.sh("umount /mnt/copy; udevadm settle");
+			stopAndForget("disk1");
+			vm.unplug("one");
+			const copy = keep("two", "The copy");
+			assert.equal(copy.slot, "disk1", "it got the same place");
+			assert.notEqual(copy.diskId, firstId, "it is not the known disk");
+			const now = marker(PLACE);
+			group.note(`its marker now: ${JSON.stringify(now)}`);
+			assert.equal(now.diskId, copy.diskId);
+			const before = vm.sh(`cd ${PLACE}; find . -xdev -type f | sort`);
+			const r = act("up");
+			group.note(`Start: ${JSON.stringify(r).slice(0, 600)}`);
+			assert.notEqual(r.state, "succeeded");
+			pause(60_000);
+			assert.notEqual(runs(), "true");
+			assert.equal(
+				vm.sh(`cd ${PLACE}; find . -xdev -type f | sort`),
+				before,
+				"nothing new on the copy",
+			);
+			assert.equal(
+				vm.sh(`cat ${PLACE}/neod/apps/own/*/starts | wc -l`),
+				"1",
+				"the app did not run on the copy",
+			);
+		},
+	);
+	group.case(
+		"P10",
+		"the first disk is connected again, beside the copy and then alone: it is the known one, and the app goes on",
+		() => {
+			vm.plug(data);
+			const beside = keep("one", "Data one");
+			group.note(`beside the copy: ${JSON.stringify(beside)}`);
+			assert.equal(beside.diskId, firstId, "it kept its id");
+			assert.notEqual(beside.slot, "disk1", "the copy is at that place");
+			group.note(
+				`Start there: ${JSON.stringify(act("up")).slice(0, 600)}; the app: ${runs()}`,
+			);
+			assert.equal(
+				vm.sh(`cat ${PLACE}/neod/apps/own/*/starts | wc -l`),
+				"1",
+				"the app did not run on the copy",
+			);
+			if (runs() === "true") act("stop");
+			stopAndForget(beside.slot);
+			stopAndForget("disk1");
+			vm.unplug("two");
+			const alone = keep("one", "Data one");
+			assert.equal(alone.diskId, firstId, "it kept its id");
+			assert.equal(alone.slot, "disk1", "it has its place again");
+			const r = act("up");
+			assert.equal(r.state, "succeeded", JSON.stringify(r));
+			assert.equal(vm.sh("docker exec own-own-1 cat /data/mine"), "mine");
+		},
+		{ needs: ["P9"] },
 	);
 }

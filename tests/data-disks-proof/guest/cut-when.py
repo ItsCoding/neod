@@ -4,7 +4,7 @@
                                                kill: only neod is killed, the guest goes on
 
 A condition is an expression over: there(path), says(path, text), bytes_in(path), runs(text of a command line), on(unit),
-and container(pattern of a name).
+container(pattern of a name) and running(pattern of a name).
 """
 
 import glob
@@ -61,16 +61,21 @@ def on(unit):
         return False
 
 
-def container(pattern):
+def container(pattern, also=""):
     """Docker has a container of that name, as it wrote it down."""
     for path in glob.glob("/var/lib/docker/containers/*/config.v2.json"):
         try:
             with open(path, errors="replace") as f:
-                if re.search('"Name":"/' + pattern + '"', f.read()):
+                text = f.read()
+                if re.search('"Name":"/' + pattern + '"', text) and also in text:
                     return True
         except OSError:
             pass
     return False
+
+
+def running(pattern):
+    return container(pattern, '"Running":true')
 
 
 was = False
