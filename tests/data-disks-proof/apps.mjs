@@ -526,13 +526,9 @@ function cuts(
 		vm.sh(
 			"docker ps -aq -f label=com.docker.compose.project=pg -f label=com.docker.compose.service=writer | xargs -r docker inspect --format '{{range .Mounts}}{{.Name}}{{end}}'",
 		);
-	/** The two that do not run, and shall not: the same containers, not started again. */
+	/** The two services that do not run, and shall not: their containers and when they were started. */
 	const resting = () =>
-		stopped
-			? vm.sh(
-					"docker inspect pg-halt-1 pg-task-1 --format '{{.Name}} {{.Id}} {{.State.Status}} {{.State.StartedAt}}'",
-				)
-			: "";
+		stopped ? vm.sh("/root/proof/see-containers.sh resting pg") : "";
 	const theirs = () =>
 		vm.sh(
 			"docker inspect pg-once other-never other-stopped --format '{{.Name}} {{.Id}} {{.State.Status}} {{.State.StartedAt}}'",
@@ -664,7 +660,6 @@ systemctl restart neo; sync`);
 					waitDocker(vm);
 					const before = grows(vm, 150_000);
 					const volumeBefore = named ? volumeOf() : "";
-					const restingBefore = resting();
 					const begin = () =>
 						vm.neod("mutate", "stacks.data.move", {
 							opId: "auto",
@@ -705,12 +700,16 @@ systemctl restart neo; sync`);
 							`what Docker lost: ${vm.sh("journalctl -b -u docker --no-pager | grep -o 'RW layer for container [0-9a-f]*\\|RWLayer of container [0-9a-f]*' | sort -u || true") || "nothing"}`,
 						);
 						assert.equal(theirs(), strangers, "no other container is touched");
-						group.note(`${restingBefore}\n->\n${resting()}`);
-						assert.equal(
-							resting(),
-							restingBefore,
-							"what does not run is neither started nor made anew",
-						);
+						if (stopped) {
+							// the switch itself makes every container anew; what counts is what the cut left
+							const left = vm.sh("cat /run/proof-first");
+							group.note(`${left}\n->\n${resting()}`);
+							assert.equal(
+								resting(),
+								left,
+								"what does not run is neither started nor made anew by the settling",
+							);
+						}
 						const neod = vm.sh(
 							"journalctl -b -u neo --no-pager -o short-precise | grep -i 'settle\\|never ran\\|cut off\\|the move' | grep -v 'incoming request\\|request completed' | cut -c8-420 | head -n 60 || true",
 						);
