@@ -134,6 +134,17 @@ docker_store_remove() {
 	log "docker: started now it has no images (volumes and stacks are not affected). To keep them, mount the disk and copy them back while Docker is stopped: rsync -aHAXS <disk>/neod/docker/containerd/ /var/lib/containerd/"
 }
 
+# The place (disk1 to disk8) of the data disk Docker's store is on, when that disk is not connected: Docker cannot run then, and nothing is wrong
+# with it. Fails in every other case. docker_store_away [unit folder] [slot root]
+docker_store_away() {
+	local units="${1:-$NEO_SYSTEMD_DIR}" root="${2:-/srv/disks}" slot
+	[ -f "$units/containerd.service.d/60-neo-docker-store.conf" ] || return 1
+	slot="$(sed -n 's/^ExecStart=[^ ]* up \(disk[1-8]\) .*/\1/p' "$units/neo-docker-store.service" 2>/dev/null)" || return 1
+	[ -n "$slot" ] || return 1
+	! mountpoint -q "$root/$slot" || return 1
+	printf '%s' "$slot"
+}
+
 # Data disks (Disk > Drives), for uninstall.sh: data_disks_remove <slot root> <unit folder>. Each mount unit neod wrote is stopped,
 # and only when its disk is unmounted are the unit and its drop-in removed, then the empty slot folders
 # (tools/data-disk-folders.sh). An encrypted disk is closed too, and its keys stay (NEO_DISK_KEYS): without them only its recovery
