@@ -930,10 +930,32 @@ export class DataDisks {
 		return at;
 	}
 
+	/** Whether a stop or an eject of this disk runs, or has ended since `before` (a count of `stops`). */
+	private stoppedSince(slot: DataSlot, before: number): boolean {
+		return this.stopping.has(slot) || (this.stoppedAt.get(slot) ?? 0) > before;
+	}
+
+	/** Refused then: the stop has the last word on whether the disk is wanted. */
+	private requireNotStopping(
+		{ slot, name }: DataDiskRow,
+		before: number,
+	): void {
+		if (this.stoppedSince(slot, before))
+			throw new NeoError(
+				"CONFLICT",
+				`The disk ${name} is being taken out of use. Wait until that is done, then try again`,
+			);
+	}
+
 	async retry(slot: DataSlot): Promise<void> {
-		const at = await this.requireOwnUnit(this.finishedRow(slot));
+		const row = this.finishedRow(slot);
+		const before = this.stops;
+		const at = await this.requireOwnUnit(row);
 		const now = await this.lookAt(slot);
 		if (now?.state !== "ready") await this.closedBy(slot);
+		// Nothing is awaited from here until the helper is asked: a stop or an eject that began meanwhile is seen, one that begins later comes
+		// after this.
+		this.requireNotStopping(row, before);
 		// Wanted again, also when it does not mount now. Written first: a disk the system does not connect stays stopped until the helper has
 		// it connected again, which it does for one that is there. One that was ejected and is not there goes on being that.
 		if (at && (at.present || !at.comesBack))
@@ -945,7 +967,8 @@ export class DataDisks {
 			await this.lookAt(slot).catch(() => null);
 			throw error;
 		}
-		this.deps.store.update(slot, { ejected: false });
+		if (!this.stoppedSince(slot, before))
+			this.deps.store.update(slot, { ejected: false });
 		await this.lookAt(slot);
 	}
 
@@ -963,7 +986,7 @@ export class DataDisks {
 	/**
 	 * Marks the disk as taken out of use before the helper is asked, so that nothing connects it again while it is being
 	 * unmounted; when the helper refuses and the disk is still connected, the mark goes back. A disk that was disconnected
-	 * before something else failed stays out of use.
+	 * before something else failed stays out of use; one that was not connected at all stays as it was.
 	 */
 	private async takingOut<T>(
 		slot: DataSlot,
@@ -971,17 +994,18 @@ export class DataDisks {
 	): Promise<T> {
 		const row = this.finishedRow(slot);
 		await this.requireUnused(row);
+		this.requireNotStopping(row, this.stops);
 		this.stopping.add(slot);
 		this.deps.store.update(slot, { ejected: true });
-		let asked = false;
+		let wasMounted = false;
 		try {
-			await this.requireOwnUnit(row);
+			const at = await this.requireOwnUnit(row);
 			await this.closedBy(slot);
-			asked = true;
+			wasMounted = at?.mounted === true;
 			return await work();
 		} catch (error) {
 			const gone =
-				asked &&
+				wasMounted &&
 				(await this.status().then(
 					(s) => !s.slots.find((x) => x.slot === slot)?.mounted,
 					() => false,

@@ -326,7 +326,7 @@ to do. neod looks every half a minute and connects the disk when it is back; **L
 |---|---|
 | Missing | The disk is not there. Check its cable and power |
 | Being checked | It is there and is being connected. That can take minutes on a large disk |
-| Not connected | It is there and could not be connected, also after **Use again**. It may have errors; neod does not repair disks. **Look again** and every start of the server try it once more |
+| Not connected | It is there and could not be connected, also after **Use again**. It may have errors; neod does not repair disks. **Look again** and every start of the server try it once more, until you press **Stop using...** |
 | Locked | It is encrypted, and this server's key does not open it. See "An encrypted data disk" |
 | Read only | It had errors, and nothing new is saved on it. Copy what can still be read, and look at **Health details** |
 | Errors | It had errors, and neod cannot read it now. Restart the server: that connects it anew. When nothing uses the disk, **Stop using...** and then **Use again** does the same. If neither helps, copy what can still be read off it in the terminal of the server (its files are at `/srv/disks/disk1`), then look at **Health details**: the drive may be broken |

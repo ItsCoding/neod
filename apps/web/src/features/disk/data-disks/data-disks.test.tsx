@@ -180,8 +180,13 @@ describe("the card", () => {
 	it.each([
 		["ready", {}, "Connected", ["Open in Files", "Rename", "Stop using…"]],
 		["missing", { driveId: null }, "Missing", ["Look again", "Rename"]],
-		["failed", {}, "Not connected", ["Look again", "Rename"]],
-		["failed", { locked: true, encrypted: true }, "Locked", ["Look again"]],
+		["failed", {}, "Not connected", ["Look again", "Rename", "Stop using…"]],
+		[
+			"failed",
+			{ locked: true, encrypted: true },
+			"Locked",
+			["Look again", "Stop using…"],
+		],
 		["read-only", {}, "Read only", ["Open in Files", "Look again"]],
 		["wrong", { driveId: null }, "Wrong disk", ["Look again"]],
 		["errors", {}, "Errors", ["Rename", "Stop using…"]],
@@ -287,6 +292,54 @@ describe("the card", () => {
 			});
 			expect(dialog.textContent).toContain("Restart the server instead");
 			expect(dialog.textContent).not.toContain("Take down");
+		},
+	);
+
+	it("a disk that is not connected can be put aside; the question says only what is true then", async () => {
+		disks(disk({ state: "failed" }));
+		await open();
+		const it = await card();
+		await userEvent.click(
+			within(it).getByRole("button", { name: "Stop using…" }),
+		);
+		const dialog = await screen.findByRole("dialog", {
+			name: "Stop using Photos?",
+		});
+		expect(dialog.textContent).toContain(
+			"neod does not try to connect the disk any more, until you press Use again. Nothing on it is changed.",
+		);
+		expect(dialog.textContent).not.toMatch(/disconnects|Every file/);
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Stop using it" }),
+		);
+		expect(api.disk.data.stop.mutate).toHaveBeenCalledWith({ slot: "disk1" });
+	});
+
+	it("not while it is being connected", async () => {
+		disks(disk({ state: "failed", connecting: true }));
+		await open();
+		expect(
+			within(await card()).queryByRole("button", { name: "Stop using…" }),
+		).toBeNull();
+	});
+
+	it.each([
+		["app", "stack immich", "Take down"],
+		["docker", "Docker's images", "Give them another place first"],
+	] as const)(
+		"not connected and needed by %s: says what lets go of it",
+		async (kind, name, says) => {
+			disks(disk({ state: "failed" }));
+			users({ kind, name, now: true });
+			await open();
+			await userEvent.click(
+				within(await card()).getByRole("button", { name: "Stop using…" }),
+			);
+			const dialog = await screen.findByRole("dialog", {
+				name: "Photos is still in use",
+			});
+			await waitFor(() => expect(dialog.textContent).toContain(says));
+			expect(dialog.textContent).not.toMatch(/move them|Restart the server/);
 		},
 	);
 

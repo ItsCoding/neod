@@ -112,7 +112,9 @@ export function StopDialog({
 	const toast = useToast();
 	const now = users.filter((u) => u.now);
 	const later = users.filter((u) => !u.now);
-	// Docker's images cannot be moved off a disk that cannot be read, and Drop would need another place first: no way for a short stop
+	/** Nothing can be moved off it now. */
+	const unread = disk.state === "errors" || disk.state === "failed";
+	/** What cannot be switched off for a while: it would need another place first. */
 	const fixed = now.some((u) => u.kind === "docker" || u.kind === "drop");
 	if (now.length > 0)
 		return (
@@ -126,20 +128,27 @@ export function StopDialog({
 				<div className="stack-16">
 					<UserRows users={now} onLeave={onClose} />
 					{disk.state === "errors" ? (
-						<>
+						<p>
+							Restart the server instead: that connects the disk anew, and
+							nothing of this has to be stopped for it.
+						</p>
+					) : null}
+					{unread ? (
+						disk.state === "errors" && fixed ? null : (
 							<p>
-								Restart the server instead: that connects the disk anew, and
-								nothing of this has to be stopped for it.
+								{disk.state === "errors" ? "Without a restart, all" : "All"} of
+								these have to let go of it first.{" "}
+								{fixed ? (
+									"Docker's images and Drop's files cannot be switched off. Give them another place first."
+								) : (
+									<>
+										Shut down a machine on its page, and press <b>Take down</b>{" "}
+										on the Settings tab of an app, also of one that only waits
+										for the disk. Start it yourself afterwards.
+									</>
+								)}
 							</p>
-							{fixed ? null : (
-								<p>
-									Without a restart, all of these have to be off first: shut
-									down a machine on its page, and press <b>Take down</b> on the
-									Settings tab of an app, also of one that only waits for the
-									disk. Start it yourself afterwards.
-								</p>
-							)}
-						</>
+						)
 					) : (
 						<p>
 							Stop these, or move them to another disk. Then you can{" "}
@@ -161,9 +170,13 @@ export function StopDialog({
 					<p>
 						{eject
 							? "neod writes out what is left and switches the drive off. Then you can unplug it. neod connects it again when you plug it in."
-							: "neod disconnects the disk and does not connect it again by itself."}{" "}
+							: disk.state === "failed"
+								? "neod does not try to connect the disk any more, until you press Use again."
+								: "neod disconnects the disk and does not connect it again by itself."}{" "}
 						{disk.state === "errors" ? (
 							"Press Use again afterwards to connect it anew."
+						) : disk.state === "failed" ? (
+							"Nothing on it is changed."
 						) : (
 							<b>Every file stays on the disk.</b>
 						)}

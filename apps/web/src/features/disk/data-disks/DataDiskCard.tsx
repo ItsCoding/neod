@@ -325,7 +325,9 @@ export function DataDiskCard({
 							Eject
 						</Button>
 					) : null}
-					{connected || state === "errors" ? (
+					{connected ||
+					state === "errors" ||
+					(state === "failed" && !disk.connecting) ? (
 						<Button {...again} onClick={() => setDialog("stop")}>
 							Stop using…
 						</Button>

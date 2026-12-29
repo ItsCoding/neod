@@ -537,6 +537,9 @@ describe("an encrypted disk in use", () => {
 			mounted: false,
 		});
 		expect(r.world.mapper("neo-disk1")).toBeUndefined();
+		// and it can be put aside again, closed as it is
+		await r.call("datadisk.stop", { slot: "disk1" });
+		expect(await slot(r)).toMatchObject({ comesBack: false, mounted: false });
 	});
 
 	it("the mount on top at its place is compared with its open volume", async () => {

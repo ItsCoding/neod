@@ -163,6 +163,15 @@ test.describe("a server that is not encrypted", () => {
 		).toBeVisible();
 		await expect(disk.getByText(/although it is there/)).toBeVisible();
 		await homeSays(page, "data-disk-failed:disk1", true);
+		// put aside for now, and asked for once more
+		await disk.getByRole("button", { name: "Stop using…" }).click();
+		await stop.getByRole("button", { name: "Stop using it" }).click();
+		await expect(disk.getByText("Stopped", { exact: true })).toBeVisible();
+		await homeSays(page, "data-disk-failed:disk1", false);
+		await disk.getByRole("button", { name: "Use again" }).click();
+		await expect(
+			disk.getByText("Not connected", { exact: true }),
+		).toBeVisible();
 		noTrouble();
 		await disk.getByRole("button", { name: "Look again" }).click();
 		await expect(disk.getByText("Connected", { exact: true })).toBeVisible();
