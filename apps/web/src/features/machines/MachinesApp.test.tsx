@@ -99,7 +99,7 @@ describe("Machines in a desktop window", () => {
 		expect(within(frame).queryByRole("heading", { level: 1 })).toBeNull();
 	});
 
-	it("shows the ISO library with Add image in the title bar", async () => {
+	it("shows the disk image library with Add image in the title bar", async () => {
 		renderNative("/machines/library", {
 			device: "desktop",
 			features: FEATURES,
@@ -225,7 +225,7 @@ describe("Machines follow the width of their window", () => {
 		expect(frame.querySelector(".nx-side")).toBeNull();
 	});
 
-	it("the ISO library stacks as cards in a window under 640 px", async () => {
+	it("the disk image library stacks as cards in a window under 640 px", async () => {
 		renderNative("/machines/library", {
 			device: "desktop",
 			width: 600,

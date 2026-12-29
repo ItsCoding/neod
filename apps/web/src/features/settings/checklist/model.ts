@@ -111,6 +111,7 @@ const SENT_WITH: Record<
 	claude: ["terminal"],
 	notes: ["notes"],
 	disks: ["settings"],
+	system: ["settings"],
 };
 
 /** `features`: what this server has; a switch of something it has not sends nothing. */
@@ -123,7 +124,9 @@ export function pushFact(
 	features?: readonly string[],
 ): Fact {
 	return fact(view, ({ smtp, events, push }) => {
-		const sendable = (["backups", "claude", "notes", "disks"] as const)
+		const sendable = (
+			["backups", "claude", "notes", "disks", "system"] as const
+		)
 			.filter(
 				(group) =>
 					features === undefined ||

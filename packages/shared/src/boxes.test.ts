@@ -136,6 +136,8 @@ describe("AGENT_OPS", () => {
 			"box.info",
 			"box.ping",
 			"disk.counters",
+			// the walk of one file system, by the box's own helper: it reads names and sizes and changes nothing
+			"disk.scan",
 			"helper.call",
 			"job.cancel",
 			"job.forget",
@@ -144,6 +146,7 @@ describe("AGENT_OPS", () => {
 			"job.status",
 			"net.sink",
 			"net.source",
+			"ops.facts",
 			"release.apply",
 			"release.put",
 			"release.rollback",
@@ -182,10 +185,19 @@ describe("AGENT_OPS", () => {
 			"docker.volume.sizes",
 			"docker.volumes",
 		]);
+		expect(isCoreOp("disk.scan")).toBe(false);
 		expect(isCoreOp("box.info")).toBe(true);
 		expect(isCoreOp("box.ping")).toBe(true);
 		expect(isCoreOp("helper.call")).toBe(false);
 		expect(isCoreOp("no.such")).toBe(false);
+	});
+
+	test("ops.facts is a plain request without arguments, not one an older release is asked for", () => {
+		expect(AGENT_OPS["ops.facts"]).not.toHaveProperty("mode");
+		expect(isCoreOp("ops.facts")).toBe(false);
+		expect(
+			AGENT_OPS["ops.facts"].args.safeParse({ units: ["ssh.service"] }).success,
+		).toBe(false);
 	});
 
 	test("disk.counters is a plain request without arguments, not one an older release is asked for", () => {
@@ -214,10 +226,14 @@ describe("AGENT_OPS", () => {
 		);
 	});
 
-	test("the helper allow-list names reboot, switch off, release, the terminal switch and the hardware check", () => {
+	test("the helper allow-list names the ping, reboot, switch off, a service's restart, the log, release, the terminal switch and the hardware check", () => {
 		expect(AGENT_HELPER_OPS).toEqual([
+			"helper.ping",
 			"system.reboot",
 			"system.poweroff",
+			"service.restart",
+			"journal.read",
+			"journal.boots",
 			"box.release",
 			"box.terminal.set",
 			"vm.firmware.read",

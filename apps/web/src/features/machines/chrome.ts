@@ -12,7 +12,7 @@ export function useMachinesChrome(): {
 	/** Inside the native shell: the screen declares its header through `useScreen`. */
 	native: boolean;
 	/**
-	 * The page draws the Machines / ISO library tabs itself: outside the shell, and in a window too narrow for the
+	 * The page draws the Machines / Disk image library tabs itself: outside the shell, and in a window too narrow for the
 	 * sidebar (under 640 px). A wide window has them in the sidebar, the phone as pills under the large title.
 	 */
 	ownTabs: boolean;

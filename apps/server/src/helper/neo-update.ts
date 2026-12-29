@@ -51,6 +51,7 @@ import { idOf } from "./firmware.js";
 import { FIXED, type RunChild, runChild } from "./limits.js";
 import type { Handlers, OpsModule } from "./ops.js";
 import { openConfined, procResolveFd, type ResolveFd } from "./paths.js";
+import { createRunGuard, type RunGuard } from "./run-guard.js";
 
 // neo's self-update, root side. Four operations, none of which takes a path or a command from the caller:
 //
@@ -114,6 +115,7 @@ export interface NeoUpdateDeps {
 	keptDir: string;
 	/** Free space of the file system of a path (a seam for tests). */
 	statfs: (path: string) => Promise<{ bavail: number; bsize: number }>;
+	guard?: RunGuard;
 }
 
 export const defaultNeoUpdateDeps = (): NeoUpdateDeps => ({
@@ -160,18 +162,6 @@ const LOG = "install.log";
 const UNIT = NEO_UPDATE_PATHS.unit;
 /** Room kept free beyond what the build needs. */
 const SPACE_MARGIN = 128 * 1024 * 1024;
-/**
- * The fixed units of Settings > Updates > apt (install stage 69). Their installer and dpkg would meet this installer on the
- * same lock, so no update starts while one of them runs; the apt module refuses the other way round.
- */
-const APT_UNIT_FILES = [
-	"neo-apt-check.service",
-	"neo-apt-upgrade.service",
-	"neo-apt-simulate.service",
-	"neo-apt-security-on.service",
-	"neo-apt-security-off.service",
-] as const;
-
 /** No group and no other write bit. */
 const closed = (mode: number): boolean => (mode & 0o022) === 0;
 
@@ -195,6 +185,8 @@ function verdictMessage(
 }
 
 export function createNeoUpdateModule(deps: NeoUpdateDeps): OpsModule {
+	const guard =
+		deps.guard ?? createRunGuard({ run: deps.run, systemctl: deps.systemctl });
 	let busy = false;
 	const exclusive = async <T>(
 		what: string,
@@ -281,51 +273,6 @@ export function createNeoUpdateModule(deps: NeoUpdateDeps): OpsModule {
 		return ["activating", "deactivating", "reloading", "refreshing"].includes(
 			out.stdout.trim(),
 		);
-	}
-
-	/** True while one of the apt units is starting, running or stopping (an `active (exited)` unit of an earlier run is not). */
-	async function aptRunning(): Promise<boolean> {
-		const out = await deps.run({
-			file: deps.systemctl,
-			args: [
-				"--no-pager",
-				"--no-ask-password",
-				"show",
-				"-p",
-				"Id",
-				"-p",
-				"LoadState",
-				"-p",
-				"ActiveState",
-				"-p",
-				"SubState",
-				"--",
-				...APT_UNIT_FILES,
-			],
-			timeoutMs: 15_000,
-			maxOutputBytes: 16 * 1024,
-			label: "systemctl",
-		});
-		// Fail closed: not knowing whether apt runs is a reason not to start.
-		if (out.code !== 0)
-			throw new NeoError("UNAVAILABLE", "systemd did not answer");
-		for (const block of out.stdout.split(/\n\s*\n/)) {
-			const fields = new Map<string, string>();
-			for (const line of block.split("\n")) {
-				const at = line.indexOf("=");
-				if (at > 0) fields.set(line.slice(0, at), line.slice(at + 1));
-			}
-			if (fields.get("LoadState") !== "loaded") continue;
-			const active = fields.get("ActiveState");
-			if (
-				active === "activating" ||
-				active === "deactivating" ||
-				active === "reloading" ||
-				(active === "active" && fields.get("SubState") === "running")
-			)
-				return true;
-		}
-		return false;
 	}
 
 	/** A root-owned thing of the given kind that nobody else can write. */
@@ -421,11 +368,8 @@ export function createNeoUpdateModule(deps: NeoUpdateDeps): OpsModule {
 		await checkRoot();
 		if (await unitActive())
 			throw new NeoError("CONFLICT", "An update is already running");
-		if (await aptRunning())
-			throw new NeoError(
-				"CONFLICT",
-				"A package update is running on the host; wait until it is done",
-			);
+		// an apt run would meet this installer on the same lock, a restore of neod on the same files
+		await guard.refuse("host");
 		const runId = deps.newRunId();
 		await writeStatus({
 			runId,

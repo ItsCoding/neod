@@ -13,7 +13,7 @@ import { appFrame, gotoApp } from "../fixtures/native.ts";
 import { confirmWithPassword, firstRunSetup } from "../fixtures/session.ts";
 
 // Settings > Boxes on the mock host. With `NEO_MOCK_BOX=1` the dev server holds one added box ("box-2"): its real agent runs as a
-// child process, with the mock helper behind it, so the box is online, and a reboot, a switch-off and a removal go through the
+// child process, with the mock helper behind it, so the box is online, and a removal goes through the
 // real service. Both projects (desktop and phone) run every test.
 const FEATURES = "home,machines,terminal,settings,desktop";
 
@@ -83,17 +83,14 @@ test.describe("with a box added", () => {
 			settings.getByRole("button", { name: "Add a box" }),
 		).toHaveCount(0);
 
-		// a reboot asks, then the password, then says so
-		await box.getByRole("button", { name: "Reboot" }).click();
-		const reboot = page.getByRole("dialog", { name: "Reboot box-2?" });
-		await expect(reboot).toBeVisible();
-		await reboot.getByRole("button", { name: "Reboot box-2" }).click();
-		await confirmWithPassword(page);
-		await expect(page.getByText(/box-2 is rebooting/)).toBeVisible();
-		await expect(reboot).toHaveCount(0);
+		// both open the dialog of Power & services (power-logs.spec.ts), and can be called off
+		await box.getByRole("button", { name: "Restart…" }).click();
+		const restart = page.getByRole("dialog", { name: "Restart box-2?" });
+		await expect(restart.getByText("What stops")).toBeVisible();
+		await restart.getByRole("button", { name: "Cancel" }).click();
+		await expect(restart).toHaveCount(0);
 
-		// a switch-off can be called off
-		await box.getByRole("button", { name: "Shut down" }).click();
+		await box.getByRole("button", { name: "Shut down…" }).click();
 		const shutdown = page.getByRole("dialog", { name: "Shut down box-2?" });
 		await expect(shutdown).toBeVisible();
 		await shutdown.getByRole("button", { name: "Cancel" }).click();

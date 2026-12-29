@@ -249,6 +249,102 @@ describe("confirm dialog with two callers", () => {
 	});
 });
 
+/** Asks for something that can go away while the password is asked. */
+function Passing({ what, signal }: { what: string; signal: AbortSignal }) {
+	const retry = useRetryAfterConfirm();
+	const [outcome, setOutcome] = useState("idle");
+	return (
+		<>
+			<button
+				type="button"
+				onClick={() => {
+					retry(passing.run, { summary: [what], signal }).then(
+						() => setOutcome("sent"),
+						(cause: unknown) =>
+							setOutcome(
+								cause instanceof ConfirmCancelledError ? "cancelled" : "failed",
+							),
+					);
+				}}
+			>
+				{what}
+			</button>
+			<p data-testid={what}>{outcome}</p>
+		</>
+	);
+}
+const passing = { run: vi.fn<() => Promise<string>>() };
+
+describe("a caller that goes away while the password is asked", () => {
+	const [one, two] = ["Restart box-2", "Create an API token"];
+	function show() {
+		const stop = new AbortController();
+		passing.run.mockReset();
+		passing.run.mockRejectedValue(confirmRequiredError());
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false } },
+		});
+		render(
+			<QueryClientProvider client={client}>
+				<ConfirmProvider>
+					<Passing what={one as string} signal={stop.signal} />
+					<Passing what={two as string} signal={new AbortController().signal} />
+				</ConfirmProvider>
+			</QueryClientProvider>,
+		);
+		return { stop, user: userEvent.setup() };
+	}
+	const press = (what?: string) =>
+		fireEvent.click(screen.getByText(what as string, { selector: "button" }));
+
+	it("takes its prompt with it, and nothing is sent", async () => {
+		const { stop } = show();
+		press(one);
+		await screen.findByRole("dialog");
+		act(() => stop.abort());
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(screen.getByTestId(one as string).textContent).toBe("cancelled");
+		expect(passing.run).toHaveBeenCalledTimes(1);
+		// gone already: no prompt opens for it
+		press(one);
+		await waitFor(() => expect(passing.run).toHaveBeenCalledTimes(2));
+		await act(async () => {});
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("leaves the prompt to another caller, without its own line", async () => {
+		const { stop } = show();
+		press(one);
+		const dialog = await screen.findByRole("dialog");
+		press(two);
+		await waitFor(() => expect(dialog.textContent).toContain(two));
+		act(() => stop.abort());
+		await waitFor(() => expect(dialog.textContent).not.toContain(one));
+		expect(dialog.textContent).toContain(two);
+		expect(screen.getByTestId(one as string).textContent).toBe("cancelled");
+		expect(screen.getByTestId(two as string).textContent).toBe("idle");
+	});
+
+	it("a password still on its way when it goes does not let the next prompt through", async () => {
+		const { stop, user } = show();
+		let answer: (session: { csrfToken: string }) => void = () => {};
+		api.auth.confirm.mutate.mockImplementation(
+			() => new Promise((resolve) => (answer = resolve)),
+		);
+		press(one);
+		await user.type(await screen.findByLabelText("Password"), "pw{Enter}");
+		await waitFor(() => expect(api.auth.confirm.mutate).toHaveBeenCalled());
+		act(() => stop.abort());
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		press(two);
+		await screen.findByRole("dialog");
+		await act(async () => answer({ csrfToken: "new" }));
+		expect(screen.getByRole("dialog").textContent).toContain(two);
+		expect(screen.getByTestId(two as string).textContent).toBe("idle");
+		expect(passing.run).toHaveBeenCalledTimes(2);
+	});
+});
+
 /** Runs `run` through the hook, with the dialog's provider around it. */
 function Retry({ run }: { run: () => Promise<string> }) {
 	const retry = useRetryAfterConfirm();

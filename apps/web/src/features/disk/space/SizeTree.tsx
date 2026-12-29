@@ -127,6 +127,8 @@ type Ctx = {
 	rootDisk: number;
 	owners: Record<string, DiskOwner[]> | undefined;
 	comparing: boolean;
+	/** Whether the Files app shows these folders: it shows this server's. */
+	inFiles: boolean;
 	hrefOf: (path: string) => string;
 	open: Open;
 	focus: string | null;
@@ -229,7 +231,9 @@ function Row({
 				<span className="dsk-bar" aria-hidden="true">
 					<i style={{ width: `${Math.max(share, 0.5)}%` }} />
 				</span>
-				{path && filesCanOpen(node.dir ? path : parentPath(path)) ? (
+				{ctx.inFiles &&
+				path &&
+				filesCanOpen(node.dir ? path : parentPath(path)) ? (
 					<span className="dsk-row-files">
 						<NavLink
 							className="btn-link"
@@ -338,6 +342,7 @@ export function SizeTree({
 	label,
 	owners,
 	comparing,
+	inFiles,
 	hrefOf,
 	onOpen,
 }: {
@@ -353,6 +358,8 @@ export function SizeTree({
 	owners: Record<string, DiskOwner[]> | undefined;
 	/** A scan is chosen for comparison: an item without a change says so by showing nothing, a new one says "new". */
 	comparing: boolean;
+	/** Whether the Files app shows these folders: it shows this server's. */
+	inFiles: boolean;
 	/** The address of a folder in the Space view. */
 	hrefOf: (path: string) => string;
 	/** Goes into a folder (Enter). */
@@ -407,6 +414,7 @@ export function SizeTree({
 		rootDisk,
 		owners,
 		comparing,
+		inFiles,
 		hrefOf,
 		open,
 		focus: focus ?? first,

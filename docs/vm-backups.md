@@ -108,7 +108,9 @@ merge a working layer that was left behind.
 
 Open **Backups**, pick the machine and a backup, and choose **Restore** (as a new machine or over the machine). Every disk goes
 from the repository straight into a new volume in the VM pool, so only the pool needs room. Size and checksum of each disk are
-compared with the manifest before anything is defined. **Verify** reads every disk back and compares it without writing it.
+compared with the manifest before anything is defined. When you restore as a new machine and the first one is still there, tick
+that, and the new one gets a name, a machine ID and SSH keys of its own
+([more](images-and-ready-systems.md#copies-and-their-identity)). **Verify** reads every disk back and compares it without writing it.
 
 ## Restoring without neod
 

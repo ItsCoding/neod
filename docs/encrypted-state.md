@@ -78,8 +78,10 @@ down and shown after the unlock in Settings > Sign-in security > Unlock log. Hom
 without the encryption. Jobs that were due while the host was locked (backups, scans, update checks) run once after the unlock.
 
 neod never reboots an encrypted host by itself. Auto-update installs what it can, then Home says that a reboot is waiting until you press
-Reboot (unless a newer kernel is one that did not start or cannot start: then Home says that instead, see `docs/updates.md`). The reboot dialog tells you that the system waits for the password afterwards. A reboot is refused while the unlock environment of the
-kernel that boots next is not complete (below).
+Restart (unless a newer kernel is one that did not start or cannot start: then Home says that instead, see `docs/updates.md`). The dialog
+tells you that the system waits for the password afterwards and how to type it from where you are now; the page then makes way for the
+unlock page by itself (`docs/power-logs.md`). A reboot is refused while the unlock environment of the kernel that boots next is not
+complete (below).
 
 ## If the unlock does not work
 

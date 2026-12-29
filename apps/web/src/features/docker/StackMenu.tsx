@@ -11,6 +11,7 @@ import { DuplicateDialog } from "@/features/docker/stack/DuplicateDialog";
 import { stackBox } from "@/features/docker/stack-box";
 import { useStackAction } from "@/features/docker/useStacks";
 import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
+import { downloadText } from "@/lib/download";
 import { trpcClient } from "@/lib/trpc";
 
 /** The address a stack opens: its first public name, else the internal one. */
@@ -20,22 +21,6 @@ export function openUrlOf(
 	const host = stack.publicHostnames[0];
 	if (host) return `https://${host}`;
 	return stack.internalUrl;
-}
-
-/** Saves text as a file in the browser. */
-export function downloadText(
-	filename: string,
-	text: string,
-	type = "text/plain",
-) {
-	const url = URL.createObjectURL(new Blob([text], { type }));
-	const a = document.createElement("a");
-	a.href = url;
-	a.download = filename;
-	document.body.append(a);
-	a.click();
-	a.remove();
-	setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
 /**

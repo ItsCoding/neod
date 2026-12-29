@@ -548,6 +548,88 @@ export function runVmContract(
 					});
 				});
 
+				describe("memory the guest frees", () => {
+					/** The machine as neod made it before it set anything about freed memory; `said` is what its balloon says instead. */
+					const olderMachine = async (n: string, said = "") => {
+						await fx.scratch(n);
+						await driver.defineXml(
+							(await driver.dumpXml(n)).replace(
+								/ freePageReporting=(['"])on\1/,
+								said,
+							),
+							"replace",
+						);
+					};
+
+					test("goes back to the host for a new machine, and there is nothing to add", async () => {
+						const n = contractName("freednew");
+						await fx.scratch(n);
+						expect((await driver.get(n))?.freedMemory).toEqual({
+							now: true,
+							next: true,
+						});
+						expect(await driver.returnFreedMemory(n)).toEqual({
+							outcome: "unchanged",
+							reason: null,
+						});
+					});
+
+					test("an older machine that runs gets it for its next start, and nothing else is said to wait", async () => {
+						const n = contractName("freedold");
+						await olderMachine(n);
+						await driver.power(n, "start");
+						await waitState(driver, n, "running");
+						const before = await driver.get(n);
+						expect(before?.freedMemory).toEqual({ now: false, next: false });
+						expect(await driver.returnFreedMemory(n)).toEqual({
+							outcome: "added",
+							reason: null,
+						});
+						expect(await driver.get(n)).toMatchObject({
+							id: before?.id,
+							state: "running",
+							freedMemory: { now: false, next: true },
+							pendingRestart: [],
+							disks: before?.disks.map((d) => ({ path: d.path })),
+						});
+						expect((await driver.returnFreedMemory(n)).outcome).toBe(
+							"unchanged",
+						);
+						await driver.power(n, "forceOff");
+						await waitState(driver, n, "stopped");
+						await driver.power(n, "start");
+						await waitState(driver, n, "running");
+						expect((await driver.get(n))?.freedMemory).toEqual({
+							now: true,
+							next: true,
+						});
+					}, 120_000);
+
+					test("the owner's off stays", async () => {
+						const n = contractName("freedoff");
+						await olderMachine(n, " freePageReporting='off'");
+						expect((await driver.returnFreedMemory(n)).outcome).toBe("left");
+						expect(await driver.dumpXml(n)).toMatch(
+							/freePageReporting=['"]off['"]/,
+						);
+						expect((await driver.get(n))?.freedMemory).toEqual({
+							now: false,
+							next: false,
+						});
+					});
+
+					test("an unknown machine is NOT_FOUND", async () => {
+						await rejectsWith(
+							driver.returnFreedMemory(contractName("gone")),
+							"NOT_FOUND",
+						);
+					});
+
+					test.each(HOSTILE)("hostile name %j is INVALID", async (hostile) => {
+						await rejectsWith(driver.returnFreedMemory(hostile), "INVALID");
+					});
+				});
+
 				test("start, pause, resume, forceOff move through running, paused, running, stopped", async () => {
 					const n = contractName("power");
 					await fx.scratch(n);

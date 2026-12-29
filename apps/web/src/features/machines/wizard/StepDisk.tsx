@@ -8,7 +8,10 @@ import { Icon } from "@/components/icons";
 import { Field, Select, Slider } from "@/components/ui/fields";
 import { formatBytes, formatGiB } from "@/features/machines/format";
 import { hasChoice, placeOptions, placeText } from "@/features/machines/places";
-import type { WizardState } from "@/features/machines/wizard/state";
+import {
+	DISK_STEP_GIB,
+	type WizardState,
+} from "@/features/machines/wizard/state";
 import { diskFits } from "@/features/machines/wizard/validate";
 
 const BUS_OPTIONS: { value: DiskBus; label: string }[] = [
@@ -25,6 +28,10 @@ type Props = {
 	places?: MachinePlaceView[];
 	/** The box is chosen after this step. */
 	boxLater?: boolean;
+	/** The smallest disk the image of the machine goes into. */
+	smallest?: number;
+	/** The machine is made from an image whose size neod learns only when it uses it. */
+	sizeUnknown?: boolean;
 	onChange: (patch: Partial<WizardState>) => void;
 };
 
@@ -34,6 +41,8 @@ export function StepDisk({
 	capacity,
 	places,
 	boxLater,
+	smallest = DISK_STEP_GIB,
+	sizeUnknown,
 	onChange,
 }: Props) {
 	const choice = places !== undefined && hasChoice(places);
@@ -42,22 +51,32 @@ export function StepDisk({
 			? placeText(state.place, places)
 			: "Machine storage (neo-vms)";
 	const free = capacity.pool.availableBytes;
+	const fromImage = state.source === "ready" || state.source === "import";
 	const fits = diskFits(state.diskGiB, capacity);
 	return (
 		<div className="stack-16">
-			<Field label="Disk size">
+			<Field
+				label="Disk size"
+				help={
+					sizeUnknown
+						? "neod reads the size of this image when it makes the machine. If the disk in it is larger than what you choose, the machine gets that size."
+						: smallest > DISK_STEP_GIB
+							? `The disk in the image needs at least ${formatGiB(smallest)}.`
+							: undefined
+				}
+			>
 				<Slider
 					label="Disk size"
 					name="disk"
-					min={5}
-					max={500}
-					step={5}
+					min={smallest}
+					max={Math.max(500, smallest)}
+					step={DISK_STEP_GIB}
 					value={state.diskGiB}
 					format={formatGiB}
 					onValueChange={(diskGiB) => onChange({ diskGiB })}
 				/>
 			</Field>
-			<div className={fits ? "msg msg-ok" : "msg msg-err"}>
+			<div className={fits ? "ok-msg" : "err"}>
 				<Icon name={fits ? "check-circle" : "alert-circle"} size="sm" />
 				{fits
 					? `${storage} has ${formatBytes(free)} free. A thin disk only uses what the guest writes.`
@@ -99,9 +118,11 @@ export function StepDisk({
 				<Icon name="layers" size="sm" />
 				<p>
 					<b>Thin provisioned qcow2.</b> The {formatGiB(state.diskGiB)} file
-					starts at a few hundred KB and grows as the guest writes. Disks can be
-					expanded later from the Hardware tab, and exported to VHDX or VMDK if
-					you ever move to Hyper-V.
+					starts{" "}
+					{fromImage ? "with what is in the image" : "at a few hundred KB"} and
+					grows as the guest writes. Disks can be expanded later from the
+					Hardware tab, and exported to VHDX or VMDK if you ever move to
+					Hyper-V.
 				</p>
 			</div>
 		</div>

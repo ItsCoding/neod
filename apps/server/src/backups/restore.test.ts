@@ -11,6 +11,10 @@ import {
 import { join } from "node:path";
 import { NeoError, type RestoreInput } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { readIso } from "../../test/read-iso.js";
+import { hostNameOf, quietSeed } from "../images/seed.js";
+import { putSeed, seedImage, seedName } from "../images/seed-volumes.js";
+import { FirstStarts } from "../machines/first-start.js";
 import { startRestore } from "./restore.js";
 import { finished, makeRig, type Rig } from "./test-rig.js";
 
@@ -120,6 +124,132 @@ describe("restore as a new machine", () => {
 			opId: op(),
 		});
 		expect((await rig.vm.get("started"))?.state).toBe("running");
+	});
+
+	describe("the CD of its first start", () => {
+		test("is not backed up while it holds a password's hash", async () => {
+			rig.machines.assertSettled = async (name, what) => {
+				throw new NeoError("CONFLICT", `${what} of ${name} has to wait`);
+			};
+			await expect(backup(HAOS)).rejects.toThrow(
+				"a backup of haos has to wait",
+			);
+		});
+
+		const first = async () => {
+			await rig.vm.power(HAOS, "forceOff").catch(() => {});
+			const { id } = (await rig.vm.get(HAOS)) as { id: string };
+			const cd = seedName(id);
+			await putSeed(rig.vm, cd, quietSeed({ uuid: id, name: HAOS }));
+			await rig.vm.setCdrom(HAOS, null, seedImage(id));
+			return { id, backupId: await backup(HAOS) };
+		};
+		const made = async (backupId: string, over: Record<string, unknown>) => {
+			const { view } = await restore({
+				backupId,
+				mode: "new",
+				name: "again",
+				startAfter: false,
+				opId: op(),
+				...over,
+			} as never);
+			const machine = await rig.vm.get("again");
+			const id = machine?.id as string;
+			const { stream } = await rig.vm.readVolume("neo-iso", seedName(id));
+			const { files } = readIso(Buffer.concat(await stream.toArray()));
+			return { view, id, machine, files };
+		};
+
+		test("is its own file, and says that it is the machine of the backup again", async () => {
+			const { id, backupId } = await first();
+			const again = await made(backupId, {});
+			expect(again.machine?.cdroms.map((cd) => cd.image?.volume)).toEqual([
+				seedName(again.id),
+			]);
+			expect(JSON.parse(again.files["meta-data"] as string)).toEqual({
+				"instance-id": `neod-${id}`,
+				"local-hostname": hostNameOf(HAOS),
+			});
+			expect(again.view.result).toMatchObject({
+				firstStart: { own: false, instance: id, source: HAOS },
+			});
+			expect((await rig.vm.get(HAOS))?.cdroms[0]?.image?.volume).toBe(
+				seedName(id),
+			);
+		});
+
+		test("gives it an identity of its own when the owner wants a second machine", async () => {
+			const { backupId } = await first();
+			const again = await made(backupId, { ownIdentity: true });
+			expect(JSON.parse(again.files["meta-data"] as string)).toEqual({
+				"instance-id": `neod-${again.id}`,
+				"local-hostname": "again",
+			});
+			expect(again.files["user-data"]).toContain("ssh_deletekeys");
+		});
+
+		test("does not cost the restore when it cannot be put in: that is said, and done later", async () => {
+			const { id, backupId } = await first();
+			const setCdrom = rig.vm.setCdrom;
+			rig.vm.setCdrom = async () => {
+				throw new NeoError("CONFLICT", "no such drive");
+			};
+			const { view } = await restore({
+				backupId,
+				mode: "new",
+				name: "again",
+				startAfter: false,
+				opId: op(),
+			});
+			expect(view, view.message).toMatchObject({
+				state: "succeeded",
+				result: {
+					firstStart: { own: false, instance: id, cd: false },
+					warnings: [expect.stringMatching(/first start.*no such drive/)],
+				},
+			});
+			rig.vm.setCdrom = setCdrom;
+			const uuid = (await rig.vm.get("again"))?.id as string;
+			await rig.machines.refresh();
+			const starts = new FirstStarts({
+				db: rig.db,
+				clock: () => rig.now.value,
+				machines: rig.machines,
+			});
+			starts.afterJob(view, { uuid });
+			await vi.waitFor(async () =>
+				expect((await rig.vm.get("again"))?.cdroms[0]?.image?.volume).toBe(
+					seedName(uuid),
+				),
+			);
+			const { stream } = await rig.vm.readVolume("neo-iso", seedName(uuid));
+			const { files } = readIso(Buffer.concat(await stream.toArray()));
+			expect(JSON.parse(files["meta-data"] as string)).toEqual({
+				"instance-id": `neod-${id}`,
+				"local-hostname": hostNameOf(HAOS),
+			});
+			await vi.waitFor(() => expect(starts.row(uuid)?.cdMissing).toBe(false));
+		});
+
+		test("goes with a restore that fails after it", async () => {
+			const { id, backupId } = await first();
+			// the step after the CD
+			rig.helper.failFirmware("commit");
+			const { view } = await restore({
+				backupId,
+				mode: "new",
+				name: "again",
+				startAfter: false,
+				opId: op(),
+			});
+			expect(view.state).toBe("failed");
+			expect(await rig.vm.get("again")).toBeNull();
+			expect(
+				(await rig.vm.volumes("neo-iso"))
+					.map((v) => v.name)
+					.filter((n) => n.startsWith("neo-seed-")),
+			).toEqual([seedName(id)]);
+		});
 	});
 
 	test("disks the backup left out are not part of the new machine", async () => {

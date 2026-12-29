@@ -16,7 +16,14 @@ type Source = "upload" | "url" | "nas";
  * "Add image". Upload is always there; "From URL" and "NAS" come with their features (`machines.iso-url`,
  * `machines.iso-nas`) and are not rendered without them. With only one source there are no tabs.
  */
-export function AddImageDialog({ onClose }: { onClose: () => void }) {
+export function AddImageDialog({
+	onClose,
+	onAdded,
+}: {
+	onClose: () => void;
+	/** A file is in the library, under this name. */
+	onAdded?: (name: string) => void;
+}) {
 	const queryClient = useQueryClient();
 	const features = useFeatureIds().data ?? [];
 	const [source, setSource] = useState<Source>("upload");
@@ -30,10 +37,14 @@ export function AddImageDialog({ onClose }: { onClose: () => void }) {
 		picked !== "local" && takers.some((b) => b.id === picked)
 			? picked
 			: undefined;
-	const done = useCallback(() => {
-		void queryClient.invalidateQueries({ queryKey: isoListKey });
-		onClose();
-	}, [onClose, queryClient]);
+	const done = useCallback(
+		(name?: string) => {
+			void queryClient.invalidateQueries({ queryKey: isoListKey });
+			onClose();
+			if (name) onAdded?.(name);
+		},
+		[onClose, onAdded, queryClient],
+	);
 	const tabs = [
 		{ id: "upload", label: "Upload" },
 		...(features.includes("machines.iso-url")
@@ -51,7 +62,7 @@ export function AddImageDialog({ onClose }: { onClose: () => void }) {
 				if (!open) onClose();
 			}}
 			title="Add image"
-			subtitle="Add an installer or a disk image to the ISO library."
+			subtitle="Add an installer or a disk image to the library."
 			icon="upload"
 			size="md"
 		>
@@ -82,7 +93,7 @@ export function AddImageDialog({ onClose }: { onClose: () => void }) {
 				) : null}
 				{shown === "upload" ? <UploadPanel box={box} onDone={done} /> : null}
 				{shown === "url" ? <UrlPanel box={box} onDone={done} /> : null}
-				{shown === "nas" ? <NasPanel onDone={done} /> : null}
+				{shown === "nas" ? <NasPanel onDone={() => done()} /> : null}
 			</div>
 		</Dialog>
 	);

@@ -25,6 +25,7 @@ const lanSettings = {
 	publicWildcard: false,
 };
 const dns: DnsService = {
+	wanted: () => false,
 	status: async () => ({ tailscale: off, lan: off, lanSettings }),
 	setEnabled: async (mode, enabled) => {
 		calls.push(`setEnabled ${mode} ${enabled}`);

@@ -46,18 +46,13 @@ function fakeSystemd() {
 		);
 		if (args[0] === "show") {
 			const names = args.slice(args.indexOf("--") + 1);
-			if (names.length === 1 && names[0] === "neo-update.service")
-				return {
-					code: 0,
-					stdout:
-						"Id=neo-update.service\nLoadState=not-found\nActiveState=inactive\nSubState=dead\n",
-				};
 			return {
 				code: 0,
 				stdout: names
 					.map((n) => {
 						const s = state.get(n);
-						if (!s) return `Id=${n}\nLoadState=not-found\n`;
+						if (!s)
+							return `Id=${n}\nLoadState=not-found\nActiveState=inactive\nSubState=dead`;
 						return [
 							`Id=${n}`,
 							"LoadState=loaded",
@@ -267,7 +262,7 @@ describe("apt.upgrade.list", () => {
 		expect(readFileSync(listFile(), "utf8")).toBe("curl\n");
 	});
 
-	test("while it runs, every other start and the reboot are refused", async () => {
+	test("while it runs, every other start is refused", async () => {
 		writeCheck();
 		const m = setup();
 		await m.ops["apt.upgrade.list"]({ packages: ["curl"] });
@@ -276,7 +271,6 @@ describe("apt.upgrade.list", () => {
 			() => m.ops["apt.upgrade"]({ mode: "apply" }),
 			() => m.ops["apt.needrestart.list"]({}),
 			() => m.ops["apt.needrestart.restart"]({}),
-			() => m.ops["system.reboot"]({}),
 		])
 			await expect(call()).rejects.toMatchObject({ code: "CONFLICT" });
 	});

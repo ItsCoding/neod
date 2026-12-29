@@ -2,7 +2,9 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	DisplayName,
+	type ImageRef,
 	isVmDiskPool,
+	type MachineDetail,
 	NeoError,
 	type Preset,
 	vmPoolDir,
@@ -17,10 +19,12 @@ import {
 } from "../libvirt/backup-layer.js";
 import { createBackupSnapshot } from "../libvirt/backup-snapshot.js";
 import { createConsole } from "../libvirt/console.js";
+import { type DiscLookHooks, refuseLinkedDiscs } from "../libvirt/disc-look.js";
 import { diskFactsOf } from "../libvirt/disk-facts.js";
 import { createDomains, domainRef, toDetail } from "../libvirt/domains.js";
 import { createEventStream, type EventStream } from "../libvirt/events.js";
 import { flushFileSystem } from "../libvirt/flush.js";
+import { createFreedMemory } from "../libvirt/freed-memory.js";
 import { createGuest } from "../libvirt/guest.js";
 import { createHardware } from "../libvirt/hardware.js";
 import {
@@ -36,7 +40,7 @@ import {
 	parseProcRoute,
 } from "../libvirt/host-facts.js";
 import { headOf } from "../libvirt/image-guard.js";
-import { parseDomainXml } from "../libvirt/parse.js";
+import { type ParsedDomain, parseDomainXml } from "../libvirt/parse.js";
 import { createSafetySnapshot } from "../libvirt/safety-snapshot.js";
 import { snapshotSupport } from "../libvirt/snapshot-support.js";
 import { createSnapshots } from "../libvirt/snapshots.js";
@@ -228,8 +232,9 @@ export function createRealVm(
 			inputDelayMs: options.inputDelayMs,
 		},
 	);
-	const storage = createStorage(virsh, domains, spawn);
+	const storage = createStorage(virsh, domains, spawn, options.images);
 	const hardware = createHardware({ virsh, domains, storage, capabilities });
+	const returnFreedMemory = createFreedMemory({ virsh, domains, capabilities });
 	const statsMethods = createStats(virsh, domains);
 	const tpmLiveSnapshots = options.tpmLiveSnapshots ?? false;
 	const {
@@ -272,6 +277,27 @@ export function createRealVm(
 		}
 	}
 
+	/** A machine whose memory is saved goes on with the definition it was saved with; one that cannot be read promises nothing. */
+	async function freedAfterSave(
+		name: string,
+		saved: ParsedDomain,
+	): Promise<NonNullable<MachineDetail["freedMemory"]>> {
+		const now = await virsh
+			.run(["managedsave-dumpxml", "--domain", await domainRef(virsh, name)])
+			.then((xml) => parseDomainXml(xml).freedMemory === "on")
+			.catch(() => false);
+		return { now, next: saved.freedMemory === "on", resumes: true };
+	}
+
+	let discHooks: DiscLookHooks = {};
+
+	/** No new machine gets a disc that is a link (`lookAtImage`). */
+	const lookAtDiscs = async (
+		images: readonly (ImageRef | null)[],
+	): Promise<void> => {
+		for (const image of images) if (image) await storage.lookAtImage(image);
+	};
+
 	const api: VmDriver & VmKeptDefinitions & VmLayerFacts = {
 		capabilities,
 
@@ -291,15 +317,22 @@ export function createRealVm(
 			);
 			// A running machine may wait for a restart to apply some changes; its memory is what was asked of it.
 			if (data.state === "stopped")
-				return toDetail(data, { snapshots, snapshotCount: snapshotTotal });
+				return toDetail(data, {
+					snapshots,
+					snapshotCount: snapshotTotal,
+					...(data.managedSave
+						? { freedMemory: await freedAfterSave(name, data.parsed) }
+						: {}),
+				});
 			try {
-				const { pendingRestart, memoryMiB, clipboard } =
+				const { pendingRestart, memoryMiB, clipboard, freedMemory } =
 					await hardware.runtimeDiff(name);
 				return {
 					...toDetail(data, {
 						pendingRestart,
 						snapshots,
 						clipboard,
+						freedMemory,
 						snapshotCount: snapshotTotal,
 					}),
 					memoryMiB,
@@ -311,7 +344,25 @@ export function createRealVm(
 			}
 		},
 
-		power: (name, action) => exclusive(name, () => domains.power(name, action)),
+		power: (name, action) =>
+			exclusive(name, async () => {
+				// A disc that was a file when it was inserted may be a link by now: whoever writes to the share decides that.
+				if (action === "start")
+					await refuseLinkedDiscs({
+						machine: name,
+						discs: async () =>
+							(await domains.getDomain(name))?.parsed.cdroms.map(
+								(c) => c.image,
+							) ?? [],
+						look: storage.seeImage,
+						hooks: discHooks,
+					});
+				return domains.power(name, action);
+			}),
+
+		onDiscLook(hooks) {
+			discHooks = hooks;
+		},
 
 		watch(listener) {
 			listeners.add(listener);
@@ -328,6 +379,7 @@ export function createRealVm(
 		async define(spec) {
 			// Refuses an invalid spec (INVALID) before libvirt is asked anything.
 			const xml = buildDomainXml(spec);
+			await lookAtDiscs(spec.cdroms.map((c) => c.image));
 			const existing = await virsh.raw(["domstate", "--domain", spec.name]);
 			if (existing.code === 0)
 				throw new NeoError(
@@ -362,6 +414,9 @@ export function createRealVm(
 			domains.invalidate(parsed.name);
 			return { name: parsed.name, uuid: parsed.uuid };
 		},
+
+		// neither a start nor a deletion lands between the look at the definition and the define
+		returnFreedMemory: (name) => exclusive(name, () => returnFreedMemory(name)),
 
 		...storage,
 		...createBackup({ virsh, domains, storage }),

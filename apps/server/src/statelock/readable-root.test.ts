@@ -68,6 +68,8 @@ const FIXED_KINDS: Record<keyof typeof FIXED, Kind> = {
 	powercapDir: "read-only",
 	powercapDevicesDir: "read-only",
 	neoEnv: "read-only", // box.release reads the role of the host
+	journalctl: "tool",
+	agentKeys: "read-only", // journal.read on a box: the address of the panel
 	boxSshDir: "readable-root", // box.release deletes the two key files of a box; fixed names, no content (under /etc/neo)
 	stateLockConf: "readable-root",
 	runUnitDir: "readable-root", // tmpfs

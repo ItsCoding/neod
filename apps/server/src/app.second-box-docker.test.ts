@@ -87,6 +87,7 @@ describe("a second box's Docker does not leak into this server's facts", () => {
 				start: async () => ({ id: "abcdefghijkl" }) as never,
 				list: () => [],
 				activeParams: () => [],
+				activeOn: () => [],
 				cancel: async () => {},
 			},
 			storage: { list: async () => [] },
@@ -102,7 +103,7 @@ describe("a second box's Docker does not leak into this server's facts", () => {
 			log: () => {},
 			onError: () => {},
 		});
-		const owners = await disk.parts.owners.of([
+		const owners = await disk.parts.owners.of("local", [
 			"/var/lib/docker/volumes/uptime_data/_data",
 			"/var/lib/docker/overlay2",
 		]);
@@ -249,12 +250,14 @@ describe("a second box's Docker does not leak into this server's facts", () => {
 			)
 			.map((f) => relative(".", f))
 			.sort();
-		// disk, netflows, sleep, statelock, vulns, activity, backups, publishing, autoupdate, media and catalog are not here
+		// netflows, sleep, statelock, vulns, activity, backups, publishing, autoupdate, media and catalog are not here
 		expect(users).toEqual([
 			// attaches each box
 			"app.ts",
 			"apps/service.ts",
 			"boxes/wire.ts",
+			// who uses a folder of a box is asked from that box's Docker, and from no other box's
+			"disk/wiring.ts",
 			// the counting of disk use names a box's containers with that box's Docker, and no other box's
 			"diskuse/wiring.ts",
 			"docker/box-of.ts",
@@ -265,6 +268,8 @@ describe("a second box's Docker does not leak into this server's facts", () => {
 			// the update check asks a box only about the containers of neod's apps there, and the images they run
 			"docker/update-check.ts",
 			"docker/volumes.ts",
+			// how many containers a restart of a computer stops is counted with that computer's Docker, and no other's
+			"hostops/wire.ts",
 			"jobs/boxes.ts",
 			"jobs/kinds/image-pull.ts",
 			// a start or stop of an app of a box goes to that box: the job refuses when the row names another computer

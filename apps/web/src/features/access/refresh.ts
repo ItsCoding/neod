@@ -54,6 +54,7 @@ const APPS_OF_QUERY: Readonly<Record<string, readonly AppId[]>> = {
 	network: ["publishing"],
 	notes: ["notes"],
 	notifications: SETTINGS,
+	ops: SETTINGS,
 	processes: ["activity"],
 	settings: ["settings", "docker"],
 	"sign-in-provider": SETTINGS,

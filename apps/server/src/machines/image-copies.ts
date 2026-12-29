@@ -118,7 +118,7 @@ const addedPlace = (params: unknown): ImagePlace | null => {
 };
 
 const adding = (jobs: Jobs, place: ImagePlace): boolean =>
-	(["iso.upload", "iso.download"] as const).some((kind) =>
+	(["iso.upload", "iso.download", "image.from-disk"] as const).some((kind) =>
 		jobs
 			.activeParams(kind)
 			.some(({ params }) => same(addedPlace(params), place)),
@@ -178,7 +178,7 @@ export function imageRefusal(
 			? `${name} is being copied to ${box} by another job. Try again when it is there`
 			: use === "adding"
 				? `${name} is still being added to ${box}. Try again when it is there`
-				: `The copy of ${name} on ${box} did not finish. Delete it in the ISO library, then try again`,
+				: `The copy of ${name} on ${box} did not finish. Delete it in the disk image library, then try again`,
 	);
 }
 
@@ -213,7 +213,9 @@ export async function imagesAfterJob(
 	params: unknown,
 ): Promise<void> {
 	if (
-		(view.kind === "iso.upload" || view.kind === "iso.download") &&
+		(view.kind === "iso.upload" ||
+			view.kind === "iso.download" ||
+			view.kind === "image.from-disk") &&
 		view.state === "succeeded"
 	) {
 		const added = addedPlace(params);

@@ -150,6 +150,21 @@ describe("where a job keeps the key of its boxes", () => {
 });
 
 describe("what a killed job leaves", () => {
+	test.each(["restic.password", "firmware.key", "first-user.json"])(
+		"%s, which nobody read (a power cut), goes, and so does its half-written file",
+		(name) => {
+			writeStatus(root, ID, {
+				state: "failed",
+				message: "",
+				result: null,
+			});
+			for (const file of [name, `${name}.new`])
+				writeFileSync(join(jobDir(root, ID), file), "x", { mode: 0o600 });
+			sweepJobSecrets(root, ID);
+			expect(readdirSync(jobDir(root, ID))).toEqual(["status"]);
+		},
+	);
+
 	test("the folder with restic's env file (the repository password) is removed, the rest stays", () => {
 		writeStatus(root, ID, { state: "failed", message: "", result: null });
 		const dir = join(jobDir(root, ID), "restic-Ab12Cd");

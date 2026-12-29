@@ -373,7 +373,7 @@ describe("Quick actions", () => {
 		show("quick-actions", "2x1", config);
 		expect(
 			screen.getByRole("link", { name: "Disk" }).getAttribute("href"),
-		).toBe("/disk");
+		).toBe("/disk?box=local");
 		expect(
 			screen.getByRole("button", { name: "Back up everything" }),
 		).toBeTruthy();

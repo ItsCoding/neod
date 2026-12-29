@@ -6,8 +6,10 @@ import {
 	auditRestoredDomain,
 	editDomain,
 	NVRAM_DIR,
+	parseDomainXml,
 	rawXmlProblem,
 	type VmDriver,
+	withFreedMemory,
 } from "@neo/host";
 import {
 	BackupId,
@@ -16,6 +18,7 @@ import {
 	DomainName,
 	type FirmwareFile,
 	type FirmwareFingerprint,
+	isSeedName,
 	isVmDiskPool,
 	MachineUuid,
 	NeoError,
@@ -39,6 +42,8 @@ import {
 	type VmResticJobDeps,
 } from "../../backups/vm-restic.js";
 import { streamDiskFromRestic } from "../../backups/vm-stream.js";
+import { identitySeed, quietSeed } from "../../images/seed.js";
+import { putSeed, seedImage, seedOf } from "../../images/seed-volumes.js";
 import { keepFirmware, keptText } from "../../machines/firmware-kept.js";
 import {
 	dropFirmwarePending,
@@ -92,10 +97,27 @@ export const VmRestoreParams = z.object({
 	/** Overwrite: keep the replaced disks in the pool (the safety copy) instead of deleting them. */
 	keepOldDisks: z.boolean().default(false),
 	diskPool: z.record(DiskTarget, PoolName).default({}),
+	/** New: the machine gets an identity of its own at its first start. */
+	ownIdentity: z.boolean().optional(),
+	/** New: the instance id its cloud-init knows, for the CD that keeps it (`images/seed.ts`). */
+	seedInstance: MachineUuid.optional(),
 	/** Where the job keeps its copy of a disk while it is checked and uploaded; the staging folder of neo when left out. */
 	stagingDir: NormalisedAbsolutePath.optional(),
 });
 export type VmRestoreParams = z.infer<typeof VmRestoreParams>;
+
+/** What a restore did about the first start of its new machine: the job's result says it, `FirstStarts` follows it. */
+export const RestoredFirstStart = z.object({
+	/** It gets an identity of its own; else it is the machine of the backup again. */
+	own: z.boolean(),
+	instance: MachineUuid,
+	/** The machine of the backup. */
+	source: z.string(),
+	windows: z.boolean(),
+	/** False when its CD could not be put into its drive: `FirstStarts` does it later. */
+	cd: z.boolean(),
+});
+export type RestoredFirstStart = z.infer<typeof RestoredFirstStart>;
 
 /** `52:54:00:xx:xx:xx`: unicast, locally administered, the prefix libvirt itself uses. */
 export function newMac(random: () => Buffer = () => randomBytes(3)): string {
@@ -422,6 +444,8 @@ export function createVmRestoreJob(
 			// A new machine is defined from the backup's own domain.xml, which anyone who can write the share could have
 			// changed: it is checked against an allow-list before anything is created (C-1).
 			let newXml = "";
+			// the drive with the CD neod made for the machine of the backup: that file is the other machine's, this one gets its own
+			let oldSeed: { target: string; uuid: string } | undefined;
 			if (!overwrite) {
 				const backupXml = (
 					await readChecked(
@@ -437,7 +461,12 @@ export function createVmRestoreJob(
 						"INVALID",
 						`The machine definition in this backup is not safe to restore: ${raw}`,
 					);
+				for (const { target, image } of parseDomainXml(backupXml).cdroms) {
+					const seed = image && seedOf(image.volume);
+					if (seed) oldSeed = { target, uuid: seed.uuid };
+				}
 				newXml = await editDomain(backupXml, (doc) => {
+					doc.ejectCdroms(isSeedName);
 					doc.setIdentity({ name: p.name, uuid: p.uuid });
 					doc.renewMacs(() => newMac());
 					doc.dropDisks(manifest.excluded.map((d) => d.target));
@@ -452,6 +481,7 @@ export function createVmRestoreJob(
 						doc.useStandardNvramTemplate();
 					}
 				});
+				newXml = withFreedMemory(newXml, await vm.capabilities());
 				const problems = auditRestoredDomain(newXml, {
 					name: p.name,
 					uuid: p.uuid,
@@ -494,6 +524,49 @@ export function createVmRestoreJob(
 
 			// ---- 2. what has been done, so a failure can undo exactly that ----
 			const created: { pool: string; volume: string }[] = [];
+			// A new machine whose first one had a CD of neod's, or that shall be a machine of its own, gets its own CD (`images/seed.ts`).
+			let firstStart: RestoredFirstStart | undefined;
+			const giveSeed = async () => {
+				if (!oldSeed && !p.ownIdentity) return;
+				const instance = p.ownIdentity
+					? p.uuid
+					: (p.seedInstance ?? oldSeed?.uuid ?? p.uuid);
+				const windows = manifest.machine.preset === "windows11";
+				const source = manifest.machine.name;
+				firstStart = {
+					own: p.ownIdentity === true,
+					instance,
+					source,
+					windows,
+					cd: true,
+				};
+				if (windows) return;
+				const drives = (await away(() => vm.get(p.name)))?.cdroms ?? [];
+				const free = drives.filter((cd) => !cd.image).at(-1);
+				const drive = oldSeed?.target ?? free?.target ?? null;
+				if (!drive && drives.length > 0) {
+					warnings.push(
+						"The machine has no free CD drive for its first start: its guest agent is asked to do it",
+					);
+					return;
+				}
+				const image = seedImage(p.uuid);
+				const { pool, volume } = image;
+				created.push({ pool, volume });
+				left.note({ kind: "volume", pool, name: volume });
+				await away(() =>
+					putSeed(
+						vm,
+						volume,
+						p.ownIdentity
+							? identitySeed({ uuid: instance, name: p.name })
+							: // the same machine again, under the name it had
+								quietSeed({ uuid: instance, name: source }),
+					),
+				);
+				await left.mark({ kind: "volume", pool, name: volume }, vm);
+				await away(() => vm.setCdrom(p.name, drive, image));
+			};
 			// Every flag is set BEFORE the call it stands for: an answer that never came (the connection broke) leaves the box in a state
 			// the job does not know, so the undo asks the box what is there (see the catch block) instead of trusting a flag.
 			let firmwareTouched = false;
@@ -739,6 +812,14 @@ export function createVmRestoreJob(
 						if (found?.id !== p.uuid) throw error;
 					}
 					defined = true;
+					// the machine is whole without it: this never costs the restore
+					await giveSeed().catch((error: unknown) => {
+						if (ctx.signal.aborted) throw error;
+						if (firstStart) firstStart.cd = false;
+						warnings.push(
+							`The CD for its first start could not be put into its drive yet; neod does it later: ${error instanceof Error ? error.message : "?"}`,
+						);
+					});
 					await left.mark({ kind: "machine", name: p.name }, vm);
 				}
 				if (firmwareTouched) {
@@ -927,6 +1008,7 @@ export function createVmRestoreJob(
 				uuid: p.uuid,
 				box: p.box ?? "local",
 				firmware: firmware ? "restored" : "fresh",
+				...(firstStart ? { firstStart } : {}),
 				...(kept.length > 0 ? { keptDisks: kept } : {}),
 				...(leftDisks.length > 0 ? { leftDisks } : {}),
 				...(warnings.length > 0 ? { warnings } : {}),

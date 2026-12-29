@@ -10,6 +10,7 @@ import { BoxesPage } from "./boxes/BoxesPage";
 import { HardwareCheckPage } from "./boxes/hardware/HardwareCheckPage";
 import { HardwareComparePage } from "./boxes/hardware/HardwareComparePage";
 import { HardwareResultPage } from "./boxes/hardware/HardwareResultPage";
+import { boxSearch } from "./boxes/useSettingsBox";
 import { SetupPage } from "./checklist/SetupPage";
 import { CloudflarePage } from "./cloudflare/CloudflarePage";
 import { DateTimePage } from "./datetime/DateTimePage";
@@ -19,9 +20,11 @@ import { DockerSettingsPage } from "./docker/DockerSettingsPage";
 import { GuestPage } from "./guests/GuestPage";
 import { GuestsPage } from "./guests/GuestsPage";
 import { KeysPage } from "./KeysPage";
+import { LogsPage } from "./logs/LogsPage";
 import { NamesPage } from "./network/NamesPage";
 import { TailscalePage } from "./network/TailscalePage";
 import { NotificationsPage } from "./notifications/NotificationsPage";
+import { PowerPage } from "./power/PowerPage";
 import { SignInPage } from "./SecurityKeysPage";
 import { SettingsPage } from "./SettingsPage";
 import { SoonPage } from "./SoonPage";
@@ -131,4 +134,28 @@ export const settingsPages: AnyPageDef[] = [
 	}),
 	settingsPage("/settings/notifications", () => <NotificationsPage />),
 	settingsPage("/settings/sign-in-outside", () => <SignInOutsidePage />),
+	// both are about one computer: the box is in the address, so that a reload and a copied link show it again
+	definePage({
+		path: "/settings/power",
+		app: "settings",
+		windowKey: () => "settings",
+		title: () => "Settings",
+		parent: () => "/settings",
+		validateSearch: boxSearch,
+		render: ({ search }) => <PowerPage box={search.box} />,
+	}),
+	definePage({
+		path: "/settings/logs",
+		app: "settings",
+		windowKey: () => "settings",
+		title: () => "Settings",
+		parent: () => "/settings",
+		validateSearch: (raw): { box?: string; source?: string } => ({
+			...boxSearch(raw),
+			...(raw.source === undefined ? {} : { source: String(raw.source) }),
+		}),
+		render: ({ search }) => (
+			<LogsPage box={search.box} source={search.source} />
+		),
+	}),
 ];

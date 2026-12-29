@@ -434,7 +434,7 @@ describe("Maintenance in a desktop window", () => {
 		expect(await within(frame).findByText(/No target called/)).toBeTruthy();
 	});
 
-	it("the host's reboot banner keeps its Reboot… button on the screen", async () => {
+	it("the host's reboot banner keeps its Restart… button on the screen", async () => {
 		api.updates.apt.status.query.mockResolvedValue(
 			status({ reboot: { required: true, packages: ["libc6"] } }),
 		);
@@ -444,7 +444,7 @@ describe("Maintenance in a desktop window", () => {
 		});
 		const frame = await frameOf();
 		expect(
-			await within(frame).findByRole("button", { name: "Reboot…" }),
+			await within(frame).findByRole("button", { name: "Restart…" }),
 		).toBeTruthy();
 		expect(within(frame).getByText("A reboot is waiting")).toBeTruthy();
 	});

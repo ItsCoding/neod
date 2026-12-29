@@ -589,7 +589,9 @@ describe("the counter of a hidden Needs attention tile, on a phone", () => {
 		store(["cpu"]);
 		renderIn("phone");
 		const { user, sheet } = await openSheet(/need attention/);
-		expect(within(sheet).getByRole("button", { name: "Reboot…" })).toBeTruthy();
+		expect(
+			within(sheet).getByRole("button", { name: "Restart…" }),
+		).toBeTruthy();
 		expect(
 			within(sheet).getByRole("button", { name: "Put the old state back…" }),
 		).toBeTruthy();

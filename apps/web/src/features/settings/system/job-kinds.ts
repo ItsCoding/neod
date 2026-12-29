@@ -6,6 +6,7 @@ export const JOB_KIND_LABEL: Record<JobKind, string> = {
 	"iso.upload": "Upload installer image",
 	"iso.download": "Download installer image",
 	"disk.export": "Export machine disk",
+	"image.from-disk": "Make image from machine disk",
 	"vm.backup": "Back up machine",
 	"vm.backup.verify": "Check machine backup",
 	"vm.restore": "Restore machine backup",

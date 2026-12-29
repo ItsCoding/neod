@@ -67,6 +67,8 @@ export type RestoreDraft = {
 	vm: "new" | "over";
 	name: string;
 	start: boolean;
+	/** A new machine: it runs beside the first one, so it gets a name, a machine ID and SSH host keys of its own. */
+	ownIdentity: boolean;
 	/** Restore the UEFI and TPM state (off: a fresh TPM for a new machine, the current one stays over the machine). */
 	firmware: boolean;
 	/** Over the machine: keep the old disks as a safety copy. On by default. */
@@ -95,6 +97,7 @@ export function initialDraft(
 		vm: "new",
 		name: `${item.name}-restored`,
 		start: false,
+		ownIdentity: false,
 		firmware: true,
 		keepOld: true,
 		pool: null,
@@ -948,6 +951,7 @@ export function buildRequest(
 							name: draft.name,
 							...(draft.box ? { box: draft.box as never } : {}),
 							start: draft.start,
+							...(draft.ownIdentity ? { ownIdentity: true } : {}),
 							firmware,
 							...pool,
 						}

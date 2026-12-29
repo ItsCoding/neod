@@ -357,6 +357,21 @@ describe("restoring a machine", () => {
 			buildRequest(machine, { ...draft, box: "local" }, { poolChoice: false })
 				?.where,
 		).toMatchObject({ vm: "new", box: "local" });
+		// a machine beside the first one gets an identity of its own, one in place of it does not
+		await userEvent.click(
+			screen.getByRole("checkbox", { name: /is still there/ }),
+		);
+		expect(patches).toContainEqual({ ownIdentity: true });
+		expect(
+			buildRequest(machine, draft, { poolChoice: false })?.where,
+		).not.toHaveProperty("ownIdentity");
+		expect(
+			buildRequest(
+				machine,
+				{ ...draft, ownIdentity: true },
+				{ poolChoice: false },
+			)?.where,
+		).toMatchObject({ vm: "new", ownIdentity: true });
 		// a restore over the machine has no choice: it is replaced where it is
 		rerender(
 			<WhereStep

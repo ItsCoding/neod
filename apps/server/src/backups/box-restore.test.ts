@@ -108,6 +108,26 @@ describe("restore: which box", () => {
 		expect(bh.state.get(made?.id as string)).toMatchObject({ nvram: NVRAM });
 	});
 
+	test.each([
+		["from before the setting gives freed memory back", "unset", "on"],
+		["whose owner switched it off stays that way", "off", "off"],
+	] as const)("a new machine from a backup %s", async (_what, was, is) => {
+		th.box.vm.setFreedMemory(NAME, was);
+		const { id } = await backup();
+		const { view } = await restore({
+			backupId: id,
+			mode: "new",
+			name: "from-older",
+			box: "local",
+			startAfter: false,
+			opId: op(),
+		});
+		expect(view.state, view.message).toBe("succeeded");
+		expect(await th.local.dumpXml("from-older")).toContain(
+			`freePageReporting='${is}'`,
+		);
+	});
+
 	test("without a box the restore goes where the machine of the backup lives now", async () => {
 		const { id } = await backup();
 		const { view } = await restore({

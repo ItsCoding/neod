@@ -85,6 +85,13 @@ export interface BoxActivityDeps {
 	onForgetError?(error: unknown): void;
 }
 
+export interface BoxMount {
+	mount: string;
+	fstype?: string;
+	usedBytes: number;
+	totalBytes: number;
+}
+
 interface Entry {
 	id: BoxId;
 	service: ActivityService;
@@ -108,8 +115,8 @@ interface Entry {
 	/** The box said it does not know the question. */
 	unknown: boolean;
 	removed: boolean;
-	/** Its file systems as it last told them; kept while it is away. */
-	mounts: { mount: string; usedBytes: number; totalBytes: number }[];
+	/** Its file systems as it last told them; kept while it is away. The ones read back from the history have no type. */
+	mounts: BoxMount[];
 	processes: { sampler: ProcessSampler; overview: ProcessOverview } | null;
 }
 
@@ -208,6 +215,24 @@ export class BoxActivity {
 				regional: this.#deps.regional?.(),
 			});
 		});
+	}
+
+	/** The boxes there is an Activity of, with what the owner calls them. */
+	list(): { id: BoxId; name: string }[] {
+		return this.#deps.boxes
+			.list()
+			.filter((b) => this.#entries.has(b.id))
+			.map(({ id, name }) => ({ id, name }));
+	}
+
+	/** The file systems of a box as it last told them, and when that was (the Disk app); NOT_FOUND for a box there is not. */
+	filesystems(box: BoxId): {
+		mounts: readonly BoxMount[];
+		state: ActivityBoxState;
+		asOf: number | null;
+	} {
+		const { state, lastAt } = this.state(box);
+		return { mounts: this.#entry(box).mounts, state, asOf: lastAt };
 	}
 
 	/** The process overview of a box; NOT_FOUND for a box there is not. */

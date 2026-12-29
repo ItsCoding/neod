@@ -21,9 +21,10 @@ import { UpdateDialog } from "@/features/docker/lists/UpdateDialog";
 import { useImages } from "@/features/docker/queries";
 import { usePower } from "@/features/machines/useMachines";
 import { errorText, timeAgo } from "@/features/settings/format";
+import { PowerDialog } from "@/features/settings/power/PowerDialog";
 import { useAptStatus } from "@/features/settings/updates/queries";
-import { RebootDialog } from "@/features/settings/updates/RebootDialog";
 import { UpgradeDialog } from "@/features/settings/updates/UpgradeDialog";
+import { panelName, useHostInfo } from "@/lib/host";
 import { trpcClient } from "@/lib/trpc";
 import { AutoUpdateLine } from "./autoupdate/AutoUpdateLine";
 import { ChangelogVerdict } from "./changelogs/ChangelogVerdict";
@@ -123,6 +124,7 @@ function HostDetail({
 	verdict: ReactNode;
 }) {
 	const status = useAptStatus();
+	const host = useHostInfo().data;
 	useRefreshHostAfterCheck();
 	const [installing, setInstalling] = useState(false);
 	const [rebooting, setRebooting] = useState(false);
@@ -154,7 +156,7 @@ function HostDetail({
 			disabled={running !== null}
 			onClick={() => setRebooting(true)}
 		>
-			Reboot…
+			Restart…
 		</Button>
 	);
 	const packages = lastCheck?.packages ?? [];
@@ -244,7 +246,14 @@ function HostDetail({
 			{installing && lastCheck ? (
 				<UpgradeDialog check={lastCheck} onClose={() => setInstalling(false)} />
 			) : null}
-			{rebooting ? <RebootDialog onClose={() => setRebooting(false)} /> : null}
+			{rebooting ? (
+				<PowerDialog
+					box="local"
+					name={host ? panelName(host) : "this server"}
+					action="reboot"
+					onClose={() => setRebooting(false)}
+				/>
+			) : null}
 		</>
 	);
 	return frame({ verdict, before, actions, after });

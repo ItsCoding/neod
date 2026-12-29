@@ -233,7 +233,7 @@ describe("PhoneAppHost: navigation bar", () => {
 				name: "Machines sections",
 			});
 			const pills = [...tabs.querySelectorAll("a")].map((a) => a.textContent);
-			expect(pills).toEqual(["Machines", "ISO library7"]);
+			expect(pills).toEqual(["Machines", "Disk image library7"]);
 		} finally {
 			machinesNav.native = false;
 			machinesNav.useCounts = undefined;

@@ -55,7 +55,7 @@ export const BUILTIN_APPS: readonly AppDef[] = [
 		launchKey: "machines",
 		actions: [
 			{ label: "New machine", href: "/machines/new", icon: "plus" },
-			{ label: "ISO library", href: "/machines/library", icon: "cd" },
+			{ label: "Disk image library", href: "/machines/library", icon: "cd" },
 		],
 		load: routerWindow,
 	},

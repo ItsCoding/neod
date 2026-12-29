@@ -16,6 +16,7 @@ import {
 	type NeoSelfRestoreDeps,
 } from "./neo-self-restore.js";
 import type { Handlers } from "./ops.js";
+import { NOTHING_RUNS, systemdStandIn } from "./systemd-standin.js";
 
 const ID = "20261215-0230";
 let base: string;
@@ -59,8 +60,9 @@ function module(over: Partial<NeoSelfRestoreDeps> = {}) {
 		run: async (call) => {
 			calls.push(call);
 			if (call.file.endsWith("systemctl")) {
-				const unit = call.args.at(-1) ?? "";
-				return { code: active.has(unit) ? 0 : 3, stdout: "" };
+				return systemdStandIn(
+					Object.fromEntries([...active].map((u) => [u, { active: "active" }])),
+				).run(call);
 			}
 			return { code: 0, stdout: "" };
 		},
@@ -196,6 +198,12 @@ describe("neo.self.restore", () => {
 			code: "CONFLICT",
 		});
 		active.clear();
+		// apt and the restore would write to the same system
+		active.add("neo-apt-upgrade.service");
+		await expect(module()({ stagingId: ID })).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+		active.clear();
 		active.add("neo-update.service");
 		await expect(module()({ stagingId: ID })).rejects.toMatchObject({
 			code: "CONFLICT",
@@ -208,7 +216,7 @@ describe("neo.self.restore", () => {
 		const failing = module({
 			run: async (call) =>
 				call.file.endsWith("systemctl")
-					? { code: 3, stdout: "" }
+					? { code: 0, stdout: NOTHING_RUNS }
 					: { code: 1, stdout: "" },
 		});
 		await expect(failing({ stagingId: ID })).rejects.toMatchObject({

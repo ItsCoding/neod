@@ -51,13 +51,18 @@ of the panel if you have one.
 ## What a box card shows
 
 Each card shows the box's name, colour and state, its address, the neod version it runs, its memory and its free disk space.
-The first box has no actions; to reboot it, use Settings > Updates.
+The first box has a link to Settings > Power & services, where it is restarted and shut down.
 
 For another box:
 
-- **Reboot** and **Shut down** ask first, name the box, and take the password. A reboot brings the box back by itself; after
-  a shut down it stays off until you wake it from here (if its network card allows Wake-on-LAN) or press its power button.
-  Nothing is raised as a problem for ten minutes after you started either.
+- **Restart…** and **Shut down…** open the dialog of Settings > Power & services: it says what stops, wants the name of the box
+  typed, and takes the password. A restart brings the box back by itself; after a shutdown it stays off until you wake it from here
+  (if its network card allows Wake-on-LAN) or press its power button. Neither is possible while something works there that must not
+  be cut: a restore, a move, work on a disk or packages being installed. After a restart nothing is raised as a problem for ten
+  minutes; then Home says that the box has not come back. A box you shut down raises nothing until it answers again. See
+  `docs/power-logs.md`, also for the box's services and its log.
+  neod goes by the address you come from: through a VPN into your home network, or a Tailscale subnet router, it takes you to be
+  at home, and the dialog says so.
 - **Wake** is offered while the box is offline and the panel knows its network address.
 - **Remove** asks first, and takes the password.
 
@@ -170,8 +175,9 @@ back), it compares the two releases.
   tries once per release, then raises an item and shows the reason on the box's card with **Try again**.
 - **Machines and apps keep running.** Updating a box does not stop its machines or containers, or restart libvirt, QEMU or its
   network. Docker is restarted only when neod changed its settings.
-- **It waits for an app, and for a machine's backup, restore or move.** While an app of that box is being deployed or changed,
-  or one of its machines is being backed up, restored or moved, the box's release is not switched. After half an hour Home says
+- **It waits for an app, for a machine's backup, restore or move, and for a scan of the box's disks.** While an app of that box
+  is being deployed or changed, one of its machines is being backed up, restored or moved, or the Disk app scans the box, the
+  box's release is not switched. After half an hour Home says
   so; cancel that job to update at once. Updating the first box does not wait: what runs on the second box goes on, and is
   followed again afterwards.
 - **A first box installed by hand** has no signed build to send: `install.sh` keeps none, also when you run it from a signed
@@ -198,7 +204,11 @@ on box-2 is not answering yet." (with your box's name). A box without Docker by 
   change the line `NEO_DOCKER=1` in `/etc/neo/neo.env` to `NEO_DOCKER=0` (add the line if there is none; otherwise the next update
   starts Docker again) and reboot the box.
 - **What this means for safety.** The agent's account on the second box is in the group `docker`, which is the same as root on
-  that computer. **Whoever controls the first box can get root on the second.**
+  that computer. **Whoever controls the first box can get root on the second.** The first box also reads the second one's whole
+  system log (Settings > Logs & audit).
+- **Log and restarts.** The first box can read the whole system log of the second one, and restart it, switch it off or restart
+  neod's services on it. The second box takes out of its log what looks like a password or a key before it sends anything, and it
+  decides itself whether a restart is possible right now. The second box can ask the first one for nothing.
 - **Address ranges.** A box you add now gets the Docker address ranges of the first box. A box added earlier gets the defaults.
   If one of them is already in use on your network, or you changed them on the first box, put `NEO_DOCKER_POOL`,
   `NEO_DOCKER_PROXY_SUBNET` and `NEO_DOCKER_LAN_SUBNET` into `/etc/neo/neo.env` on the second box before you update.
@@ -326,7 +336,7 @@ addresses, sleep, hooks, LAN access and automatic updates; backups; a seccomp pr
 ## One image library for both boxes
 
 Each box keeps its images on its own disk; the panel shows them as one library. With a second box, every row says which box the
-image is on, and **Add image** asks which box it goes to (an upload or a download from a web address; a download from your home
+image is on (also under **Disk images**; [Images and ready systems](images-and-ready-systems.md)), and **Add image** asks which box it goes to (an upload or a download from a web address; a download from your home
 network still needs the tick "Allow a LAN address"). The NAS shares belong to the first box. A box that is offline, or on
 another release, shows no images until it is back. A box whose library cannot be read is named above the list; the images
 of the other boxes stay.
@@ -863,6 +873,8 @@ there).
 - **Disk > Drives.** The drives stand under a heading per box, with each box's health and writes (`docs/disk.md`, "Drive health").
   The second box's drives are only looked at: no partitions, no buttons. While it is off its cards keep the last values and say
   from when; **Check now** waits until it answers.
+- **Disk > Overview and Space.** A switch chooses whose disks are shown, scanned and drawn. The box is scanned every night at
+  04:00 like this server, if it is on; it is not woken for it (`docs/disk.md`, "The disks of a second box").
 - **Machines list.** Each machine carries a chip with its box's name and colour, and a second row of filter chips ("All boxes",
   each box, with counts) sits beside the status filter. The sidebar names the box under each machine and, in place of the host
   capacity, shows **Free on each box** (free memory and free disk of each; a box that is not online says so and shows no numbers).

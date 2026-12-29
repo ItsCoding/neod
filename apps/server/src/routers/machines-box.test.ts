@@ -617,7 +617,7 @@ describe("a create with an image that lies on another box", () => {
 
 		await expect(caller().machines.create(windows())).rejects.toMatchObject({
 			code: "CONFLICT",
-			message: `The copy of ${VIRTIO_WIN_ISO} on box-2 did not finish. Delete it in the ISO library, then try again`,
+			message: `The copy of ${VIRTIO_WIN_ISO} on box-2 did not finish. Delete it in the disk image library, then try again`,
 		});
 		expect(started).toEqual([]);
 	});
@@ -630,7 +630,7 @@ describe("a create with an image that lies on another box", () => {
 			caller().machines.create(windows({ box: "local" })),
 		).rejects.toMatchObject({
 			code: "CONFLICT",
-			message: `The copy of ${VIRTIO_WIN_ISO} on box-2 did not finish. Delete it in the ISO library, then try again`,
+			message: `The copy of ${VIRTIO_WIN_ISO} on box-2 did not finish. Delete it in the disk image library, then try again`,
 		});
 		expect(started).toEqual([]);
 	});
@@ -893,7 +893,7 @@ describe("an image that an upload or a download adds to this server", () => {
 	});
 });
 
-describe("the ISO library of a box", () => {
+describe("the disk image library of a box", () => {
 	test("each box lists its own images", async () => {
 		await host.box.vm.createVolume(
 			"neo-iso",

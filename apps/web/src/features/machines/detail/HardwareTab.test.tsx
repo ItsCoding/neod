@@ -140,6 +140,106 @@ describe("Hardware tab", () => {
 		).toBeTruthy();
 	});
 
+	const REPORTS = ", if its system reports it (Linux 5.7 or newer does).";
+	it.each([
+		["running", { now: true, next: true }, `goes back to the host${REPORTS}`],
+		[
+			"running",
+			{ now: false, next: true },
+			`goes back to the host after the machine was off and on again${REPORTS}`,
+		],
+		[
+			"running",
+			{ now: true, next: false },
+			`goes back to the host until the machine is turned off${REPORTS}`,
+		],
+		[
+			"running",
+			{ now: false, next: false },
+			"stays with the machine while it runs.",
+		],
+		[
+			"running",
+			{ now: false, next: false, why: "its memory is locked" },
+			"stays with the machine while it runs: its memory is locked.",
+		],
+		// an off machine: only its next start counts, whatever it ran with before
+		[
+			"stopped",
+			{ now: true, next: true },
+			`goes back to the host from its next start on${REPORTS}`,
+		],
+		[
+			"stopped",
+			{ now: false, next: true },
+			`goes back to the host from its next start on${REPORTS}`,
+		],
+		[
+			"stopped",
+			{ now: false, next: false },
+			"stays with the machine while it runs.",
+		],
+		// its memory was saved: it goes on with what it had
+		[
+			"stopped",
+			{ now: false, next: true, resumes: true },
+			`goes back to the host after it was started, turned off and started again${REPORTS}`,
+		],
+		[
+			"stopped",
+			{ now: true, next: true, resumes: true },
+			`goes back to the host from its next start on${REPORTS}`,
+		],
+		[
+			"stopped",
+			{ now: true, next: false, resumes: true },
+			`goes back to the host from its next start on until it is turned off${REPORTS}`,
+		],
+	] as const)(
+		"says in one sentence what becomes of freed memory: %s %j",
+		(state, freedMemory, end) => {
+			renderTab({ ...debian(), state, freedMemory: { ...freedMemory } });
+			expect(screen.getByText(/^Memory this machine frees/).textContent).toBe(
+				`Memory this machine frees ${end}`,
+			);
+			// it is no switch, and nothing the owner has to restart for
+			expect(screen.queryByRole("switch", { name: /freed|frees/i })).toBeNull();
+			expect(screen.queryByText("Restart pending")).toBeNull();
+		},
+	);
+
+	it("does not promise it for Windows, whose driver does not report freed memory", () => {
+		const windows = {
+			...debian(),
+			os: { family: "windows" as const, label: "Windows 11" },
+		};
+		renderTab({ ...windows, freedMemory: { now: true, next: true } });
+		expect(screen.queryByText(/goes back to the host/)).toBeNull();
+		expect(
+			screen.getByText(
+				"Windows keeps the memory it frees while the machine runs, because its driver does not report it; neod's setting for it does no harm.",
+			),
+		).toBeTruthy();
+	});
+
+	it("names no setting for a Windows machine that does not have it", () => {
+		renderTab({
+			...debian(),
+			os: { family: "windows", label: "Windows 11" },
+			freedMemory: { now: false, next: false, why: "its memory is locked" },
+		});
+		expect(
+			screen.getByText(
+				"Windows keeps the memory it frees while the machine runs, because its driver does not report it.",
+			),
+		).toBeTruthy();
+	});
+
+	it("says nothing about freed memory for a box that does not tell", () => {
+		renderTab(debian());
+		expect(screen.queryByText(/Memory this machine frees/)).toBeNull();
+	});
+
 	it("Secure Boot switch is not rendered for a running machine", () => {
 		renderTab(debian());
 		expect(screen.queryByRole("switch", { name: "Secure boot" })).toBeNull();

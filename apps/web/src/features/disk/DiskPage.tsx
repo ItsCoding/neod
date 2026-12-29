@@ -5,6 +5,7 @@ import { RootTabs } from "@/features/native/RootTabs";
 import { useScreen } from "@/features/native/ScreenChrome";
 import { useFeatures } from "@/lib/features";
 import { diskNav } from "./app-nav";
+import { diskChoice } from "./useDiskBox";
 import "./disk.css";
 
 export type DiskSectionId =
@@ -29,6 +30,7 @@ export function DiskPage({
 	current,
 	title,
 	actions,
+	boxes,
 	children,
 }: {
 	current: DiskSectionId;
@@ -36,9 +38,13 @@ export function DiskPage({
 	title?: string;
 	/** Buttons beside the page header on a desktop window or the classic layout; the phone has them in `children`. */
 	actions?: ReactNode;
+	/** The switch between the computers, on a page that is about one of them. */
+	boxes?: ReactNode;
 	children: ReactNode;
 }) {
 	const host = useAppHost();
+	// every section: the computer chosen is still there when the Overview is opened again
+	diskChoice.useHold();
 	const features = useFeatures();
 	const roots = diskNav.roots.filter(
 		(r) => !r.feature || features?.includes(r.feature),
@@ -60,6 +66,7 @@ export function DiskPage({
 				<PageHeader title={label} subtitle={subtitle} primary={actions} />
 			)}
 			{ownTabs ? <RootTabs nav={diskNav} current={current} /> : null}
+			{boxes}
 			<div className="dsk-body">
 				{host?.kind === "phone" && actions ? (
 					<div className="dsk-actions">{actions}</div>

@@ -21,14 +21,14 @@ import {
 } from "../../backups/vm-restic.js";
 import { type NasRules, validateNasPath } from "../../iso/nas.js";
 import { defineJob } from "../service.js";
-import {
-	assertSelfContained,
-	defaultRunTool,
-	INFO_LIMITS,
-	parseInfo,
-	type RunTool,
-} from "./machine-create.js";
+import { type RunTool, toolsOf } from "./machine-create.js";
 import { boxesOf, JobBox, undoNeeds, vmOfJob, whileAway } from "./on-box.js";
+import {
+	assertOneFile,
+	assertStopped,
+	copyStoppedDisk,
+	snapshotAdvice,
+} from "./stopped-disk.js";
 
 export const DiskExportParams = z.object({
 	name: DomainName,
@@ -156,7 +156,6 @@ export function createDiskExportJob(
 		resticDeps?: () => VmResticJobDeps;
 	} = {},
 ) {
-	const runTool = deps.runTool ?? defaultRunTool;
 	return defineJob({
 		kind: "disk.export",
 		params: DiskExportParams,
@@ -170,6 +169,7 @@ export function createDiskExportJob(
 		// a stopped export removes its scratch copy through libvirt
 		stopAfter: (p) => undoNeeds(p),
 		async run(ctx) {
+			const runTool = deps.runTool ?? toolsOf(ctx.host);
 			const p = ctx.params;
 			const vm = vmOfJob(ctx.host, p.box);
 			// the scratch copy of a machine on another box is removed there, also after a broken connection (the box's own driver's
@@ -194,19 +194,11 @@ export function createDiskExportJob(
 			} else {
 				destDir = p.exportsDir;
 			}
-			const mustBeStopped = async (when: string): Promise<void> => {
-				const detail = await vm.get(p.name);
-				if (!detail)
-					throw new NeoError("NOT_FOUND", `${p.name} does not exist`);
-				if (detail.state !== "stopped")
-					throw new NeoError(
-						"CONFLICT",
-						when === "before"
-							? `Shut down ${p.name} before exporting`
-							: `${p.name} was started while its disk was copied; shut it down and export again`,
-					);
+			const refusal = {
+				before: `Shut down ${p.name} before exporting`,
+				after: `${p.name} was started while its disk was copied; shut it down and export again`,
 			};
-			if (!p.running) await mustBeStopped("before");
+			if (!p.running) await assertStopped(vm, p.name, refusal.before);
 			// What backupDisk writes is a standalone qcow2, whatever the disk itself is.
 			const copyFormat = p.running ? "qcow2" : p.sourceFormat;
 
@@ -243,32 +235,21 @@ export function createDiskExportJob(
 					await drop(scratch);
 					scratch = null;
 				} else {
-					await vm.downloadVolume(p.pool, p.volume, copy);
-					// A copy of a disk the guest was writing to is not a backup.
-					await mustBeStopped("after");
-				}
-				// `qemu-img convert` follows the backing file an overlay names (an external snapshot) with neo's rights, and
-				// the pool files are not neo's to read (L13): only a copy that is one file is converted.
-				try {
-					assertSelfContained(
-						parseInfo(
-							await runTool(
-								"qemu-img",
-								["info", "--output=json", "-f", copyFormat, "--", copy],
-								{ signal: ctx.signal, ...INFO_LIMITS },
-							),
-						),
-						copyFormat,
+					await copyStoppedDisk(
+						vm,
+						{ machine: p.name, pool: p.pool, volume: p.volume },
 						copy,
+						refusal,
 					);
-				} catch (error) {
-					if (error instanceof NeoError && error.code === "INVALID")
-						throw new NeoError(
-							"CONFLICT",
-							`The disk ${p.target} of ${p.name} cannot be exported as it is (${error.message.replace(/^That image cannot be used: /, "")}). Delete the external snapshots of ${p.name} first.`,
-						);
-					throw error;
 				}
+				await assertOneFile(
+					runTool,
+					copy,
+					copyFormat,
+					ctx.signal,
+					(why) =>
+						`The disk ${p.target} of ${p.name} cannot be exported as it is (${why}).${snapshotAdvice(why, p.name)}`,
+				);
 				ctx.step(0, "done");
 
 				ctx.step(1, "running");

@@ -922,7 +922,7 @@ describe("the Overview grid in edit mode", () => {
 			within(region("Disks"))
 				.getByRole("link", { name: "Open Disks" })
 				.getAttribute("href"),
-		).toBe("/disk");
+		).toBe("/disk?box=local");
 		const user = userEvent.setup();
 		await user.click(screen.getByRole("button", { name: "Edit" }));
 		expect(

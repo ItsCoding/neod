@@ -525,6 +525,7 @@ export function createCompositeVm(o: {
 				await assertNoTwin((await resolve(name)) ?? "local", name, "start");
 			await byName(name, (d) => d.power(name, action));
 		},
+		onDiscLook: (hooks) => local.onDiscLook?.(hooks),
 		watch(listener) {
 			listeners.add(listener);
 			subscriptions.set(listener, new Map());
@@ -561,6 +562,7 @@ export function createCompositeVm(o: {
 			return await scoped(box).defineXml(xml, mode);
 		},
 		materializeNvram: (name) => byName(name, (d) => d.materializeNvram(name)),
+		returnFreedMemory: (name) => byName(name, (d) => d.returnFreedMemory(name)),
 		setTitle: (name, title) => byName(name, (d) => d.setTitle(name, title)),
 		async retire(name) {
 			const result = await byName(name, (d) => d.retire(name));

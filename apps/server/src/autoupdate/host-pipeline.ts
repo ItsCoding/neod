@@ -14,6 +14,10 @@ import {
 	parseKernelLines,
 	type RunStep,
 } from "@neo/shared";
+import {
+	startAgain as startMachinesAgain,
+	stopAll,
+} from "../machines/stop-all.js";
 import { messageOf } from "../message-of.js";
 import type { AptService } from "../updates/apt/service.js";
 import {
@@ -34,7 +38,6 @@ const CHECK_MS = 20 * 60_000;
 const INSTALL_MS = 2 * 3_600_000;
 const NEEDRESTART_MS = 10 * 60_000;
 const RESTART_MS = 30 * 60_000;
-const STOP_MS = 3 * 60_000;
 /** After `reboot()` was accepted the host goes down within seconds; this long without it is a failed reboot. */
 const REBOOT_WAIT_MS = 10 * 60_000;
 const KEEP_BUNDLES = 5;
@@ -661,43 +664,15 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 		// Running machines stop cleanly first; one that does not stop in time is powered off (never after a cancel). Every path from
 		// here on that does not end in a reboot starts them again.
 		const stoppedByRun: string[] = [];
+		const stopping = { ...d.machines, waitStopped: d.waitStopped };
 		const startAgain = async (): Promise<string> => {
 			if (stoppedByRun.length === 0) return "";
-			const started: string[] = [];
-			const failed: string[] = [];
-			const going: string[] = [];
-			let on: string[] | null;
-			try {
-				on = d.machines.running();
-			} catch {
-				on = null;
-			}
-			const startOne = async (name: string): Promise<void> => {
-				try {
-					await d.machines.power(name, "start");
-					started.push(name);
-				} catch (error) {
-					rec.log(`Starting ${name} again failed: ${messageOf(error)}`);
-					failed.push(name);
-				}
-			};
-			// The machines that are off come first: neo may stop while the others are waited for (up to three minutes).
-			for (const name of stoppedByRun)
-				if (!on?.includes(name)) await startOne(name);
-			// A machine that was asked to shut down and is not off yet (the run was cancelled while it went down) is neither started
-			// (it is running) nor forced: it gets the time it needs, and is left alone when that is not enough.
-			const stillOn = stoppedByRun.filter((name) => on?.includes(name));
-			const off = await Promise.all(
-				stillOn.map((name) =>
-					d
-						.waitStopped(name, STOP_MS, new AbortController().signal)
-						.catch(() => false),
-				),
+			const { started, failed, going } = await startMachinesAgain(
+				stopping,
+				stoppedByRun,
+				(name, error) =>
+					rec.log(`Starting ${name} again failed: ${messageOf(error)}`),
 			);
-			for (const [i, name] of stillOn.entries()) {
-				if (off[i]) await startOne(name);
-				else going.push(name);
-			}
 			return [
 				started.length > 0
 					? `The machines were started again: ${started.join(", ")}.`
@@ -736,38 +711,31 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 		};
 		try {
 			await rec.step("Stop machines", async (s) => {
-				const running = d.machines.running();
-				if (running.length === 0) {
+				const { stopped, forced } = await stopAll(stopping, {
+					signal,
+					onStopping: (names) => {
+						stoppedByRun.push(...names);
+						// the names are in the run before anything waits: a neo that stops now still tells the next start whom to start
+						s.detail(`Stopping: ${names.join(", ")}`);
+					},
+					onError: (name, error) =>
+						rec.log(`Shutting down ${name} failed: ${messageOf(error)}`),
+				});
+				if (stopped.length === 0) {
 					s.detail("No machine is running");
 					return;
 				}
-				stoppedByRun.push(...running);
-				// the names are in the run before anything waits: a neo that stops now still tells the next start whom to start
-				s.detail(`Stopping: ${running.join(", ")}`);
-				await Promise.all(
-					running.map((name) =>
-						d.machines.power(name, "shutdown").catch((error) => {
-							rec.log(`Shutting down ${name} failed: ${messageOf(error)}`);
-						}),
-					),
-				);
-				const stopped = await Promise.all(
-					running.map((name) => d.waitStopped(name, STOP_MS, signal)),
-				);
-				// A cancel makes the wait return at once: a machine that is still going down is not one that did not stop in time.
 				if (signal.aborted) {
 					s.detail(
-						`Cancelled while the machines were stopping: ${running.join(", ")}`,
+						`Cancelled while the machines were stopping: ${stopped.join(", ")}`,
 					);
 					return;
 				}
-				const forced = running.filter((_, i) => !stopped[i]);
-				for (const name of forced) await d.machines.power(name, "forceOff");
 				// the names are read again if the reboot does not happen (`createHostSettle`)
 				s.detail(
 					forced.length === 0
-						? `${plural(running.length, "machine")} stopped: ${running.join(", ")}`
-						: `${plural(running.length, "machine")} stopped: ${running.join(", ")}; ${forced.join(", ")} forced off after 3 minutes`,
+						? `${plural(stopped.length, "machine")} stopped: ${stopped.join(", ")}`
+						: `${plural(stopped.length, "machine")} stopped: ${stopped.join(", ")}; ${forced.join(", ")} forced off after 3 minutes`,
 				);
 			});
 		} catch (error) {

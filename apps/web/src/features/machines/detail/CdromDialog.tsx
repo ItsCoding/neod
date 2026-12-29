@@ -1,4 +1,4 @@
-import type { Cdrom, MachineDetail } from "@neo/shared";
+import type { Cdrom, ImageRef, MachineDetail } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Banner } from "@/components/ui/banner";
@@ -12,6 +12,7 @@ import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { trpcClient } from "@/lib/trpc";
 
 const EJECT = "";
+const keyOf = (image: ImageRef) => `${image.pool}/${image.volume}`;
 
 /** Puts a library image into the drive, or ejects it (`machines.cdrom.set`). */
 export function CdromDialog({
@@ -25,27 +26,40 @@ export function CdromDialog({
 }) {
 	const queryClient = useQueryClient();
 	const isos = useIsoList();
-	const [value, setValue] = useState(cdrom.image?.volume ?? EJECT);
+	const [value, setValue] = useState(cdrom.image ? keyOf(cdrom.image) : EJECT);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const boxes = useMachineBoxes();
 	const unread = useUnreadLibraries(
 		machine.box === "local" ? [] : [machine.box],
 	);
-	// the drive reads from the library of the machine's own box, and only whole files
-	const images = (isos.data ?? []).filter(
-		(i) => boxOfImage(i) === machine.box && isWhole(i),
-	);
+	// the drive reads from the library of the machine's own box, and only whole files; a disk image is no disc
+	const others = (isos.data ?? [])
+		.filter(
+			(i) =>
+				boxOfImage(i) === machine.box && isWhole(i) && i.kind !== "disk-image",
+		)
+		.map((i): ImageRef => ({ pool: i.pool, volume: i.name }));
+	// what is in the drive stays a choice whatever it is, or it would look ejected
+	const now = cdrom.image;
+	const images =
+		now && !others.some((i) => keyOf(i) === keyOf(now))
+			? [now, ...others]
+			: others;
 
 	async function save() {
+		if (now && value === keyOf(now)) {
+			onClose();
+			return;
+		}
 		setBusy(true);
 		setError(null);
-		const chosen = images.find((i) => i.name === value);
+		const chosen = images.find((i) => keyOf(i) === value);
 		try {
 			await trpcClient.machines.cdrom.set.mutate({
 				name: machine.name,
 				target: cdrom.target,
-				image: chosen ? { pool: chosen.pool, volume: chosen.name } : null,
+				image: chosen ?? null,
 				opId: crypto.randomUUID(),
 			});
 			await queryClient.invalidateQueries({
@@ -88,7 +102,7 @@ export function CdromDialog({
 				<Field
 					label="Image"
 					htmlFor="cdrom-image"
-					help="Images come from the ISO library. The guest sees the disc change right away."
+					help="Images come from the disk image library. The guest sees the disc change right away."
 				>
 					<Select
 						id="cdrom-image"
@@ -97,8 +111,8 @@ export function CdromDialog({
 						options={[
 							{ value: EJECT, label: "Eject (empty drive)" },
 							...images.map((i) => ({
-								value: i.name,
-								label: i.name,
+								value: keyOf(i),
+								label: i.volume,
 							})),
 						]}
 					/>

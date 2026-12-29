@@ -60,6 +60,8 @@ describe(`migration ${TAG}`, () => {
 			"error",
 			"skipped",
 			"origin",
+			// migration 0168
+			"box",
 		]);
 		expect(
 			db.$client

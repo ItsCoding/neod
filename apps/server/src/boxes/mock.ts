@@ -5,9 +5,11 @@ import {
 	createMockHardware,
 	createMockHelper,
 	createMockMetrics,
+	createMockServices,
 	type DockerDriver,
 	localShellSpawner,
 	localTransport,
+	type MockOpsEvent,
 } from "@neo/host";
 import { AgentHello, type HelperOp, NeoError } from "@neo/shared";
 import { MOCK_DOCKER } from "../agent/docker-info.js";
@@ -54,8 +56,8 @@ const mockHelper: AgentHelper = {
  * The mock helper of the box that runs inside the dev server: one for as long as the server runs, so that the UEFI and TPM state a move
  * stages on this box is still there when the move commits it (a helper made per call forgets what was staged).
  */
-function lastingMockHelper(): AgentHelper {
-	const helper = createMockHelper({ secondBox: true });
+function lastingMockHelper(onOps: (event: MockOpsEvent) => void): AgentHelper {
+	const helper = createMockHelper({ secondBox: true, onOps });
 	return {
 		call: (op, args, opts) =>
 			helper.call(op as HelperOp, args as never, {
@@ -83,7 +85,8 @@ export function mockTransportFor(o: {
 		});
 	if (o.vm) {
 		const vm = o.vm;
-		const helper = lastingMockHelper();
+		const services = createMockServices({ role: "worker" });
+		const helper = lastingMockHelper(services.on);
 		// one for every session, as the lock files of a box are
 		const volumeLocks = memoryLocks();
 		const stacks =
@@ -97,10 +100,11 @@ export function mockTransportFor(o: {
 				: undefined;
 		// the box's own counters of disk use: its mock containers and machines
 		const activity = o.docker
-			? createMockActivity({ docker: o.docker, vm })
+			? createMockActivity({ docker: o.docker, vm, secondBox: true })
 			: undefined;
 		const hardware = createMockHardware();
 		const metrics = createMockMetrics();
+		const opsFacts = services.facts;
 		const started = Date.now();
 		const transport = inProcessTransport({
 			ops: () =>
@@ -128,6 +132,7 @@ export function mockTransportFor(o: {
 							...realInfoSources,
 							docker: async () => MOCK_DOCKER,
 						}),
+					opsFacts,
 					now: Date.now,
 					// the account the terminal of the mock box opens as (the mock terminal runs a local shell)
 					loginUser: async () => "user",

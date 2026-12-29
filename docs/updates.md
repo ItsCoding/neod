@@ -146,7 +146,7 @@ other one.
 
 While this computer runs an older kernel than one that was already installed at the last start, auto-update does not reboot it, for
 whatever reason a reboot is wanted: updates are still installed, neod does not ask you to reboot, Home and the run say which kernel
-runs, and the Reboot button stays yours. This ends when you reboot into the newer one, or when a still newer kernel is installed.
+runs, and the Restart button stays yours. This ends when you reboot into the newer one, or when a still newer kernel is installed.
 With the default pinned to an older kernel this stays so after the next one; remove the pin to get automatic restarts back.
 
 The same holds while a newer kernel has no initramfs: Home says not to reboot. `sudo dpkg --configure -a` finishes an interrupted
@@ -155,7 +155,8 @@ cannot list `/boot` (a stock Debian lets everybody list it), because it cannot t
 `sudo chmod 755 /boot` allows it again; where `/boot` is a FAT partition, that changes nothing, so set `umask=0022` for it in
 `/etc/fstab` and mount it again.
 
-With the encrypted state the kernel is installed and the reboot waits for you. A second server gets no package updates through neod,
+You restart the server in Settings > Power & services, or with Restart… on Home and in Maintenance: the same dialog, which says what
+stops (`docs/power-logs.md`). With the encrypted state the kernel is installed and the reboot waits for you. A second server gets no package updates through neod,
 and neod never reboots it by itself.
 
 The switch "automatic security updates" in Settings > Updates is Debian's `unattended-upgrades`: it installs security kernels by

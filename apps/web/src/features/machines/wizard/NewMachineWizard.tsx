@@ -5,11 +5,12 @@ import type {
 	Machine,
 	Preset,
 } from "@neo/shared";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	type ComponentProps,
 	Fragment,
 	useEffect,
+	useMemo,
 	useRef,
 	useState,
 } from "react";
@@ -30,9 +31,11 @@ import {
 import { useMachines } from "@/features/machines/useMachines";
 import { useWideLayout } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
+import { SSH_KEYS_QUERY_KEY } from "@/features/settings/KeyTable";
 import { neoCode } from "@/lib/errors";
+import { useFeatures } from "@/lib/features";
 import { trpcClient } from "@/lib/trpc";
-import { useWindowCloseGuard } from "@/lib/window";
+import { useKeepMounted, useWindowCloseGuard } from "@/lib/window";
 import "@/features/machines/machines.css";
 import { capacityOn, placeText, usePlaces } from "@/features/machines/places";
 import {
@@ -40,36 +43,55 @@ import {
 	useMachineBoxes,
 } from "@/features/machines/useMachineBoxes";
 import { CreateProgress } from "@/features/machines/wizard/CreateProgress";
+import {
+	chosenKey,
+	firstStartError,
+	givesUser,
+	signInText,
+} from "@/features/machines/wizard/first-start";
 import { StepDisk } from "@/features/machines/wizard/StepDisk";
 import { StepHardware } from "@/features/machines/wizard/StepHardware";
 import { StepNetwork } from "@/features/machines/wizard/StepNetwork";
 import { StepOs } from "@/features/machines/wizard/StepOs";
 import { StepReview } from "@/features/machines/wizard/StepReview";
 import { StepSource } from "@/features/machines/wizard/StepSource";
+import { StepStart } from "@/features/machines/wizard/StepStart";
 import { StepWhere, verdictsFor } from "@/features/machines/wizard/StepWhere";
 import {
 	defaultImage,
+	fromDiskImage,
+	imageOf,
 	initialState,
 	isUsable,
 	OS_DEFAULTS,
 	type Source,
+	smallestDiskGiB,
 	stepsFor,
 	suggestName,
 	toCreateInput,
 	type WizardState,
+	wantsIdentity,
+	withImage,
 } from "@/features/machines/wizard/state";
 import { useRooms } from "@/features/machines/wizard/useRooms";
 import { type Step, stepError } from "@/features/machines/wizard/validate";
 import { whereGate } from "@/features/machines/wizard/where";
 
-/** Link parameters of `/machines/new`: `?source=`, `?image=` (library image) and `?clone=` (machine to clone). */
+/** Link parameters of `/machines/new`: `?source=`, `?image=` (library image), `?system=` (ready system) and `?clone=` (machine to clone). */
 export type NewMachineSearch = {
 	source?: Source;
 	image?: string;
+	system?: string;
 	clone?: string;
 };
 
-const SOURCE_VALUES: readonly string[] = ["iso", "blank", "import", "clone"];
+const SOURCE_VALUES: readonly string[] = [
+	"ready",
+	"iso",
+	"blank",
+	"import",
+	"clone",
+];
 
 export function validateNewMachineSearch(
 	search: Record<string, unknown>,
@@ -80,6 +102,7 @@ export function validateNewMachineSearch(
 				? (search.source as Source)
 				: undefined,
 		image: typeof search.image === "string" ? search.image : undefined,
+		system: typeof search.system === "string" ? search.system : undefined,
 		clone: typeof search.clone === "string" ? search.clone : undefined,
 	};
 }
@@ -88,6 +111,7 @@ const STEP_LABEL: Record<Step, string> = {
 	source: "Source",
 	os: "Guest OS",
 	hardware: "Hardware",
+	start: "First start",
 	disk: "Disk",
 	where: "Where",
 	network: "Network",
@@ -162,6 +186,7 @@ export function NewMachineWizard({ search }: { search: NewMachineSearch }) {
 	const isos = useIsoList();
 	const boxes = useMachineBoxes();
 	const { native } = useMachinesChrome();
+	const features = useFeatures();
 	useScreen({
 		title: "New machine",
 		subtitle: "Step by step, with sensible defaults",
@@ -209,6 +234,7 @@ export function NewMachineWizard({ search }: { search: NewMachineSearch }) {
 			capacity={capacity.data}
 			isos={isos.data}
 			boxes={boxes}
+			ready={features?.includes("machines.iso-url") === true}
 		/>
 	);
 }
@@ -219,6 +245,7 @@ function WizardForm({
 	capacity: localCapacity,
 	isos,
 	boxes,
+	ready,
 }: {
 	search: NewMachineSearch;
 	machines: Machine[];
@@ -226,6 +253,8 @@ function WizardForm({
 	capacity: HostCapacity;
 	isos: IsoImage[];
 	boxes: MachineBoxes;
+	/** Ready systems are offered. */
+	ready: boolean;
 }) {
 	const replace = useReplace();
 	const queryClient = useQueryClient();
@@ -236,10 +265,11 @@ function WizardForm({
 	const header = wide && !native;
 	const sheet = !wide && !native;
 	const taken = machines.map((m) => m.name);
-	const [state, setState] = useState<WizardState>(() =>
+	const [chosen, setState] = useState<WizardState>(() =>
 		initialState({
-			source: search.source,
+			source: search.source === "ready" && !ready ? undefined : search.source,
 			image: search.image,
+			system: search.system,
 			clone: search.clone,
 			taken,
 			isos,
@@ -248,6 +278,26 @@ function WizardForm({
 			natAvailable: localCapacity.natAvailable,
 		}),
 	);
+	const state = useMemo(
+		() => withImage(chosen, isos, localCapacity.arch),
+		[chosen, isos, localCapacity.arch],
+	);
+	// The password of the new user is held apart from the state, sent once and forgotten: it is in no address, no store and no log.
+	const [password, setPassword] = useState("");
+	// Only that there was one: a job that failed took it along, and no machine is made without it unless the owner says so.
+	const [passwordLost, setPasswordLost] = useState(false);
+	useKeepMounted(password !== "");
+	const keyList = useQuery({
+		queryKey: SSH_KEYS_QUERY_KEY,
+		queryFn: () => trpcClient.sshKeys.list.query(),
+		// a server without its key vault answers with an error: then there is a key to paste, or a password
+		retry: false,
+		enabled: fromDiskImage(state.source),
+	});
+	const keys = keyList.data ?? [];
+	const image = imageOf(state, isos);
+	const user = givesUser(state, image);
+	const identity = wantsIdentity(state, isos, machines);
 	// With a second box: the box the machine will run on (a clone stays on the box of its source), what each box has free, and
 	// the Where step. The steps after Disk and the machine itself use the room and the networks of that box.
 	// If the other boxes are removed while the wizard is open, it stays a two-box wizard (the Where step stays, so the steps do not
@@ -276,14 +326,16 @@ function WizardForm({
 		boxes: boxList,
 		capacity: hereCapacity,
 		image:
-			(state.source === "iso" || state.source === "import") && state.image
-				? { name: state.image, kind: state.source }
-				: null,
+			state.image && state.source === "iso"
+				? { name: state.image, kind: "iso" }
+				: state.image && fromDiskImage(state.source)
+					? { name: state.image, kind: "import" }
+					: null,
 		isos,
 		enabled: twoBoxes,
 	});
 	const capacity = rooms.get(boxId)?.capacity ?? hereCapacity;
-	const steps = stepsFor(state.source, twoBoxes);
+	const steps = stepsFor(state.source, twoBoxes, state.os);
 	const checkFit = !(twoBoxes && state.source !== "clone");
 	const chosenBox = boxList.find((b) => b.id === boxId);
 	const whereVerdictOfPick = twoBoxes
@@ -302,14 +354,15 @@ function WizardForm({
 	const [job, setJob] = useState<{
 		jobId: string;
 		name: string;
-		startAfter: boolean;
+		/** It lands on the console, else on the machine's page. */
+		console: boolean;
 	} | null>(null);
 	/** Fixed for one Create attempt, so a retry after a dropped connection is applied once. */
 	const opId = useRef<string | null>(null);
 	// In a desktop window, closing a wizard with input asks first (spec 9.1); a machine that is being created is not lost by closing.
-	const initial = useRef(JSON.stringify(state));
+	const initial = useRef(JSON.stringify(chosen));
 	useWindowCloseGuard(
-		!job && (step > 0 || JSON.stringify(state) !== initial.current)
+		!job && (step > 0 || JSON.stringify(chosen) !== initial.current)
 			? "This machine has not been created yet. Its input will be lost."
 			: null,
 	);
@@ -333,7 +386,28 @@ function WizardForm({
 
 	function onSourceChange(source: Source) {
 		setStepMessage(null);
-		setState((s) => {
+		setState((before) => {
+			// what was said of one image or machine is not said of another
+			const s = { ...before, withUser: null, ownIdentity: null };
+			if (source === "ready") {
+				const defaults = OS_DEFAULTS.linux;
+				return {
+					...s,
+					source,
+					os: "linux",
+					...(s.os === "linux"
+						? {}
+						: {
+								vcpus: defaults.vcpus,
+								memoryMiB: defaults.memoryMiB,
+								diskGiB: defaults.diskGiB,
+								name: suggestName("linux", taken),
+							}),
+					image: null,
+					cloneOf: null,
+					box: leftClone(s),
+				};
+			}
 			if (source === "clone") {
 				const from = machines.find(
 					(m) => m.name === (s.cloneOf ?? machines[0]?.name),
@@ -426,6 +500,9 @@ function WizardForm({
 			capacity,
 			taken,
 			checkFit,
+			firstStart: user
+				? firstStartError(state, keys, password, passwordLost)
+				: null,
 		});
 		if (error) {
 			setStepMessage(error);
@@ -441,14 +518,29 @@ function WizardForm({
 
 	async function create() {
 		if (creating || nextWhy) return;
+		if (user && passwordLost && password === "") {
+			setStep(steps.indexOf("start"));
+			return;
+		}
 		setCreateError(null);
 		setCreating(true);
 		opId.current ??= crypto.randomUUID();
 		try {
 			const { jobId } = await trpcClient.machines.create.mutate(
-				toCreateInput({ ...state, box: boxId }, opId.current, isos),
+				toCreateInput({ ...state, box: boxId }, opId.current, isos, {
+					machines,
+					keys,
+					password,
+				}),
 			);
-			setJob({ jobId, name: state.name, startAfter: state.startAfter });
+			setPasswordLost(user && password !== "");
+			setPassword("");
+			setJob({
+				jobId,
+				name: state.name,
+				// the page of a machine with a first start says how far that is
+				console: state.startAfter && !user,
+			});
 		} catch (error) {
 			const message =
 				error instanceof Error && error.message
@@ -485,12 +577,13 @@ function WizardForm({
 								// the new machine takes threads, memory and disk: the sidebar's capacity follows without a reload
 								void refreshCapacity(queryClient);
 								replace(
-									`/machines/${encodeURIComponent(job.name)}${job.startAfter ? "/console" : ""}`,
+									`/machines/${encodeURIComponent(job.name)}${job.console ? "/console" : ""}`,
 								);
 							}}
 							onBack={() => {
 								setJob(null);
 								opId.current = null;
+								if (user && passwordLost) setStep(steps.indexOf("start"));
 							}}
 						/>
 					</div>
@@ -545,6 +638,9 @@ function WizardForm({
 							isos={isos}
 							machines={machines}
 							boxes={twoBoxes ? boxList : undefined}
+							ready={ready}
+							arch={localCapacity.arch}
+							identity={identity}
 						/>
 					) : null}
 					{current === "os" ? (
@@ -559,12 +655,35 @@ function WizardForm({
 							onChange={patch}
 						/>
 					) : null}
+					{current === "start" ? (
+						<StepStart
+							state={state}
+							image={image}
+							keys={keys}
+							password={password}
+							onPassword={(text) => {
+								setPassword(text);
+								setStepMessage(null);
+							}}
+							passwordLost={passwordLost}
+							onNoPassword={() => {
+								setPasswordLost(false);
+								setStepMessage(null);
+							}}
+							identity={identity}
+							onChange={patch}
+						/>
+					) : null}
 					{current === "disk" ? (
 						<StepDisk
 							state={state}
 							capacity={capacity}
 							places={boxId === "local" ? places : undefined}
 							boxLater={twoBoxes && state.source !== "clone"}
+							smallest={smallestDiskGiB(state, isos)}
+							sizeUnknown={
+								fromDiskImage(state.source) && image?.virtualBytes === undefined
+							}
 							onChange={patch}
 						/>
 					) : null}
@@ -599,6 +718,16 @@ function WizardForm({
 									? `${whereVerdictOfPick.title} ${whereVerdictOfPick.text}`
 									: undefined
 							}
+							signIn={
+								user
+									? signInText(
+											state.user,
+											chosenKey(state, keys) !== "",
+											password !== "",
+										)
+									: undefined
+							}
+							identity={identity}
 							onChange={patch}
 						/>
 					) : null}

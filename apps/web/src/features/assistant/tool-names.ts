@@ -47,7 +47,7 @@ export const TOOL_NAMES: Readonly<Record<string, string>> = {
 	image_use_build: "Use build",
 	images_list: "Images",
 	iso_fetch: "Download ISO",
-	iso_list: "ISO library",
+	iso_list: "Disk image library",
 	job_get: "Job",
 	jobs_list: "Jobs",
 	lan_device_wake: "Wake device",

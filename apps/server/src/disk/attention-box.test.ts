@@ -29,9 +29,8 @@ describe("a file system of a second box that is nearly full", () => {
 				id: `disk-full:${BOX}:/srv`,
 				level: "warn",
 				title: "/srv on second-box is 86 % full",
-				detail:
-					"14.0 GiB free of 100.0 GiB. Open Activity > System of second-box.",
-				href: `/activity/system?box=${BOX}`,
+				detail: "14.0 GiB free of 100.0 GiB. Open the Disk app of second-box.",
+				href: `/disk?box=${BOX}`,
 			},
 		]);
 		expect(items(96)[0]?.level).toBe("error");

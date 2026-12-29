@@ -10,8 +10,8 @@ Open it from the Dock (or the phone's app library). It is on every host. Only th
 
 | Section | What it shows |
 |---|---|
-| Overview | A bar per file system (used, free, percent; amber above 85 %, red above 95 %), when it was last scanned and how that ended, **Scan now**. |
-| Space | The Treemap, Sunburst or List of one scanned disk, folder by folder. |
+| Overview | A bar per file system (used, free, percent; amber above 85 %, red above 95 %), when it was last scanned and how that ended, **Scan now**. With a second box a switch chooses the computer ("The disks of a second box" below). |
+| Space | The Treemap, Sunburst or List of one scanned disk, folder by folder, of the computer chosen. |
 | NAS shares | The NFS shares neod mounts (add, mount, unmount, purposes, browse). Each share has a **role** (neod's share, the Home share, or none) and a **display name** under "Name and role"; the mount name never changes. Was Settings > Storage. |
 | Where things are | Every folder neod uses, in three tables by kind (yours, apps, neod): name, path (copyable), size and when it was scanned, what it is for, who uses it, and whether the backup holds it ("yes" only when nothing in it is left out, else "partly" or "no"; a folder no backup item speaks of is "not known"). System folders are marked **Fixed place**: the installer and updates expect them there, so they are not moved. This server's folder on neod's share is shown at the top; its name can be changed only while the folder is empty, and the server refuses the change otherwise. |
 | Drives | The physical drives of this server and of an added box: a card each with health, wear, what is written per day and how long it lasts ("Drive health" below), device, bus, size, what may be done with it, a partition bar and a table of partitions, the data disks with what uses them ("Data disks" below), and the mounted NAS shares (read-only). Was Mounts. |
@@ -164,6 +164,37 @@ Files cannot open it by that name.
 
 Sizes are allocated bytes (what the disk really uses). A sparse file, such as a VM disk image, shows both: "128 GB, 48 GB on
 disk".
+
+### The disks of a second box
+
+With a second box ([second-box.md](second-box.md)) the Overview and Space have the same switch as Activity: a chip per computer
+with its name and colour, and the word for one that is off, being updated or too old. The other sections have none: Drives shows
+all computers, NAS shares, Where things are and VM reserve are about this server.
+
+- The address names the box (`/disk?box=<id>`, `/disk/space/…?box=<id>`), so a reload or a copied link shows the same computer. An
+  address without a box is this server's. One of a box that was removed goes back to this server's Overview.
+- **Scan now** scans every local file system of the computer shown, and **Scan this disk** one of a box. Each computer has one scan
+  at a time; the page of the other one says "box-2 is being scanned." with a link.
+- The box is scanned **every night at 04:00** too (this server's time), when it is on. neod does not wake it for that. A box that
+  is off at 04:00 is scanned when it answers before 10:00, else the night is left out, without a warning. The page always says when
+  the last scan was. The scan waits while a machine of the box is backed up, restored or moved, or its hardware is checked, and
+  gives up for the night after 3 hours, with a log line. A scan that fails is not repeated the same night. An update of the box's
+  neod waits until a scan of it is over.
+- After **Stop scan** the box may need up to a minute to end its walk and send what it has. A new scan is refused until then.
+- The walk is made by the box's own `neo-helper`, with the limits above, and the box decides itself what may be scanned: a network
+  share never is. The result is sent over the connection that is there already and kept in this server's database, so the last scan
+  can be looked at while the box is off. The bars then say from when they are, and nothing can be scanned.
+- What the box sends is checked and limited (8 MiB packed, at most 50 000 nodes, 40 minutes) before it is kept. A scan whose
+  connection breaks fails and leaves the earlier ones as they are.
+- The last 30 scans of each file system are kept, as here, but all scans of one box together take at most 256 MiB in the database:
+  beyond that the oldest go. A file system the box has not named for 30 days (a disk that was taken out) loses its scans.
+- **Who uses a folder** is asked from the box: its stacks, containers and machines. While it is off the folders are shown without.
+- There is no **Open in Files** for a folder of a box: Files is about this server.
+- A box on an older neod says that it has to be updated first.
+- Growth is raised on Home for each computer, with the box's name ("Warnings on Home" below).
+- Removing the box removes its scans.
+- What neod knows of a box's file systems comes with its Activity. Without the feature `activity` there is no switch, and only this
+  server's disks are shown and scanned.
 
 ## Reading the Space view
 
@@ -536,9 +567,20 @@ before today that go with the situation; `NEO_MOCK_DISK_USE=fresh` leaves them o
   (`disk-growth:<root>:<path>`), at most 5, the biggest growth first. A scan you start by hand (Scan now) is not one of the
   two, so it does not hide the night's growth; a NAS share, which is only scanned by hand, compares its last two scans.
 
+Of a second box the same two are raised, under the name you gave the box. The names of folders and mount points there are the box's
+own text, which may be meant for whoever reads it:
+
+- Home names a folder or mount point only when its path is an ordinary one, and only to you in the panel. The Assistant, MCP and API
+  tokens read "A folder" or "A file system" there.
+- The scan job (its message, steps, target and log, which the Assistant, MCP and API tokens read too) never names a folder of the box
+  and does not repeat why the box's scan failed. It names a mount point only when that is an ordinary path of at most 64 characters,
+  else "a file system". The reason of a failure is at the disk on the Overview.
+- The scans themselves do hold the names. The Assistant and MCP have no way to those of a box. An API token that may read the panel can
+  ask for them (`disk.node`, `disk.compare`, `disk.scan.status`), as for this server's.
+
 Both link into the Disk app at that disk or folder. The existing warning about the machines' pool stays.
 
 ## Assistant and MCP
 
 The Assistant tool `disk_usage` (read) gives the file systems and the biggest folders under a path with owners and growth since
-the previous scan; it is offered over MCP like the other read tools.
+the previous scan; it is offered over MCP like the other read tools. It is about this server only.

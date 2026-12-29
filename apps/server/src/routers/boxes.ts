@@ -17,9 +17,11 @@ import type { Context } from "../context.js";
 import {
 	authedProcedure,
 	criticalProcedure,
+	criticalStep,
 	router,
 	sessionActive,
 } from "../trpc.js";
+import { orderPower, powerFree } from "./ops/common.js";
 
 // Settings > Boxes: the second servers this panel runs. Reading the list and following an adoption need the Settings app; adding,
 // removing, rebooting and switching off a box take the critical confirmation. The command that `addStart` returns holds the
@@ -144,19 +146,31 @@ export const boxesRouter = router({
 			return result;
 		}),
 
-	reboot: criticalProcedure
+	reboot: authedProcedure
 		.input(BoxIdInput)
+		.use(async ({ ctx, input, next }) => {
+			await powerFree(ctx, input.id, "reboot");
+			return next();
+		})
+		.use(criticalStep)
 		.mutation(async ({ ctx, input }) => {
 			const service = serviceOf(ctx);
-			await service.reboot(input.id);
+			await orderPower(ctx, input.id, "reboot", () => service.reboot(input.id));
 			audit(ctx, "box.reboot", nameOf(service, input.id), { id: input.id });
 		}),
 
-	shutdown: criticalProcedure
+	shutdown: authedProcedure
 		.input(BoxIdInput)
+		.use(async ({ ctx, input, next }) => {
+			await powerFree(ctx, input.id, "poweroff");
+			return next();
+		})
+		.use(criticalStep)
 		.mutation(async ({ ctx, input }) => {
 			const service = serviceOf(ctx);
-			await service.shutdown(input.id);
+			await orderPower(ctx, input.id, "poweroff", () =>
+				service.shutdown(input.id),
+			);
 			audit(ctx, "box.shutdown", nameOf(service, input.id), { id: input.id });
 		}),
 

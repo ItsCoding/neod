@@ -44,6 +44,7 @@ import { netflowsRouter } from "./netflows.js";
 import { networkRouter } from "./network.js";
 import { notesRouter } from "./notes.js";
 import { notificationsRouter } from "./notifications.js";
+import { opsRouter } from "./ops/index.js";
 import { passkeysRouter } from "./passkeys.js";
 import { processesRouter } from "./processes.js";
 import { settingsRouter } from "./settings.js";
@@ -118,6 +119,7 @@ export const appRouter = router({
 	storage: storageRouter,
 	terminal: terminalRouter,
 	totp: totpRouter,
+	ops: opsRouter,
 	updates: updatesRouter,
 	vscode: vscodeRouter,
 });

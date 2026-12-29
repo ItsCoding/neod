@@ -1,4 +1,6 @@
 import {
+	type BoxId,
+	DiskBoxInput,
 	DiskCompareInput,
 	DiskDelta,
 	DiskHistoryEntry,
@@ -105,6 +107,16 @@ const driveProcedure = authedProcedure.use(async ({ getRawInput, next }) => {
 /** A scan row as the page gets it: no tree. */
 const infoOf = (row: DiskScanRow): DiskScanInfo => ({ ...row });
 
+/** The computer a question is about: this server when it names none. NOT_FOUND for a box there is not. */
+const boxOf = (
+	ctx: Context,
+	input: { box?: BoxId | undefined } | undefined,
+) => {
+	const box = input?.box ?? "local";
+	diskOf(ctx).service.assertKnown(box);
+	return box;
+};
+
 const scanOf = (ctx: Context, id: number) => {
 	const row = diskOf(ctx).store.get(id);
 	if (!row) throw new NeoError("NOT_FOUND", "No such scan");
@@ -125,10 +137,13 @@ export const diskRouter = router({
 	/** `disk.docker.*`: which disk Docker's images are on. */
 	docker: dockerStoreRouter,
 
-	/** The local file systems and mounted NAS shares with their space. */
+	/** The local file systems of a computer with their space, and the mounted NAS shares of this server. */
 	filesystems: authedProcedure
+		.input(DiskBoxInput.optional())
 		.output(z.array(Filesystem))
-		.query(({ ctx }) => diskOf(ctx).service.filesystems()),
+		.query(({ ctx, input }) =>
+			diskOf(ctx).service.filesystems(boxOf(ctx, input)),
+		),
 
 	/**
 	 * The physical drives with their partitions, what uses each and whether it may be changed (Disk > Drives, read only). The page
@@ -151,7 +166,7 @@ export const diskRouter = router({
 		.input(DiskRootInput)
 		.output(DiskScanInfo.nullable())
 		.query(({ ctx, input }) => {
-			const row = diskOf(ctx).store.latest(input.root);
+			const row = diskOf(ctx).store.latest(boxOf(ctx, input), input.root);
 			return row ? infoOf(row) : null;
 		}),
 
@@ -159,7 +174,9 @@ export const diskRouter = router({
 	history: authedProcedure
 		.input(DiskRootInput)
 		.output(z.array(DiskHistoryEntry))
-		.query(({ ctx, input }) => diskOf(ctx).store.history(input.root)),
+		.query(({ ctx, input }) =>
+			diskOf(ctx).store.history(boxOf(ctx, input), input.root),
+		),
 
 	/** One folder of a scan with its children one level down, so the page never loads a whole tree. */
 	node: authedProcedure
@@ -190,6 +207,9 @@ export const diskRouter = router({
 			const store = diskOf(ctx).store;
 			const from = scanOf(ctx, input.fromScanId);
 			const to = scanOf(ctx, input.toScanId);
+			// `/` is a root of every computer: what grew is asked of one of them
+			if (from.box !== to.box || (input.box ?? from.box) !== from.box)
+				throw new NeoError("INVALID", "Those scans are not of one computer");
 			if (from.root !== input.root || to.root !== input.root)
 				throw new NeoError("INVALID", "Those scans are not of that root");
 			const [before, after] = await Promise.all([
@@ -205,7 +225,9 @@ export const diskRouter = router({
 	owners: authedProcedure
 		.input(DiskOwnersInput)
 		.output(z.record(z.string(), z.array(DiskOwner)))
-		.query(({ ctx, input }) => diskOf(ctx).owners.of(input.paths)),
+		.query(({ ctx, input }) =>
+			diskOf(ctx).owners.of(boxOf(ctx, input), input.paths),
+		),
 
 	/**
 	 * What the owner does to a drive (Disk > Drives): mount, unmount and eject a removable one, format and partition a changeable one.
@@ -356,35 +378,50 @@ export const diskRouter = router({
 	}),
 
 	scan: router({
-		/** "Scan now" (no root: every local file system) or "Scan this share" (one mounted NAS share). */
+		/** "Scan now" (no root: every local file system of the computer) or "Scan this share" (one mounted NAS share). */
 		start: authedProcedure
 			.input(DiskScanStartInput)
 			.output(z.object({ jobId: JobId }))
 			.mutation(async ({ ctx, input }) => {
+				const box = boxOf(ctx, input);
 				const { jobId } = await diskOf(ctx).service.startScan(input);
-				audit(ctx, "disk.scan.start", input.root ?? "all", { job: jobId });
+				audit(ctx, "disk.scan.start", input.root ?? "all", {
+					job: jobId,
+					...(box === "local" ? {} : { box }),
+				});
 				return { jobId: jobId as JobId };
 			}),
 
 		stop: authedProcedure
+			.input(DiskBoxInput.optional())
 			.output(z.object({ ok: z.literal(true) }))
-			.mutation(async ({ ctx }) => {
-				await diskOf(ctx).service.stopScan();
-				audit(ctx, "disk.scan.stop", "all");
+			.mutation(async ({ ctx, input }) => {
+				const box = boxOf(ctx, input);
+				await diskOf(ctx).service.stopScan(box);
+				audit(
+					ctx,
+					"disk.scan.stop",
+					"all",
+					...(box === "local" ? [] : [{ box }]),
+				);
 				return { ok: true as const };
 			}),
 
-		/** The scan that runs now and, for every root, how its last run ended. */
-		status: authedProcedure.query(async ({ ctx }) => {
-			const status = await diskOf(ctx).service.status();
-			return {
-				running: status.running,
-				roots: status.roots.map((r) => ({
-					root: r.root,
-					kind: r.kind,
-					last: r.last ? infoOf(r.last) : null,
-				})),
-			};
-		}),
+		/** The scan of a computer that runs now and, for every root, how its last run ended. */
+		status: authedProcedure
+			.input(DiskBoxInput.optional())
+			.query(async ({ ctx, input }) => {
+				const status = await diskOf(ctx).service.status(boxOf(ctx, input));
+				return {
+					running: status.running,
+					others: status.others,
+					box: status.box,
+					roots: status.roots.map((r) => ({
+						root: r.root,
+						kind: r.kind,
+						last: r.last ? infoOf(r.last) : null,
+					})),
+				};
+			}),
 	}),
 });

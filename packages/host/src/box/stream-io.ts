@@ -48,6 +48,18 @@ export function exactly(
 	return out;
 }
 
+/** The same as one buffer: for a `bytes` that was checked against a limit. */
+export async function readExactly(
+	source: Readable,
+	bytes: number,
+	what: string,
+): Promise<Buffer> {
+	const parts: Buffer[] = [];
+	for await (const chunk of exactly(source, bytes, what))
+		parts.push(chunk as Buffer);
+	return Buffer.concat(parts);
+}
+
 /** Sends the bytes and reads the line after them that says whether the box wrote them. */
 export async function sendBytes(
 	duplex: Duplex,

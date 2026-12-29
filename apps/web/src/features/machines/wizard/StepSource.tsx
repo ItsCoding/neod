@@ -1,7 +1,9 @@
-import type { BoxId, BoxView, IsoImage, Machine } from "@neo/shared";
+import type { BoxId, BoxView, IsoImage, Machine, ReadyArch } from "@neo/shared";
 import { Banner } from "@/components/ui/banner";
 import { Field, RadioCards, Select } from "@/components/ui/fields";
+import { IdentityChoice } from "@/features/machines/IdentityChoice";
 import { boxOfImage } from "@/features/machines/library/image-boxes";
+import { ReadySource } from "@/features/machines/wizard/ReadySource";
 import {
 	isUsable,
 	type Source,
@@ -12,8 +14,14 @@ export const SOURCES: {
 	value: Source;
 	title: string;
 	desc: string;
-	icon: "cd" | "hard-drive" | "download" | "copy";
+	icon: "layers" | "cd" | "hard-drive" | "download" | "copy";
 }[] = [
+	{
+		value: "ready",
+		title: "Ready system",
+		desc: "Debian, Ubuntu and others, without an installer. You choose the user.",
+		icon: "layers",
+	},
 	{
 		value: "iso",
 		title: "Install from an ISO",
@@ -48,6 +56,12 @@ type Props = {
 	machines: readonly Machine[];
 	/** Every box, only with a second one: each image then says where it lies. */
 	boxes?: readonly BoxView[];
+	/** Ready systems are offered (they are downloads from the internet). */
+	ready?: boolean;
+	/** The processor of this computer: a ready system has a build for each. */
+	arch: ReadyArch;
+	/** Whether a clone gets an identity of its own. */
+	identity?: boolean;
 };
 
 /** One option per image name, whichever boxes hold it; a half copy is not offered. */
@@ -84,7 +98,11 @@ export function StepSource({
 	isos,
 	machines,
 	boxes,
+	ready = false,
+	arch,
+	identity,
 }: Props) {
+	const cloned = machines.find((m) => m.name === state.cloneOf);
 	const installers = imageOptions(
 		isos.filter((i) => i.kind === "installer"),
 		boxes,
@@ -100,15 +118,24 @@ export function StepSource({
 					name="source"
 					value={state.source}
 					onValueChange={(value) => onSourceChange(value as Source)}
-					options={SOURCES}
+					options={SOURCES.filter((s) => ready || s.value !== "ready")}
 				/>
 			</div>
+
+			{state.source === "ready" ? (
+				<ReadySource
+					system={state.system}
+					isos={isos}
+					arch={arch}
+					onSystem={(system) => onChange({ system })}
+				/>
+			) : null}
 
 			{state.source === "iso" ? (
 				<Field
 					label="Installation image"
 					htmlFor="wiz-image"
-					help="Images come from your ISO library. You can swap or eject the disc any time in Hardware."
+					help="Images come from your disk image library. You can swap or eject the disc any time in Hardware."
 				>
 					{installers.length ? (
 						<Select
@@ -119,8 +146,8 @@ export function StepSource({
 						/>
 					) : (
 						<Banner kind="warn">
-							The library has no installer yet. Add one in the ISO library, or
-							start from a blank disk.
+							The library has no installer yet. Add one in the disk image
+							library, or start from a blank disk.
 						</Banner>
 					)}
 				</Field>
@@ -148,8 +175,8 @@ export function StepSource({
 						/>
 					) : (
 						<Banner kind="warn">
-							The library has no disk image yet. Add one in the ISO library
-							first.
+							The library has no disk image yet. Add one in the disk image
+							library first.
 						</Banner>
 					)}
 				</Field>
@@ -157,21 +184,31 @@ export function StepSource({
 
 			{state.source === "clone" ? (
 				machines.length ? (
-					<Field
-						label="Machine to clone"
-						htmlFor="wiz-clone"
-						help="The clone keeps the guest OS, vCPUs and memory of the original. Its disk is a full copy."
-					>
-						<Select
-							id="wiz-clone"
-							value={state.cloneOf ?? ""}
-							onChange={(event) => onChange({ cloneOf: event.target.value })}
-							options={machines.map((m) => ({
-								value: m.name,
-								label: `${m.name} · ${m.os.label}`,
-							}))}
-						/>
-					</Field>
+					<>
+						<Field
+							label="Machine to clone"
+							htmlFor="wiz-clone"
+							help="The clone keeps the guest OS, vCPUs and memory of the original. Its disk is a full copy."
+						>
+							<Select
+								id="wiz-clone"
+								value={state.cloneOf ?? ""}
+								onChange={(event) => onChange({ cloneOf: event.target.value })}
+								options={machines.map((m) => ({
+									value: m.name,
+									label: `${m.name} · ${m.os.label}`,
+								}))}
+							/>
+						</Field>
+						{cloned ? (
+							<IdentityChoice
+								source={cloned.name}
+								family={cloned.os.family}
+								checked={identity === true}
+								onChange={(ownIdentity) => onChange({ ownIdentity })}
+							/>
+						) : null}
+					</>
 				) : (
 					<Banner kind="warn">There are no machines to clone yet.</Banner>
 				)

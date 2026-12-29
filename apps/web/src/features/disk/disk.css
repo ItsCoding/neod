@@ -9,6 +9,9 @@
 	flex-direction: column;
 	gap: 14px;
 }
+.dsk-boxes {
+	margin-bottom: 14px;
+}
 .dsk-sections > * + * {
 	margin-top: 32px;
 }

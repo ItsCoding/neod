@@ -45,8 +45,30 @@ export const LIMITS = {
 	notesBindMaxPerMinute: 12,
 	/** `apt.check`, `apt.upgrade`, `apt.security.set`: a start closer than this to the one before is refused. */
 	aptStartMinGapMs: 5000,
-	/** `system.reboot` at most once a minute. */
-	rebootMinGapMs: 60_000,
+	/** `system.reboot` and `system.poweroff`: one of them in a minute. */
+	hostPowerMinGapMs: 60_000,
+	/** The `systemctl` of those two; together with the look before it, it stays below the operation's own timer. */
+	hostPowerTimeoutMs: 15_000,
+	/** `service.restart`: the same service again only after this long; its look at the units, and the call that plans it. */
+	serviceRestartMinGapMs: 30_000,
+	serviceShowTimeoutMs: 10_000,
+	/** `journal.read`: at once, and begun within a second; `journal.boots` counts too. */
+	journalAtOnce: 2,
+	journalPerSecond: 5,
+	/** What journalctl printed until then is the answer. */
+	journalTimeoutMs: 10_000,
+	journalBootsTimeoutMs: 5000,
+	/** A search reads the log in portions, until it has what was asked for or one of these is reached. */
+	journalPortion: 1000,
+	journalRowsMax: 10_000,
+	journalReadMs: 12_000,
+	/** Taking the secrets out of one answer: what is done by then is the answer. */
+	journalWorkMs: 5000,
+	/** One entry as JSON; a longer one is only known by its place. */
+	journalLineBytes: 256 * 1024,
+	journalKeptBytes: 4 * 1024 * 1024,
+	/** Everything it prints. The largest entry there can be (a field sent a thousand times) fits a few times. */
+	journalReadBytes: 64 * 1024 * 1024,
 	/** `proc.top` looks at most at this many processes; with more the answer says `truncated`. */
 	procMaxExamined: 16_384,
 	/** Bytes read of one `stat`, `statm`, `cgroup` and `cmdline` file, and of /etc/passwd and meminfo (a longer file is cut). */
@@ -145,6 +167,9 @@ export const FIXED = {
 	powercapDevicesDir: "/sys/devices/virtual/powercap",
 	/** `box.release` reads the role in neo.env and deletes the two key files of box 1 in the ssh folder (a box only). */
 	neoEnv: "/etc/neo/neo.env",
+	/** `journal.read`; on a box, the key of the panel, for the lines its own connection writes. */
+	journalctl: "/usr/bin/journalctl",
+	agentKeys: "/etc/neo/ssh/agent.keys",
 	boxSshDir: "/etc/neo/ssh",
 	/** The state lock config: while it exists the helper writes the share mount units to the volume, not to the readable root. */
 	stateLockConf: "/etc/neo/state-lock.conf",

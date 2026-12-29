@@ -9,6 +9,7 @@ import {
 	type MoveJobDeps,
 } from "../jobs/kinds/machine-move.js";
 import type { JobImpl, JobService } from "../jobs/service.js";
+import type { FirstStarts } from "./first-start.js";
 import { MoveRecovery, watchOf } from "./move-recovery.js";
 import { readMoveSpeed, writeMoveSpeed } from "./move-speed.js";
 import { envFor, type MoveStartDeps } from "./move-start.js";
@@ -28,6 +29,7 @@ export interface MovesOptions {
 		BackupService,
 		"whyNotBackedUp" | "runForMove" | "hasOpenFirmware"
 	>;
+	firstStarts?: Pick<FirstStarts, "arrived"> | undefined;
 	log(line: string): void;
 }
 
@@ -67,6 +69,8 @@ export function createMoves(o: MovesOptions): Moves {
 		cancelJob: (id) => o.jobs.cancel(id),
 		roomOn: async (box) => (await o.machines.capacity(box)).pool.availableBytes,
 		boxLabel,
+		arrived: async ({ uuid, name }, box) =>
+			o.firstStarts?.arrived(uuid, name, box),
 		rememberSpeed: (from, to, bytesPerSecond) =>
 			writeMoveSpeed(o.db, from, to, bytesPerSecond, o.clock()),
 	};

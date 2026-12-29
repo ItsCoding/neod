@@ -17,13 +17,13 @@ import { createPortal } from "react-dom";
 import { Icon } from "@/components/icons";
 import { DONE, type GoState } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
-import { downloadText } from "@/features/docker/StackMenu";
 import {
 	useAppHost,
 	useImmersive,
 	useWideLayout,
 } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
+import { downloadText } from "@/lib/download";
 import { useKeepMounted, useWindow } from "@/lib/window";
 import { AppAccessBanner } from "./AppAccessBanner";
 import { useWaitingFiles } from "./Attachments";

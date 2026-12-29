@@ -135,6 +135,12 @@ function withoutDriveSerial(op: HelperOp, args: unknown): unknown {
 	};
 }
 
+/** What is searched for in the log is nobody's business, and would be found by the same search the next time. */
+function withoutSearch(op: HelperOp, args: unknown): unknown {
+	if (!READS_THE_LOG.has(op)) return args;
+	return { source: (args as { source?: unknown } | null)?.source };
+}
+
 /** The journal text of an operation's arguments: through the hook, secrets masked in every string, cut short. */
 function auditArgs(
 	deps: ProtocolDeps,
@@ -145,7 +151,10 @@ function auditArgs(
 	try {
 		const bare = withoutDriveSerial(
 			op,
-			withoutSocketNumbers(op, withoutFirmwareBytes(op, args)),
+			withoutSocketNumbers(
+				op,
+				withoutFirmwareBytes(op, withoutSearch(op, args)),
+			),
 		);
 		const shown = deps.redactArgs ? deps.redactArgs(op, bare) : bare;
 		const text = JSON.stringify(shown, (_key, v: unknown) =>
@@ -173,7 +182,20 @@ const QUIET_WHEN_OK: ReadonlySet<string> = new Set([
 	"proc.files",
 	// and which process holds a socket, after a look in which an unknown one moved data.
 	"proc.sockets",
+	"journal.read",
+	"journal.boots",
 ]);
+
+/**
+ * These read the journal this process writes to: a page that follows it asks every two seconds, and a line about each refusal would
+ * be what the next answer shows. So a refusal writes none either, and a bug one line a minute.
+ */
+const READS_THE_LOG: ReadonlySet<string> = new Set([
+	"journal.read",
+	"journal.boots",
+]);
+const LOG_BUG_EVERY_MS = 60_000;
+const lastLogBug = new WeakMap<ProtocolDeps, number>();
 
 /** The whole of a chunk sent after the request that asks the operation to stop: `stop` and a line end, nothing else. */
 const STOP_LINE = /^stop\r?\n$/;
@@ -229,7 +251,15 @@ export function serve(socket: Socket, deps: ProtocolDeps): Promise<void> {
 			code: NeoErrorCode,
 			message: string,
 			auditLine: string,
-		) =>
+		) => {
+			let quiet = false;
+			if (readsLog) {
+				const last = lastLogBug.get(deps);
+				quiet =
+					code !== "INTERNAL" ||
+					(last !== undefined && clock() - last < LOG_BUG_EVERY_MS);
+				if (!quiet) lastLogBug.set(deps, clock());
+			}
 			finish(
 				{
 					v: 1,
@@ -238,11 +268,14 @@ export function serve(socket: Socket, deps: ProtocolDeps): Promise<void> {
 					error: { code, message: message.slice(0, 500) },
 				},
 				`${auditLine} ok=false code=${code}`,
+				quiet,
 			);
+		};
 
 		// The operation, once it is known, for the journal line of a request that ran out of time.
 		let head = "neo-helper op=?";
 		let requestId = "-";
+		let readsLog = false;
 		let timer: ReturnType<typeof setTimeout>;
 		// Ends a long operation: a `stop` line from the client, a connection that closed, the operation's timer running out.
 		const stopper = new AbortController();
@@ -309,6 +342,7 @@ export function serve(socket: Socket, deps: ProtocolDeps): Promise<void> {
 					`neo-helper op=${opText}`,
 				);
 			requestId = id;
+			readsLog = READS_THE_LOG.has(op);
 			head = `neo-helper op=${op} args=${auditArgs(deps, limits, op, args)}`;
 			// An operation with a timer of its own is held to that one, shorter or longer than the default.
 			const own = (deps.timeoutFor ?? helperOpTimeoutMs)(op);

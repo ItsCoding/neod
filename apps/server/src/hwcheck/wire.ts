@@ -48,6 +48,7 @@ const BUSY_KINDS: ReadonlyArray<readonly [JobKind, string]> = [
 	["takeout.apply", "A move"],
 	["disk.scan", "A disk job"],
 	["disk.export", "A disk job"],
+	["image.from-disk", "A disk job"],
 	["disk.attach", "A disk job"],
 	["media.tidy", "A disk job"],
 	["autoupdate.run", "An update"],

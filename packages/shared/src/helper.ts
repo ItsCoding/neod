@@ -65,6 +65,12 @@ import {
 	SmartReadResult,
 } from "./hwcheck.js";
 import {
+	JOURNAL_OP_TIMEOUT_MS,
+	JournalBoots,
+	JournalPage,
+	JournalReadArgs,
+} from "./journal.js";
+import {
 	DiskTarget,
 	DomainName,
 	IsoName,
@@ -82,6 +88,7 @@ import {
 	NeoUpdateStageArgs,
 	NeoUpdateStageResult,
 } from "./neo-update.js";
+import { ServiceRestartArgs, ServiceRestartResult } from "./ops.js";
 import {
 	PrebootAttemptsArgs,
 	PrebootAttemptsResult,
@@ -113,6 +120,7 @@ import {
 	SystemMoveEraseProgress,
 	SystemMoveEraseResult,
 } from "./system-move.js";
+import { EpochMs } from "./terminal.js";
 import {
 	APT_MAX_PACKAGES,
 	APT_PACKAGE_NAME,
@@ -163,7 +171,25 @@ export type HelperResponse = z.infer<typeof HelperResponse>;
 // ---- operations (v1) ----
 
 export const HelperPingArgs = z.strictObject({});
-export const HelperPingResult = z.object({ version: z.string().max(64) });
+export const HelperPingResult = z.object({
+	version: z.string().max(64),
+	/** When this helper started (epoch ms): another one after a restart. A helper of an older release does not say. */
+	startedAt: EpochMs.optional(),
+	/**
+	 * Operations that change something and have not ended, the longest first. `stuck`: past their own time limit. The host may be
+	 * restarted over such a one, and whoever offers that says so.
+	 */
+	atWork: z
+		.array(
+			z.object({
+				op: z.string().max(64),
+				since: EpochMs,
+				stuck: z.boolean(),
+			}),
+		)
+		.max(100)
+		.optional(),
+});
 
 /** The last lines of `/var/log/libvirt/qemu/<domain>.log`. */
 export const QemuLogTailArgs = z.strictObject({
@@ -428,8 +454,9 @@ export const APT_OP_TIMEOUT_MS = {
 	start: 30_000,
 	status: 15_000,
 	log: 15_000,
-	reboot: 15_000,
 } as const;
+/** Above the look at what runs (twice, with a pause) and the call itself: an error must mean that nothing follows. */
+export const HOST_POWER_OP_TIMEOUT_MS = 45_000;
 /** Copying, hashing and unpacking a release of a few hundred MB: far longer than a log read. */
 export const NEO_UPDATE_STAGE_TIMEOUT_MS = 10 * 60_000;
 
@@ -593,16 +620,35 @@ export const HELPER_OPS = {
 		result: AptLogResult,
 		timeoutMs: APT_OP_TIMEOUT_MS.log,
 	},
+	// The restart and the switch-off of the host, on the panel's server and on a box. No argument: the helper looks for itself
+	// whether something of root runs that must not be cut, and refuses then.
 	"system.reboot": {
 		args: HelperPingArgs,
 		result: HelperOk,
-		timeoutMs: APT_OP_TIMEOUT_MS.reboot,
+		timeoutMs: HOST_POWER_OP_TIMEOUT_MS,
 	},
-	// Switches the host off (a box's owner asked from box 1; a box that is switched off is woken with Wake-on-LAN).
 	"system.poweroff": {
 		args: HelperPingArgs,
 		result: HelperOk,
-		timeoutMs: APT_OP_TIMEOUT_MS.reboot,
+		timeoutMs: HOST_POWER_OP_TIMEOUT_MS,
+	},
+	// Restarts one of neod's own services, two seconds after the answer. The argument is the id of a row of `OPS_SERVICES`; the
+	// helper knows the units, and which rows a host of its role has. Refused during an update, a restore or an apt run.
+	// The system's log, without what looks like a secret (Settings > Logs). The source is an id, never a unit or a field.
+	"journal.read": {
+		args: JournalReadArgs,
+		result: JournalPage,
+		timeoutMs: JOURNAL_OP_TIMEOUT_MS,
+	},
+	"journal.boots": {
+		args: HelperPingArgs,
+		result: JournalBoots,
+		timeoutMs: 15_000,
+	},
+	"service.restart": {
+		args: ServiceRestartArgs,
+		result: ServiceRestartResult,
+		timeoutMs: 60_000,
 	},
 	// On a box (the worker role): deletes the two key files of box 1, so that box 1 cannot come in again. Refused on a panel.
 	"box.release": {

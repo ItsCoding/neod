@@ -480,18 +480,23 @@ describe("while a job of an app works on the box", () => {
 		expect(r.box.release).toBe(RELEASE_NEW);
 	});
 
-	test.each(["backup", "restore", "move"] as const)(
-		"a machine's %s is waited for like a deploy, and the owner is told which",
-		async (work) => {
+	test.each([
+		["backup", "machine's backup"],
+		["restore", "machine's restore"],
+		["move", "machine's move"],
+		["scan", "scan of its disks"],
+	] as const)(
+		"a job there (%s) is waited for like a deploy, and the owner is told which",
+		async (work, words) => {
 			let now = 1_000_000;
 			const r = rig({ now: () => now });
 			r.machine.work = work;
 			await r.connect();
 			await until("the waiting", () =>
-				(r.updater.state(ID).message ?? "").includes(`machine's ${work}`),
+				(r.updater.state(ID).message ?? "").includes(words),
 			);
 			expect(r.updater.state(ID).message).toBe(
-				`Waiting for a deploy or a machine's ${work} on box-2 to finish`,
+				`Waiting for a deploy or a ${words} on box-2 to finish`,
 			);
 			expect(applied(r)).toBe(false);
 			now += 31 * 60_000;
@@ -501,7 +506,7 @@ describe("while a job of an app works on the box", () => {
 			);
 			expect(r.updater.attention()).toEqual([
 				expect.objectContaining({
-					title: `Update of box-2 waits for a machine's ${work}`,
+					title: `Update of box-2 waits for a ${words}`,
 				}),
 			]);
 			r.machine.work = null;

@@ -1,0 +1,106 @@
+# The power proof: Settings > Power & services and Settings > Logs & audit on whole Debian 13 machines (KVM on the runner) that really restart and
+# switch off, driven through the page in a browser. See tests/power-proof/run.mjs.
+#
+#   image   builds the release of this commit and installs it in Debian's cloud image.
+#   proof   one job per group of cases (tests/power-proof/groups.txt), each on its own copy.
+#
+# It runs by hand (Actions > Power proof, or gh workflow run power-proof.yml --ref <branch>) and on a push to test/power-real only. No secrets:
+# everything the guests use is a test value (a throwaway ssh key for localhost, made-up passwords). A newer run of a branch ends the older one.
+
+name: Power proof
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["test/power-real"]
+
+permissions: {}
+
+concurrency:
+  group: power-proof-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  POWER_PROOF_WORK: /home/runner/proof
+
+jobs:
+  image:
+    name: Image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      groups: ${{ steps.plan.outputs.groups }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        run: |
+          set -euo pipefail
+          echo "groups=$(grep -v '^#' tests/power-proof/groups.txt | jq -Rnc '[inputs | select(length > 0)]')" | tee -a "$GITHUB_OUTPUT"
+      - name: Prepare the runner
+        run: bash tests/power-proof/prepare-runner.sh
+      - uses: ./.github/actions/setup
+      - name: Build the release
+        env:
+          NEO_DEV_TARGET_MIN_FREE_GB: "15"
+          NEO_PREFLIGHT_WAIT_S: "120"
+        run: bash install/release/build.sh
+      - name: Build the image
+        run: node tests/power-proof/base.mjs "$(ls "$PWD"/dist-release/neo-*-linux-amd64.tar.gz | head -n 1)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: power-proof-image
+          path: /home/runner/proof/images
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: power-proof-image-console
+          path: /home/runner/proof/run/*/console.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  proof:
+    name: ${{ matrix.group }}
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.image.outputs.groups) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the runner
+        run: bash tests/power-proof/prepare-runner.sh
+      - uses: ./.github/actions/setup
+      - name: The browser
+        run: pnpm exec playwright install --with-deps chromium
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: power-proof-image
+          path: /home/runner/proof/images
+      - name: Cases
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          chmod 0600 "$POWER_PROOF_WORK/images/ssh_key"
+          node tests/power-proof/run.mjs "$GROUP"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: power-proof-${{ matrix.group }}
+          path: |
+            /home/runner/proof/logs
+            /home/runner/proof/run/*/console.log
+          if-no-files-found: ignore
+          retention-days: 7

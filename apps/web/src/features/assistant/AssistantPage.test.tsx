@@ -11,13 +11,13 @@ import userEvent from "@testing-library/user-event";
 import { useCallback, useState } from "react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { DONE } from "@/components/shell/nav";
-import { downloadText } from "@/features/docker/StackMenu";
+import { downloadText } from "@/lib/download";
 import { keptApp } from "@/test/kept-app";
 import { AssistantPage } from "./AssistantPage";
 import { FakeAssistantServer, FakeAssistantTransport } from "./fake-api";
 
 // A download is a browser save: the test takes the file's name and text instead of letting the browser save it.
-vi.mock("@/features/docker/StackMenu", () => ({ downloadText: vi.fn() }));
+vi.mock("@/lib/download", () => ({ downloadText: vi.fn() }));
 
 // The page against the fake server: the rules the owner's safety rests on (the one run slot, the approval flow, the
 // Auto confirmation, the upload refusal), not how it looks.

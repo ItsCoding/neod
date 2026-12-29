@@ -20,6 +20,7 @@ import {
 } from "../../backups/manifest.js";
 import { qcow2HeaderProblem } from "../../backups/qcow2-header.js";
 import { isStagedNvram } from "../../helper/firmware.js";
+import { FIRMWARE_KEY_FILE } from "../files.js";
 import { GIB, MAX_DISK_GIB } from "./machine-create.js";
 
 // What both routes of the `vm.backup` job do alike: which disks are read, the UEFI and TPM state, the definition, the manifest
@@ -64,7 +65,7 @@ export type VmBackupResult = {
 };
 
 /** The file a backup's firmware key is handed over in: written by the server into the job's directory, read once, deleted. */
-export const FIRMWARE_KEY_FILE = "firmware.key";
+export { FIRMWARE_KEY_FILE };
 
 /** The directory of a pool that holds machine disks. */
 export function poolDir(pool: PoolName): string {

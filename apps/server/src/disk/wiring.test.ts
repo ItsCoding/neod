@@ -1,5 +1,5 @@
 import type { HostDrivers } from "@neo/host";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import type { JobImpl } from "../jobs/service.js";
@@ -57,6 +57,7 @@ function make(over: Record<string, unknown> = {}) {
 			list: () => [],
 			cancel: async () => {},
 			activeParams: () => [],
+			activeOn: () => [],
 		},
 		storage: {
 			list: async () =>
@@ -122,7 +123,7 @@ describe("createDisk", () => {
 				args: { root: "/", maxMs: 30 * 60_000, allowedNas: ["/mnt/neo/media"] },
 			},
 		]);
-		expect(wiring.parts.store.latest("/")?.state).toBe("done");
+		expect(wiring.parts.store.latest("local", "/")?.state).toBe("done");
 	});
 
 	test("a finished scan refreshes Home's items (the full file system shows without waiting for the next read)", async () => {
@@ -148,7 +149,7 @@ describe("createDisk", () => {
 
 	test("the owner lookup is wired to the Docker driver, the stacks root and neod's folders", async () => {
 		const { wiring } = make();
-		const owners = await wiring.parts.owners.of([
+		const owners = await wiring.parts.owners.of("local", [
 			"/var/lib/neo/restic-cache/x",
 			"/var/lib/docker/overlay2",
 		]);
@@ -187,13 +188,13 @@ describe("createDisk", () => {
 				},
 			},
 		});
-		await wiring.parts.owners.of(["/"]);
+		await wiring.parts.owners.of("local", ["/"]);
 		expect(asked).toEqual([]);
 	});
 
 	test("start recovers scans a stopped neod left running and stop is safe to call twice", () => {
 		const { wiring, db } = make();
-		const id = wiring.parts.store.begin("/", "local");
+		const id = wiring.parts.store.begin("local", "/", "local");
 		wiring.start();
 		expect(wiring.parts.store.get(id)?.state).toBe("failed");
 		wiring.stop();
@@ -201,5 +202,164 @@ describe("createDisk", () => {
 		expect(
 			db.$client.prepare("select count(*) from disk_scan").pluck().get(),
 		).toBe(1);
+	});
+
+	test("the scans of a removed box go: one removed while neod was off at the start, another when it is removed", async () => {
+		const [there, gone, later] = [
+			"box-00000001",
+			"box-00000002",
+			"box-00000003",
+		];
+		let boxes = [{ id: "local" }, { id: there }, { id: later }];
+		let changed = () => {};
+		let off = 0;
+		const { wiring } = make({
+			listed: {
+				list: () => boxes,
+				onChange: (callback: () => void) => {
+					changed = callback;
+					return () => {
+						off += 1;
+					};
+				},
+			},
+		});
+		const { store } = wiring.parts;
+		for (const box of ["local", there, gone, later])
+			store.begin(box, "/", "local");
+		wiring.start();
+		expect(store.boxes()).toEqual([there, later, "local"]);
+		boxes = [{ id: "local" }, { id: there }];
+		changed();
+		expect(store.boxes()).toEqual([there, "local"]);
+		wiring.stop();
+		expect(off).toBe(1);
+	});
+
+	test("a box that is removed while it is scanned: the scan ends, and what it still writes goes too", async () => {
+		const box = "box-00000001";
+		let boxes = [{ id: "local" }, { id: box }];
+		let changed = () => {};
+		const cancelled: string[] = [];
+		const fails: ((error: Error) => void)[] = [];
+		const registered: JobImpl<unknown>[] = [];
+		const { wiring } = make({
+			jobs: {
+				register: (impl: JobImpl<unknown>) => registered.push(impl),
+				start: async () => ({ id: "x" }),
+				list: () => [{ id: "scan1", kind: "disk.scan" }],
+				activeParams: () => [{ id: "scan1", params: { box } }],
+				activeOn: () => [],
+				cancel: async (id: string) => {
+					cancelled.push(id);
+				},
+			},
+			boxes: {
+				list: () => boxes.slice(1).map(({ id }) => ({ id, name: "garage" })),
+				filesystems: () => ({ mounts: [], state: "live", asOf: 1 }),
+			},
+			scanOnBox: () =>
+				new Promise((_resolve, reject) => {
+					fails.push(reject);
+				}),
+			listed: {
+				list: () => boxes,
+				onChange: (callback: () => void) => {
+					changed = callback;
+					return () => {};
+				},
+			},
+		});
+		const { store } = wiring.parts;
+		wiring.start();
+		const job = registered.find((j) => j.kind === "disk.scan");
+		const running = job?.run({
+			id: "scan1",
+			params: {
+				box,
+				roots: ["/", "/srv"].map((root) => ({ root, kind: "local" })),
+			},
+			host: {} as never,
+			// the cancel has not reached the job yet
+			signal: new AbortController().signal,
+			progress() {},
+			step() {},
+			log() {},
+		});
+		await vi.waitFor(() => expect(fails).toHaveLength(1));
+		expect(store.boxes()).toEqual([box]);
+		boxes = [{ id: "local" }];
+		changed();
+		expect(cancelled).toEqual(["scan1"]);
+		expect(store.boxes()).toEqual([]);
+		// the first root fails, and the second one begins a row for a box that is gone
+		fails[0]?.(new Error("gone"));
+		await vi.waitFor(() => expect(fails).toHaveLength(2));
+		fails[1]?.(new Error("gone"));
+		await expect(running).rejects.toThrow();
+		expect(store.boxes()).toEqual([]);
+		wiring.stop();
+	});
+
+	test("the owners of a second box are asked of its own drivers, and only while it answers", async () => {
+		const box = "box-00000001";
+		const asked: string[] = [];
+		let state = "live";
+		const docker = (name: string) => ({
+			containers: async () => {
+				asked.push(name);
+				return [
+					{
+						name: `${name}-app`,
+						project: null,
+						mounts: [
+							{ type: "bind", source: "/srv/x", target: "/x", rw: true },
+						],
+					},
+				];
+			},
+		});
+		const vm = (name: string) => ({
+			list: async () => {
+				asked.push(`vm of ${name}`);
+				return [];
+			},
+			dumpXml: async () => "",
+			pools: async () => [],
+		});
+		const { wiring } = make({
+			host: {
+				activity: { facts: async () => ({ mounts: [] }) },
+				helper: { available: async () => true, call: async () => ({}) },
+				docker: docker("here"),
+				dockers: { on: () => docker("there") },
+				vm: { ...vm("here"), on: (id: string) => vm(id) },
+			},
+			boxes: {
+				list: () => [{ id: box, name: "garage" }],
+				filesystems: () => ({ mounts: [], state, asOf: 1 }),
+			},
+		});
+		const { owners } = wiring.parts;
+		const names = async (of: string) =>
+			(await owners.of(of, ["/srv/x/deep"]))["/srv/x/deep"]?.map(
+				(o) => o.container,
+			);
+		expect(await names(box)).toEqual(["there-app"]);
+		expect(asked).toEqual(["there", `vm of ${box}`]);
+		expect(await names("local")).toEqual(["here-app"]);
+		// a backup cache, the notes and the NAS shares are this server's
+		const theirs = await owners.of(box, [
+			"/var/lib/neo/x",
+			"/mnt/neo/media/x",
+			"/var/log",
+		]);
+		expect(theirs["/var/lib/neo/x"]?.map((o) => o.link)).toEqual([
+			"/settings/boxes",
+		]);
+		expect(theirs["/mnt/neo/media/x"]).toEqual([]);
+		expect(theirs["/var/log"]?.[0]?.link).toBe("/settings/boxes");
+		state = "away";
+		expect(await names(box)).toEqual([]);
 	});
 });

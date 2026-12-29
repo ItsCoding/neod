@@ -11,6 +11,14 @@ import { isSafeAddress, type SafeLookup, safeLookup } from "./ssrf.js";
 
 /** A failure with a message the owner can read as it is. */
 export class DownloadError extends Error {}
+/** The file arrived whole and is another one than was expected. */
+export class ChecksumError extends DownloadError {}
+
+/** The checksum a file must have, in lower or upper case hex. */
+export interface Checksum {
+	algo: "sha256" | "sha512";
+	hex: string;
+}
 
 const MAX_REDIRECTS = 5;
 const CONNECT_TIMEOUT_MS = 15_000;
@@ -24,8 +32,10 @@ export interface FetchOptions {
 	maxBytes: number;
 	signal: AbortSignal;
 	onProgress(sent: number, total: number | null): void;
-	/** A SHA-256 the file must have (lower or upper case hex). */
-	expectedSha256?: string;
+	/** The checksum the file must have; compared before the file is anybody's. */
+	expected?: Checksum;
+	/** The only hosts that may be asked, also after a redirect (a file nothing else vouches for). */
+	hosts?: readonly string[];
 	// Seams for the tests:
 	/**
 	 * The judgement of one address; default `isSafeAddress(ip, allowLan)`. Used for literals and at connect time.
@@ -133,13 +143,13 @@ function get(
 /**
  * Downloads `url` into `file` (created exclusively, mode 0600; removed again on any failure). Redirects are followed
  * by hand, at most 5, each one re-validated; the size is bounded by `Content-Length` and by the running count; the
- * SHA-256 is computed while streaming.
+ * checksums are computed while streaming. `lastModified` is what the server says about the file (UTC epoch ms).
  */
 export async function fetchToFile(
 	url: URL,
 	file: string,
 	opts: FetchOptions,
-): Promise<{ bytes: number; sha256: string }> {
+): Promise<{ bytes: number; sha256: string; lastModified: number | null }> {
 	// "Allow a LAN address" is for the address the owner typed: a public server must not be able to send us to the LAN.
 	const rulesFor = (hop: URL) => {
 		const lan = opts.allowLan && hostOf(hop) === hostOf(url);
@@ -153,6 +163,10 @@ export async function fetchToFile(
 		checkRedirect(null, current);
 		let response: IncomingMessage;
 		for (let hop = 0; ; hop++) {
+			if (opts.hosts && !opts.hosts.includes(hostOf(current)))
+				throw new DownloadError(
+					`The server redirects to ${hostOf(current)}, which is not allowed for this file`,
+				);
 			const { isSafe, lookup } = rulesFor(current);
 			response = await get(current, opts, isSafe, lookup);
 			const status = response.statusCode ?? 0;
@@ -186,12 +200,19 @@ export async function fetchToFile(
 			throw new DownloadError(TOO_BIG);
 		}
 		const hash = createHash("sha256");
+		const { expected } = opts;
+		// the library keeps the SHA-256; a maker may give another one
+		const second =
+			expected && expected.algo !== "sha256"
+				? createHash(expected.algo)
+				: undefined;
 		let bytes = 0;
 		const counter = new Transform({
 			transform(chunk: Buffer, _encoding, done) {
 				bytes += chunk.length;
 				if (bytes > opts.maxBytes) return done(new DownloadError(TOO_BIG));
 				hash.update(chunk);
+				second?.update(chunk);
 				opts.onProgress(bytes, total);
 				done(null, chunk);
 			},
@@ -219,12 +240,20 @@ export async function fetchToFile(
 		if (total !== null && bytes !== total)
 			throw new DownloadError("The download ended early");
 		const sha256 = hash.digest("hex");
-		const expected = opts.expectedSha256?.toLowerCase();
-		if (expected && expected !== sha256)
-			throw new DownloadError(
-				`Checksum mismatch: expected ${expected}, got ${sha256}`,
-			);
-		return { bytes, sha256 };
+		if (expected) {
+			const wanted = expected.hex.toLowerCase();
+			const got = second ? second.digest("hex") : sha256;
+			if (wanted !== got)
+				throw new ChecksumError(
+					`Checksum mismatch: expected ${wanted}, got ${got}`,
+				);
+		}
+		const modified = Date.parse(response.headers["last-modified"] ?? "");
+		return {
+			bytes,
+			sha256,
+			lastModified: Number.isNaN(modified) ? null : modified,
+		};
 	} catch (error) {
 		if (wrote) await rm(file, { force: true });
 		throw error instanceof DownloadError || !(error instanceof Error)

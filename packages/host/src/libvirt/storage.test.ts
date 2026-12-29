@@ -1,9 +1,19 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
-import { describe, expect, test, vi } from "vitest";
+import { NeoError } from "@neo/shared";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { spawnStream } from "../exec.js";
 import type { HostExec, SpawnStream } from "../ports.js";
 import { createDomains } from "./domains.js";
@@ -1326,5 +1336,138 @@ describe("the declared format decides, never the content", () => {
 			storage.resizeVolume("neo-vms", "a.img", MIB, undefined as never),
 		).rejects.toMatchObject({ code: "INVALID" });
 		expect(calls).toEqual([]);
+	});
+});
+
+describe("images of a share and of the library that are links", () => {
+	let base = "";
+	let share = "";
+	beforeEach(() => {
+		base = realpathSync(mkdtempSync(join(tmpdir(), "neo-share-")));
+		share = join(base, "isos");
+		mkdirSync(share);
+		writeFileSync(join(base, "secret.img"), "secret");
+		writeFileSync(join(share, "good.img"), "good");
+		symlinkSync("../secret.img", join(share, "x.img"));
+	});
+	afterEach(() => rmSync(base, { recursive: true, force: true }));
+	const pool = () => ({
+		"pool-dumpxml --pool neo-nas": {
+			stdout: `<pool type='dir'><name>neo-nas</name><target><path>${share}</path></target></pool>`,
+		},
+	});
+	const opened = (calls: { args: string[] }[]) =>
+		names(calls).filter((c) => !c.startsWith("pool-dumpxml"));
+
+	test("libvirt is not asked for the bytes of a link, by any way to read an image", async () => {
+		const { storage, calls } = scripted(pool());
+		const refused = {
+			code: "INVALID",
+			message: expect.stringContaining("x.img is a link"),
+		};
+		await expect(storage.readVolume("neo-nas", "x.img")).rejects.toMatchObject(
+			refused,
+		);
+		await expect(
+			storage.downloadVolume("neo-nas", "x.img", join(base, "out")),
+		).rejects.toMatchObject(refused);
+		await expect(
+			storage.convertVolume(
+				{ pool: "neo-nas", volume: "x.img", format: "raw" },
+				{ pool: "neo-vms", volume: "a.img", format: "raw" },
+			),
+		).rejects.toMatchObject(refused);
+		await expect(
+			storage.cloneVolume("neo-nas", "x.img", "y.img", "raw"),
+		).rejects.toMatchObject(refused);
+		await expect(
+			storage.lookAtImage({ pool: "neo-nas", volume: "x.img" }),
+		).rejects.toMatchObject(refused);
+		expect(opened(calls)).toEqual([]);
+		expect(existsSync(join(base, "out"))).toBe(false);
+	});
+
+	test("an image on a share is read by neod itself, not by libvirt", async () => {
+		const { storage, calls } = scripted(pool());
+		const read = await storage.readVolume("neo-nas", "good.img");
+		expect(read.bytes).toBe(4);
+		expect((await read.stream.toArray()).join("")).toBe("good");
+		await storage.downloadVolume("neo-nas", "good.img", join(base, "out"));
+		expect(readFileSync(join(base, "out"), "utf8")).toBe("good");
+		expect(opened(calls)).toEqual([]);
+	});
+
+	test("the list names a link and does not look into what it points to", async () => {
+		const { storage, calls } = scripted({
+			...pool(),
+			"vol-list --pool neo-nas": {
+				stdout:
+					" Name   Path\n-----\n good.img   /s/good.img\n x.img   /s/x.img\n",
+			},
+			"vol-dumpxml --pool neo-nas --vol good.img": volXml("good.img", "raw", 4),
+		});
+		expect(
+			(await storage.volumes("neo-nas")).map((v) => [v.name, v.capacityBytes]),
+		).toEqual([
+			["good.img", 4],
+			["x.img", 0],
+		]);
+		expect(names(calls)).not.toContain(
+			"vol-dumpxml --pool neo-nas --vol x.img",
+		);
+	});
+
+	test("the library is looked at too, before libvirt reads it", async () => {
+		const looked: string[] = [];
+		const { exec, calls } = scripted({});
+		const virsh = createVirsh(exec);
+		const refuse = async (dir: string, name: string): Promise<never> => {
+			looked.push(`${dir}/${name}`);
+			throw new NeoError("INVALID", `${name} is a link`);
+		};
+		const storage = createStorage(virsh, createDomains(virsh), undefined, {
+			files: { isLink: async () => true, look: refuse, open: refuse },
+		});
+		await expect(
+			storage.downloadVolume("neo-iso", "x.img", "/var/lib/neo/staging/x"),
+		).rejects.toMatchObject({ code: "INVALID" });
+		await expect(storage.readVolume("neo-iso", "x.img")).rejects.toMatchObject({
+			code: "INVALID",
+		});
+		expect(looked[0]).toMatch(/\/neo-iso\/x\.img$/);
+		expect(calls).toEqual([]);
+	});
+
+	test("a library whose own folder is a link works for all that reads it; a link in it does not", async () => {
+		const library = join(base, "library");
+		symlinkSync("isos", library);
+		const { exec, calls } = scripted({
+			"vol-list --pool neo-iso": {
+				stdout:
+					" Name   Path\n-----\n good.img   /l/good.img\n x.img   /l/x.img\n",
+			},
+			"pool-refresh --pool neo-iso": {},
+			"vol-dumpxml --pool neo-iso --vol good.img": volXml("good.img", "raw", 4),
+			[`vol-download --pool neo-iso --vol good.img --file ${base}/out --sparse`]:
+				{},
+		});
+		const virsh = createVirsh(exec);
+		const storage = createStorage(virsh, createDomains(virsh), undefined, {
+			libraryDir: library,
+		});
+		expect(
+			(await storage.volumes("neo-iso")).map((v) => [v.name, v.capacityBytes]),
+		).toEqual([
+			["good.img", 4],
+			["x.img", 0],
+		]);
+		await storage.downloadVolume("neo-iso", "good.img", join(base, "out"));
+		expect(names(calls).at(-1)).toMatch(/^vol-download/);
+		expect(
+			await storage.lookAtImage({ pool: "neo-iso", volume: "good.img" }),
+		).toMatch(/^\d+:\d+$/);
+		await expect(
+			storage.lookAtImage({ pool: "neo-iso", volume: "x.img" }),
+		).rejects.toMatchObject({ code: "INVALID" });
 	});
 });

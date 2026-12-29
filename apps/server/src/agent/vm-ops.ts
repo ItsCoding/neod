@@ -426,6 +426,9 @@ export function createVmHandlers(
 			await layered.changing(name, () => driver().materializeNvram(name));
 			return null;
 		},
+		// The text that is defined is the box's own (box 1 sends none), so its disks need no second look.
+		"vm.freedmemory": async ({ name }) =>
+			await layered.changing(name, () => driver().returnFreedMemory(name)),
 		"vm.title": async ({ name, title }) => {
 			await driver().setTitle(name, title);
 			return null;

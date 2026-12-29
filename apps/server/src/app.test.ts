@@ -100,7 +100,18 @@ describe("http", () => {
 		const { app } = await setup();
 		const res = await app.inject({ url: "/healthz" });
 		expect(res.statusCode).toBe(200);
-		expect(res.json()).toEqual({ ok: true, version: "9.9.9" });
+		const said = res.json();
+		expect(said).toEqual({
+			ok: true,
+			version: "9.9.9",
+			instance: expect.stringMatching(/^[0-9a-f-]{36}$/),
+		});
+		// the same neod says the same, another one something else
+		expect((await app.inject({ url: "/healthz" })).json()).toEqual(said);
+		const other = await setup();
+		expect(
+			(await other.app.inject({ url: "/healthz" })).json().instance,
+		).not.toBe(said.instance);
 	});
 
 	test("every response carries a CSP", async () => {

@@ -267,6 +267,18 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 		async materializeNvram(name) {
 			await conn.request("vm.nvram.materialize", { name });
 		},
+		async returnFreedMemory(name) {
+			try {
+				return await conn.call("vm.freedmemory", { name });
+			} catch (error) {
+				if (unknownOperation(error))
+					return {
+						outcome: "left",
+						reason: "neod on its computer does not know this setting yet",
+					};
+				throw error;
+			}
+		},
 		async setTitle(name, title) {
 			await conn.request("vm.title", { name, title });
 		},

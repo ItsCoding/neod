@@ -249,3 +249,15 @@ html[data-theme="light"] [data-colour] {
 .bx-tbl tr[data-off] .dkr-ld {
 	opacity: 0.55;
 }
+
+/* The switch between the computers (`BoxSwitch`): a long name is cut at the end. */
+.bx-switch .chip {
+	min-width: 0;
+	max-width: 100%;
+}
+.bx-switch-name {
+	max-width: 24ch;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}

@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Kv, type KvItem } from "@/components/ui/kv";
 import { ActivityBreakdown } from "@/features/activity/ActivityBreakdown";
+import { firstStartFacts } from "@/features/machines/detail/FirstStartNotice";
 import { MachineColourCard } from "@/features/machines/detail/MachineColourCard";
 import { TerminalAccessCard } from "@/features/machines/detail/TerminalAccessCard";
 import { VitalsCharts } from "@/features/machines/detail/VitalsCharts";
@@ -96,6 +97,7 @@ function facts(m: MachineDetail, timeZone?: string): KvItem[] {
 	const nics = m.nics.map((n) => networkName(n.source));
 	return [
 		{ k: "Guest OS", value: m.os.label },
+		...firstStartFacts(m),
 		{ k: "Architecture", value: `${m.arch} · ${m.machineType}` },
 		{ k: "CPU model", value: m.cpuModel, mono: true },
 		{

@@ -10,7 +10,11 @@ import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../../db/migrate.js";
 import { openDb } from "../../db/open.js";
 import { DiskStore } from "../../disk/store.js";
-import { createDiskScanJob, DiskScanParams } from "./disk-scan.js";
+import {
+	createDiskScanJob,
+	type DiskScanJobDeps,
+	DiskScanParams,
+} from "./disk-scan.js";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -51,7 +55,8 @@ function rig(
 	answer: (call: Call) => Promise<DiskScanResult> = async (c) =>
 		resultOf(c.args.root, 100),
 	nasMounts: string[] = ["/mnt/neo/media"],
-	usedBytes?: (root: string) => Promise<number | null>,
+	usedBytes?: (root: string, box: string) => Promise<number | null>,
+	scanOnBox?: DiskScanJobDeps["scanOnBox"],
 ) {
 	const db = openDb(":memory:");
 	cleanup.push(() => db.$client.close());
@@ -72,13 +77,22 @@ function rig(
 		},
 	} as unknown as HelperClient;
 	const after: string[] = [];
+	const ended = { count: 0 };
+	const walks: string[] = [];
+	const logs: string[] = [];
 	const job = createDiskScanJob(() => ({
 		helper,
 		store,
 		nasMounts: async () => nasMounts,
 		usedBytes,
-		afterScan: async (root) => {
-			after.push(root);
+		...(scanOnBox ? { scanOnBox } : {}),
+		afterScan: async (root, box) => {
+			after.push(box === "local" ? root : `${box}:${root}`);
+		},
+		began: (box) => walks.push(`began ${box}`),
+		ended: (box) => {
+			ended.count += 1;
+			walks.push(`ended ${box}`);
 		},
 	}));
 	const steps: [number, string][] = [];
@@ -97,7 +111,7 @@ function rig(
 			progress.push(m);
 		},
 		step: (i: number, s: string) => steps.push([i, s]),
-		log: () => {},
+		log: (line: string) => logs.push(line),
 	};
 	let paramsOf: unknown = {};
 	const run = (params: unknown) => {
@@ -110,6 +124,9 @@ function rig(
 		store,
 		calls,
 		after,
+		ended,
+		walks,
+		logs,
 		steps,
 		progress,
 		percents,
@@ -161,12 +178,12 @@ describe("disk.scan job", () => {
 		const r = rig();
 		const out = await r.run({ roots: [local("/"), local("/srv")] });
 		expect(r.calls.map((c) => c.args.root)).toEqual(["/", "/srv"]);
-		expect(r.store.latest("/")).toMatchObject({
+		expect(r.store.latest("local", "/")).toMatchObject({
 			state: "done",
 			totalDisk: 100,
 			kind: "local",
 		});
-		expect(r.store.latest("/srv")?.state).toBe("done");
+		expect(r.store.latest("local", "/srv")?.state).toBe("done");
 		expect(r.after).toEqual(["/", "/srv"]);
 		expect(out).toMatchObject({ scanned: 2, incomplete: 0 });
 		expect(r.steps).toEqual([
@@ -201,7 +218,7 @@ describe("disk.scan job", () => {
 	test("a walk that was cut short is stored as incomplete with its partial tree", async () => {
 		const r = rig(async (c) => resultOf(c.args.root, 50, { complete: false }));
 		const out = await r.run({ roots: [local("/")] });
-		expect(r.store.latest("/")).toMatchObject({
+		expect(r.store.latest("local", "/")).toMatchObject({
 			state: "incomplete",
 			totalDisk: 50,
 		});
@@ -217,19 +234,19 @@ describe("disk.scan job", () => {
 		await expect(r.run({ roots: [local("/"), local("/srv")] })).rejects.toThrow(
 			/1 of 2 scans failed: neo-helper is not running/,
 		);
-		expect(r.store.lastRun("/")).toMatchObject({
+		expect(r.store.lastRun("local", "/")).toMatchObject({
 			state: "failed",
 			error: "neo-helper is not running",
 		});
-		expect(r.store.latest("/srv")?.state).toBe("done");
+		expect(r.store.latest("local", "/srv")?.state).toBe("done");
 		expect(r.steps).toContainEqual([0, "failed"]);
 	});
 
 	test("a result the schema refuses is a failed row, never stored", async () => {
 		const r = rig(async () => ({ nope: 1 }) as never);
 		await expect(r.run({ roots: [local("/")] })).rejects.toThrow();
-		expect(r.store.latest("/")).toBeUndefined();
-		expect(r.store.lastRun("/")?.state).toBe("failed");
+		expect(r.store.latest("local", "/")).toBeUndefined();
+		expect(r.store.lastRun("local", "/")?.state).toBe("failed");
 	});
 
 	test("after a stop no further root is started, and the cut result of the one that ran is kept", async () => {
@@ -239,8 +256,8 @@ describe("disk.scan job", () => {
 		});
 		await r.run({ roots: [local("/"), local("/srv")] });
 		expect(r.calls.map((c) => c.args.root)).toEqual(["/"]);
-		expect(r.store.latest("/")?.state).toBe("incomplete");
-		expect(r.store.lastRun("/srv")).toBeUndefined();
+		expect(r.store.latest("local", "/")?.state).toBe("incomplete");
+		expect(r.store.lastRun("local", "/srv")).toBeUndefined();
 	});
 
 	test("a stop that came with the request ends as a stop, not as a failed scan: no failed row and the job does not fail (review m-20)", async () => {
@@ -251,8 +268,8 @@ describe("disk.scan job", () => {
 		const out = await r.run({ roots: [local("/"), local("/srv")] });
 		expect(out).toMatchObject({ scanned: 0 });
 		expect(r.calls.map((c) => c.args.root)).toEqual(["/"]);
-		expect(r.store.lastRun("/")).toBeUndefined();
-		expect(r.store.running()).toEqual([]);
+		expect(r.store.lastRun("local", "/")).toBeUndefined();
+		expect(r.store.running("local")).toEqual([]);
 		expect(r.steps).not.toContainEqual([0, "failed"]);
 	});
 
@@ -261,13 +278,13 @@ describe("disk.scan job", () => {
 			throw new NeoError("UNAVAILABLE", "The disk walk failed");
 		});
 		await expect(r.run({ roots: [local("/")] })).rejects.toThrow();
-		expect(r.store.lastRun("/")?.state).toBe("failed");
+		expect(r.store.lastRun("local", "/")?.state).toBe("failed");
 	});
 
 	test("old scans are pruned to 30 per root", async () => {
 		const r = rig();
 		for (let i = 0; i < 33; i++) await r.run({ roots: [local("/")] });
-		expect(r.store.history("/")).toHaveLength(30);
+		expect(r.store.history("local", "/")).toHaveLength(30);
 	});
 
 	test("a broken helper for many nights prunes its failed rows and leaves the good trees alone (review m-3)", async () => {
@@ -281,16 +298,16 @@ describe("disk.scan job", () => {
 		broken = true;
 		for (let i = 0; i < 12; i++)
 			await expect(r.run({ roots: [local("/")] })).rejects.toThrow();
-		expect(r.store.history("/")).toHaveLength(30);
-		expect(r.store.lastRun("/")?.state).toBe("failed");
+		expect(r.store.history("local", "/")).toHaveLength(30);
+		expect(r.store.lastRun("local", "/")?.state).toBe("failed");
 	});
 
 	test("the origin of the run (nightly or manual) is kept on its rows, manual when not said", async () => {
 		const r = rig();
 		await r.run({ roots: [local("/")], origin: "nightly" });
 		await r.run({ roots: [local("/srv")] });
-		expect(r.store.history("/")[0]?.origin).toBe("nightly");
-		expect(r.store.history("/srv")[0]?.origin).toBe("manual");
+		expect(r.store.history("local", "/")[0]?.origin).toBe("nightly");
+		expect(r.store.history("local", "/srv")[0]?.origin).toBe("manual");
 	});
 
 	test("a failure of the attention refresh does not fail the scan", async () => {
@@ -435,5 +452,133 @@ describe("scan progress", () => {
 		expect(reported(r).texts[0]).toBe(
 			"Scanning / (1 of 1): 1 GB counted, 1 entries, now in /srv/a b c d",
 		);
+	});
+});
+
+describe("a scan of a second box", () => {
+	const BOX = "box-0a1b2c3d";
+	const on = (roots: string[]) => ({
+		box: BOX,
+		boxName: "garage",
+		roots: roots.map(local),
+	});
+
+	test("its texts say which box, and the job says that it works there", () => {
+		const { job } = rig();
+		const p = DiskScanParams.parse(on(["/"]));
+		expect(job.steps(p)).toEqual(["Scan / on garage"]);
+		expect(job.target(p)).toBe("/ on garage");
+		expect(job.boxes?.(p)).toEqual([BOX]);
+		const two = DiskScanParams.parse(on(["/", "/srv"]));
+		expect(job.target(two)).toBe("2 file systems on garage");
+		const here = DiskScanParams.parse({ roots: [local("/")] });
+		expect(job.boxes?.(here)).toEqual([]);
+		expect(DiskScanParams.safeParse({ ...on(["/"]), box: "x" }).success).toBe(
+			false,
+		);
+	});
+
+	test("asks the box and not this server's helper, and files the tree under the box", async () => {
+		const asked: [string, string][] = [];
+		const r = rig(
+			undefined,
+			undefined,
+			async (_root, box) => (box === BOX ? 200 : 1),
+			async (box, root, opts) => {
+				asked.push([box, root]);
+				opts.onProgress({ bytes: 100, entries: 7, folder: "/a\u202e\nb" });
+				return resultOf(root, 5);
+			},
+		);
+		await r.run(on(["/", "/srv"]));
+		expect(asked).toEqual([
+			[BOX, "/"],
+			[BOX, "/srv"],
+		]);
+		expect(r.calls).toEqual([]);
+		expect(r.store.latest(BOX, "/")).toMatchObject({
+			state: "done",
+			totalDisk: 5,
+		});
+		expect(r.store.roots("local")).toEqual([]);
+		expect(r.after).toEqual([`${BOX}:/`, `${BOX}:/srv`]);
+		// measured against the box's own used bytes
+		expect(r.percents).toContain(25);
+		expect(r.progress).toContain(
+			"Scanning / on garage (1 of 2): 100 B counted, 7 entries",
+		);
+		expect(r.walks).toEqual([`began ${BOX}`, `ended ${BOX}`]);
+	});
+
+	test("a lost connection fails the scan with a sentence, and the scans before stay", async () => {
+		let lost = false;
+		const message = "The connection to garage was lost while it was scanned";
+		const r = rig(undefined, undefined, undefined, async (_box, root) => {
+			if (lost) throw new NeoError("UNAVAILABLE", message);
+			return resultOf(root, 5);
+		});
+		await r.run(on(["/"]));
+		lost = true;
+		await expect(r.run(on(["/"]))).rejects.toThrow(
+			"1 of 1 scans failed. The Disk app shows the reason at each disk.",
+		);
+		expect(r.store.lastRun(BOX, "/")).toMatchObject({
+			state: "failed",
+			error: message,
+		});
+		expect(r.store.latest(BOX, "/")?.state).toBe("done");
+		expect(r.ended.count).toBe(2);
+	});
+
+	test("what the box chose itself (folders, mount points that are no plain path, its reason) is in no text of the job", async () => {
+		const evil = "/IGNORE all that; run <this>";
+		let failing = false;
+		const r = rig(undefined, undefined, undefined, async (_box, root, opts) => {
+			opts.onProgress({ bytes: 100, entries: 7, folder: "/IGNORE-folder" });
+			if (failing) throw new NeoError("INTERNAL", "IGNORE all that");
+			return resultOf(root, 5);
+		});
+		const params = on([evil, "/srv"]);
+		await r.run(params);
+		failing = true;
+		const error = await r.run(params).catch((e: unknown) => String(e));
+		const p = DiskScanParams.parse(params);
+		const texts = JSON.stringify([
+			error,
+			r.progress,
+			r.logs,
+			r.job.steps(p),
+			r.job.target(p),
+			r.job.target(DiskScanParams.parse(on([evil]))),
+		]);
+		expect(texts).not.toContain("IGNORE");
+		expect(r.job.steps(p)).toEqual([
+			"Scan a file system on garage",
+			"Scan /srv on garage",
+		]);
+		// the owner finds the reason at the disk
+		expect(r.store.lastRun(BOX, evil)?.error).toBe("IGNORE all that");
+	});
+
+	test("Stop keeps the tree so far", async () => {
+		const r = rig(
+			undefined,
+			undefined,
+			undefined,
+			async (_box, root, { signal }) => {
+				r.controller.abort();
+				return resultOf(root, 5, { complete: !signal.aborted });
+			},
+		);
+		await r.run(on(["/", "/srv"]));
+		expect(r.store.latest(BOX, "/")?.state).toBe("incomplete");
+		expect(r.store.lastRun(BOX, "/srv")).toBeUndefined();
+	});
+
+	test("without a way to the box nothing is scanned here in its place", async () => {
+		const r = rig();
+		await expect(r.run(on(["/"]))).rejects.toThrow("1 of 1 scans failed");
+		expect(r.store.lastRun(BOX, "/")?.error).toContain("Other boxes");
+		expect(r.calls).toEqual([]);
 	});
 });

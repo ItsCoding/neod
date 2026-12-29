@@ -159,7 +159,7 @@ describe("whether a machine fits a box", () => {
 		});
 		expect(v.state).toBe("image");
 		expect(v.text).toBe(
-			"debian-13.iso cannot be used from any box right now. See the ISO library.",
+			"debian-13.iso cannot be used from any box right now. See the disk image library.",
 		);
 		// room is judged first: a box that is too small says so before it talks about the image
 		const tooSmall = whereVerdict({
@@ -443,6 +443,6 @@ describe("an image that has to be brought to the box first", () => {
 			state: "image",
 			title: "Copy not finished.",
 		});
-		expect(broken.text).toContain("Delete it in the ISO library");
+		expect(broken.text).toContain("Delete it in the disk image library");
 	});
 });

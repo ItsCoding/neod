@@ -1,4 +1,4 @@
-import { type VmDriver, vmOn } from "@neo/host";
+import { type VmDriver, type VolumeInfo, vmOn } from "@neo/host";
 import {
 	type BoxId,
 	type CreateMachineInput,
@@ -39,7 +39,7 @@ export interface ImagePlan {
 	source: CreateMachineInput["source"];
 	copies: ImageToCopy[];
 	/** The install or import image where it lies (none for a blank disk or a clone). */
-	image?: { capacityBytes: number };
+	image?: VolumeInfo;
 	/** False for a Windows machine whose box has no whole driver image and gets none: the job attaches none. */
 	drivers?: false;
 	/** What to write down about the files the job writes and reads, once it has its id. */
@@ -188,9 +188,9 @@ export async function planImages(
 			}
 		}
 
-		/** What the job reads where it lies: the image of an import from another box. */
+		/** What the job reads where it lies: the image of an import. */
 		const imported =
-			source.kind === "import" && lies !== box
+			source.kind === "import" && !isNasPool(source.image.pool)
 				? { box: lies, name: source.image.volume }
 				: null;
 		const records = (jobId: string): ImageCopy[] => [

@@ -190,7 +190,7 @@ export function MachinesPage() {
 						},
 						{
 							id: "library",
-							label: "ISO library",
+							label: "Disk image library",
 							href: "/machines/library",
 							count: isoCount,
 						},
@@ -231,7 +231,9 @@ export function MachinesPage() {
 										<NavLink href="/machines/new">New machine</NavLink>
 									</Button>
 									<Button icon="cd" asChild>
-										<NavLink href="/machines/library">Open ISO library</NavLink>
+										<NavLink href="/machines/library">
+											Open disk image library
+										</NavLink>
 									</Button>
 								</>
 							}

@@ -1,0 +1,5 @@
+# The groups of cases of the power proof (run.mjs), one job each.
+restart
+busy
+logs
+encrypted

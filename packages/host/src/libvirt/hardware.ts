@@ -8,6 +8,7 @@ import {
 	ImageRef,
 	isNasPool,
 	isVmDiskPool,
+	type MachineDetail,
 	NeoError,
 	type NetworkChoice,
 	type PoolName,
@@ -16,6 +17,7 @@ import type { VmCapabilities, VmDriver } from "../ports.js";
 import { type Domains, domainRef } from "./domains.js";
 import { type ParsedDomain, parseDomainXml } from "./parse.js";
 import { pendingFromParsed } from "./pending.js";
+import type { ImageLook } from "./storage.js";
 import type { Virsh } from "./virsh.js";
 import { cdromBus, cdromDeviceXml, diskDeviceXml } from "./xml/build.js";
 import { editDomain, stripBackingStore } from "./xml/edit.js";
@@ -38,6 +40,7 @@ export interface Hardware extends HardwareMethods {
 		memoryMiB: number;
 		/** The saved clipboard setting (the live machine has it only once `clipboard` is no longer pending). */
 		clipboard: boolean;
+		freedMemory: NonNullable<MachineDetail["freedMemory"]>;
 	}>;
 }
 
@@ -47,7 +50,8 @@ export interface HardwareDeps {
 	storage: Pick<
 		VmDriver,
 		"createVolume" | "deleteVolume" | "volumes" | "resizeVolume"
-	>;
+	> &
+		Pick<ImageLook, "lookAtImage">;
 	capabilities: () => Promise<VmCapabilities>;
 }
 
@@ -125,6 +129,10 @@ export function createHardware(deps: HardwareDeps): Hardware {
 				pendingRestart: pendingFromParsed(live, saved),
 				memoryMiB: mib(saved.currentMemoryKiB),
 				clipboard: saved.vdagent,
+				freedMemory: {
+					now: live.freedMemory === "on",
+					next: saved.freedMemory === "on",
+				},
 			};
 		},
 
@@ -432,6 +440,8 @@ export function createHardware(deps: HardwareDeps): Hardware {
 				invalid("Invalid drive name");
 			if (image !== null && !ImageRef.safeParse(image).success)
 				invalid("Invalid image");
+			// QEMU opens what the name leads to, links and all
+			const looked = image ? await storage.lookAtImage(image) : null;
 			const ref = await domainRef(virsh, name);
 			const { state } = await domains.state(name);
 			const active = state !== "stopped";
@@ -514,6 +524,24 @@ export function createHardware(deps: HardwareDeps): Hardware {
 						input: `${cdromDeviceXml({ target: drive.target, image }, driveBus(drive.bus))}\n`,
 					},
 				);
+				// Whoever writes to the share may have swapped the file between the look and QEMU's own opening of it.
+				const still = await storage.lookAtImage(image).catch(() => null);
+				if (still !== looked) {
+					await virsh.run([
+						"change-media",
+						"--domain",
+						ref,
+						"--path",
+						drive.target,
+						"--eject",
+						...flags,
+						"--force",
+					]);
+					domains.invalidate(name);
+					conflict(
+						`${image.volume} was changed on the share while it was inserted, so the drive is empty now. Try again.`,
+					);
+				}
 			} else {
 				// `--update` also replaces media that is already inserted.
 				await virsh.run([

@@ -70,7 +70,7 @@ describe("APP_NAVS", () => {
 		expect(roots("home")).toEqual([]);
 		expect(roots("machines")).toEqual([
 			["Machines", "/machines"],
-			["ISO library", "/machines/library"],
+			["Disk image library", "/machines/library"],
 		]);
 		expect(roots("docker")).toEqual([
 			["Stacks", "/docker"],
