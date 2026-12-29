@@ -719,11 +719,15 @@ echo '/export 10.0.2.15(rw,sync,root_squash,no_subtree_check)' >/etc/exports; sy
 				"cd /; sudo -u neo find /mnt/neo/nas -path '*neo-disk-headers/*' -type f",
 			);
 			assert.equal(copy.split("\n").length, 1, copy);
-			assert(
+			// what every header of LUKS2 holds in the clear, seen in the copy on this system and not in the one on the share
+			const clear = (file) =>
 				vm.sh(
-					`cat /export/$(echo '${copy}' | sed 's#/mnt/neo/nas/##') | grep -ac LUKS || true`,
-				) === "0",
-				"it is encrypted",
+					`LC_ALL=C grep -acP 'LUKS\\xba\\xbe|"keyslots"' ${file} || true`,
+				) !== "0";
+			assert(clear(`${KEYS}/disk1.header`));
+			assert(
+				!clear(copy.replace("/mnt/neo/nas/", "/export/")),
+				"the copy on the share is encrypted",
 			);
 			// docs/disk.md, "Putting the header of a disk back", with nothing left on this system
 			vm.sh(`systemctl stop srv-disks-disk1.mount neo-data-disk-open@disk1.service
