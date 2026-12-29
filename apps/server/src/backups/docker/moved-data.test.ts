@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type RestoreRequest, stackDataId } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -226,6 +226,33 @@ test("a copy is an ordinary volume on the system disk, with a name that fits, an
 	expect(readFileSync(log, "utf8")).toContain("on the system disk");
 });
 
+for (const to of ["disk1", "system"] as const)
+	test(`a restore in place when Docker's volume is gone (data on ${to}): neod makes the right one, never Docker a plain one`, async () => {
+		await move("disk1");
+		if (to === "system") await move("system");
+		const held = volumeOf(DB);
+		const snap = await backup();
+		const { service, jobs } = t.rig.h;
+		const down = await service.action({
+			name: "app",
+			action: "down",
+			opId: opId(),
+		} as never);
+		await jobs.ended(down.jobId);
+		const { docker } = t.rig.h.host;
+		await docker.removeVolume(held);
+		const job = await restore(
+			snap.id,
+			{ kind: "volume", name: held },
+			"in-place",
+		);
+		expect(job).toMatchObject({ state: "succeeded" });
+		const placed = moves.store.rows(row().id).find((r) => r.item === DB);
+		const made = (await docker.volumes()).find((v) => v.name === held);
+		expect(made?.options.device ?? null).toBe(placed?.path);
+		expect(made?.labels["com.docker.compose.volume"]).toBe("db");
+	});
+
 test("a disk that is broken for good: the app is stopped, deleted, made again without it, and has its data back from the backup", async () => {
 	await move("disk1");
 	const held = volumeOf(DB);
@@ -247,16 +274,24 @@ test("a disk that is broken for good: the app is stopped, deleted, made again wi
 	await jobs.ended(stop.jobId);
 	expect(jobs.get(stop.jobId)?.state).toBe("succeeded");
 	const before = row().id;
+	const dir = service.layoutOf(row()).projectDir;
+	service.folderHolds = (of) => data.folderHolds(of);
 	const gone = await service.delete({
 		name: "app",
 		confirm: "app",
 		removeVolumes: false,
-		removeProjectDir: true,
+		removeProjectDir: false,
 		opId: opId(),
 	} as never);
 	await jobs.ended(gone.jobId);
 	await waitFor(() => service.store.byName("app") === null, "deleted");
-	expect(data.copies().filter((c) => c.why === "kept")).toHaveLength(2);
+	expect((await data.copies()).filter((c) => c.why === "kept")).toHaveLength(2);
+	// the old copies are what is left to reach: the volume, and the folder in the project folder
+	expect((await data.copies()).filter((c) => c.why === "moved")).toHaveLength(
+		2,
+	);
+	expect(readFileSync(join(dir, "files", "a.txt"), "utf8")).toBe("a");
+	renameSync(dir, `${dir}-before`);
 	await t.rig.deploy("app", COMPOSE);
 	expect(row().id).not.toBe(before);
 	itemId = `stack-${row().id}`;
