@@ -86,8 +86,8 @@ deleted.
 A move that another version of neod began, and that this one cannot read, stops only a new move and the deletion of copies. **End the open
 move** on the Storage tab deletes nothing: the app keeps the place it uses, and the other one goes on the list.
 
-No app ever runs on a partial copy, and no two containers on two copies. An app that was off stays off; whether it runs from the new
-place shows at its next start.
+No app ever runs on a partial copy, and no two containers on two copies. An app that was off stays off, unless Docker starts it by
+itself, as it does with `restart: always` at every start of the system; whether it runs from the new place shows at its next start.
 
 A move is refused while another job works on the app, when the app is paused, when another container or app uses the same data, and when
 the app was changed while the move waited. It is refused, too, when **something else is mounted in the data** (a NAS share or another disk
