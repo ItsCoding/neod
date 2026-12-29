@@ -61,6 +61,20 @@ export function moved(group) {
 			vm.start();
 			vm.waitSsh(300);
 			vm.waitNeod();
+			// Debian's cloud image starts by the fallback path and names its disk by PARTUUID; an installed Debian has a boot entry and UUIDs
+			vm.sh(
+				`export DEBIAN_FRONTEND=noninteractive
+apt-get install -y -qq cryptsetup-bin efibootmgr dosfstools grub-efi-amd64-bin >/dev/null
+root="$(findmnt -no SOURCE /)"; esp="$(findmnt -no SOURCE /boot/efi)"
+printf 'UUID=%s / ext4 defaults,errors=remount-ro 0 1\\nUUID=%s /boot/efi vfat umask=0077 0 1\\n' "$(blkid -s UUID -o value "$root")" "$(blkid -s UUID -o value "$esp")" >/etc/fstab
+printf 'GRUB_DISABLE_LINUX_UUID=false\\nGRUB_DISABLE_LINUX_PARTUUID=true\\n' >/etc/default/grub.d/99-proof.cfg
+grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=debian 2>&1 | tail -n 1
+update-grub 2>&1 | tail -n 1; systemctl daemon-reload`,
+				{ timeoutS: 400 },
+			);
+			vm.reboot();
+			vm.waitNeod();
+			group.note(vm.sh("efibootmgr; cat /proc/cmdline"));
 			vm.put(
 				join(ROOT, "install/tools/state-lock/qemu/guest/fake-cert.sh"),
 				"/root/proof/fake-cert.sh",
