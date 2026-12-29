@@ -586,6 +586,26 @@ function cuts(group, kill, sort = "") {
 					group.note(
 						`settled after ${Math.round((Date.now() - from) / 1000)} s`,
 					);
+					if (v.blocked) {
+						group.note(
+							vm.sh(
+								"ps -eo etimes,args | grep '[d]ocker.*compose' || echo 'no Compose runs'; docker ps -a --format '{{.Names}} {{.Labels}}'; docker inspect $(docker ps -aq) --format '{{.Name}} {{.State.Status}} {{.State.Error}} {{json .HostConfig.Binds}} {{range .Mounts}}{{.Name}} {{end}}'",
+							),
+						);
+						const start = vm.neodTry("mutate", "stacks.action", {
+							name: "pg",
+							action: "up",
+							opId: "auto",
+						});
+						group.note(
+							`Start while it is blocked: ${JSON.stringify(start.answer?.jobId ? vm.neod("job", start.answer.jobId) : start).slice(0, 2500)}`,
+						);
+						const late = Date.now() + 480_000;
+						while (view(vm).blocked && Date.now() < late) pause(5000);
+						group.note(
+							`${Math.round((Date.now() - from) / 1000)} s after the start: blocked ${view(vm).blocked}; ${vm.sh("docker ps -a --format '{{.Names}} {{.Status}}'").replaceAll("\n", "; ")}`,
+						);
+					}
 					assert.equal(v.blocked, null);
 					assert.equal(v.place, at);
 					const up = () =>

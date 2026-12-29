@@ -169,7 +169,7 @@ volumes: { data: {} }
 `,
 				{ place: "disk1" },
 			);
-			vm.sh("docker exec own-own-1 sh -c 'echo mine >/data/mine'");
+			vm.sh("docker exec own-own-1 sh -c 'echo mine >/data/mine; sync'");
 			vm.unplug("one");
 			waitState(vm, "missing");
 			const forget = () =>
@@ -225,6 +225,7 @@ volumes: { data: {} }
 			pause(60_000);
 			group.note(`the app: ${runs()}`);
 			if (runs() !== "true") group.note(`Start: ${JSON.stringify(start())}`);
+			group.note(all());
 			assert.equal(vm.sh("docker exec own-own-1 cat /data/mine"), "mine");
 			const get = vm.neodTry("drop-get", "first.bin");
 			group.note(`Drop: ${JSON.stringify(get).slice(0, 400)}`);
