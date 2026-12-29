@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
 	move: vi.fn(),
 	deleteCopy: vi.fn(),
 	endMove: vi.fn(),
+	useOther: vi.fn(),
 	cancel: vi.fn(),
 	watch: vi.fn(),
 	navigate: vi.fn(),
@@ -33,6 +34,7 @@ vi.mock("@/lib/trpc", () => ({
 				move: { mutate: mocks.move },
 				deleteCopy: { mutate: mocks.deleteCopy },
 				endMove: { mutate: mocks.endMove },
+				useOther: { mutate: mocks.useOther },
 			},
 		},
 		jobs: {
@@ -94,6 +96,8 @@ const view = (over: Partial<StackDataView> = {}): StackDataView => ({
 	blocked: null,
 	openMove: false,
 	placeGone: false,
+	away: null,
+	other: null,
 	...over,
 });
 const OLD: StackDataView["old"][number] = {
@@ -450,6 +454,48 @@ it.each([
 		expect(dialog.textContent).not.toContain("does not know which copy");
 	},
 );
+
+it.each([
+	[true, "older than the data the app waits for", "is older"],
+	[false, "which may be older", "neod does not know whether"],
+] as const)(
+	"an app that waits for its disk says why, and can go on with the other copy (known to be older: %s)",
+	async (older, line, words) => {
+		mocks.useOther.mockResolvedValue({ place: "System disk" });
+		mocks.get.mockResolvedValue(
+			view({
+				place: "disk1",
+				items: [{ ...DATA, place: "disk1", placeName: "Films" }],
+				running: false,
+				away: "Films (disk1) is not connected",
+				other: { placeName: "System disk", at: OLD.at, older },
+			}),
+		);
+		const user = userEvent.setup();
+		show();
+		expect(
+			await screen.findByText(/Films \(disk1\) is not connected/),
+		).toBeTruthy();
+		expect(screen.getByText(new RegExp(line))).toBeTruthy();
+		await user.click(screen.getByRole("button", { name: "Go on with it…" }));
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain(words);
+		expect(dialog.textContent).toContain("Nothing is deleted");
+		await user.click(
+			within(dialog).getByRole("button", { name: "Use the other copy" }),
+		);
+		expect(mocks.useOther).toHaveBeenCalledTimes(1);
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	},
+);
+
+it("a copy nobody can tell the age of is said to be perhaps the newer one", async () => {
+	mocks.get.mockResolvedValue(view({ old: [{ ...OLD, why: "tried" }] }));
+	show();
+	expect(
+		await screen.findByText(/this copy may be the newer one/),
+	).toBeTruthy();
+});
 
 it("an open move can be ended: nothing is deleted, and both places are named", async () => {
 	mocks.endMove.mockResolvedValue({

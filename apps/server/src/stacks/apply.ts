@@ -116,6 +116,8 @@ export interface ApplyEnv extends StepSink {
 	 * too. For these services and none they depend on, or for all (null).
 	 */
 	createOnly?: { services: string[] | null };
+	/** With the action `up`: told directly before Compose is run. An error of it ends the action, and nothing was changed. */
+	beforeUp?: () => Promise<void>;
 	/** Why the data disk of this Docker volume is not the one that is there now, or null: then nothing of the app starts. */
 	dataNotHere?: (volume: string) => string | null;
 	/** This is the unit of another box: only the deploy of an inline stack, and nothing that runs outside its containers. */
@@ -445,6 +447,7 @@ async function applyAction(
 			if (wall && !wall.on) log(wallLine(wall));
 			const { builds, closed } = await upBuilds(env, layout, project, log);
 			if (closed) log(`${closed} A missing image is not built.`);
+			await env.beforeUp?.();
 			try {
 				await compose.up(project, {
 					...(builds ? { builds } : {}),
