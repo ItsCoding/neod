@@ -106,6 +106,8 @@ export const VolumeBackupParams = z.object({
 		.default([]),
 	/** The project folder, mounted read-only at `/data/_project`. */
 	projectDir: NormalisedAbsolutePath.nullable(),
+	/** Folders in it that are left out: old copies of data that lies on another disk now. */
+	leftOut: z.array(z.string().min(1).max(300)).max(500).default([]),
 	/**
 	 * The bind mounts the owner switched on (B8): each folder (or file) is mounted read-only at `/data/_bind/<key>`. The server has
 	 * checked them; the job checks them again against the same rule, the real path and the stack's stored switches.
@@ -253,6 +255,10 @@ function stepLabels(p: {
  * first and started again in every case, also after a failure. Old snapshots are forgotten by the host-zone retention
  * (2c's `selectToKeep`), never by restic's own `--keep-*` (which counts days in UTC).
  */
+/** A folder of the project folder as a pattern of restic: exactly that one, whatever is in its name. */
+export const projectPattern = (key: string): string =>
+	`/data/_project/${key.replace(/[\\*?[\]]/g, "\\$&")}`;
+
 export function createVolumeBackupJob(getDeps: () => BackupJobDeps) {
 	return defineJob({
 		kind: "volume.backup",
@@ -496,6 +502,9 @@ export function createVolumeBackupJob(getDeps: () => BackupJobDeps) {
 						// a share or drive mounted inside a bind mount is not part of it, and what an in-place restore kept aside is no part of the folder
 						...(binds.length > 0
 							? ["--one-file-system", `--exclude=${ASIDE_EXCLUDE}`]
+							: []),
+						...(p.projectDir
+							? p.leftOut.map((key) => `--exclude=${projectPattern(key)}`)
 							: []),
 						...paths,
 					],

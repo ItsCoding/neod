@@ -3,9 +3,10 @@ import { join } from "node:path";
 import { type RestoreRequest, stackDataId } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createStackDataMoveJob } from "../../jobs/kinds/stack-data-move.js";
+import { projectPattern } from "../../jobs/kinds/volume-backup.js";
 import type { JobImpl } from "../../jobs/service.js";
 import type { DataMoves } from "../../stacks/data/move.js";
-import { dataWorld, movesOf } from "../../stacks/data/rig.js";
+import { type DataWorld, dataWorld, movesOf } from "../../stacks/data/rig.js";
 import { StackData } from "../../stacks/data/service.js";
 import { opId, waitFor } from "../../stacks/test-support.js";
 import { type BrowseRig, browseRig } from "../browse/test-support.js";
@@ -20,12 +21,13 @@ const FILES = stackDataId("folder", "files");
 let t: BrowseRig;
 let moves: DataMoves;
 let data: StackData;
+let world: DataWorld;
 let itemId: string;
 
 beforeEach(async () => {
 	t = await browseRig();
 	const { h, apps, service } = t.rig;
-	const world = dataWorld();
+	world = dataWorld();
 	world.moved = (id, items) => service.dataMoved(id, items);
 	moves = movesOf(h, world);
 	h.jobs.register(createStackDataMoveJob(() => moves) as JobImpl<unknown>);
@@ -111,6 +113,20 @@ describe("what is backed up", () => {
 		expect(tags.filter((x) => x.startsWith("volume:")).sort()).toEqual(
 			[`volume:${volumeOf(DB)}`, `volume:${volumeOf(FILES)}`].sort(),
 		);
+	});
+
+	test("the project folder comes without a folder that was moved away, whatever is in its name", async () => {
+		const excludes = async () =>
+			((await backup()) as unknown as { excludes: string[] }).excludes;
+		expect((await excludes()).join()).not.toContain("_project");
+		await move("disk1");
+		expect(await excludes()).toContain("/data/_project/files");
+		expect(projectPattern("a[1]*?\\b")).toBe(
+			"/data/_project/a\\[1\\]\\*\\?\\\\b",
+		);
+		// deleted by the owner: nothing to leave out
+		for (const old of moves.store.olds()) moves.store.dropOld(old.id);
+		expect((await excludes()).join()).not.toContain("_project");
 	});
 
 	test("the switches follow the data; a folder has the one of the project folder", async () => {
@@ -208,4 +224,47 @@ test("a copy is an ordinary volume on the system disk, with a name that fits, an
 	expect(made?.options).toEqual({});
 	const log = join(t.rig.h.dirs.jobs, job?.id ?? "", "log");
 	expect(readFileSync(log, "utf8")).toContain("on the system disk");
+});
+
+test("a disk that is broken for good: the app is stopped, deleted, made again without it, and has its data back from the backup", async () => {
+	await move("disk1");
+	const held = volumeOf(DB);
+	const snap = await backup();
+	const { service, jobs } = t.rig.h;
+	service.dataOfDeleted = (gone, o) => data.appDeleted(gone, o);
+	world.disks.disk1.state = "missing";
+	// it dies while the data is on its way off it
+	const { jobId: moving } = await moves
+		.move({ opId: opId(), name: "app" as never, to: "system", stop: true })
+		.catch(() => ({ jobId: null }));
+	if (moving) await jobs.ended(moving);
+	expect(moves.openFor(row().id)).toBeNull();
+	const stop = await service.action({
+		name: "app",
+		action: "stop",
+		opId: opId(),
+	} as never);
+	await jobs.ended(stop.jobId);
+	expect(jobs.get(stop.jobId)?.state).toBe("succeeded");
+	const before = row().id;
+	const gone = await service.delete({
+		name: "app",
+		confirm: "app",
+		removeVolumes: false,
+		removeProjectDir: true,
+		opId: opId(),
+	} as never);
+	await jobs.ended(gone.jobId);
+	await waitFor(() => service.store.byName("app") === null, "deleted");
+	expect(data.copies().filter((c) => c.why === "kept")).toHaveLength(2);
+	await t.rig.deploy("app", COMPOSE);
+	expect(row().id).not.toBe(before);
+	itemId = `stack-${row().id}`;
+	const job = await restore(
+		snap.id,
+		{ kind: "volume", name: held },
+		"in-place",
+	);
+	expect(job).toMatchObject({ state: "succeeded" });
+	expect(intoOf(held)).toBe("app_db");
 });

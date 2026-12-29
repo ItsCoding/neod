@@ -208,7 +208,7 @@ export interface DockerBackupDeps {
 	};
 	volumes: () => Promise<DockerVolume[]>;
 	/** Where neod has put the apps' data (`stacks/data/service.ts`). */
-	data?: Pick<StackData, "targetOf" | "movedFolders">;
+	data?: Pick<StackData, "targetOf" | "movedFolders" | "leftFolders">;
 	/** The containers say which unnamed volumes a stack has, and where. */
 	docker: Pick<DockerDriver, "runOnce" | "containers">;
 	/**
@@ -1254,6 +1254,7 @@ export class DockerBackupService {
 			unnamed,
 			gone,
 			projectDir,
+			leftOut: this.d.data?.leftFolders(row) ?? [],
 			binds,
 			failedBinds: bindFailures,
 			denied: this.bindEnv().denied as string[],
@@ -1763,6 +1764,7 @@ export class DockerBackupService {
 			unnamed,
 			gone: [],
 			projectDir,
+			leftOut: this.d.data?.leftFolders(row) ?? [],
 			binds: [],
 			failedBinds: [],
 			denied: [],
