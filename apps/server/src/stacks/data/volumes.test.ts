@@ -262,6 +262,41 @@ describe("a cut after the app ran on its new place, and its volume is not there 
 		expect(await rig.contentOf("db", DB)).toBe(NEWER);
 		expect((await volume(name))?.options.device).toBe(at(DATA));
 	});
+
+	test("back on the system disk one volume is gone and the other has what the app wrote: that one is not called unused", async () => {
+		await app({ place: "disk1" });
+		let dead = false;
+		let cut: () => void = () => {};
+		const isCut = new Promise<void>((r) => {
+			cut = r;
+		});
+		const old = rowOf(DATA)?.volume ?? "";
+		const server = rig.again(async (name, next) => {
+			if (dead) return new Promise(() => {});
+			const answer = await next();
+			const on = await rig.mountOf("db", DB);
+			const db = (await rig.containers()).find((c) => c.service === "db");
+			if (name !== "compose.up" || on === old || db?.state !== "running")
+				return answer;
+			dead = true;
+			cut();
+			return new Promise(() => {});
+		});
+		void rig.move({ to: "system" }, server);
+		await isCut;
+		const db = (await rig.mountOf("db", DB)) ?? "";
+		const files = (await rig.mountOf("web", "/srv/files")) ?? "";
+		rig.docker.dataTrees.set(files, { files: 2, bytes: 20, content: NEWER });
+		for (const c of await rig.containers())
+			await rig.docker.containerAction(c.id, "remove");
+		await rig.docker.removeVolume(db);
+		await settle();
+		expect(await rig.contentOf("db", DB)).toBe("rows");
+		expect(rig.docker.dataTrees.get(files)?.content).toBe(NEWER);
+		expect(rig.moves.store.olds().find((o) => o.volume === files)?.why).toBe(
+			"tried",
+		);
+	});
 });
 
 describe("a deploy and a start of an app with data on the disk", () => {

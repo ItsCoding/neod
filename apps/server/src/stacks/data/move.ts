@@ -1074,14 +1074,18 @@ export class DataMoves {
 		);
 	}
 
-	/** The app goes back. `seen`: its containers when that was safe; false, for the end of `goesOn`. */
+	/**
+	 * The app goes back. `seen`: its containers when that was safe. `ran`: it may have written to the new copies, and the list has to say so.
+	 * False, for the end of `goesOn`.
+	 */
 	private goBack(
 		note: DataMoveNote,
 		seen: readonly Pick<ContainerRecord, "id" | "startedAt">[],
+		ran = false,
 	): false {
 		this.notes.put({
 			...this.latest(note),
-			ran: false,
+			ran,
 			phase: "back",
 			seen: seen.map(({ id, startedAt }) => ({ id, startedAt })),
 		});
@@ -1123,7 +1127,7 @@ export class DataMoves {
 				row.name,
 				`A volume of ${row.name} on its new place is not the one its data was copied to, so it goes back to its old place`,
 			);
-			return this.goBack(note, now);
+			return this.goBack(note, now, ran);
 		}
 		const oldAway = () => this.awayText(note.items.map((i) => i.from.place));
 		const newAway = await this.awayText([note.to]);
