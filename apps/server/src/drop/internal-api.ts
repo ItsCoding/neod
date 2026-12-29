@@ -8,6 +8,7 @@ import {
 	type DropOrigin,
 	type DropRoomView,
 	type DropSettings,
+	NeoError,
 	RoomDirectBody,
 	type RoomEvent,
 	type RoomMember,
@@ -162,6 +163,8 @@ export interface InternalApiDeps {
 	uploads: DropUploads;
 	storage: DropStorage;
 	settings: () => DropSettings;
+	/** The disk with Drop's files is away: every guest gets the neutral answer, which says nothing of a disk. */
+	away?: () => boolean;
 	clock: () => number;
 	/** The key grants are signed with. Default: random bytes made now, kept in memory only (a restart ends every grant). */
 	key?: Buffer;
@@ -195,6 +198,9 @@ function failure(reply: FastifyReply, error: unknown) {
 			.code(error.status)
 			.send({ error: error.message, reason: error.reason, ...error.extra });
 	}
+	// the sentence names the share or the disk: it is the owner's
+	if (error instanceof NeoError && error.code === "UNAVAILABLE")
+		return neutral(reply);
 	throw error;
 }
 
@@ -220,6 +226,8 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 		for (const end of [...streams]) end();
 	});
 	app.setErrorHandler((error: { statusCode?: number }, _request, reply) => {
+		if (error instanceof NeoError && error.code === "UNAVAILABLE")
+			return neutral(reply);
 		const status =
 			typeof error.statusCode === "number" && error.statusCode >= 400
 				? error.statusCode
@@ -228,6 +236,10 @@ export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
 		reply
 			.code(status === 404 ? 404 : Math.min(status, 500))
 			.send(status === 404 ? NEUTRAL_BODY : { error: "Bad request" });
+	});
+
+	app.addHook("onRequest", async (request, reply) => {
+		if (request.url !== "/config" && deps.away?.()) return neutral(reply);
 	});
 
 	app.get("/config", async () => ({

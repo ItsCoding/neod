@@ -25,6 +25,7 @@ import {
 	MachinePlaces,
 	UNSEEN_MACHINES,
 } from "../machines/places.js";
+import { readDropSettings } from "../settings/drop.js";
 import { appsOnDisk } from "../stacks/data/disk-use.js";
 import { fitsText } from "./disk-keys.js";
 import { EXIT } from "./exit.js";
@@ -205,6 +206,14 @@ export async function disksCommand(
 		return store === slot ? ["Docker's images"] : [];
 	};
 	disks.registerUser({ kind: "docker", usedBy: dockerOn, keptOn: dockerOn });
+	const { target } = readDropSettings(db);
+	disks.registerUser({
+		kind: "drop",
+		// `--yes` gets a broken disk off: Drop then waits for another place
+		usedBy: async () => [],
+		keptOn: async (slot) =>
+			target.kind === "disk" && target.disk === slot ? ["Drop"] : [],
+	});
 	const row = new DataDiskStore(db).get(command.slot);
 	if (row) {
 		await disks.forget(command.slot, { leave: command.yes });

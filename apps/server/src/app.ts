@@ -205,6 +205,7 @@ import {
 	dataDiskAttention,
 	dataDiskKeyAttention,
 } from "./disk/data-disks/attention.js";
+import { dropDiskUse, dropOnDisks } from "./disk/data-disks/drop.js";
 import { createBlockGate } from "./disk/data-disks/gate.js";
 import type { DataDisks, DiskUser } from "./disk/data-disks/service.js";
 import type { DockerStore } from "./disk/docker-store/service.js";
@@ -3998,6 +3999,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		onDownloaded: (link) => void tellDownloaded(link),
 		auth: deps.auth,
 		storage,
+		disks: dropOnDisks({
+			disks: () => dataDisks,
+			helper: deps.host.helper,
+			clock: deps.clock,
+			mockRoot: deps.drop?.mockDisks,
+		}),
 		clock: deps.clock,
 		secrets,
 		root: deps.drop?.dir ?? join(tmpdir(), `neo-drop-${process.pid}`),
@@ -4012,6 +4019,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		held: restartHolds,
 		log: (message, detail) => app.log.error(detail, message),
 	});
+	dataDisks?.registerUser(
+		dropDiskUse({
+			target: () => readDropSettings(deps.db).target,
+			letGo: () => drop.storage.letGo(),
+		}),
+	);
 	// The hourly clean-up of Drop (expired guest items, stale uploads): one run at start, then every hour.
 	app.addHook("onReady", async () => {
 		drop.cleanup.start();
@@ -4033,6 +4046,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			uploads: drop.uploads,
 			storage: drop.storage,
 			settings: () => readDropSettings(deps.db),
+			away: () => {
+				const { target } = readDropSettings(deps.db);
+				if (target.kind !== "disk") return false;
+				const state = dataDisks?.about(target.disk)?.state;
+				return state !== "ready" && state !== null;
+			},
 			clock: deps.clock,
 		});
 		// A socket that cannot be made (the runtime folder is missing and /run is read-only) costs the public side of Drop

@@ -203,6 +203,12 @@ files cannot reach the network.
 
 If Drop keeps its files on a NAS share, neod does not encrypt them; Drop > Settings says so ("A NAS share is not encrypted by neod.").
 
+**On a data disk.** Drop can keep its files on a data disk of this server ([disk.md](disk.md), "Data disks"), in its folder `neod/drop`. A disk
+that is not encrypted has to be accepted with a tick in Drop > Settings. While the disk is away Drop is off: Drop says to you which disk is
+missing, and a guest gets the same page as for a link that does not exist, with no word of a disk. A disk that Drop uses cannot be
+stopped or ejected; choose another place first. When the disk is broken for good, `sudo neo disks forget disk1 --yes` takes it off the list, and Drop
+can get another place.
+
 ## What verify.sh checks
 
 `sudo bash install/verify.sh` (the installer runs it at the end too) checks, for Drop:

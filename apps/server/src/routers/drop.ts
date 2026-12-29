@@ -321,8 +321,21 @@ export const dropRouter = router({
 		set: panelOnly
 			.input(DropSettingsChange)
 			.output(DropSettingsSchema)
-			.mutation(async ({ ctx, input }) => {
+			.mutation(async ({ ctx, input: { acceptPlain, ...input } }) => {
 				const db = ctx.deps.db;
+				const disks = ctx.services.disk?.data;
+				if (input.target?.kind === "disk") {
+					const { disk } = input.target;
+					const about = disks?.about(disk);
+					if (!disks || !about)
+						throw new NeoError("INVALID", "That data disk does not exist");
+					if (!about.encrypted && !acceptPlain)
+						throw new NeoError(
+							"INVALID",
+							`The disk ${about.name} is not encrypted. Confirm that Drop may keep its files there.`,
+						);
+					await disks.ensureMounted(disk);
+				}
 				if (input.target?.kind === "nas") {
 					const storage = ctx.services.storage;
 					if (!storage) {
@@ -339,7 +352,10 @@ export const dropRouter = router({
 				const next = { ...current, ...input };
 				const moved =
 					JSON.stringify(current.target) !== JSON.stringify(next.target);
-				if (moved) {
+				// a disk neod has forgotten has none of them any more
+				const forgotten =
+					current.target.kind === "disk" && !disks?.about(current.target.disk);
+				if (moved && !forgotten) {
 					// Items are stored relative to the Drop folder: moving it would leave every one of them behind.
 					const anyItem = db
 						.select({ id: dropItem.id })
@@ -363,14 +379,22 @@ export const dropRouter = router({
 					...auditActor(ctx),
 					action: "drop.settings",
 					target:
-						next.target.kind === "nas" ? `nas ${next.target.share}` : "local",
+						next.target.kind === "nas"
+							? `nas ${next.target.share}`
+							: next.target.kind === "disk"
+								? `disk ${next.target.disk}`
+								: "local",
 					ip: ctx.ip,
 					detail: {
 						quotaBytes: next.quotaBytes,
 						defaultCapBytes: next.defaultCapBytes,
 						defaultExpiryDays: next.defaultExpiryDays,
+						...(moved && acceptPlain ? { plainAccepted: true } : {}),
 					},
 				});
+				// the file process still has a disk open that Drop does not use any more
+				if (moved && current.target.kind === "disk")
+					await ctx.services.drop?.storage.letGo().catch(() => {});
 				return next;
 			}),
 	}),
@@ -817,9 +841,9 @@ export const dropRouter = router({
 		const parts = dropOf(ctx);
 		const { usedBytes, quotaBytes } = await parts.storage.usage();
 		const target = readDropSettings(ctx.deps.db).target.kind;
-		// As of the last clean-up run; only a NAS target has folders neo leaves alone.
+		// As of the last clean-up run; only a NAS share and a data disk have folders neo leaves alone.
 		const unknownFolders =
-			target === "nas" ? parts.cleanup.unknownFolders() : 0;
+			target === "local" ? 0 : parts.cleanup.unknownFolders();
 		try {
 			const root = await parts.storage.root();
 			return {
@@ -832,7 +856,9 @@ export const dropRouter = router({
 					? null
 					: root.kind === "nas"
 						? "not encrypted (NAS share)"
-						: "not encrypted (state lock off)",
+						: root.kind === "disk"
+							? "not encrypted (data disk)"
+							: "not encrypted (state lock off)",
 			};
 		} catch (error) {
 			// A share that does not answer must not hide the numbers.
