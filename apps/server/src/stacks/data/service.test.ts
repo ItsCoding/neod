@@ -145,6 +145,7 @@ describe("deleting an old copy", () => {
 			bytes: null,
 			at: when,
 			why: "kept",
+			ran: null,
 		});
 		rig.moves.store.drop(stackId, rest.item);
 		const job = await drop("aaaaaaaaaaaa");

@@ -8,6 +8,7 @@ import {
 	COPY_WORDS,
 	DeleteCopyDialog,
 	type OldCopy,
+	RAN_WORDS,
 	useCopyDeletion,
 } from "@/features/docker/data/DeleteCopyDialog";
 import { EndMoveDialog } from "@/features/docker/data/EndMoveDialog";
@@ -143,6 +144,7 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 										: placeText(copy.place, places),
 									copy.bytes === null ? null : formatSize(copy.bytes),
 									`${COPY_WORDS[copy.why].past} ${formatWhen(copy.at, Date.now(), timeZone)}`,
+									copy.ran && RAN_WORDS[copy.ran].line,
 								]
 									.filter(Boolean)
 									.join(" · ")}

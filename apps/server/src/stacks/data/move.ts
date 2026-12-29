@@ -173,6 +173,7 @@ export type LeftCopy = Pick<MoveItem, "id" | "kind" | "key"> & {
 	end: End;
 	bytes: number | null;
 	why: OldRow["why"];
+	ran?: OldRow["ran"];
 };
 
 export interface DataMovesDeps {
@@ -215,6 +216,9 @@ export const SETTLING =
 
 export const OPEN_MOVE =
 	"A move of this app's data was not finished, and this version of neod cannot read how far it got. End the open move on its Storage tab first";
+
+/** The end of a sentence about what the owner can do while a move is still tried. */
+const GOES_ON = `. neod tries again every minute, ${SETTLE_TRIES} times in all, and goes on once that is done`;
 
 /** Whether this is the volume a copy is in: the one for its folder, or the one Docker keeps itself that the copy was compared in. */
 const isCopy = (
@@ -365,7 +369,8 @@ export class DataMoves {
 
 	/**
 	 * The owner ends a move nothing works on. Nothing is deleted and no container is touched: the app keeps the place its containers have
-	 * now, else the one its override names, and the other one goes on the list, for neod cannot tell which of the two is newer.
+	 * now, for a start by hand would run them there. Where they do not tell, it is the new one when the app ran on it, else the one the
+	 * override names. The other one goes on the list, with what is known of where the app ran.
 	 */
 	async endOpen(
 		row: StackRow,
@@ -406,10 +411,18 @@ export class DataMoves {
 				: "";
 			return items.some((i) => text.includes(i.to.volume ?? "-"));
 		};
-		const isNew = on("to") !== on("from") ? on("to") : named();
+		const ran = note ? this.ranThere(note, containers) : "no";
+		// on another volume by that name it did not run on the copy
+		const known =
+			ran === "yes" && note && (await this.wrongVolumes(note)).length === 0;
+		const isNew =
+			on("to") !== on("from")
+				? on("to")
+				: (note?.phase === "switch" && ran !== "no") || named();
 		if (items.length > 0) {
 			// what a later start reads has to say the same as the rows
 			if (isNew && !named()) {
+				if (!existsSync(layout.override)) this.putOverrideBack(layout);
 				const at = this.situation(row);
 				if (at) this.writeOverride(layout, this.newOverride(at, { items }));
 			} else if (!isNew && named()) this.putOverrideBack(layout);
@@ -436,6 +449,7 @@ export class DataMoves {
 					end,
 					bytes: null,
 					why: half ? "unfinished" : "tried",
+					ran: known ? (isNew ? "inUse" : "here") : null,
 				});
 				listed.add(end.place);
 			}
@@ -450,7 +464,7 @@ export class DataMoves {
 
 	/** Puts a copy on the list of old ones, once. */
 	private list(app: { id: string; name: string }, left: LeftCopy): void {
-		const { id, kind, key, end, bytes, why } = left;
+		const { id, kind, key, end, bytes, why, ran = null } = left;
 		const { place, disk, volume, path } = end;
 		if (
 			this.store
@@ -478,6 +492,7 @@ export class DataMoves {
 			bytes,
 			at: this.deps.clock(),
 			why,
+			ran,
 		});
 	}
 
@@ -852,7 +867,7 @@ export class DataMoves {
 			log: (line: string) => void;
 			signal?: AbortSignal;
 			noStart?: boolean;
-			createOnly?: boolean;
+			createOnly?: { services: string[] | null };
 			service?: string;
 		},
 	): Promise<void> {
@@ -874,7 +889,7 @@ export class DataMoves {
 				step: () => {},
 				progress: () => {},
 				...(o.noStart ? { noStart: true } : {}),
-				...(o.createOnly ? { createOnly: true } : {}),
+				...(o.createOnly ? { createOnly: o.createOnly } : {}),
 			},
 		);
 	}
@@ -991,48 +1006,76 @@ export class DataMoves {
 	}
 
 	/**
-	 * Starts the services that ran before, and no other. `twoLeft`: a cut may have left two containers of a service, the old one half
-	 * removed. The `up` that removes it does not start the new one and waits for it to the end; the next one starts it. So Compose does
-	 * first what it does before a start, and that alone: one that is as it should be stays as it is, also one that is stopped.
+	 * A cut may have left two containers of a service, the old one half removed. The `up` that removes it does not start the new one and
+	 * waits for it to the end; the next one starts it. So Compose does first what it does before a start, and that alone: one that is as it
+	 * should be stays as it is, and none is started. That is for the whole app, also what was off: Start would fail on the old one there.
+	 * Compose does ask Docker to start one that is paused or dead, Docker refuses, and the pass ends there: such a service is left out.
 	 */
+	private async clearTwins(
+		row: StackRow,
+		log: (line: string) => void,
+		signal: AbortSignal,
+		/** The services that are to start: they have their own try when it fails for the whole app. */
+		services: readonly string[] = [],
+	): Promise<void> {
+		const pass = async (services: string[] | null) => {
+			try {
+				await this.compose(row, "up", {
+					log,
+					signal,
+					createOnly: { services },
+				});
+				return true;
+			} catch (error) {
+				log(messageOf(error));
+				this.deps.onError(
+					`the containers of ${row.name} could not be looked over before the start`,
+					error,
+				);
+				return false;
+			}
+		};
+		const now = await this.containers(row.name);
+		const stuck = (service: string) => {
+			const its = now.filter((c) => c.service === service);
+			return (
+				its.length > 0 &&
+				its.every((c) => ["paused", "dead", "removing"].includes(c.state))
+			);
+		};
+		const all = this.servicesOf(row);
+		const some = all.filter((service) => !stuck(service));
+		if (some.length === 0) return;
+		if (await pass(some.length === all.length ? null : some)) return;
+		for (const service of services) if (!stuck(service)) await pass([service]);
+	}
+
+	private servicesOf(row: StackRow): string[] {
+		const { frozen } = this.deps.stacks.layoutOf(row);
+		return Object.keys(
+			(JSON.parse(readFileSync(frozen, "utf8")) as ComposeModel).services,
+		);
+	}
+
+	/** Starts the services that ran before, and no other. `found`: the containers are the ones a cut left. */
 	private async startRan(
 		row: StackRow,
 		note: DataMoveNote,
 		log: (line: string) => void,
 		forMs = UP_MS,
-		twoLeft = false,
+		found = false,
 	): Promise<void> {
-		const layout = this.deps.stacks.layoutOf(row);
-		const all = Object.keys(
-			(JSON.parse(readFileSync(layout.frozen, "utf8")) as ComposeModel)
-				.services,
-		);
+		const all = this.servicesOf(row);
 		const ran = new Set(note.before.map((b) => b.service));
-		const which = all.every((service) => ran.has(service))
-			? [{}]
-			: [...ran]
-					.filter((service) => all.includes(service))
-					.map((service) => ({ service }));
+		const some = all.every((service) => ran.has(service))
+			? null
+			: [...ran].filter((service) => all.includes(service));
 		const signal = AbortSignal.timeout(forMs);
-		if (twoLeft)
-			for (const one of which)
-				try {
-					await this.compose(row, "up", {
-						log,
-						signal,
-						createOnly: true,
-						...one,
-					});
-				} catch (error) {
-					log(messageOf(error));
-					this.deps.onError(
-						`the containers of ${row.name} could not be looked over before the start`,
-						error,
-					);
-				}
+		if (found) await this.clearTwins(row, log, signal, some ?? []);
 		try {
-			for (const one of which)
-				await this.compose(row, "up", { log, signal, ...one });
+			if (!some) await this.compose(row, "up", { log, signal });
+			for (const service of some ?? [])
+				await this.compose(row, "up", { log, signal, service });
 		} catch (error) {
 			log(messageOf(error));
 		}
@@ -1176,6 +1219,29 @@ export class DataMoves {
 		return next;
 	}
 
+	/**
+	 * Whether the app ran on its new place, by its containers and by what was noted before its start there. `maybe`: a container that was
+	 * made for it is gone.
+	 */
+	private ranThere(
+		note: DataMoveNote,
+		now: readonly ContainerRecord[],
+	): "yes" | "maybe" | "no" {
+		if (
+			now.some(
+				(c) =>
+					c.startedAt !== null &&
+					note.items.some((i) => i.to !== null && hasMounted(c, i.to)),
+			)
+		)
+			return "yes";
+		if (!note.ran) return "no";
+		if (note.fresh.length === 0) return "yes";
+		const made = note.fresh.map((id) => now.find((c) => c.id === id));
+		if (made.some((c) => c && c.startedAt !== null)) return "yes";
+		return made.some((c) => !c) ? "maybe" : "no";
+	}
+
 	/** Whether a container has run on the new copies since neod knew that nothing was written there. */
 	private async ranSince(note: DataMoveNote): Promise<boolean> {
 		return (await this.containers(note.stack)).some(
@@ -1187,17 +1253,20 @@ export class DataMoves {
 	}
 
 	/**
-	 * The app goes back. `seen`: its containers when that was safe. `ran`: it may have written to the new copies, and the list has to say so.
+	 * The app goes back. `seen`: its containers when that was safe. `ran`: it wrote, or may have, to the new copies, and the list says so.
 	 * False, for the end of `goesOn`.
 	 */
 	private goBack(
 		note: DataMoveNote,
 		seen: readonly Pick<ContainerRecord, "id" | "startedAt">[],
-		ran = false,
+		ran: "yes" | "maybe" | "no" = "no",
 	): false {
+		const latest = this.latest(note);
 		this.notes.put({
-			...this.latest(note),
-			ran,
+			...latest,
+			ran: ran !== "no",
+			// its containers are made anew now, and tell no more of it
+			fresh: ran === "yes" ? [] : latest.fresh,
 			phase: "back",
 			seen: seen.map(({ id, startedAt }) => ({ id, startedAt })),
 		});
@@ -1219,13 +1288,8 @@ export class DataMoves {
 				const end = i[which];
 				return end !== null && hasMounted(c, end);
 			});
-		const ran =
-			now.some((c) => has(c, "to") && c.startedAt !== null) ||
-			(note.ran &&
-				(note.fresh.length === 0 ||
-					note.fresh.some(
-						(id) => now.find((c) => c.id === id)?.startedAt !== null,
-					)));
+		const known = this.ranThere(note, now);
+		const ran = known !== "no";
 		const proof = await this.proof(note);
 		if (proof === "volume") {
 			// the app ran on the new copies and one is still there: going back would take the older data for the newest
@@ -1233,14 +1297,14 @@ export class DataMoves {
 			if (wrong.length > 0) {
 				if (now.some((c) => has(c, "to") && runs(c))) await this.stop(row, log);
 				throw conflict(
-					`Docker has another volume by the name ${wrong.join(", ")}, which is not where neod put the data of ${row.name}. ${row.name} is stopped and both copies of its data stay. Look at what is in that volume; when you do not need it, remove the containers of ${row.name} and then the volume with "docker volume rm". neod then goes on by itself`,
+					`Docker has another volume by the name ${wrong.join(", ")}, which is not where neod put the data of ${row.name}. ${row.name} is stopped and both copies of its data stay. Look at what is in that volume; when you do not need it, remove the containers of ${row.name} and then the volume with "docker volume rm"${GOES_ON}`,
 				);
 			}
 			this.deps.say(
 				row.name,
 				`A volume of ${row.name} on its new place is not the one its data was copied to, so it goes back to its old place`,
 			);
-			return this.goBack(note, now, ran);
+			return this.goBack(note, now, known);
 		}
 		const oldAway = () => this.awayText(note.items.map((i) => i.from));
 		const newAway = await this.awayText([
@@ -1254,7 +1318,15 @@ export class DataMoves {
 			remade = newAway === null;
 			now = await this.containers(note.stack);
 		}
-		if (!note.start || (await this.asBefore(note))) {
+		const found = !opts.own && !remade && !newAway;
+		if (found && !note.start) {
+			await this.clearTwins(row, log, AbortSignal.timeout(WAIT_MS));
+			await this.assertNew(note);
+		}
+		if (
+			!note.start ||
+			((await this.asBefore(note)) && !(found && hasTwin(now)))
+		) {
 			this.finish(row, note);
 			return true;
 		}
@@ -1396,6 +1468,7 @@ export class DataMoves {
 					bytes: item.bytes,
 					at,
 					why: "moved",
+					ran: null,
 				});
 			}
 			if (note.all) this.store.setPlace(row.id, note.to);
@@ -1439,7 +1512,7 @@ export class DataMoves {
 				`${row.name} was started while it went back to its old place`,
 			);
 		const away =
-			note.start || made.length > 0
+			note.start || note.switched || made.length > 0
 				? await this.awayText(note.items.map((i) => i.from))
 				: null;
 		if (away) {
@@ -1452,7 +1525,11 @@ export class DataMoves {
 				"UNAVAILABLE",
 				`${row.name} could not be put back on its old place yet`,
 			);
-		if (!note.start) return;
+		if (!note.start) {
+			if (!opts.own && note.switched && made.length === 0 && !away)
+				await this.clearTwins(row, log, AbortSignal.timeout(WAIT_MS));
+			return;
+		}
 		if (away) {
 			this.deps.waits(row);
 			this.deps.say(
@@ -1484,6 +1561,7 @@ export class DataMoves {
 					end: i.to,
 					bytes: i.there ? i.bytes : null,
 					why,
+					ran: note.ran && note.fresh.length === 0 ? "here" : null,
 				});
 		};
 		// with the end of the note: a second look finds nothing left to list
@@ -1578,7 +1656,7 @@ export class DataMoves {
 			this.failed.delete(note.jobId);
 			this.deps.say(
 				row.name,
-				`The move of the data of ${row.name} was ended, for it could not be finished: ${messageOf(why)}. The app has its data on ${uses.map((p) => this.nameOf(p)).join(" and ")} now. Look at the app: does it run, and does it have everything? The other copy is on its Storage tab, and nothing was deleted`,
+				`The move of the data of ${row.name} was ended, for it could not be finished: ${messageOf(why).replace(GOES_ON, `. Then deploy ${row.name}`)}. The app has its data on ${uses.map((p) => this.nameOf(p)).join(" and ")} now. Look at the app: does it run, and does it have everything? The other copy is on its Storage tab, and nothing was deleted`,
 			);
 			if (note.start) this.deps.waits(row);
 		} catch (error) {
@@ -1619,9 +1697,16 @@ export class DataMoves {
 						`the move of the data of ${note.stack} could not be settled yet`,
 						error,
 					);
-					const times = (this.failed.get(note.jobId) ?? 0) + 1;
-					this.failed.set(note.jobId, times);
-					if (times >= SETTLE_TRIES) await this.giveUp(note, error);
+					// while Docker does not answer nothing can be done with the app either: that is no try
+					const answers = await this.deps.docker.volumes().then(
+						() => true,
+						() => false,
+					);
+					if (answers) {
+						const times = (this.failed.get(note.jobId) ?? 0) + 1;
+						this.failed.set(note.jobId, times);
+						if (times >= SETTLE_TRIES) await this.giveUp(note, error);
+					}
 				} finally {
 					this.working.delete(note.jobId);
 				}
@@ -1632,6 +1717,18 @@ export class DataMoves {
 		}
 	}
 }
+
+/** Whether a service has two containers with one number: what a cut leaves while Compose replaces one by the other. */
+const hasTwin = (containers: readonly ContainerRecord[]): boolean => {
+	const seen = new Set<string>();
+	return containers.some((c) => {
+		if (c.labels["com.docker.compose.oneoff"] === "True") return false;
+		const which = `${c.service} ${c.labels["com.docker.compose.container-number"]}`;
+		if (seen.has(which)) return true;
+		seen.add(which);
+		return false;
+	});
+};
 
 /** The names of the pieces of a move, for the words of the job. */
 export const moveNames = (note: Pick<DataMoveNote, "items">): string =>

@@ -129,6 +129,11 @@ export const StackDataOld = z.strictObject({
 	 * part of the data at most.
 	 */
 	why: z.enum(["moved", "kept", "unused", "tried", "unfinished"]),
+	/**
+	 * Of a move that was ended in the middle, where neod knows that the app ran on the new place: `here`, that is this copy; `inUse`, that is
+	 * the one the app uses now. Null when nobody knows.
+	 */
+	ran: z.enum(["here", "inUse"]).nullable(),
 	/** neod does not know its disk any more: it can only be taken off the list. */
 	gone: z.boolean(),
 	/** The disk with the data the app uses now is away: this may be the last copy that can be reached. */

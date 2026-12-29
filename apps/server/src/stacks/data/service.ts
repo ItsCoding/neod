@@ -172,6 +172,7 @@ export class StackData {
 			bytes: old.bytes,
 			at: old.at,
 			why: old.why,
+			ran: old.ran,
 			gone: !this.moves.knows(old),
 			...now,
 		};
@@ -482,6 +483,7 @@ export class StackData {
 					bytes: r.bytes,
 					at,
 					why: r.why,
+					ran: null,
 				};
 				if (!known) this.store.putOld(old);
 				kept.push(old);

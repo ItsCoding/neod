@@ -104,6 +104,7 @@ const OLD: StackDataView["old"][number] = {
 	bytes: 40 * GB,
 	at: 1_800_000_000_000,
 	why: "moved",
+	ran: null,
 	gone: false,
 	last: false,
 	held: null,
@@ -423,6 +424,30 @@ it.each([
 		expect(dialog.textContent).toContain(words);
 		expect(dialog.textContent).not.toContain("only copy");
 		expect(dialog.textContent).toContain("the last copy you can reach");
+	},
+);
+
+it.each([
+	[
+		"here",
+		"this copy may be the newer one",
+		"may hold what the app wrote last",
+	],
+	["inUse", "this copy is likely the older one", "ran on the copy it uses now"],
+] as const)(
+	"after a move that was ended it says where the app ran (%s), on the tab and before the copy is deleted",
+	async (ran, line, words) => {
+		mocks.get.mockResolvedValue(view({ old: [{ ...OLD, why: "tried", ran }] }));
+		const user = userEvent.setup();
+		show();
+		expect(await screen.findByText(new RegExp(line))).toBeTruthy();
+		await user.click(
+			screen.getByRole("button", { name: "Delete the second copy of db" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain(words);
+		expect(dialog.textContent).toContain("Look at the app first");
+		expect(dialog.textContent).not.toContain("does not know which copy");
 	},
 );
 

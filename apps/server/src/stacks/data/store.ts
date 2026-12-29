@@ -42,6 +42,7 @@ export interface OldRow extends Omit<PlacedRow, "at"> {
 	bytes: number | null;
 	at: number;
 	why: StackDataOld["why"];
+	ran: StackDataOld["ran"];
 }
 
 const toPlaced = (r: typeof stackData.$inferSelect): PlacedRow => ({
@@ -56,6 +57,7 @@ const toOld = (r: typeof stackDataOld.$inferSelect): OldRow => ({
 	kind: StackDataKind.parse(r.kind),
 	place: StackDataPlace.parse(r.place),
 	why: StackDataOld.shape.why.parse(r.why),
+	ran: StackDataOld.shape.ran.parse(r.ran),
 });
 
 /** A place, and which disk that was. */
@@ -94,9 +96,15 @@ export class StackDataStore {
 		const is = this.disks.list().find((r) => r.diskId === disk);
 		if (!is) return why;
 		const forget = (slot: string) => `sudo neo disks forget ${slot}`;
+		// apps that have data on it where it is now would call it back there each time
+		const others = this.appsOn(is.slot).map((n) => n.replace(/^stack /, ""));
+		const start =
+			others.length === 0
+				? "take"
+				: `first move the data of ${others.join(", ")} to the system disk (its Storage tab): that lies on the same disk and is looked for at ${is.slot}. Then take`;
 		return now === null
-			? `${why}. The one with the data is ${is.name}, and it is at ${is.slot} now. To bring it back to ${place}, take it off the list (${forget(is.slot)}; the files stay on it) and set it up again, with its files kept`
-			: `${why}. That one is ${is.name}, and it is at ${is.slot} now. To bring it back to ${place}, take both off the list (${forget(is.slot)}, then ${forget(place)}; the files stay on them) and set up ${is.name} first, with its files kept`;
+			? `${why}. The one with the data is ${is.name}, and it is at ${is.slot} now. To bring it back to ${place}, ${start} it off the list (${forget(is.slot)}; the files stay on it) and set it up again, with its files kept`
+			: `${why}. That one is ${is.name}, and it is at ${is.slot} now. To bring it back to ${place}, ${start} both off the list (${forget(is.slot)}, then ${forget(place)}; the files stay on them) and set up ${is.name} first, with its files kept`;
 	}
 
 	/** The same for one of Docker's volumes; null for one neod has not placed. */

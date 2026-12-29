@@ -169,6 +169,7 @@ export function VolumesPage() {
 			gone: listed?.gone ?? false,
 			last: listed?.last ?? false,
 			held: listed?.held ?? null,
+			ran: listed?.ran ?? null,
 			why: data.state === "used" ? "moved" : data.state,
 		};
 	};

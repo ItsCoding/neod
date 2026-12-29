@@ -96,6 +96,16 @@ export const DataDiskMarker = z.strictObject({
 });
 export type DataDiskMarker = z.infer<typeof DataDiskMarker>;
 
+/**
+ * What is said of the marker of a disk that is not connected. Its `fsUuid` is the file system it was written for: on another one it came
+ * with files that were copied, and the disk is not the one it names.
+ */
+const FoundMarker = DataDiskMarker.pick({
+	diskId: true,
+	slot: true,
+	fsUuid: true,
+});
+
 export const DATA_DISK_NAME_MAX = 32;
 /** What the owner calls a disk. Shown only; never a path, a unit or a program argument. */
 export const DataDiskName = z
@@ -172,7 +182,7 @@ export const DataDiskPeekResult = z.strictObject({
 	/** Nothing in the top folder (`lost+found` does not count). */
 	empty: z.boolean(),
 	/** The disk says it was a data disk of neod. */
-	marker: z.strictObject({ diskId: DataDiskId, slot: DataSlot }).nullable(),
+	marker: FoundMarker.nullable(),
 	/** Null when the files can be kept. */
 	cannotKeep: DataDiskKeepProblem.nullable(),
 	/** Whether a disk that is erased here is encrypted, which goes by the system alone; null when that could not be told. */
@@ -269,8 +279,7 @@ export type DataDiskUnlockArgs = z.infer<typeof DataDiskUnlockArgs>;
 export const DataDiskUnlockResult = z.strictObject({
 	uuid: DataFsUuid,
 	fsType: DataDiskFs,
-	/** The disk id of its marker; null when it has none. */
-	diskId: DataDiskId.nullable(),
+	marker: FoundMarker.nullable(),
 });
 export type DataDiskUnlockResult = z.infer<typeof DataDiskUnlockResult>;
 

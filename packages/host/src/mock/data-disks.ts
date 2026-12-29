@@ -158,6 +158,10 @@ export function createMockDataDisks(
 	const appData = new Set<string>();
 	/** The marker on each file system neod connected once, by its id: it stays on the disk when the unit goes. */
 	const markers = new Map<string, { diskId: string; slot: DataSlot }>();
+	const markerOn = (fsUuid: string | null) => {
+		const marker = fsUuid === null ? undefined : markers.get(fsUuid);
+		return fsUuid !== null && marker ? { ...marker, fsUuid } : null;
+	};
 	/** What is in each encrypted volume, by its id. */
 	const inside = new Map<string, { uuid: string; fsType: DataDiskFs }>();
 	/** The volume the key of each place is for, and those this system has any key of: the real helper keeps the old ones. */
@@ -260,7 +264,7 @@ export function createMockDataDisks(
 				label: part.label,
 				uuid: part.uuid,
 				sizeBytes: part.sizeBytes,
-				marker: (part.uuid && markers.get(part.uuid)) || null,
+				marker: markerOn(part.uuid),
 			};
 			const instead = opts.troubles?.().peek ?? null;
 			if (instead === "foreign" || instead === "key-here")
@@ -429,7 +433,7 @@ export function createMockDataDisks(
 					"CONFLICT",
 					"neod remembers this disk at another place (sudo neo disks list). Use that place.",
 				);
-			return { ...found, diskId: markers.get(found.uuid)?.diskId ?? null };
+			return { ...found, marker: markerOn(found.uuid) };
 		},
 
 		start({ slot }) {

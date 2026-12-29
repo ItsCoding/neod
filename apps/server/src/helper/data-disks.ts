@@ -943,10 +943,7 @@ export function createDataDiskOpsModule(
 				entries: look.entries,
 				more: look.more,
 				empty: look.empty,
-				marker: look.marker && {
-					diskId: look.marker.diskId,
-					slot: look.marker.slot,
-				},
+				marker: look.marker,
 				cannotKeep: look.neodTaken ? "folder" : null,
 			};
 		});
@@ -1491,7 +1488,7 @@ export function createDataDiskOpsModule(
 						async (open) => {
 							const { uuid, fsType, marker } = await inside(driveId, open);
 							requireFits(uuid, fits);
-							return { uuid, fsType, diskId: marker?.diskId ?? null };
+							return { uuid, fsType, marker };
 						},
 					);
 					await stillFree();
@@ -1514,7 +1511,7 @@ export function createDataDiskOpsModule(
 						if (marker === null || marker.fsUuid !== uuid)
 							throw new NeoError("INVALID", NOT_OURS);
 						requireFits(uuid, fits);
-						return { uuid, fsType, diskId: marker.diskId };
+						return { uuid, fsType, marker };
 					},
 				);
 				await stillFree();

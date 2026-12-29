@@ -2031,37 +2031,184 @@ describe("a disk that was forgotten and is connected again", () => {
 		expect(idAt("disk3")).toBe(id);
 	});
 
-	test("a copy of a disk that is on the list gets an id of its own", async () => {
-		const s = setup();
+	/** What the look finds on the disk instead of its marker; undefined: what is there. */
+	const marked = () => {
+		const at: { marker?: object | null } = {};
+		const s: Setup = setup({
+			call: (op, args) =>
+				op === "datadisk.peek" && at.marker !== undefined
+					? s.mock
+							.call("datadisk.peek", args as never)
+							.then((look) => ({ ...look, marker: at.marker }))
+					: undefined,
+		});
+		return { s, at };
+	};
+	const otherFs = "0f0e0d0c-1111-2222-3333-444455556666";
+	/** The mock's marker on the spare drive names this disk, written for the file system that is there. */
+	const markSpare = async (s: Setup, diskId: string) => {
+		const drive = await driveOf(s, SPARE);
+		const part = drive.partitions[0];
+		await s.mock.call("datadisk.attach", {
+			driveId: SPARE,
+			expect: driveLayoutDigest(drive),
+			partition: part?.path ?? "",
+			uuid: part?.uuid ?? "",
+			slot: "disk8",
+			diskId,
+			takeOver: true,
+		});
+		await s.mock.call("datadisk.detach", { slot: "disk8" });
+	};
+
+	test("a copy of its files on another disk, with its marker, is a disk of its own; the disk itself is known afterwards", async () => {
+		const { s, at } = marked();
+		await done(s, await erase(s, STICK, "Archive"));
+		const id = idAt() ?? "";
+		data(id);
+		await s.disks.forget("disk1", { leave: true });
+		await markSpare(s, id);
+		at.marker = { diskId: id, slot: "disk1", fsUuid: otherFs };
+		// what is on it is taken over only on the owner's word
+		expect((await done(s, await keep(s, SPARE, "Copy"))).job?.state).toBe(
+			"failed",
+		);
+		const copy = await done(s, await again(s, SPARE, "Copy"));
+		expect(copy.job?.state).toBe("succeeded");
+		expect(idAt(copy.slot)).toMatch(/^[0-9a-f]{32}$/);
+		expect(idAt(copy.slot)).not.toBe(id);
+		at.marker = undefined;
+		const itself = await done(s, await again(s, STICK));
+		expect(itself.job?.state).toBe("succeeded");
+		expect(idAt(itself.slot)).toBe(id);
+	});
+
+	test("a copy of the files of a disk on the list is a disk of its own too", async () => {
+		const { s, at } = marked();
 		await done(s, await erase(s, STICK, "Stick"));
 		const id = idAt() ?? "";
 		data(id);
-		// the copy has the marker of the other one, and a file system id of its own
-		const part = (await driveOf(s, SPARE)).partitions[0];
-		await s.mock.call("datadisk.attach", {
-			driveId: SPARE,
-			expect: driveLayoutDigest(await driveOf(s, SPARE)),
-			partition: part?.path ?? "",
-			uuid: part?.uuid ?? "",
-			slot: "disk2",
-			diskId: id,
-			takeOver: true,
-		});
-		await expect(s.disks.adopt("disk2")).rejects.toThrow(
-			"the same id as Stick",
-		);
-		await s.mock.call("datadisk.detach", { slot: "disk2" });
-		// not without the owner's word that what is on it may be taken over
-		const refused = await done(s, await keep(s, SPARE, "Archive"));
-		expect(refused.job?.state).toBe("failed");
+		at.marker = { diskId: id, slot: "disk1", fsUuid: otherFs };
 		const { job, slot } = await done(s, await again(s));
 		expect([job?.state, slot]).toEqual(["succeeded", "disk2"]);
 		expect(idAt()).toBe(id);
 		expect(idAt("disk2")).not.toBe(id);
 	});
 
+	test("the marker of a disk neod knows is not written over while a copy has its id on the list", async () => {
+		const s = setup();
+		// as beta.12 took a copy: under the id of the disk it was made from
+		await done(s, await erase(s, STICK, "Stick"));
+		const id = idAt() ?? "";
+		data(id);
+		await markSpare(s, id);
+		await expect(s.disks.attach(await again(s))).rejects.toThrow(
+			"take Stick off the list first (sudo neo disks forget disk1)",
+		);
+		await s.disks.forget("disk1", { leave: true });
+		expect((await done(s, await again(s))).slot).toBe("disk1");
+		expect(idAt()).toBe(id);
+	});
+
+	test("with the same id as a disk on the list and nothing that names it: a new id, and repair does not take it back", async () => {
+		const s = setup();
+		await done(s, await erase(s, STICK, "Stick"));
+		const id = idAt() ?? "";
+		await markSpare(s, id);
+		const drive = await driveOf(s, SPARE);
+		await s.mock.call("datadisk.attach", {
+			driveId: SPARE,
+			expect: driveLayoutDigest(drive),
+			partition: drive.partitions[0]?.path ?? "",
+			uuid: drive.partitions[0]?.uuid ?? "",
+			slot: "disk2",
+			diskId: id,
+			takeOver: false,
+		});
+		await expect(s.disks.adopt("disk2")).rejects.toThrow(
+			"the same id as Stick",
+		);
+		await s.mock.call("datadisk.detach", { slot: "disk2" });
+		const { job, slot } = await done(s, await again(s));
+		expect([job?.state, slot]).toEqual(["succeeded", "disk2"]);
+		expect(idAt()).toBe(id);
+		expect(idAt("disk2")).not.toBe(id);
+	});
+
+	describe("a try to keep it that was cut off, done again", () => {
+		/** The row of the first try is there and the system has no unit for it. */
+		const cut = async (s: Setup, named = false) => {
+			await done(s, await again(s));
+			const id = idAt() ?? "";
+			if (named) data(id);
+			await s.mock.call("datadisk.detach", { slot: "disk1" });
+			db.update(dataDisk).set({ finished: false }).run();
+			return id;
+		};
+
+		test("the marker is the one of that try: the same id, with nothing to take over", async () => {
+			const s = setup();
+			const id = await cut(s);
+			const { job } = await done(s, await keep(s, SPARE, "Archive"));
+			expect(job?.state).toBe("succeeded");
+			expect(idAt()).toBe(id);
+		});
+
+		test.each([
+			["no marker", null],
+			[
+				"the marker of another disk",
+				{ diskId: "e".repeat(32), slot: "disk1", fsUuid: "own" },
+			],
+			["a marker that came with files from elsewhere", { fsUuid: otherFs }],
+		])("%s: a new id", async (_, marker) => {
+			const { s, at } = marked();
+			const id = await cut(s);
+			const own = (await driveOf(s, SPARE)).partitions[0]?.uuid;
+			at.marker = marker && {
+				diskId: id,
+				slot: "disk1",
+				...marker,
+				fsUuid: marker.fsUuid === "own" ? own : marker.fsUuid,
+			};
+			const { job } = await done(s, await again(s));
+			expect(job?.state).toBe("succeeded");
+			expect(idAt()).toMatch(/^[0-9a-f]{32}$/);
+			expect(idAt()).not.toBe(id);
+			expect(await stateOf(s)).toBe("ready");
+		});
+
+		test("cut while the marker was written, with apps that wait for the disk: it keeps its id", async () => {
+			const { s, at } = marked();
+			const id = await cut(s, true);
+			at.marker = null;
+			// the mock still has the marker, and the id is the same
+			const { job } = await done(s, await again(s));
+			expect(job?.state).toBe("succeeded");
+			expect(idAt()).toBe(id);
+		});
+
+		test("with its unit still there, the marker is looked at once that is gone", async () => {
+			const { s, at } = marked();
+			await done(s, await again(s));
+			db.update(dataDisk).set({ finished: false }).run();
+			const known = "b".repeat(32);
+			data(known);
+			const own = (await driveOf(s, SPARE)).partitions[0]?.uuid;
+			at.marker = { diskId: known, slot: "disk1", fsUuid: own };
+			const first = await done(s, await again(s));
+			expect(first.job?.state).toBe("failed");
+			expect(first.job?.message).toContain("Set it up once more");
+			expect(await stateOf(s)).toBe("not-finished");
+			await markSpare(s, known);
+			expect((await done(s, await again(s))).job?.state).toBe("succeeded");
+			expect(idAt()).toBe(known);
+		});
+	});
+
 	test("the disk is looked at when it is connected; a marker of the wrong form is not used", async () => {
-		let marker: unknown = { diskId: "../../etc", slot: "disk1" };
+		const fsUuid = "0f0e0d0c-1111-2222-3333-444455556666";
+		let marker: unknown = { diskId: "../../etc", slot: "disk1", fsUuid };
 		const s: Setup = setup({
 			call: (op, args) =>
 				op === "datadisk.peek"
@@ -2074,7 +2221,7 @@ describe("a disk that was forgotten and is connected again", () => {
 		data(idAt() ?? "");
 		await s.disks.forget("disk1", { leave: true });
 		await expect(s.disks.attach(await again(s))).rejects.toThrow();
-		marker = { diskId: "a".repeat(32), slot: "../disk1" };
+		marker = { diskId: "a".repeat(32), slot: "../disk1", fsUuid };
 		await expect(s.disks.attach(await again(s))).rejects.toThrow();
 		expect(db.select().from(dataDisk).all()).toEqual([]);
 		expect(s.jobs.activeParams("disk.attach")).toEqual([]);
@@ -2087,7 +2234,7 @@ describe("a disk that was forgotten and is connected again", () => {
 				op === "datadisk.peek"
 					? s.mock.call("datadisk.peek", args as never).then((look) => ({
 							...look,
-							marker: { diskId: known, slot: "disk1" },
+							marker: { diskId: known, slot: "disk1", fsUuid: look.uuid },
 						}))
 					: undefined,
 		});
@@ -2146,14 +2293,37 @@ describe("a disk that was forgotten and is connected again", () => {
 			expect(idAt("disk2")).toBe(id);
 		});
 
-		test("a copy of a disk that is on the list gets an id of its own", async () => {
+		test("the marker of a disk neod knows is not written over while a copy has its id on the list", async () => {
 			const { s, id, part } = await encrypted();
 			await done(s, await erase(s, STICK, "Stick"));
 			db.update(dataDisk).set({ diskId: id }).run();
+			await expect(s.disks.useAgain("disk2", part)).rejects.toThrow(
+				"take Stick off the list first (sudo neo disks forget disk1)",
+			);
+			expect(idAt("disk2")).toBeUndefined();
+			// nothing names it: a disk of its own
+			db.delete(stackData).run();
 			await s.disks.useAgain("disk2", part);
 			expect(idAt("disk2")).toMatch(/^[0-9a-f]{32}$/);
 			expect(idAt("disk2")).not.toBe(id);
 			expect(await stateOf(s, "disk2")).toBe("ready");
+		});
+
+		test("the files of a data disk that were copied into it, with the marker, do not make it that disk", async () => {
+			const { s, id, part } = await encrypted();
+			const call = s.helper.call.bind(s.helper);
+			s.helper.call = (async (op: never, args: never, opts: never) => {
+				const answer = await call(op, args, opts);
+				return op === "datadisk.unlock"
+					? {
+							...(answer as object),
+							marker: { diskId: id, slot: "disk1", fsUuid: otherFs },
+						}
+					: answer;
+			}) as HelperClient["call"];
+			await s.disks.useAgain("disk2", part);
+			expect(idAt("disk2")).toMatch(/^[0-9a-f]{32}$/);
+			expect(idAt("disk2")).not.toBe(id);
 		});
 	});
 });

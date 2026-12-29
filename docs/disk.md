@@ -357,6 +357,10 @@ When you connect the **same disk** again with its files kept, neod knows it by t
 is still to be found there. It gets its place back when that is free, and what neod put there can be used again. When another disk has the
 place by then, it gets a free one, and the app says how to bring it back. Erased, it is a new disk.
 
+The mark (the file `.neod-disk`) counts only on the file system it was made for. Files that you copied to another drive, with the mark among
+them, make that drive a disk of its own: no app starts on the copy by itself. A copy of the whole drive, block by block, cannot be told from the
+drive: do not connect the copy first.
+
 ### Take it out
 
 - **Stop using...** disconnects the disk until you press **Use again**, also over a restart of the server. Every file stays on it. While something runs on it the page names

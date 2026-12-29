@@ -5,8 +5,8 @@ import { afterEach, describe, expect, test } from "vitest";
 import { DataDiskStore } from "../../disk/data-disks/store.js";
 import { createStackDataDeleteJob } from "../../jobs/kinds/stack-data-delete.js";
 import type { JobImpl } from "../../jobs/service.js";
-import { opId, waitFor } from "../test-support.js";
-import { APP, type DataRig, dataRig, fill } from "./rig.js";
+import { inlineInput, opId, waitFor } from "../test-support.js";
+import { APP, APP_COMPOSE, type DataRig, dataRig, fill } from "./rig.js";
 import { StackData } from "./service.js";
 
 // A disk breaks, the owner makes neod forget it, and a new disk gets its place. Docker's volumes and containers still name the same
@@ -192,6 +192,44 @@ describe("the app", () => {
 		store.remove("disk1");
 		expect(says()).toContain(
 			"neod has no disk at the place disk1 now. The one with the data is Archive, and it is at disk2 now. To bring it back to disk1, take it off the list (sudo neo disks forget disk2; the files stay on it) and set it up again, with its files kept",
+		);
+	});
+
+	test("says what has to move first when another app has its data on that disk where it is now", async () => {
+		await replaced();
+		const store = new DataDiskStore(rig.h.db);
+		store.remove("disk1");
+		store.remove("disk2");
+		store.add({
+			slot: "disk2",
+			diskId: "1".repeat(32),
+			name: "Archive",
+			fsType: "ext4",
+			fsUuid: null,
+			driveId: "x",
+			removable: false,
+			origin: "kept",
+			createdAt: 1,
+		});
+		const says = () => data.otherDisk(rig.row()) ?? "";
+		expect(says()).not.toContain("first");
+		await rig.h.service.create(
+			inlineInput("films", { compose: APP_COMPOSE }) as never,
+		);
+		rig.moves.store.put({
+			stackId: rig.h.service.store.byName("films")?.id ?? "",
+			item: DATA,
+			kind: "volume",
+			key: "data",
+			place: "disk2",
+			disk: "1".repeat(32),
+			volume: "films_data-1",
+			path: "/srv/disks/disk2/neod/apps/films/x.1",
+			at: 1,
+		});
+		const said = says();
+		expect(said).toContain(
+			"To bring it back to disk1, first move the data of films to the system disk (its Storage tab): that lies on the same disk and is looked for at disk2. Then take it off the list (sudo neo disks forget disk2;",
 		);
 	});
 
