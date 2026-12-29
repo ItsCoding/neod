@@ -1876,6 +1876,13 @@ export function createDataDiskOpsModule(
 		const open = units.some(([, unit]) => unit.volume !== null)
 			? await volumes.all()
 			: new Map<DataSlot, OpenVolume>();
+		const table = await text(HOST_MOUNTS);
+		/** Whether what is on top at the place is this very device; what cannot be told is no reason to say no. */
+		const onTop = async (slot: DataSlot, device: () => Promise<string>) => {
+			const top = mountStateAt(table, pathOf(slot)).device;
+			const its = await device().catch(() => null);
+			return top === null || its === null || top === its;
+		};
 		const slots: DataDiskSlotStatus[] = [];
 		for (const [slot, unit] of units) {
 			const shown = await deps.units.show(dataDiskUnit(slot), [
@@ -1907,7 +1914,13 @@ export function createDataDiskOpsModule(
 				locked: unit.volume !== null && drive !== undefined && !left && !opened,
 				driveId: drive?.id ?? null,
 				mounted: look?.mounted ?? false,
-				ours: part?.mountpoints.includes(pathOf(slot)) ?? false,
+				ours:
+					part?.mountpoints.includes(pathOf(slot)) === true &&
+					(await onTop(slot, async () =>
+						unit.volume === null
+							? deviceNumberOf(part.path)
+							: (at?.volume === unit.volume && at.device) || Promise.reject(),
+					)),
 				readOnly: look?.readOnly ?? false,
 				markerDiskId: look?.markerDiskId ?? null,
 				...(look?.markerUnread ? { markerUnread: true as const } : {}),

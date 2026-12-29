@@ -13,6 +13,7 @@ import { dirname, join } from "node:path";
 import {
 	DATA_SLOTS,
 	DataDiskFolderArgs,
+	type DataDiskStatus,
 	DOCKER_STORE_UNIT,
 	NeoError,
 } from "@neo/shared";
@@ -2040,6 +2041,19 @@ describe("datadisk.status", () => {
 				slots: [{ markerFits: false }],
 			});
 		}
+	});
+
+	it("says that the mount on top at its place is not the disk's", async () => {
+		const r = rig();
+		await r.attach();
+		const ours = async () =>
+			((await r.call("datadisk.status", {})) as DataDiskStatus).slots[0]?.ours;
+		expect(await ours()).toBe(true);
+		// something inside the disk takes nothing of it away
+		r.world.over.push([`${join(root, "disk1")}/in`, "0:44"]);
+		expect(await ours()).toBe(true);
+		r.world.over.push([join(root, "disk1"), "8:32"]);
+		expect(await ours()).toBe(false);
 	});
 
 	it("says when the marker could not be read for an error of the disk, and only then", async () => {

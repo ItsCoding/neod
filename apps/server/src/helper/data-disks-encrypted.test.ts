@@ -518,6 +518,14 @@ describe("an encrypted disk in use", () => {
 		expect(r.world.mapper("neo-disk1")).toBeUndefined();
 	});
 
+	it("the mount on top at its place is compared with its open volume", async () => {
+		const r = await connected();
+		expect(await slot(r)).toMatchObject({ ours: true });
+		const place = /^Where=(.*)$/m.exec(unitText(MOUNT))?.[1] as string;
+		r.world.over.push([place, "8:32"]);
+		expect(await slot(r)).toMatchObject({ ours: false });
+	});
+
 	it("is closed by detach; its units go and its keys stay", async () => {
 		const r = await connected();
 		await r.call("datadisk.detach", { slot: "disk1" });
