@@ -1,5 +1,5 @@
-// The update of a server in use from the published 0.1.0-beta.11 to this build, through the page's own way (upload, signature, install), then the
-// first owner's way (the machines' disks home, a backup, the move tool's check), and the way back to beta.11 (m6 U1 to U5).
+// The update of a server in use from a published release to this build, through the page's own way (upload, signature, install), then the
+// first owner's way (the machines' disks home, a backup, the move tool's check), and the way back to that release (m6 U1 to U6).
 // The image is one of its own: base.mjs with the published release (the workflow makes it as plain.qcow2 of this group alone).
 
 import assert from "node:assert/strict";
@@ -10,7 +10,10 @@ import { content, fileOf, make, move, runsWith } from "./machines.mjs";
 import { source } from "./moved.mjs";
 import { disk, HERE, IMAGES, OWNER_PASSWORD, pause, Vm, WORK } from "./vm.mjs";
 
-const OLD = "0.1.0-beta.11";
+/** The published release this starts from; its image is the one the workflow made. */
+const OLD = process.env.DATA_DISKS_PROOF_FROM || "0.1.0-beta.12";
+/** Data disks came with beta.12. */
+const KNOWS_DISKS = !/^0\.1\.0-beta\.(\d|1[01])$/.test(OLD);
 const DB = "/var/lib/neo/neo.db";
 const TARGET = { mount: "proofshare", folder: "neo-backups" };
 const PG = `services:
@@ -147,29 +150,35 @@ virsh pool-list --all --name | sort | tr '\\n' ' '; echo; virsh net-list --all -
 		group.note(
 			`migrations: ${sql("select count(*) from __drizzle_migrations")}; tables: ${sql("select count(*) from sqlite_master where type = 'table'")}`,
 		);
+		vm.snap("used");
 	});
+
+	/** This build, sent and installed through the page. */
+	const updateNow = () => {
+		const dir = join(WORK, "release");
+		const file = readdirSync(dir).find((f) => f.endsWith(".tar.gz"));
+		vm.put(join(dir, file), `/root/proof/${file}`);
+		vm.put(join(HERE, "guest/send-release.mjs"), "/root/proof/send.mjs");
+		const all = vm.sh(
+			`/opt/neo/node/bin/node /root/proof/send.mjs /root/proof/${file} 2>&1`,
+			{ timeoutS: 400 },
+		);
+		group.note(all);
+		version = all.trim().split("\n").at(-1);
+		vm.sh("touch /root/proof/before-the-update");
+		const last = run(() =>
+			vm.neod("mutate", "neoUpdate.install", { confirm: version }),
+		);
+		group.note(JSON.stringify(last));
+		vm.waitNeod();
+		assert.equal(state().runningVersion, version);
+	};
 
 	group.case(
 		"U2",
 		"the update through the page: everything runs on, nothing else is changed",
 		() => {
-			const dir = join(WORK, "release");
-			const file = readdirSync(dir).find((f) => f.endsWith(".tar.gz"));
-			vm.put(join(dir, file), `/root/proof/${file}`);
-			vm.put(join(HERE, "guest/send-release.mjs"), "/root/proof/send.mjs");
-			const all = vm.sh(
-				`/opt/neo/node/bin/node /root/proof/send.mjs /root/proof/${file} 2>&1`,
-				{ timeoutS: 400 },
-			);
-			group.note(all);
-			version = all.trim().split("\n").at(-1);
-			vm.sh("touch /root/proof/before-the-update");
-			const last = run(() =>
-				vm.neod("mutate", "neoUpdate.install", { confirm: version }),
-			);
-			group.note(JSON.stringify(last));
-			vm.waitNeod();
-			assert.equal(state().runningVersion, version);
+			updateNow();
 			group.note(
 				`migrations: ${sql("select count(*) from __drizzle_migrations")}; ${sql("select group_concat(name, ' ') from sqlite_master where type = 'table' and (name like '%disk%' or name like 'stack_data%' or name like 'drop%')")}`,
 			);
@@ -344,4 +353,65 @@ virsh pool-list --all --name | sort | tr '\\n' ' '; echo; virsh net-list --all -
 		},
 		{ needs: ["U4"] },
 	);
+
+	if (KNOWS_DISKS)
+		group.case(
+			"U6",
+			`an app's data was on a data disk already with ${OLD}: the update, back and forward again leave it there`,
+			() => {
+				vm.unplug("one");
+				vm.back("used");
+				vm.waitNeod();
+				waitDocker(vm);
+				dbAnswers();
+				vm.plug({ id: "two", file: disk("update-two", { gib: 4 }) });
+				setUp(vm, "two", "Data two");
+				const { diskId } = waitState(vm, "ready");
+				done("stacks.data.move", {
+					opId: "auto",
+					name: "pg",
+					to: "disk1",
+					stop: true,
+				});
+				dbAnswers();
+				assert.equal(rows(), held);
+				add(1, "on the disk");
+				held = rows();
+				const mounted = () =>
+					vm.sh("docker inspect pg-db-1 --format '{{json .Mounts}}'");
+				const place = mounted();
+				const whole = (when) => {
+					assert.equal(waitState(vm, "ready").diskId, diskId, when);
+					dbAnswers();
+					group.note(`${when}: ${places()}`);
+					assert.equal(rows(), held, when);
+					assert.equal(only(), "mine", when);
+					assert.equal(mounted(), place, when);
+				};
+				whole("before the update");
+				updateNow();
+				whole("after the update");
+				vm.reboot();
+				vm.waitNeod();
+				waitDocker(vm);
+				whole("after a restart");
+				done("stacks.deploy", { name: "pg", opId: "auto", acknowledge: [] });
+				whole("after a deploy");
+				goTo(OLD);
+				whole(`back to ${OLD}`);
+				done("stacks.deploy", { name: "pg", opId: "auto", acknowledge: [] });
+				whole("after a deploy there");
+				goTo(version);
+				whole("forward again");
+				done("stacks.data.move", {
+					opId: "auto",
+					name: "pg",
+					to: "system",
+					stop: true,
+				});
+				dbAnswers();
+				assert.equal(rows(), held, "after the move home");
+			},
+			{ needs: ["U5"] },
+		);
 }

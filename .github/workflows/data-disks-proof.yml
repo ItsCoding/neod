@@ -7,9 +7,9 @@
 #   proof       one job per group of cases (tests/data-disks-proof/groups.txt), each on its own copy.
 #
 # It is started by hand only (about three hours of runner time for all groups):
-#   gh workflow run data-disks-proof.yml --ref <branch> [-f groups='apps docker']
+#   gh workflow run data-disks-proof.yml --ref <branch> [-f groups='apps docker'] [-f from=0.1.0-beta.12]
 # No secrets: everything the guests use is a test value (a throwaway ssh key for localhost, a made-up owner password). A second start for the
-# same branch ends the first.
+# same branch and the same groups ends the first.
 
 name: Data disks proof
 
@@ -20,11 +20,15 @@ on:
         description: "Groups, with a space between them (empty: all of tests/data-disks-proof/groups.txt)"
         type: string
         default: ""
+      from:
+        description: "The published release the group update starts from"
+        type: string
+        default: "0.1.0-beta.12"
 
 permissions: {}
 
 concurrency:
-  group: data-disks-proof-${{ github.ref }}
+  group: data-disks-proof-${{ github.ref }}-${{ inputs.groups }}
   cancel-in-progress: true
 
 env:
@@ -207,7 +211,7 @@ jobs:
           NEO_DEV_TARGET: "1"
           NEO_REQUIRE_NFS: "1"
 
-  # The published beta.11 on a server in use, updated to this commit's build and taken back. Its image is one of its own.
+  # A published release (the input `from`) on a server in use, updated to this commit's build and taken back. Its image is one of its own.
   update:
     name: update
     needs: plain
@@ -234,14 +238,18 @@ jobs:
       - name: Build the image of the published release
         env:
           GH_TOKEN: ${{ github.token }}
+          FROM: ${{ inputs.from }}
         run: |
-          mkdir -p "$RUNNER_TEMP/beta11"
-          cd "$RUNNER_TEMP/beta11"
-          gh release download v0.1.0-beta.11 --repo "$GITHUB_REPOSITORY" --pattern '*-linux-amd64.tar.gz' --pattern SHA256SUMS
+          [[ "$FROM" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] || { echo "::error::from: a version, like 0.1.0-beta.12"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/published"
+          cd "$RUNNER_TEMP/published"
+          gh release download "v$FROM" --repo "$GITHUB_REPOSITORY" --pattern '*-linux-amd64.tar.gz' --pattern SHA256SUMS
           sha256sum --check --ignore-missing SHA256SUMS
           cd "$GITHUB_WORKSPACE"
-          node tests/data-disks-proof/base.mjs plain "$RUNNER_TEMP/beta11/neo-0.1.0-beta.11-linux-amd64.tar.gz"
+          node tests/data-disks-proof/base.mjs plain "$RUNNER_TEMP/published/neo-$FROM-linux-amd64.tar.gz"
       - name: Cases
+        env:
+          DATA_DISKS_PROOF_FROM: ${{ inputs.from }}
         run: node tests/data-disks-proof/run.mjs update
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
