@@ -186,7 +186,8 @@ data_disks_remove() {
 			drop="$units/dev-disk-by\\x2duuid-${uuid//-/\\x2d}.device.d"
 			drops+=("$drop")
 		fi
-		# Each step only after the one before it worked.
+		# Each step only after the one before it worked. (The single quotes stand inside double ones: $drop is filled in.)
+		# shellcheck disable=SC2016
 		finish="systemctl disable --now $name && rm '$unit'${drop:+ '$drop/50-neo-timeout.conf' && rmdir --ignore-fail-on-non-empty '$drop'} && systemctl daemon-reload && chattr -i '$dir' && rmdir '$dir'"
 		if [ -n "$open" ]; then
 			finish="systemctl stop $open && $finish && rm -r '$units/$open' '${drops[0]}'"
