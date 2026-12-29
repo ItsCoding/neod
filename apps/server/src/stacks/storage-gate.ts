@@ -29,6 +29,8 @@ export interface StorageGate {
 	 * anything (a stalled NFS mount holds reads and writes itself).
 	 */
 	lost?(dep: StackStorageDep): Promise<string | null>;
+	/** Whether other storage was put at that place after `since`: what waits for the old one is not started on it unasked. */
+	newer?(dep: StackStorageDep, since: number): Promise<boolean>;
 }
 
 export const depKey = (dep: StackStorageDep): string =>
@@ -97,6 +99,16 @@ export class StorageGates {
 				.catch(() => null);
 			if (message) return { dep, message };
 		}
+		return null;
+	}
+
+	/** The first dependency with other storage at its place than at `since`, or null. */
+	async firstNewer(
+		deps: StackStorageDep[],
+		since: number,
+	): Promise<StackStorageDep | null> {
+		for (const dep of deps)
+			if (await this.gates.get(dep.kind)?.newer?.(dep, since)) return dep;
 		return null;
 	}
 

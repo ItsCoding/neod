@@ -1406,6 +1406,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			clock: deps.clock,
 			// `NEO_NAS_WATCH_MS` shortens the poll in tests; the default is 30 s
 			intervalMs: Number(process.env.NEO_NAS_WATCH_MS) || undefined,
+			log: (line) => app.log.warn(line),
 			host: {
 				stacks: () =>
 					stacks.store
@@ -4023,8 +4024,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	dataDisks?.registerUser(
 		dropDiskUse({
 			target: () => readDropSettings(deps.db).target,
-			letGo: () => drop.storage.letGo(),
 			disks: () => dataDisks,
+			letGo: () => drop.storage.letGo(),
 		}),
 	);
 	// The hourly clean-up of Drop (expired guest items, stale uploads): one run at start, then every hour.

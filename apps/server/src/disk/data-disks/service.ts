@@ -373,17 +373,20 @@ export class DataDisks {
 		encrypted: boolean;
 		state: DataDiskState | null;
 		readyAt: number | null;
+		/** When it got its place; 0 for one neod took back into its list, which was there before. */
+		setUpAt: number;
 	} | null {
 		const row = this.deps.store.get(slot);
 		if (!row?.finished) return null;
 		return {
+			diskId: row.diskId,
 			name: row.name,
 			encrypted: row.encrypted,
-			diskId: row.diskId,
 			state: this.stopping.has(slot)
 				? "stopped"
 				: (this.latest.get(slot) ?? null),
 			readyAt: this.found.get(slot)?.readyAt ?? null,
+			setUpAt: row.createdAt,
 		};
 	}
 
@@ -494,10 +497,10 @@ export class DataDisks {
 		const under = this.preparing().find((p) => p.slot === row.slot);
 		return {
 			slot: row.slot,
+			diskId: row.diskId,
 			name: under?.name ?? row.name,
 			path: dataDiskPath(row.slot),
 			state,
-			diskId: row.diskId,
 			fsType: fsType.success ? fsType.data : null,
 			encrypted: row.encrypted,
 			locked: at?.locked === true && at.uuid === row.fsUuid,
@@ -521,6 +524,7 @@ export class DataDisks {
 				at.uuid === row.fsUuid &&
 				(at.unit === "activating" || (this.connecting.get(row.slot) ?? 0) > 0),
 			removable: row.removable,
+			comesBack: at?.comesBack ?? false,
 			driveId: !row.finished
 				? unreadable
 					? null
@@ -532,7 +536,6 @@ export class DataDisks {
 			freeBytes: connected ? (at?.freeBytes ?? null) : null,
 			lastMountedAt: row.lastMountedAt,
 		};
-			comesBack: at?.comesBack ?? false,
 	}
 
 	async list(): Promise<DataDiskList> {
@@ -933,7 +936,8 @@ export class DataDisks {
 			driveId: at.driveId ?? "",
 			removable: at.removable,
 			origin: "kept",
-			createdAt: now,
+			// it was here before neod lost it: what waits for it may go on
+			createdAt: 0,
 		});
 		this.deps.store.update(slot, {
 			encrypted: at.encrypted,
