@@ -46,7 +46,7 @@ jobs:
           set -euo pipefail
           groups="$(grep -v '^#' tests/data-disks-proof/groups.txt | jq -Rnc '[inputs | select(length > 0)]')"
           # what the images are made of
-          key="$(git ls-tree -r HEAD -- apps packages install scripts package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json tests/apparmor-proof/run.sh tests/data-disks-proof/base.mjs tests/data-disks-proof/vm.mjs tests/data-disks-proof/guest/neod.mjs | grep -v '\.test\.ts' | sha256sum | cut -c1-16)"
+          key="$(git ls-tree -r HEAD -- apps packages install scripts package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json tests/apparmor-proof/run.sh tests/data-disks-proof/base.mjs | grep -v '\.test\.ts' | sha256sum | cut -c1-16)"
           name="data-disks-base-$key"
           run="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name" --jq '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty')"
           { echo "groups=$groups"; echo "name=$name"; echo "run=${run:-$GITHUB_RUN_ID}"; echo "have=${run:+yes}"; } | tee -a "$GITHUB_OUTPUT"

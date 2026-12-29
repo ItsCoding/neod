@@ -54,10 +54,14 @@ const KEY = join(IMAGES, "ssh_key");
 
 export class Vm {
 	/**
+	 * `efi`: starts by UEFI, which keeps its own boot entries. `page`: the port of this machine that leads to the guest's 443.
 	 * `disks`: `{id, file, bus: "scsi" | "usb", iops}`; the first one is the system disk. `iops` makes a disk that answers slowly.
 	 */
-	constructor(name, { disks, memory = 6144, cpus = 4, port = 2222, seed }) {
-		Object.assign(this, { name, disks, memory, cpus, port, seed });
+	constructor(
+		name,
+		{ disks, memory = 6144, cpus = 4, port = 2222, seed, efi = false, page },
+	) {
+		Object.assign(this, { name, disks, memory, cpus, port, seed, efi, page });
 		this.dir = join(WORK, "run", name);
 		mkdirSync(this.dir, { recursive: true });
 		this.console = join(this.dir, "console.log");
@@ -72,7 +76,7 @@ export class Vm {
 		const serial = `NEOPROOF${d.id.toUpperCase()}`;
 		return d.bus === "usb"
 			? `usb-storage,bus=xhci.0,drive=${d.id},id=dev-${d.id},serial=${serial},removable=on`
-			: `scsi-hd,bus=scsi0.0,drive=${d.id},id=dev-${d.id},serial=${serial}${d === this.disks[0] ? ",bootindex=1" : ""}`;
+			: `scsi-hd,bus=scsi0.0,drive=${d.id},id=dev-${d.id},serial=${serial}${d === this.disks[0] && !this.efi ? ",bootindex=1" : ""}`;
 	}
 
 	running() {
@@ -105,7 +109,7 @@ export class Vm {
 			"-device",
 			"qemu-xhci,id=xhci,addr=0x12",
 			"-netdev",
-			`user,id=n0,hostfwd=tcp:127.0.0.1:${this.port}-:22`,
+			`user,id=n0,hostfwd=tcp:127.0.0.1:${this.port}-:22${this.page ? `,hostfwd=tcp:127.0.0.1:${this.page}-:443` : ""}`,
 			"-device",
 			"virtio-net-pci,netdev=n0,addr=0x10",
 			"-display",
@@ -121,6 +125,20 @@ export class Vm {
 			"-daemonize",
 			...(from ? ["-loadvm", from] : []),
 		];
+		if (this.efi) {
+			const vars = join(this.dir, "efi-vars.qcow2");
+			if (!existsSync(vars))
+				local("qemu-img", [
+					...["convert", "-f", "raw", "-O", "qcow2"],
+					...["/usr/share/OVMF/OVMF_VARS_4M.fd", vars],
+				]);
+			args.push(
+				"-drive",
+				"if=pflash,format=raw,unit=0,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
+				"-drive",
+				`if=pflash,format=qcow2,unit=1,file=${vars}`,
+			);
+		}
 		for (const d of this.disks)
 			args.push("-drive", this.drive(d), "-device", this.device(d));
 		if (this.seed)
@@ -300,6 +318,7 @@ upto(); s.sendall(sys.argv[2].encode()+b"\\n"); sys.stdout.write(upto().decode(e
 					`no ssh from ${this.name} after ${limitS} s\n${this.consoleEnd(60)}`,
 				);
 			if (!this.running()) throw new Error(`${this.name} died`);
+			this.unlock?.();
 			pause(1000);
 		}
 	}
@@ -413,6 +432,11 @@ until grep -q watching /run/proof-cut.log; do sleep 0.1; done`,
 
 	/** Until neod itself answers. */
 	waitNeod(limitS = 240) {
+		// the one in the image may be older than this commit
+		if (!this.hasClient) {
+			this.put(join(HERE, "guest/neod.mjs"), "/root/proof/neod.mjs");
+			this.hasClient = true;
+		}
 		this.until(
 			"neod answers",
 			"curl -fsS --max-time 5 http://127.0.0.1:8080/trpc/auth.status >/dev/null",

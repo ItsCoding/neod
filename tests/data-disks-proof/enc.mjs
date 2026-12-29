@@ -661,3 +661,132 @@ export function encSetup(group) {
 		{ needs: ["E9.0"] },
 	);
 }
+
+/** E11 and E14: the copy of the header on a NAS, and disks that answer slowly at a start. */
+export function encSlow(group) {
+	const data = { id: "one", file: disk("slow-one", { gib: 4 }) };
+	const vm = encryptedVm(group, "slow", [data]);
+	let part = "";
+
+	group.case(
+		"E11",
+		"the copy of the header on an NFS share with root squash, and the way back from it",
+		() => {
+			boot(vm);
+			vm.sh(`mkdir -p /export && chown nobody:nogroup /export && chmod 0777 /export
+echo '/export 10.0.2.15(rw,sync,root_squash,no_subtree_check)' >/etc/exports; systemctl enable --now nfs-server; exportfs -ra`);
+			vm.neod("mutate", "storage.mounts.add", {
+				spec: {
+					name: "nas",
+					server: "10.0.2.15",
+					export: "/export",
+					version: "4.2",
+					readOnly: false,
+				},
+				purposes: ["backups"],
+			});
+			vm.until(
+				"the share is there",
+				"ls /mnt/neo/nas >/dev/null && findmnt -t nfs4 /mnt/neo/nas",
+				60,
+			);
+			vm.neod("mutate", "backups.docker.update", {
+				target: { mount: "nas", folder: "neo-backups/docker" },
+			});
+			const job = setUp(vm, "one", "Data one");
+			group.note(job.log.join("\n"));
+			part = `/dev/${vm.dev("one")}1`;
+			group.note(vm.sh("ls -lanR /export | grep -v '^total'"));
+			assert.deepEqual(waitState(vm, "ready").headerCopies, {
+				here: true,
+				share: true,
+			});
+			// made later, by hand
+			vm.sh("rm -rf /export/*/neo-disk-headers/* /export/neo-disk-headers/*");
+			const made = vm.ssh("sudo neo disks header-backup disk1", { ok: true });
+			group.note(`${made.code} ${made.out}${made.err}`);
+			assert.equal(made.code, 0);
+			vm.sh(`echo 'of the owner' >${PLACE}/proof.txt; sync`);
+			const recovery = vm.sh(`cat ${KEYS}/recovery/disk1`);
+			const copy = vm.sh(
+				"sudo -u neo find /mnt/neo/nas -path '*neo-disk-headers/*' -type f",
+			);
+			assert.equal(copy.split("\n").length, 1, copy);
+			assert(
+				vm.sh(
+					`cat /export/$(echo '${copy}' | sed 's#/mnt/neo/nas/##') | grep -ac LUKS || true`,
+				) === "0",
+				"it is encrypted",
+			);
+			// docs/disk.md, "Putting the header of a disk back", with nothing left on this system
+			vm.sh(`systemctl stop srv-disks-disk1.mount neo-data-disk-open@disk1.service
+dd if=/dev/urandom of=${part} bs=1M count=16 conv=fsync,notrunc status=none
+rm ${KEYS}/disk1.header; sudo -u neo cp '${copy}' /tmp/copy`);
+			const read = vm.ssh(
+				`printf '%s\\n' '${recovery}' | sudo neo disks read-header /tmp/copy /root/disk1.header`,
+				{ ok: true },
+			);
+			group.note(`${read.code} ${read.out}${read.err}`);
+			assert.equal(read.code, 0);
+			vm.sh(
+				`cryptsetup luksHeaderRestore --batch-mode ${part} --header-backup-file /root/disk1.header; systemctl start srv-disks-disk1.mount`,
+			);
+			waitState(vm, "ready");
+			assert.equal(vm.sh(`cat ${PLACE}/proof.txt`), "of the owner");
+			const again = vm.ssh("sudo neo disks header-backup disk1", { ok: true });
+			assert.equal(again.code, 0, again.err);
+			whole(vm, part, { file: "of the owner" });
+		},
+	);
+
+	for (const [id, iops, what] of [
+		["E14a", 12, "a slow disk with a journal to finish"],
+		["E14b", 1, "a disk that hardly answers"],
+	])
+		group.case(
+			id,
+			`${what} (${iops} requests a second) does not hold up the start longer than docs/disk.md says`,
+			() => {
+				if (!vm.running()) boot(vm);
+				waitState(vm, "ready");
+				vm.sh(
+					`cd ${PLACE}; rm -rf j; mkdir j; cd j; for i in $(seq 1 3000); do echo $i >f$i; done; sync; for i in $(seq 1 3000); do mv f$i g$i; done; sync -f . ; for i in $(seq 1 500); do echo x >>g$i; done`,
+				);
+				vm.cutPower();
+				data.iops = iops;
+				vm.start();
+				const ssh = vm.waitSsh(600);
+				vm.waitNeod();
+				const at = Number(
+					vm.sh(
+						"systemctl show neo.service -p ActiveEnterTimestampMonotonic --value",
+					),
+				);
+				group.note(
+					`ssh after ${ssh} s, neod ${at / 1e6} s after the kernel\n${bootTimes(vm)}`,
+				);
+				group.note(
+					vm.sh(
+						"journalctl -b --no-pager -o short-monotonic -u srv-disks-disk1.mount -u neo-data-disk-open@disk1.service | tail -n 12",
+					),
+				);
+				group.note(JSON.stringify(listed(vm)));
+				// half a minute to open, up to 20 s to give up, a minute to mount; and some 25 s of an ordinary start
+				assert(
+					at < 135_000_000,
+					`neod ran ${at / 1e6} s after the kernel started`,
+				);
+				if (listed(vm).state !== "ready" && iops > 1) {
+					waitState(vm, "ready", 400);
+					group.note("mounted after the wait of the start had ended");
+				}
+				if (listed(vm).state !== "ready") emptyPlace(vm);
+				vm.cutPower();
+				delete data.iops;
+				boot(vm);
+				waitState(vm, "ready");
+				whole(vm, `/dev/${vm.dev("one")}1`, { file: "of the owner" });
+			},
+			{ needs: ["E11"] },
+		);
+}
