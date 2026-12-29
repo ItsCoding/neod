@@ -1,4 +1,4 @@
-// What lies next to the moves (m6 cases R1 to R7): backups, snapshots and exports of what is on a data disk, Files on a disk that is pulled, a
+// What lies next to the moves (m6 cases R0 to R5, M6 and A12): backups, snapshots and exports of what is on a data disk, Files on a disk that is pulled, a
 // disk somebody else closed, and what neod's other tools say of a data disk.
 
 import assert from "node:assert/strict";
@@ -49,21 +49,26 @@ export function rest(group) {
 	};
 	let has = "";
 
+	group.case("R0", "a machine on the data disk, a share for backups", () => {
+		boot(vm);
+		setUp(vm, "one", "Data one");
+		share(vm);
+		make(vm, NAME, "/var/lib/libvirt/images/neo-vms/proof.qcow2");
+		vm.sh(`virsh -q start ${NAME}`);
+		runsWith(vm, 1);
+		has = content(vm, fileOf(vm));
+		assert.equal(move(vm, "disk1").state, "succeeded");
+		runsWith(vm, 2);
+		assert(fileOf(vm).startsWith(`${PLACE}/`), fileOf(vm));
+	});
+
+	const off = () => {
+		if (vm.sh(`virsh domstate ${NAME}`) === "running") stop(vm);
+	};
 	group.case(
 		"R1",
-		"a machine on the data disk: snapshot with memory and back, export, backup and restore in place",
+		"a snapshot with memory and back, and an export, of a machine on the data disk",
 		() => {
-			boot(vm);
-			setUp(vm, "one", "Data one");
-			share(vm);
-			make(vm, NAME, "/var/lib/libvirt/images/neo-vms/proof.qcow2");
-			vm.sh(`virsh -q start ${NAME}`);
-			runsWith(vm, 1);
-			has = content(vm, fileOf(vm));
-			assert.equal(move(vm, "disk1").state, "succeeded");
-			runsWith(vm, 2);
-			assert(fileOf(vm).startsWith(`${PLACE}/`), fileOf(vm));
-
 			const taken = vm.neodTry("mutate", "machines.snapshots.create", {
 				name: NAME,
 				snapshot: "with-memory",
@@ -91,7 +96,7 @@ export function rest(group) {
 			group.note(
 				vm.sh(`virsh domblklist ${NAME}; ls -la ${PLACE}/neod/machines`),
 			);
-			if (vm.sh(`virsh domstate ${NAME}`) === "running") stop(vm);
+			off();
 			assert.equal(content(vm, fileOf(vm)), has, "after the snapshot");
 
 			done("machines.export", {
@@ -104,8 +109,19 @@ export function rest(group) {
 			const exported = vm.neod("query", "machines.exports.list");
 			group.note(JSON.stringify(exported));
 			assert.equal(exported.length, 1);
+		},
+		{ needs: ["R0"] },
+	);
 
-			const { backupId } = done("backups.run", { name: NAME, target: TARGET });
+	group.case(
+		"R5",
+		"a machine on the data disk is backed up and restored in place",
+		() => {
+			off();
+			const { backupId } = done("backups.machine.run", {
+				name: NAME,
+				target: TARGET,
+			});
 			vm.sh(
 				`qemu-io -f qcow2 -c 'write -P 0x5a 20M 8M' ${fileOf(vm)} >/dev/null`,
 			);
@@ -126,12 +142,14 @@ export function rest(group) {
 			vm.until("it runs", `virsh domstate ${NAME} | grep -q running`, 60);
 			stop(vm);
 		},
+		{ needs: ["R0"] },
 	);
 
 	group.case(
 		"M6",
 		"virsh start all the time during a move: one whole disk at the end, and the definition names it",
 		() => {
+			off();
 			const { jobId } = vm.neod("mutate", "machines.disks.move", {
 				opId: "auto",
 				name: NAME,
@@ -171,7 +189,7 @@ export function rest(group) {
 			assert.equal(content(vm, live), has);
 			stop(vm);
 		},
-		{ needs: ["R1"] },
+		{ needs: ["R0"] },
 	);
 
 	group.case(
@@ -254,7 +272,7 @@ volumes: { many: {} }
 			assert.equal(picture(), want);
 			assert.equal(at(), where, "its data is on the disk as before");
 		},
-		{ needs: ["R1"] },
+		{ needs: ["R0"] },
 	);
 
 	group.case(
@@ -296,7 +314,7 @@ volumes: { many: {} }
 			assert.equal(vm.sh(`stat -c %s ${PLACE}/mine/large`), "1500000000");
 			assert(list(`${PLACE}/mine`).answer);
 		},
-		{ needs: ["R1"] },
+		{ needs: ["R0"] },
 	);
 
 	group.case(
@@ -320,7 +338,7 @@ volumes: { many: {} }
 			);
 			assert.equal(seen, "700 root:root\ntheirs");
 		},
-		{ needs: ["R1"] },
+		{ needs: ["R0"] },
 	);
 
 	group.case(
@@ -356,6 +374,6 @@ volumes: { many: {} }
 			vm.neod("mutate", "disk.data.stop", { slot: "disk1" });
 			check();
 		},
-		{ needs: ["R1"] },
+		{ needs: ["R0"] },
 	);
 }

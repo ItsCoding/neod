@@ -592,7 +592,7 @@ export function dockerMore(group) {
 			timeoutS: 900,
 		});
 		group.note(
-			`the installer, ${what}: exit ${r.code}\n${vm.sh("grep -i 'docker\\|disk\\|warn' /root/again.log | tail -n 25")}`,
+			`the installer, ${what}: exit ${r.code}\n${vm.sh("grep -e FAIL -e WARN -i -e 'error' /root/again.log | tail -n 12; tail -n 6 /root/again.log; grep -i 'docker\\|disk\\|warn' /root/again.log | tail -n 12")}`,
 		);
 		assert.equal(r.code, 0);
 		vm.waitNeod();
