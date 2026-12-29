@@ -852,6 +852,7 @@ export class DataMoves {
 			log: (line: string) => void;
 			signal?: AbortSignal;
 			noStart?: boolean;
+			createOnly?: boolean;
 			service?: string;
 		},
 	): Promise<void> {
@@ -873,6 +874,7 @@ export class DataMoves {
 				step: () => {},
 				progress: () => {},
 				...(o.noStart ? { noStart: true } : {}),
+				...(o.createOnly ? { createOnly: true } : {}),
 			},
 		);
 	}
@@ -966,12 +968,21 @@ export class DataMoves {
 		row: StackRow,
 		note: DataMoveNote,
 		log: (line: string) => void,
-		/** After a cut the app is held for this, and where it runs is decided already: Compose's waiting and ours share the time. */
-		held = false,
+		/**
+		 * After a cut the app is held for this, and where it runs is decided already: Compose's waiting and ours share the time. `found`: its
+		 * containers are the ones the cut left, `remade`: neod has just had all of them made anew.
+		 */
+		held: "found" | "remade" | null = null,
 	): Promise<boolean> {
 		const { waitMs = WAIT_MS } = this.deps;
 		const start = performance.now();
-		await this.startRan(row, note, log, held ? WAIT_MS : UP_MS);
+		await this.startRan(
+			row,
+			note,
+			log,
+			held ? WAIT_MS : UP_MS,
+			held === "found",
+		);
 		const left = waitMs - (held ? performance.now() - start : 0);
 		if (!(await this.comesUp(note, Math.max(left, Math.min(waitMs, DOWN_MS)))))
 			return false;
@@ -979,12 +990,17 @@ export class DataMoves {
 		return this.asBefore(note);
 	}
 
-	/** Starts the services that ran before, and no other. */
+	/**
+	 * Starts the services that ran before, and no other. `twoLeft`: a cut may have left two containers of a service, the old one half
+	 * removed. The `up` that removes it does not start the new one and waits for it to the end; the next one starts it. So Compose does
+	 * first what it does before a start, and that alone: one that is as it should be stays as it is, also one that is stopped.
+	 */
 	private async startRan(
 		row: StackRow,
 		note: DataMoveNote,
 		log: (line: string) => void,
 		forMs = UP_MS,
+		twoLeft = false,
 	): Promise<void> {
 		const layout = this.deps.stacks.layoutOf(row);
 		const all = Object.keys(
@@ -992,14 +1008,31 @@ export class DataMoves {
 				.services,
 		);
 		const ran = new Set(note.before.map((b) => b.service));
+		const which = all.every((service) => ran.has(service))
+			? [{}]
+			: [...ran]
+					.filter((service) => all.includes(service))
+					.map((service) => ({ service }));
 		const signal = AbortSignal.timeout(forMs);
+		if (twoLeft)
+			for (const one of which)
+				try {
+					await this.compose(row, "up", {
+						log,
+						signal,
+						createOnly: true,
+						...one,
+					});
+				} catch (error) {
+					log(messageOf(error));
+					this.deps.onError(
+						`the containers of ${row.name} could not be looked over before the start`,
+						error,
+					);
+				}
 		try {
-			if (all.every((service) => ran.has(service)))
-				await this.compose(row, "up", { log, signal });
-			else
-				for (const service of ran)
-					if (all.includes(service))
-						await this.compose(row, "up", { log, service, signal });
+			for (const one of which)
+				await this.compose(row, "up", { log, signal, ...one });
 		} catch (error) {
 			log(messageOf(error));
 		}
@@ -1180,6 +1213,7 @@ export class DataMoves {
 	): Promise<boolean> {
 		const layout = this.deps.stacks.layoutOf(row);
 		let now = await this.containers(note.stack);
+		let remade = false;
 		const has = (c: ContainerRecord, which: "from" | "to") =>
 			note.items.some((i) => {
 				const end = i[which];
@@ -1217,6 +1251,7 @@ export class DataMoves {
 			if (!ran && (newAway || !(await oldAway())))
 				return this.goBack(note, now);
 			note = await this.forward(row, note, newAway !== null, log);
+			remade = newAway === null;
 			now = await this.containers(note.stack);
 		}
 		if (!note.start || (await this.asBefore(note))) {
@@ -1235,7 +1270,8 @@ export class DataMoves {
 		}
 		if (!opts.startFailed) {
 			note = this.starting(note, now);
-			if (await this.startUp(row, note, log, !opts.own)) {
+			const held = opts.own ? null : remade ? "remade" : "found";
+			if (await this.startUp(row, note, log, held)) {
 				await this.assertNew(note);
 				this.finish(row, note);
 				return true;
@@ -1423,7 +1459,10 @@ export class DataMoves {
 				row.name,
 				`${row.name} is on its old place and starts when the disk is back (${away})`,
 			);
-		} else if (!(await this.startUp(row, note, log, !opts.own)))
+			return;
+		}
+		const held = opts.own ? null : made.length > 0 ? "remade" : "found";
+		if (!(await this.startUp(row, note, log, held)))
 			this.deps.say(
 				row.name,
 				`${row.name} is on its old place again, but it did not come up as before. Look at its logs`,

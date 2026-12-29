@@ -15,7 +15,7 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const HASH = "com.docker.compose.config-hash";
-const up = async (volume: string) => {
+const up = async (volume: string, more: { createOnly?: boolean } = {}) => {
 	const file = join(dir, "compose.yaml");
 	writeFileSync(
 		file,
@@ -29,6 +29,7 @@ const up = async (volume: string) => {
 			wait: false,
 			waitTimeoutS: 1,
 			onLine: () => {},
+			...more,
 		},
 	);
 };
@@ -181,6 +182,29 @@ describe("how Compose replaces a container", () => {
 		await up(DISK);
 		expect(await app()).toEqual([
 			expect.stringMatching(/^[0-9a-f]{12}_app-db-1 running$/),
+		]);
+	});
+
+	it("only what comes before the start: the one too many goes, nothing starts, and the next up starts the one that is left", async () => {
+		await cutAfter("create");
+		await up(DISK, { createOnly: true });
+		expect(await app()).toEqual([
+			expect.stringMatching(/^[0-9a-f]{12}_app-db-1 created$/),
+		]);
+		await up(DISK);
+		expect(await app()).toEqual([
+			expect.stringMatching(/^[0-9a-f]{12}_app-db-1 running$/),
+		]);
+	});
+
+	it("only what comes before the start leaves one that was stopped as it is", async () => {
+		await up(DISK);
+		const [before] = await docker.containers({ project: "app", all: true });
+		await docker.containerAction(before?.id ?? "", "stop");
+		await up(DISK, { createOnly: true });
+		const now = await docker.containers({ project: "app", all: true });
+		expect(now.map((c) => `${c.id} ${c.state}`)).toEqual([
+			`${before?.id} exited`,
 		]);
 	});
 

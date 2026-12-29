@@ -1106,7 +1106,8 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 				for (const c of more) removeContainer(c);
 				const skipped = more.length > 0;
 				if (found && upToDate(found)) {
-					if (found.state !== "running" && !skipped) startContainer(found);
+					if (found.state !== "running" && !skipped && !opts.createOnly)
+						startContainer(found);
 					opts.onLine(` Container ${found.name}  Running`);
 					continue;
 				}
@@ -1158,7 +1159,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 				const at = clock();
 				for (const [i, text] of out.lines.entries())
 					c.lines.push({ at: at + i, stream: "stdout", text });
-				if (opts.noStart || skipped) {
+				if (opts.noStart || opts.createOnly || skipped) {
 					opts.onLine(` Container ${c.name}  Created`);
 					continue;
 				}

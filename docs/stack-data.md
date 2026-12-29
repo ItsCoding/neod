@@ -72,11 +72,11 @@ When the app has run on its new place and Docker then has another volume by that
 the app and keeps both copies; the job or neod's log names the volume. Remove the app's containers and that volume, and neod goes on by itself.
 
 **After a power cut** neod looks at the move when it starts, starts what ran before and waits up to five minutes for it. When the cut came
-while Docker was replacing a container of the app, that service may stay down ("Created"), or its container may keep a name with 12
-characters in front, like `0123456789ab_app-db-1`. neod does not clear such containers away by itself. The data is not affected: press Start
-when neod is done with the move; the next deploy that makes the container again gives it its usual name. A move neod cannot finish does not
-hold the app for ever: after five tries, a minute apart, it is ended. Nothing is deleted. The app keeps the place its containers have, the
-other copy is on the Storage tab, neod's log says so, and the app can be started, stopped, deployed, restored and deleted.
+while Docker was replacing a container of the app, its container may keep a name with 12 characters in front, like `0123456789ab_app-db-1`.
+There is nothing to do: the app runs with its data, and the next deploy that makes the container again gives it its usual name. Should a
+service stay down, press Start when neod is done with the move. A move neod cannot finish does not hold the app for ever: after five tries,
+a minute apart, it is ended. Nothing is deleted. The app keeps the place its containers have, the other copy is on the Storage tab, neod's
+log says so, and the app can be started, stopped, deployed, restored and deleted.
 
 If the disk the app is on goes away meanwhile, the move ends, and the app waits for the disk like any other app. It can be stopped, and
 deleted.
