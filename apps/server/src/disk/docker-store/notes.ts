@@ -17,9 +17,16 @@ export const MoveNote = z.object({
 	to: DockerPlace,
 	/** The containers there were, and which of them ran. */
 	containers: z.array(
-		z.object({ id: Id, name: z.string(), stack: z.boolean() }),
+		z.object({
+			id: Id,
+			name: z.string(),
+			/** Started with `--rm`: Docker removes it when it stops. */
+			rm: z.boolean(),
+		}),
 	),
 	running: z.array(Id),
+	/** Those of them that failed or restarted already: started again, but no reason to take the move back. */
+	shaky: z.array(Id),
 	off: z.array(Id),
 	images: z.array(Id),
 	since: z.number(),
@@ -34,6 +41,8 @@ const State = z.object({
 	again: z.array(Id).default([]),
 	/** A move ended and Docker did not come up: it is started again until it does. */
 	start: z.boolean().default(false),
+	/** A move left something unfinished that is still to be deleted. */
+	tidy: z.boolean().default(false),
 	/** Stacks whose containers are to be made again from their files, because their layers are gone. */
 	remake: Remake.default([]),
 	/** From before the host is told to go back to the system disk without the data disk, until Docker runs there. */

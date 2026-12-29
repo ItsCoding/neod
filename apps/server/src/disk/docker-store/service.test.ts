@@ -1,4 +1,4 @@
-import type { DockerPlace } from "@neo/shared";
+import { type DockerPlace, NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { Cut, GB, type Rig, storeRig } from "./rig.js";
 
@@ -47,11 +47,11 @@ describe("a move", () => {
 		expect(rig.host.calls.filter((c) => c.startsWith("docker."))).toEqual([
 			"docker.store.status",
 			"docker.store.measure",
+			"docker.store.discard",
 			"docker.store.stop",
 			"docker.store.copy",
 			"docker.store.switch",
 			"docker.store.status",
-			"docker.store.discard",
 			"docker.store.start",
 			"docker.store.status",
 		]);
@@ -81,9 +81,139 @@ describe("a move", () => {
 		rig.host.broken = broken;
 		rig.host.loses = broken === null;
 		await expect(rig.run(rig.neod())).rejects.toThrow(
-			broken ? /db did not start again/ : /1 images are missing/,
+			broken
+				? /db \(shop\) did not start again: exec format error/
+				: /1 images are missing/,
 		);
 		settled("system");
+		// not before a second try
+		const starts = rig.host.calls.filter((c) => c === "docker.store.start");
+		expect(starts).toHaveLength(3);
+	});
+
+	test("an app that needs a second try is no reason to go back", async () => {
+		rig.host.broken = { at: "disk1", id: "b2", times: 1 };
+		await rig.run(rig.neod());
+		settled("disk1");
+		expect(rig.lines.join("\n")).toMatch(
+			/db \(shop\) did not start again: exec format error: trying it once more/,
+		);
+	});
+
+	test.each([
+		["restarted all the time", { state: "restarting" }],
+		["was unhealthy", { health: "unhealthy" }],
+		[
+			"had restarted minutes before",
+			{ restartCount: 3, startedAt: 1_800_000_000_000 - 60_000 },
+		],
+	])(
+		"an app that %s before the move does not decide about it",
+		async (_, was) => {
+			const { host } = rig;
+			Object.assign(host.containers.find((c) => c.id === "b2") ?? {}, was);
+			host.broken = { at: "disk1", id: "b2" };
+			await rig.run(rig.neod());
+			expect(host.place).toBe("disk1");
+			expect(host.up2()).toEqual(["web", "scratch"]);
+			// it was told to start all the same
+			expect(host.calls).toContain("start b2");
+		},
+	);
+
+	test("one that restarted long ago counts like any other", async () => {
+		Object.assign(rig.host.containers.find((c) => c.id === "b2") ?? {}, {
+			restartCount: 3,
+		});
+		rig.host.broken = { at: "disk1", id: "b2" };
+		await expect(rig.run(rig.neod())).rejects.toThrow(/did not start again/);
+		settled("system");
+	});
+
+	test("one of `docker compose run --rm` is gone when Docker stops: that is no reason to go back", async () => {
+		const { host } = rig;
+		const [web] = host.containers;
+		if (web)
+			host.containers.push({
+				...web,
+				id: "e5",
+				name: "shop-run-1",
+				autoRemove: true,
+			});
+		await rig.run(rig.neod());
+		settled("disk1");
+		expect(rig.lines.join("\n")).toContain("shop-run-1 (shop) was removed");
+	});
+
+	test("back again also when an app made a container in between: the host is told that it is the same move", async () => {
+		const { host } = rig;
+		host.broken = { at: "disk1", id: "b2" };
+		const args: unknown[] = [];
+		const change = host.ops["docker.store.switch"];
+		host.ops["docker.store.switch"] = (a) => {
+			args.push(a);
+			return change?.(a);
+		};
+		await expect(rig.run(rig.neod())).rejects.toThrow();
+		expect(args).toEqual([{ place: "disk1" }, { place: "system", undo: true }]);
+	});
+
+	test.each([
+		["fails", () => new NeoError("UNAVAILABLE", "I/O error")],
+		["is stopped by the owner", () => new NeoError("CONFLICT", "stopped")],
+	])(
+		"the copy %s on a disk that can only be read now: Docker runs again, and what is left is tried later",
+		async (_, error) => {
+			const { host } = rig;
+			host.ops["docker.store.copy"] = () => {
+				host.stores.set("disk1", { whole: false, containers: [], images: [] });
+				host.stuck = true;
+				throw error();
+			};
+			const store = rig.neod();
+			await expect(rig.run(store)).rejects.toThrow(/apps run again/);
+			expect(host.running).toBe(true);
+			expect(host.held).toBe(false);
+			expect(host.up2()).toEqual(BEFORE);
+			expect(host.wrong).toEqual([]);
+			expect(store.notes.read()).toMatchObject({ move: null, tidy: true });
+			const discards = () =>
+				host.calls.filter((c) => c === "docker.store.discard").length;
+			const before = discards();
+			await store.tick();
+			await store.tidy();
+			expect(rig.lines.join("\n")).toMatch(/could not be deleted yet/);
+			// not every half minute
+			await store.tick();
+			expect(discards()).toBe(before + 1);
+			// the next move does not stop an app for a disk it cannot clean
+			await expect(rig.run(store)).rejects.toThrow(/only be read/);
+			expect(host.running).toBe(true);
+			host.stuck = false;
+			rig.now.value += 11 * 60_000;
+			await store.tick();
+			await store.tidy();
+			expect(store.notes.read().tidy).toBe(false);
+			settled("system");
+		},
+	);
+
+	test("a removal that takes an hour keeps nothing else waiting", async () => {
+		const { host } = rig;
+		const store = rig.neod();
+		store.notes.change({ tidy: true });
+		let end = () => {};
+		host.ops["docker.store.discard"] = () =>
+			new Promise<{ ok: true }>((resolve) => {
+				end = () => resolve({ ok: true });
+			});
+		await store.tick();
+		expect(store.held()).toBe(null);
+		expect(store.work()).toBe(null);
+		await expect(store.move("disk1")).rejects.toThrow(/still deletes/);
+		end();
+		await store.tidy();
+		await store.move("disk1");
 	});
 
 	test("the disk goes right after the switch: it stays there and waits, for the copy on it may be the newer one", async () => {
@@ -116,9 +246,12 @@ describe("a move", () => {
 			stop.abort();
 			return copy?.(args, { ...opts, signal: stop.signal });
 		};
-		await expect(rig.run(rig.neod(), {}, stop.signal)).rejects.toThrow(
+		const store = rig.neod();
+		await expect(rig.run(store, {}, stop.signal)).rejects.toThrow(
 			/where they were/,
 		);
+		expect(host.up2()).toEqual(BEFORE);
+		await store.tidy();
 		settled("system");
 		expect([...host.stores.keys()]).toEqual(["system"]);
 	});
@@ -156,6 +289,7 @@ describe("neod is killed in the middle", () => {
 					const cutAt = rig.host.calls.at(-1) ?? "";
 					const second = rig.neod();
 					await second.tick();
+					await second.tidy();
 					const { host } = rig;
 					expect(second.notes.read().move, `${at} ${cutAt}`).toBe(null);
 					expect(["system", "disk1"]).toContain(host.place);
@@ -171,13 +305,16 @@ describe("neod is killed in the middle", () => {
 			});
 
 	test("killed again and again while it settles: it still ends", async () => {
-		await rig.run(rig.neod({ at: 6, after: true })).catch(() => {});
+		await rig.run(rig.neod({ at: 8, after: true })).catch(() => {});
+		expect(rig.host.calls.at(-1)).toBe("docker.store.copy");
 		for (let at = 1; at < 12; at++) {
 			const next = rig.neod({ at, after: true });
 			await next.tick();
 			if (!next.reached) break;
 		}
-		await rig.neod().tick();
+		const last = rig.neod();
+		await last.tick();
+		await last.tidy();
 		settled(rig.host.place);
 	});
 });
@@ -281,6 +418,36 @@ describe("while Docker cannot run", () => {
 		expect(store.notes.read().remake).toEqual([]);
 	});
 
+	test("a disk that dies slowly: what fails first is still remembered as an app that ran", async () => {
+		onDisk();
+		const { host } = rig;
+		host.oldFits = false;
+		const store = rig.neod();
+		await store.tick();
+		expect(store.notes.read().seen?.stacks).toEqual(["shop"]);
+		// every read fails, one app after the other ends with an error
+		for (const c of host.containers.filter((c) => c.project === "shop"))
+			Object.assign(c, { state: "exited", exitCode: 1 });
+		await store.tick();
+		expect(store.notes.read().seen?.stacks).toEqual(["shop"]);
+		// then the disk is no longer whole, while Docker still answers
+		host.containers = [];
+		host.condition = "read-only";
+		await store.tick();
+		expect(store.notes.read().seen?.stacks).toEqual(["shop"]);
+	});
+
+	test("an app the owner stopped is not one of them", async () => {
+		onDisk();
+		const { host } = rig;
+		const store = rig.neod();
+		await store.tick();
+		for (const c of host.containers.filter((c) => c.project === "shop"))
+			Object.assign(c, { state: "exited", exitCode: 143 });
+		await store.tick();
+		expect(store.notes.read().seen?.stacks).toEqual([]);
+	});
+
 	test("killed right after the system disk is chosen: Docker and the stacks come at the next start", async () => {
 		onDisk();
 		const { host } = rig;
@@ -325,6 +492,26 @@ describe("what is refused while every app still runs", () => {
 				}),
 			/older copy/,
 		],
+		[
+			"an old copy on the system disk, which the next one would have to replace",
+			() => (rig.host.oldCopy = true),
+			/old copy.*system disk\. Delete it first/,
+		],
+		[
+			"a Docker that forgets containers without their layers",
+			() => (rig.host.version = "29.3.1"),
+			/Update Docker first: this server runs 29\.3\.1/,
+		],
+		[
+			"an older one",
+			() => (rig.host.version = "28.5.2"),
+			/Update Docker first/,
+		],
+		[
+			"one that does not say which it is",
+			() => (rig.host.version = ""),
+			/Update Docker first: this server runs an unknown version/,
+		],
 		["the disk is away", () => (rig.host.here = false), /not connected/],
 		[
 			"another job with Docker",
@@ -342,6 +529,34 @@ describe("what is refused while every app still runs", () => {
 		settled("system");
 	});
 
+	test("a newer Docker, and the way back to the system disk with any", async () => {
+		rig.host.version = "30.0.1";
+		await rig.neod().move("disk1");
+		rig.jobs.active.length = 0;
+		onDisk();
+		rig.host.version = "28.5.2";
+		const store = rig.neod();
+		expect((await store.view()).refused).toBe(null);
+		await store.move("system");
+	});
+
+	test("asked again by the job itself, which can start later than it was asked for", async () => {
+		rig.host.oldCopy = true;
+		await expect(rig.run(rig.neod())).rejects.toThrow(/Delete it first/);
+		rig.host.oldCopy = false;
+		rig.host.version = "29.3.0";
+		await expect(rig.run(rig.neod())).rejects.toThrow(/Update Docker first/);
+		expect(rig.host.calls).not.toContain("docker.store.stop");
+		settled("system");
+	});
+
+	test("a job that began while the disk was connected", async () => {
+		rig.mounting = () =>
+			rig.jobs.active.push({ id: "x", kind: "image.build", params: {} });
+		await expect(rig.neod().move("disk1")).rejects.toThrow(/Another job/);
+		expect(rig.jobs.active).toHaveLength(1);
+	});
+
 	test("the disk the images are on already, and one there is not", async () => {
 		const store = rig.neod();
 		await expect(store.move("system")).rejects.toThrow(/already/);
@@ -349,7 +564,7 @@ describe("what is refused while every app still runs", () => {
 	});
 
 	test("the disks of a move are in use, both of them", async () => {
-		await rig.run(rig.neod({ at: 6, after: false })).catch(() => {});
+		await rig.run(rig.neod({ at: 8, after: false })).catch(() => {});
 		expect(await rig.neod().usedBy("disk1")).toEqual([
 			"a move of Docker's images",
 		]);

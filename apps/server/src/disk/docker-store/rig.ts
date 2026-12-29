@@ -26,6 +26,11 @@ export interface Ctr {
 	/** Docker starts it by itself. */
 	always: boolean;
 	exitCode: number | null;
+	health: string | null;
+	restartCount: number;
+	startedAt: number | null;
+	/** Started with --rm. */
+	autoRemove?: boolean;
 }
 interface Copy {
 	whole: boolean;
@@ -48,12 +53,17 @@ export class RigHost {
 		if (!value) this.shown = false;
 	}
 	readyAt = 0;
+	/** What the disk is while it is connected. */
+	condition: "ready" | "read-only" = "ready";
 	/** What `docker.store.leave` finds: the old copy fits, or not. */
 	oldFits = true;
 	problem: DockerStoreStatus["problem"] = null;
 	free = 900 * GB;
 	bytes = 40 * GB;
 	driver = "overlayfs";
+	version = "29.4.0";
+	/** The disk can only be read: nothing on it can be deleted. */
+	stuck = false;
 	readonly calls: string[] = [];
 	/** What the host saw that must never be. */
 	readonly wrong: string[] = [];
@@ -65,10 +75,12 @@ export class RigHost {
 	];
 	images = ["sha256:1", "sha256:2"];
 	readonly stores = new Map<DockerPlace, Copy>();
-	/** Containers that do not start on that place. */
-	broken: { at: DockerPlace; id: string } | null = null;
+	/** Containers that do not start on that place, at every try or at so many. */
+	broken: { at: DockerPlace; id: string; times?: number } | null = null;
 	/** An image the new place does not have. */
 	loses = false;
+	/** An old copy on the system disk while Docker runs there on another store. */
+	oldCopy = false;
 
 	constructor() {
 		this.stores.set("system", this.copyNow());
@@ -91,6 +103,7 @@ export class RigHost {
 			copies: [...this.stores]
 				.filter(([place, copy]) => place !== this.place && copy.whole)
 				.map(([place]) => place)
+				.concat(this.place === "system" && this.oldCopy ? ["system"] : [])
 				.sort((a) => (a === "system" ? -1 : 1)),
 			oldFits: this.place !== "system" && this.oldFits,
 			problem: this.problem,
@@ -127,14 +140,17 @@ export class RigHost {
 			this.shown = false;
 			this.held = true;
 			for (const c of this.containers)
-				if (c.state === "running")
+				if (c.state === "running" || c.state === "restarting")
 					Object.assign(c, { state: "exited", exitCode: 137 });
+			this.containers = this.containers.filter((c) => !c.autoRemove);
 			return { ok: true };
 		},
 		"docker.store.copy": ({ place }, opts) => {
 			if (this.running) this.wrong.push("copied while Docker ran");
-			if (this.stores.get(place)?.whole)
-				this.wrong.push(`wrote over a whole store at ${place}`);
+			if (this.stores.has(place))
+				this.wrong.push(`wrote over a store at ${place}`);
+			if (this.place === "system" && this.oldCopy)
+				this.wrong.push("moved away with an old copy there");
 			// a cut in the middle leaves this
 			this.stores.set(place, { whole: false, containers: [], images: [] });
 			opts?.onProgress?.({ step: "copy", writtenBytes: this.bytes / 2 });
@@ -163,6 +179,10 @@ export class RigHost {
 			return { used: "empty" };
 		},
 		"docker.store.discard": () => {
+			// a whole store that is written to or removed only while every app runs
+			if (this.held) this.wrong.push("deleted while Docker was kept stopped");
+			if (this.stuck && [...this.stores.values()].some((c) => !c.whole))
+				throw new NeoError("CONFLICT", "The disk can only be read now");
 			for (const [place, copy] of this.stores)
 				if (!copy.whole) this.stores.delete(place);
 			return { ok: true };
@@ -170,12 +190,16 @@ export class RigHost {
 		"docker.store.remove": ({ place }) => {
 			if (place === this.place) this.wrong.push("removed the store in use");
 			this.stores.delete(place);
+			if (place === "system") this.oldCopy = false;
 			return { ok: true };
 		},
 	};
 
 	readonly docker = {
-		info: async () => ({ storageDriver: this.driver }),
+		info: async () => ({
+			storageDriver: this.driver,
+			serverVersion: this.version,
+		}),
 		containers: async () => {
 			this.requireUp();
 			return this.containers.map((c) => ({ ...c, stack: c.project }));
@@ -193,7 +217,13 @@ export class RigHost {
 			this.calls.push(`${action} ${id}`);
 			const c = this.containers.find((x) => x.id === id);
 			if (!c) throw new NeoError("NOT_FOUND", "No such container");
-			if (this.broken?.id === id && this.broken.at === this.place)
+			const { broken } = this;
+			if (
+				action === "start" &&
+				broken?.id === id &&
+				broken.at === this.place &&
+				(broken.times === undefined || broken.times-- > 0)
+			)
 				throw new NeoError("CONFLICT", "exec format error");
 			c.state = action === "start" ? "running" : "exited";
 		},
@@ -208,7 +238,7 @@ export class RigHost {
 			slot: "disk1",
 			name: "Media",
 			path: "/srv/disks/disk1",
-			state: this.here ? "ready" : "missing",
+			state: this.here ? this.condition : "missing",
 			fsType: "ext4",
 			encrypted: false,
 			locked: false,
@@ -224,7 +254,7 @@ export class RigHost {
 		return {
 			slot: "disk1",
 			name: "Media",
-			state: this.here ? "ready" : "missing",
+			state: this.here ? this.condition : "missing",
 			removable: false,
 			used: true,
 			readyAt: this.here ? this.readyAt : null,
@@ -244,7 +274,17 @@ const ctr = (
 	project: string | null,
 	state: string,
 	always: boolean,
-): Ctr => ({ id, name, project, state, always, exitCode: null });
+): Ctr => ({
+	id,
+	name,
+	project,
+	state,
+	always,
+	exitCode: null,
+	health: null,
+	restartCount: 0,
+	startedAt: 1_700_000_000_000,
+});
 
 /** neod was killed there: nothing it does afterwards reaches the host. */
 export class Cut extends Error {}
@@ -255,6 +295,8 @@ export interface Rig {
 	now: { value: number };
 	lines: string[];
 	made: [string, string][];
+	/** Called while the disk of a move is connected. */
+	mounting: () => void;
 	jobs: { active: { id: string; kind: string; params: unknown }[] };
 	/** neod, started (again) on this host and this database. `cut`: dies at that call to the host, before or after it took effect. */
 	neod(cut?: {
@@ -277,7 +319,8 @@ export function storeRig(): Rig {
 	const lines: string[] = [];
 	const made: [string, string][] = [];
 	const jobs: Rig["jobs"] = { active: [] };
-	return {
+	const rig: Rig = {
+		mounting: () => {},
 		db,
 		host,
 		now,
@@ -340,7 +383,7 @@ export function storeRig(): Rig {
 								unreadable: [],
 							}),
 							lookAt: async () => host.now(),
-							ensureMounted: async () => {},
+							ensureMounted: async () => rig.mounting(),
 						}) as never,
 					stacks: () => ({
 						names: () => ["shop", "tools"],
@@ -379,4 +422,5 @@ export function storeRig(): Rig {
 		},
 		close: () => db.$client.close(),
 	};
+	return rig;
 }

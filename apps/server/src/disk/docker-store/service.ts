@@ -2,6 +2,7 @@ import type { DockerDriver, HelperClient } from "@neo/host";
 import {
 	type AttentionItem,
 	type DataSlot,
+	DOCKER_OLD_COPY_FIRST,
 	DOCKER_STORE_PROBLEMS,
 	type DockerPlace,
 	DockerStoreLeft,
@@ -34,6 +35,17 @@ const LOOK_MS = 30_000;
 /** How long a disk has to be ready again before Docker is started on it (as for apps on a data disk). */
 const BACK_AFTER_MS = 29_000;
 const SIZE_FOR_MS = 10 * 60_000;
+/** After what a move left could not be deleted. */
+const TIDY_AGAIN_MS = 10 * 60_000;
+/** A container that restarted so shortly before a move is not one the move can be judged by. */
+const SHAKY_MS = 10 * 60_000;
+/**
+ * The first Docker that keeps a container whose layers are missing in its list (moby 52050). An older one that starts without its store
+ * forgets every container, so nothing says any more which unnamed volumes belong to which app.
+ */
+const DOCKER_FROM = [29, 4] as const;
+const COPY_THERE =
+	"There is still an older copy of Docker's images there. Delete it first.";
 /** A guess for the page: reading, writing and comparing many small files. */
 const BYTES_PER_SECOND = 60e6;
 const MOVING =
@@ -81,6 +93,10 @@ const copyPath = (place: DockerPlace): string =>
 export const SHELL_WAITS_MS = 75_000;
 
 const HOLDING = new Set(["running", "restarting", "paused"]);
+/** Not what a stop leaves: that is the end the program chose, or a signal (128 + 9 or 15). */
+const endedBadly = (c: { state: string; exitCode: number | null }): boolean =>
+	c.state === "dead" ||
+	(c.state === "exited" && ![null, 0, 137, 143].includes(c.exitCode));
 
 export class DockerStore implements DiskUse {
 	readonly notes: DockerStoreNotes;
@@ -88,6 +104,8 @@ export class DockerStore implements DiskUse {
 	private disk: DiskNow | null = null;
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private busy = false;
+	private tidying: Promise<void> | null = null;
+	private tidyAfter = 0;
 	/** `useSystem` is at work. */
 	private leaving = false;
 	private readonly sizes = new Map<
@@ -125,8 +143,10 @@ export class DockerStore implements DiskUse {
 			!start &&
 			again.length + remake.length === 0 &&
 			this.last?.place === "system"
-		)
+		) {
+			void this.tidy();
 			return;
+		}
 		this.busy = true;
 		try {
 			if (move) {
@@ -139,6 +159,8 @@ export class DockerStore implements DiskUse {
 				else this.notes.change({ leaving: null });
 			}
 			await this.bringBack();
+			// Docker comes first, also when it did not start at the first try
+			if (!this.notes.read().start) void this.tidy();
 			await this.finishWaiting();
 			await this.remember();
 			if (asked) await this.answerShell(wanted.to, wanted.at);
@@ -147,6 +169,30 @@ export class DockerStore implements DiskUse {
 		} finally {
 			this.busy = false;
 		}
+	}
+
+	/**
+	 * Deletes what a move left unfinished. On its own and after everything else: hundreds of gigabytes take their time, and a disk that
+	 * cannot be written to never lets it go, neither of which may keep an app from running.
+	 */
+	tidy(): Promise<void> {
+		if (this.tidying) return this.tidying;
+		if (!this.notes.read().tidy || this.deps.clock() < this.tidyAfter)
+			return Promise.resolve();
+		this.tidying = (async () => {
+			try {
+				await this.deps.helper.call("docker.store.discard", {});
+				this.notes.change({ tidy: false });
+			} catch (error) {
+				this.tidyAfter = this.deps.clock() + TIDY_AGAIN_MS;
+				this.deps.log(
+					`docker store: what a move left could not be deleted yet: ${messageOf(error)}`,
+				);
+			} finally {
+				this.tidying = null;
+			}
+		})();
+		return this.tidying;
 	}
 
 	/** `sudo neo disks docker <place>`: that command has the database and the helper, and no jobs of its own. */
@@ -239,15 +285,23 @@ export class DockerStore implements DiskUse {
 	/** What Docker has, kept for the day its disk is gone and it cannot be asked. */
 	private async remember(): Promise<void> {
 		if (!this.last?.running || this.last.place === "system") return;
+		// A disk that fails stops one app after the other before it is gone: what is seen then is not what the owner had.
+		if (this.disk?.state !== "ready") return;
 		const [containers, images] = await Promise.all([
 			this.deps.docker.containers({ all: true, partial: true }),
 			this.deps.docker.images(),
 		]);
 		const own = new Set(this.deps.stacks?.()?.names() ?? []);
+		const before = new Set<string>(this.notes.read().seen?.stacks);
 		const stacks = [
 			...new Set(
 				containers
-					.filter((c) => HOLDING.has(c.state))
+					// one that ran and ended with an error was not stopped by anybody
+					.filter(
+						(c) =>
+							HOLDING.has(c.state) ||
+							(before.has(c.stack ?? c.project ?? "") && endedBadly(c)),
+					)
 					.map((c) => c.stack ?? c.project ?? "")
 					.filter((name) => own.has(name)),
 			),
@@ -384,6 +438,22 @@ export class DockerStore implements DiskUse {
 			return `Docker keeps its images in its older store (${info.storageDriver}). neod moves only the newer one, containerd's.`;
 		return null;
 	}
+	/** Why nothing may go to a data disk from here, or null. The way back to the system disk is never closed by this. */
+	private async refusedAway(status: DockerStoreStatus): Promise<string | null> {
+		if (status.place === "system" && status.copies.includes("system"))
+			return DOCKER_OLD_COPY_FIRST;
+		// the engine that runs, not the package: an update that waits for a restart changes nothing yet
+		const { serverVersion } = await this.deps.docker.info();
+		const [major = 0, minor = 0] = (serverVersion.match(/\d+/g) ?? []).map(
+			Number,
+		);
+		if (
+			major > DOCKER_FROM[0] ||
+			(major === DOCKER_FROM[0] && minor >= DOCKER_FROM[1])
+		)
+			return null;
+		return `Update Docker first: this server runs ${serverVersion || "an unknown version"}, and Docker's images can go to a data disk from ${DOCKER_FROM.join(".")} on. An older Docker that has to start without the disk forgets which data belongs to which app.`;
+	}
 
 	async view(): Promise<DockerStoreView> {
 		const status = await this.look();
@@ -414,6 +484,9 @@ export class DockerStore implements DiskUse {
 				})),
 		];
 		const held = this.held();
+		const refused = held === null ? await this.refusedNow(status) : null;
+		const away =
+			held === null && refused === null ? await this.refusedAway(status) : null;
 		const diskGone =
 			isDataPlace(status.place) &&
 			!["ready", "preparing"].includes(this.disk?.state ?? "missing");
@@ -423,7 +496,8 @@ export class DockerStore implements DiskUse {
 			placeName: nameOf(status.place),
 			held,
 			diskGone: diskGone && !this.moving(),
-			refused: held === null ? await this.refusedNow(status) : null,
+			// on the system disk there is no other way to go than to a data disk
+			refused: refused ?? (status.place === "system" ? away : null),
 			bytes,
 			seconds: bytes === null ? null : Math.ceil(bytes / BYTES_PER_SECOND),
 			places: all
@@ -435,8 +509,9 @@ export class DockerStore implements DiskUse {
 					freeBytes: p.free,
 					refused:
 						p.away ??
+						(p.place === "system" ? null : away) ??
 						(status.copies.includes(p.place)
-							? "There is still an older copy of Docker's images there. Delete it first."
+							? COPY_THERE
 							: bytes === null
 								? null
 								: this.noRoom(p, bytes)),
@@ -473,6 +548,8 @@ export class DockerStore implements DiskUse {
 	private otherWork(): string | null {
 		const blocked = this.deps.blocked?.();
 		if (blocked) return blocked;
+		if (this.tidying)
+			return "neod still deletes what an earlier move left. Wait until that is done.";
 		const job = this.deps.jobs
 			.list({ active: true })
 			.find((j) => needsDocker(j.kind) || j.kind === "disk.attach");
@@ -495,7 +572,12 @@ export class DockerStore implements DiskUse {
 					: "There is no data disk there") ??
 			this.otherWork();
 		if (refused) throw new NeoError("CONFLICT", refused);
-		if (isDataPlace(to)) await this.deps.disks()?.ensureMounted(to);
+		if (isDataPlace(to)) {
+			await this.deps.disks()?.ensureMounted(to);
+			// that takes its time, and a job or an update of neod can have begun meanwhile
+			const late = this.otherWork();
+			if (late) throw new NeoError("CONFLICT", late);
+		}
 		const params: DockerStoreMoveParams = {
 			from: view.place,
 			to,
@@ -584,6 +666,10 @@ export class DockerStore implements DiskUse {
 		const before = await this.status();
 		if (before.place !== from)
 			throw new NeoError("CONFLICT", "Docker's images are somewhere else now");
+		const no =
+			(isDataPlace(to) ? await this.refusedAway(before) : null) ??
+			(before.copies.includes(to) ? COPY_THERE : null);
+		if (no) throw new NeoError("CONFLICT", no);
 		const { bytes } = DockerStoreMeasured.parse(
 			await helper.call("docker.store.measure", { place: from }),
 		);
@@ -601,10 +687,16 @@ export class DockerStore implements DiskUse {
 		if (full) throw new NeoError("CONFLICT", full);
 		const other = this.otherWork();
 		if (other) throw new NeoError("CONFLICT", other);
+		// what an earlier move left is in the way of the copy: gone before anything is stopped
+		if (this.notes.read().tidy)
+			ctx.progress(null, "Deleting what an earlier move left");
+		await helper.call("docker.store.discard", {});
+		this.notes.change({ tidy: false });
 		const [containers, images] = await Promise.all([
 			this.deps.docker.containers({ all: true }),
 			this.deps.docker.images(),
 		]);
+		const ran = containers.filter((c) => HOLDING.has(c.state));
 		ctx.signal.throwIfAborted();
 		const note: MoveNote = {
 			jobId: ctx.id,
@@ -612,12 +704,19 @@ export class DockerStore implements DiskUse {
 			to,
 			containers: containers.map((c) => ({
 				id: c.id,
-				name: c.name,
-				stack: c.project !== null,
+				name: c.project ? `${c.name} (${c.project})` : c.name,
+				rm: c.autoRemove === true,
 			})),
-			// one that restarts over and over was not up before either
-			running: containers
-				.filter((c) => c.state === "running" || c.state === "paused")
+			running: ran.map((c) => c.id),
+			shaky: ran
+				.filter(
+					(c) =>
+						c.state === "restarting" ||
+						c.health === "unhealthy" ||
+						(c.restartCount > 0 &&
+							c.startedAt !== null &&
+							this.deps.clock() - c.startedAt < SHAKY_MS),
+				)
 				.map((c) => c.id),
 			off: containers.filter((c) => !HOLDING.has(c.state)).map((c) => c.id),
 			images: images.map((i) => i.id),
@@ -672,7 +771,7 @@ export class DockerStore implements DiskUse {
 	/**
 	 * Ends a move, however far it got, here and after a restart alike. The host says which store is in use: before the switch that is
 	 * the old one, whole and untouched; after it the new one, which was compared before. When Docker does not come up on that with all it
-	 * had, it goes back. Throws when nothing can be said yet (the helper does not answer): then it is tried again.
+	 * had, also not at a second try, it goes back. Nothing is deleted here: Docker comes first (`tidy`). Throws when nothing can be said yet (the helper does not answer): then it is tried again.
 	 */
 	async settle(
 		note: MoveNote,
@@ -686,11 +785,11 @@ export class DockerStore implements DiskUse {
 				move: null,
 				again: failed ? note.running : [],
 				start: failed,
+				tidy: true,
 			});
 			return { at, said };
 		};
 		if (status.place !== note.to) {
-			await helper.call("docker.store.discard", {});
 			const why = await this.up(note, log);
 			return done(
 				note.from,
@@ -700,20 +799,26 @@ export class DockerStore implements DiskUse {
 				why !== null,
 			);
 		}
-		await helper.call("docker.store.discard", {});
-		const why = await this.up(note, log);
+		// a disk that went meanwhile is the owner's to bring back or to give up: the copy on it may be the newer one
+		const gone = async () =>
+			isDataPlace(note.to) &&
+			(await this.deps.disks()?.lookAt(note.to))?.state !== "ready";
+		let why = await this.up(note, log);
+		if (why !== null && !(await gone())) {
+			log(`${why}: trying it once more`);
+			why = await this.up(note, log);
+		}
 		if (why === null)
 			return done(note.to, "Docker runs with the images on the other disk");
-		// a disk that went meanwhile is the owner's to bring back or to give up: the copy on it may be the newer one
-		const disk = isDataPlace(note.to)
-			? await this.deps.disks()?.lookAt(note.to)
-			: null;
-		if (isDataPlace(note.to) && disk?.state !== "ready")
+		if (await gone())
 			return done(note.to, `Docker's images were moved, but ${why}`, true);
 		log(`${why}: going back`);
 		try {
 			await helper.call("docker.store.stop", {});
-			await helper.call("docker.store.switch", { place: note.from });
+			await helper.call("docker.store.switch", {
+				place: note.from,
+				undo: true,
+			});
 		} catch (error) {
 			await helper.call("docker.store.start", {}).catch(() => {});
 			return done(
@@ -748,9 +853,8 @@ export class DockerStore implements DiskUse {
 			);
 			for (const c of note.containers) {
 				if (containers.has(c.id)) continue;
-				// one started with --rm goes when it is stopped, whatever disk it was on
-				if (!c.stack && note.running.includes(c.id))
-					log(`${c.name} was removed by Docker when it stopped (--rm)`);
+				// Docker removes it when it stops, whatever disk it was on; one of `docker compose run --rm` belongs to a project all the same
+				if (c.rm) log(`${c.name} was removed by Docker when it stopped (--rm)`);
 				else return `the container ${c.name} is missing`;
 			}
 			const lost = note.images.filter((id) => !images.has(id)).length;
@@ -759,16 +863,25 @@ export class DockerStore implements DiskUse {
 			for (const id of note.off)
 				if (HOLDING.has(containers.get(id)?.state ?? ""))
 					await this.deps.docker.containerAction(id, "stop");
-			return await this.startThem(note.running);
+			return await this.startThem(note.running, note);
 		} catch (error) {
 			return messageOf(error);
 		}
 	}
 
-	/** Starts the containers that ran before and waits for them; the one that does not run, or null. */
-	private async startThem(ids: readonly string[]): Promise<string | null> {
+	/**
+	 * Starts the containers that ran before and waits for them. Which of them do not run, each with its reason, or null. A shaky one is
+	 * started as well and not waited for.
+	 */
+	private async startThem(
+		ids: readonly string[],
+		note: Partial<Pick<MoveNote, "containers" | "shaky">> = {},
+	): Promise<string | null> {
 		const until = this.deps.clock() + (this.deps.backWaitMs ?? 3 * 60_000);
-		const tried = new Set<string>();
+		const names = new Map(note.containers?.map((c) => [c.id, c.name]));
+		const shaky = new Set(note.shaky);
+		/** The ones that were told to start, and what Docker said when it refused. */
+		const tried = new Map<string, string | null>();
 		for (;;) {
 			const now = await this.deps.docker.containers({ all: true });
 			const waiting = now.filter(
@@ -779,16 +892,29 @@ export class DockerStore implements DiskUse {
 					// it did its work and ended well
 					!(tried.has(c.id) && c.state === "exited" && c.exitCode === 0),
 			);
-			if (waiting.length === 0) return null;
 			for (const c of waiting) {
 				if (tried.has(c.id) || c.state === "restarting") continue;
-				tried.add(c.id);
-				await this.deps.docker
+				const said = await this.deps.docker
 					.containerAction(c.id, "start")
-					.catch((error) => this.deps.log(`${c.name}: ${messageOf(error)}`));
+					.then(() => null, messageOf);
+				tried.set(c.id, said);
+				if (said !== null) this.deps.log(`${c.name}: ${said}`);
 			}
+			const missed = waiting.filter((c) => !shaky.has(c.id));
+			if (missed.length === 0) return null;
 			if (this.deps.clock() >= until)
-				return `${waiting.map((c) => c.name).join(", ")} did not start again`;
+				return missed
+					.map((c) => {
+						const reason =
+							tried.get(c.id) ??
+							(c.state === "restarting"
+								? "it stops and restarts over and over"
+								: c.exitCode === null
+									? `it is ${c.state}`
+									: `it ended with code ${c.exitCode}`);
+						return `${names.get(c.id) ?? c.name} did not start again: ${reason}`;
+					})
+					.join("; ");
 			await new Promise((resolve) =>
 				setTimeout(resolve, this.deps.pollMs ?? 2000),
 			);
