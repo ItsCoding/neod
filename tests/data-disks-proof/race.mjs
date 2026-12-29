@@ -1,0 +1,287 @@
+// Who writes on the copy an app leaves (m6 cases A16 and A17): Docker, or somebody at the shell, starts the app's old containers while neod is about
+// to go on with the other copy. What is written then has to be in the app in the end.
+
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { move, PG, startWith, view, volumeNow, written } from "./apps.mjs";
+import { action, listed, stack, waitDocker, waitState } from "./apps-kit.mjs";
+import { HERE, pause } from "./vm.mjs";
+
+const PLACE = "/srv/disks/disk1";
+const HOLD = "/root/proof/hold";
+
+/** The app on both places, each as a snapshot, and a neod that does not start while HOLD is there. */
+function base(group, id, name, compose, more = () => {}) {
+	const ctx = {};
+	group.case(`${id}.0`, "PostgreSQL on the system disk and on the disk", () => {
+		Object.assign(ctx, startWith(group, name, "plain"));
+		const { vm } = ctx;
+		stack(vm, "pg", compose);
+		vm.put(join(HERE, "guest/see-rows.sh"), "/root/proof/see-rows.sh", "0755");
+		vm.sh(`/root/proof/see-rows.sh install pg
+mkdir -p /etc/systemd/system/neo.service.d
+printf '[Unit]\\nConditionPathExists=!${HOLD}\\n' >/etc/systemd/system/neo.service.d/proof.conf
+systemctl daemon-reload`);
+		more(vm);
+		pause(10_000);
+		vm.snap("system");
+		const job = move(vm, "disk1");
+		assert.equal(job.state, "succeeded", JSON.stringify(job));
+		for (const one of view(vm).old)
+			vm.neod(
+				"job",
+				vm.neod("mutate", "stacks.data.deleteCopy", { id: one.id }).jobId,
+			);
+		pause(5000);
+		vm.snap("disk1");
+		ctx.override = vm.sh(
+			"find / -xdev -name override.yaml -path '*neo*' 2>/dev/null | head -n 1",
+		);
+		assert.notEqual(ctx.override, "");
+	});
+	/** What cut-when.py waits for: the app is switched to `to`. */
+	ctx.switched = (to) =>
+		to === "disk1"
+			? `says('${ctx.override}', 'neod/apps')`
+			: `there('${ctx.override}') and not says('${ctx.override}', 'neod/apps')`;
+	return ctx;
+}
+const between = "container('[0-9a-f]{12}_pg-db-1')";
+const begin = (vm, to) =>
+	vm.neod("mutate", "stacks.data.move", {
+		opId: "auto",
+		name: "pg",
+		to,
+		stop: true,
+	});
+const hold = (vm) => vm.sh(`touch ${HOLD}; sync`);
+const release = (vm) => {
+	vm.sh(`rm ${HOLD}; systemctl start neo`);
+	vm.waitNeod();
+};
+/** Until neod is done with the move, or for so long. */
+function settled(vm, limitS) {
+	const from = Date.now();
+	let v = view(vm);
+	while ((v.jobId || v.blocked) && Date.now() - from < limitS * 1000) {
+		pause(3000);
+		v = view(vm);
+	}
+	return `after ${Math.round((Date.now() - from) / 1000)} s: ${JSON.stringify({ place: v.place, blocked: v.blocked, old: v.old })}`;
+}
+const said = (vm) =>
+	vm.sh(
+		"journalctl -b -u neo --no-pager -o short-precise | grep -i 'the move\\|settle\\|place' | grep -v 'incoming request\\|request completed' | cut -c1-420 | tail -n 14 || true",
+	);
+const query = (vm, sql) =>
+	vm.try(
+		`docker exec $(docker ps -q -f label=com.docker.compose.project=pg -f label=com.docker.compose.service=db) psql -U postgres -Atc "${sql}"`,
+	);
+/** Starts the app when it is off, and waits until its database answers. */
+function up(vm, group) {
+	if (query(vm, "select 1").code !== 0) {
+		const r = vm.neodTry("mutate", "stacks.action", {
+			name: "pg",
+			action: "up",
+			opId: "auto",
+		});
+		const job = r.answer?.jobId ? vm.neod("job", r.answer.jobId) : r;
+		group.note(`Start: ${JSON.stringify(job).slice(0, 600)}`);
+	}
+	const end = Date.now() + 120_000;
+	while (query(vm, "select 1").code !== 0) {
+		assert(Date.now() < end, "the database does not answer");
+		pause(2000);
+	}
+}
+
+/** The disk the app leaves is gone, or read-only, once Docker has started the app there and it has written. */
+export function away(group) {
+	const ctx = base(group, "A16", "apps-away", PG);
+	let n = 0;
+	for (const [off, how, half] of [
+		[true, "pulled", false],
+		[true, "read-only", false],
+		[true, "pulled", true],
+		[true, "read-only", true],
+		[false, "pulled", false],
+		[false, "read-only", false],
+	])
+		group.case(
+			`A16.${++n}`,
+			`power cut on the way to system (${half ? "the new db is made, the old one is there" : "every container is the old one"}), the app was ${off ? "off" : "on"}; Docker starts it on the disk, then that is ${how}`,
+			() => {
+				const { vm, data } = ctx;
+				// from the start, for the disk may have been plugged in anew
+				if (vm.running()) vm.cutPower();
+				if (!vm.disks.includes(data)) vm.disks.push(data);
+				vm.back("disk1");
+				vm.waitNeod();
+				waitDocker(vm);
+				if (off) action(vm, "pg", "stop");
+				hold(vm);
+				const from = Number(vm.sh("date +%s"));
+				assert(
+					vm.cutWhen(
+						`${ctx.switched("system")} and ${half ? "" : "not "}${between}`,
+						() => begin(vm, "system"),
+					),
+					"the moment did not come",
+				);
+				waitDocker(vm);
+				const end = Date.now() + 60_000;
+				let seen = written(vm, from);
+				while (seen.last.size === 0 && Date.now() < end) {
+					pause(1000);
+					seen = written(vm, from);
+				}
+				pause(3000);
+				seen = written(vm, from);
+				group.note(
+					`before neod: the database started ${JSON.stringify(seen.starts)}, the last row on each: ${JSON.stringify([...seen.last])}`,
+				);
+				assert.equal(seen.last.size, 1, "Docker started the app and it wrote");
+				const [[volume, row]] = seen.last;
+				assert.match(volume, /disk1/, "on the copy it is to leave");
+				if (how === "pulled") vm.unplug("one");
+				else {
+					vm.sh(
+						`echo 1 >/sys/fs/ext4/$(basename "$(readlink -f "$(findmnt -no SOURCE ${PLACE})")")/trigger_fs_error`,
+					);
+					vm.until(
+						"the disk is read-only",
+						`findmnt -no OPTIONS ${PLACE} | tr , '\\n' | grep -qx ro`,
+						20,
+					);
+				}
+				release(vm);
+				group.note(`without the disk, ${settled(vm, 180)}`);
+				pause(20_000);
+				group.note(`the disk: ${JSON.stringify(listed(vm)).slice(0, 300)}`);
+				group.note(said(vm));
+				const now = written(vm, from);
+				group.note(
+					`the database started ${JSON.stringify(now.starts)}; the app has ${volumeNow(vm)}`,
+				);
+				const elsewhere = now.starts.filter((s) => s.volume !== volume);
+				if (how === "pulled") {
+					vm.plug(data);
+					vm.dev("one");
+					pause(15_000);
+					if (listed(vm).state !== "ready")
+						vm.neodTry("mutate", "disk.data.retry", { slot: "disk1" });
+				} else {
+					vm.reboot();
+					vm.waitNeod();
+					waitDocker(vm);
+				}
+				waitState(vm, "ready", 180);
+				group.note(`with the disk, ${settled(vm, 420)}`);
+				up(vm, group);
+				const has = query(
+					vm,
+					`select count(*) from t where id = ${row.id} and extract(epoch from at) = ${row.rowAt}`,
+				).out;
+				group.note(
+					`row ${row.id}, written on ${volume}, is ${has === "1" ? "" : "NOT "}in what the app has (${volumeNow(vm)})`,
+				);
+				assert.equal(has, "1", "what was written is in the app");
+				assert.deepEqual(
+					elsewhere,
+					[],
+					"the app did not start on the older copy while the disk was away",
+				);
+			},
+			{ needs: ["A16.0"] },
+		);
+}
+
+/**
+ * The app is off and somebody starts its database at the shell after neod's last look at it, while Compose is about to make its containers anew.
+ * Compose is made 3 s slower there, so that this moment can be hit.
+ */
+export function race(group) {
+	const ctx = base(
+		group,
+		"A17",
+		"apps-race",
+		PG.replaceAll("restart: always", "restart: unless-stopped"),
+		(vm) => {
+			vm.sh(`f="$(ls /usr/libexec/docker/cli-plugins/docker-compose /usr/lib/docker/cli-plugins/docker-compose 2>/dev/null | head -n 1)"
+[ -n "$f" ]; mv "$f" /usr/local/lib/proof-compose
+cat >"$f" <<'PROOF'
+#!/bin/bash
+case " $* " in *" --no-start "*) sleep 3 ;; esac
+exec /usr/local/lib/proof-compose "$@"
+PROOF
+chmod 0755 "$f"; docker compose version
+cat >/root/proof/start-old.sh <<'PROOF'
+#!/bin/bash
+# the moment neod calls Compose to make the containers anew
+until pgrep -f -- ' --no-start' >/dev/null; do sleep 0.01; done
+echo "$(date +%s.%N) started: $(docker start pg-db-1 2>&1)"
+for _ in $(seq 300); do
+	if id="$(docker exec pg-db-1 psql -U postgres -Atqc "insert into t (pad) values ('proof-b') returning id" 2>/dev/null)"; then
+		echo "$(date +%s.%N) wrote row $id"
+		exit 0
+	fi
+	sleep 0.02
+done
+echo "wrote nothing"
+PROOF`);
+		},
+	);
+	let n = 0;
+	for (const cut of [false, true])
+		for (const to of ["system", "disk1"])
+			group.case(
+				`A17.${++n}`,
+				`the database is started by hand after neod's last look, on the way to ${to}${cut ? ", while neod settles it after a power cut" : ""}`,
+				() => {
+					const { vm } = ctx;
+					vm.back(to === "disk1" ? "system" : "disk1");
+					vm.waitNeod();
+					waitDocker(vm);
+					action(vm, "pg", "stop");
+					const old = volumeNow(vm);
+					const watch = () =>
+						vm.sh(
+							"rm -f /run/proof-old.log; systemctl reset-failed proof-old 2>/dev/null || true; systemd-run --quiet --unit=proof-old -p StandardOutput=file:/run/proof-old.log bash /root/proof/start-old.sh",
+						);
+					if (cut) {
+						hold(vm);
+						assert(
+							vm.cutWhen(`${ctx.switched(to)} and not ${between}`, () =>
+								begin(vm, to),
+							),
+							"the moment did not come",
+						);
+						waitDocker(vm);
+						watch();
+						release(vm);
+					} else {
+						watch();
+						const { jobId } = begin(vm, to);
+						const job = vm.neod("job", jobId);
+						group.note(
+							`the job: ${job.state}: ${job.message}\n${job.log.slice(-25).join("\n").slice(0, 2500)}`,
+						);
+					}
+					group.note(settled(vm, 420));
+					const log = vm.sh("cat /run/proof-old.log");
+					group.note(`by hand: ${log}`);
+					group.note(said(vm));
+					assert.match(log, /wrote row \d+/, "the moment was hit");
+					up(vm, group);
+					const has = query(
+						vm,
+						"select count(*) from t where pad = 'proof-b'",
+					).out;
+					group.note(
+						`the row written on ${old} is ${has === "1" ? "" : "NOT "}in what the app has (${volumeNow(vm)})`,
+					);
+					assert.equal(has, "1", "what was written is in the app");
+				},
+				{ needs: ["A17.0"] },
+			);
+}

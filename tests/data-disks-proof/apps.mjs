@@ -16,7 +16,7 @@ import { HERE, pause } from "./vm.mjs";
 
 const APPS = "/srv/disks/disk1/neod/apps";
 // a row five times a second, so that a database that came back older than it was shows
-const PG = `services:
+export const PG = `services:
   db:
     image: postgres:17-alpine
     restart: always
@@ -111,8 +111,9 @@ const placeOf = (vm, name = "pg") =>
 	vm.sh(
 		`for v in $(docker inspect ${name === "files" ? "files-files-1" : dbOf(name)} --format '{{range .Mounts}}{{.Name}} {{end}}'); do docker volume inspect "$v" --format '{{.Name}} {{index .Options "device"}}'; done`,
 	);
-const view = (vm, name = "pg") => vm.neod("query", "stacks.data.get", { name });
-function move(vm, to, name = "pg") {
+export const view = (vm, name = "pg") =>
+	vm.neod("query", "stacks.data.get", { name });
+export function move(vm, to, name = "pg") {
 	const r = vm.neod("mutate", "stacks.data.move", {
 		opId: "auto",
 		name,
@@ -138,7 +139,7 @@ const watched = (vm) =>
 const pgOnDisk = (vm, name = "pg") =>
 	placeOf(vm, name).includes(`/neod/apps/${name}/`);
 
-function startWith(group, name, image) {
+export function startWith(group, name, image) {
 	const { vm, data } = machine(group, name, image, { gib: 4 });
 	boot(vm);
 	waitDocker(vm);
@@ -497,6 +498,29 @@ export const apps = (group) => everyday(group, "plain");
 export const appsEnc = (group) => everyday(group, "encrypted");
 
 /**
+ * Where the databases ran since `from` (the guest's clock, in seconds) and the last row seen on each volume (guest/see-rows.sh).
+ */
+export const written = (vm, from) => {
+	const lines = vm
+		.sh("cat /run/proof-rows.log 2>/dev/null || true")
+		.split("\n")
+		.map((l) => l.split(" "));
+	const starts = lines
+		.filter((l) => l[0] === "start" && Date.parse(l[1]) / 1000 > from)
+		.map(([, at, id, volume]) => ({ at, id, volume }));
+	const last = new Map();
+	for (const [kind, at, volume, count, id, rowAt] of lines)
+		if (kind === "rows" && Number(at) > from && Number(rowAt) > from)
+			last.set(volume, { count, id, rowAt });
+	return { starts, last };
+};
+/** The volume the app's database has, whether it runs or not. */
+export const volumeNow = (vm) =>
+	vm.sh(
+		"docker ps -aq -f label=com.docker.compose.project=pg -f label=com.docker.compose.service=db | xargs -r docker inspect --format '{{range .Mounts}}{{.Name}}{{end}}'",
+	);
+
+/**
  * A3 and A4: the power, or neod, goes at each step of the move, both ways. `dirs`: one way only. `times`: how often each cut of the sorts with
  * Compose's name of the time between.
  */
@@ -522,27 +546,6 @@ function cuts(
 	let twins = 0;
 	/** What Docker does at its start with this app when it was stopped, without any move. */
 	let bySelf = "";
-	/**
-	 * Where the databases ran since `from` (the guest's clock, in seconds) and the last row seen on each volume (guest/see-rows.sh).
-	 */
-	const written = (from) => {
-		const lines = vm
-			.sh("cat /run/proof-rows.log 2>/dev/null || true")
-			.split("\n")
-			.map((l) => l.split(" "));
-		const starts = lines
-			.filter((l) => l[0] === "start" && Date.parse(l[1]) / 1000 > from)
-			.map(([, at, id, volume]) => ({ at, id, volume }));
-		const last = new Map();
-		for (const [kind, at, volume, count, id, rowAt] of lines)
-			if (kind === "rows" && Number(at) > from && Number(rowAt) > from)
-				last.set(volume, { count, id, rowAt });
-		return { starts, last };
-	};
-	const volumeNow = () =>
-		vm.sh(
-			"docker ps -aq -f label=com.docker.compose.project=pg -f label=com.docker.compose.service=db | xargs -r docker inspect --format '{{range .Mounts}}{{.Name}}{{end}}'",
-		);
 	const services = named ? "3" : "2";
 	const APP = stopped
 		? PG_STOPPED
@@ -785,9 +788,9 @@ systemctl restart neo; sync`);
 					let seen;
 					if (watched) {
 						there = containers();
-						seen = written(begun);
+						seen = written(vm, begun);
 						group.note(
-							`before Start:\n${there}\nthe app has: ${volumeNow()}\nthe database started: ${JSON.stringify(seen.starts)}\nthe last row seen on each: ${JSON.stringify([...seen.last])}\nthe list: ${JSON.stringify(v.old)}`,
+							`before Start:\n${there}\nthe app has: ${volumeNow(vm)}\nthe database started: ${JSON.stringify(seen.starts)}\nthe last row seen on each: ${JSON.stringify([...seen.last])}\nthe list: ${JSON.stringify(v.old)}`,
 						);
 						group.note(
 							vm.sh(
@@ -821,7 +824,7 @@ systemctl restart neo; sync`);
 					);
 					group.note(`settled ${tookS} s after neod answered`);
 					if (watched) {
-						const has = volumeNow();
+						const has = volumeNow(vm);
 						const lost = [];
 						for (const [volume, { id, rowAt, count }] of seen.last) {
 							const there = vm.sh(
