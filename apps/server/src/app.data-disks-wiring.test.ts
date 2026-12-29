@@ -220,7 +220,7 @@ describe("data disks in the app", () => {
 		expect(messageOf(rollback)).toBe(BUSY);
 		expect(
 			messageOf(await t.mutate("updates.apt.reboot", { confirm: "reboot" })),
-		).toBe(BUSY);
+		).toMatch(/^Connecting a data disk: Archive\. .*wait until it is over/);
 		expect(
 			messageOf(await t.mutate("host.name.set", { name: "neo-host-2" })),
 		).toMatch(/neod has to restart for this/);

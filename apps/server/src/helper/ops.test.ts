@@ -392,7 +392,33 @@ describe("runTool", () => {
 describe("helper.ping", () => {
 	test("answers the version it was given", async () => {
 		const { ops } = make();
-		expect(await ops["helper.ping"]({})).toEqual({ version: "1.2.3" });
+		expect(await ops["helper.ping"]({})).toEqual({
+			version: "1.2.3",
+			startedAt: expect.any(Number),
+			atWork: [],
+		});
+	});
+
+	test("and says when this process started, not when it was asked", async () => {
+		const { ops } = make();
+		const first = await ops["helper.ping"]({});
+		const second = await ops["helper.ping"]({});
+		expect(second.startedAt).toBe(first.startedAt);
+		expect(first.startedAt).toBeLessThanOrEqual(Date.now());
+	});
+});
+
+describe("what acts on the whole host", () => {
+	test("is refused by a helper that was not started as one: no test can restart this computer", async () => {
+		const ops = createOps(defaultOpsDeps(() => "1.2.3"));
+		for (const call of [
+			() => ops["system.reboot"]({}),
+			() => ops["system.poweroff"]({}),
+			() => ops["service.restart"]({ service: "caddy" }),
+			() => ops["journal.boots"]({}),
+			() => ops["journal.read"]({ source: "helper", priority: 7, limit: 1 }),
+		])
+			await expect(call()).rejects.toMatchObject({ code: "UNAVAILABLE" });
 	});
 });
 

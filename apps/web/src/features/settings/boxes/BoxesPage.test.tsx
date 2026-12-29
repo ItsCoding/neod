@@ -21,6 +21,7 @@ import { run } from "./hardware/test-fixtures";
 const api = vi.hoisted(() => ({
 	auth: { confirm: { mutate: vi.fn() } },
 	features: { list: { query: vi.fn() } },
+	ops: { power: { impact: { query: vi.fn() } } },
 	totp: { status: { query: vi.fn() } },
 	hwcheck: { history: { query: vi.fn() } },
 	boxes: {
@@ -30,8 +31,6 @@ const api = vi.hoisted(() => ({
 		addState: { query: vi.fn() },
 		addCancel: { mutate: vi.fn() },
 		remove: { mutate: vi.fn() },
-		reboot: { mutate: vi.fn() },
-		shutdown: { mutate: vi.fn() },
 		wake: { mutate: vi.fn() },
 		updateRetry: { mutate: vi.fn() },
 		setTerminal: { mutate: vi.fn() },
@@ -151,8 +150,6 @@ beforeEach(() => {
 		.mockResolvedValue("waiting" satisfies BoxAdoptionState);
 	api.boxes.addCancel.mutate.mockReset().mockResolvedValue(undefined);
 	api.boxes.remove.mutate.mockReset().mockResolvedValue({ released: true });
-	api.boxes.reboot.mutate.mockReset().mockResolvedValue(undefined);
-	api.boxes.shutdown.mutate.mockReset().mockResolvedValue(undefined);
 	api.boxes.setTerminal.mutate.mockReset().mockResolvedValue({ applied: true });
 	api.boxes.wake.mutate.mockReset().mockResolvedValue(undefined);
 	api.boxes.updateRetry.mutate.mockReset().mockResolvedValue(undefined);
@@ -168,10 +165,10 @@ describe("Settings > Boxes with no box added", () => {
 		expect(within(own).getByText("Online")).toBeTruthy();
 		expect(within(own).getByText("neod 0.9.4")).toBeTruthy();
 		expect(
-			within(own).getByText("To reboot neo-host, use Updates."),
+			within(own).getByRole("link", { name: "Restart or shut down" }),
 		).toBeTruthy();
 		// none of the actions of another box
-		expect(within(own).queryByRole("button", { name: "Reboot" })).toBeNull();
+		expect(within(own).queryByRole("button", { name: "Restart…" })).toBeNull();
 		expect(screen.getByText("Add a second box")).toBeTruthy();
 		expect(screen.getByText("A computer with Debian 13")).toBeTruthy();
 		expect(screen.getByRole("button", { name: "Add a box" })).toBeTruthy();
@@ -206,7 +203,7 @@ describe("Settings > Boxes with a box added", () => {
 		expect(within(box).getByText("Same as neo-host")).toBeTruthy();
 		expect(within(box).getByText("16 GB")).toBeTruthy();
 		expect(within(box).getByText("480 GB free")).toBeTruthy();
-		for (const name of ["Reboot", "Shut down", "Remove"]) {
+		for (const name of ["Restart…", "Shut down…", "Remove"]) {
 			const button = within(box).getByRole("button", { name });
 			expect(button.getAttribute("aria-disabled")).not.toBe("true");
 		}
@@ -227,7 +224,7 @@ describe("Settings > Boxes with a box added", () => {
 		).toBeTruthy();
 		expect(box.getByRole("button", { name: "Wake box-2" })).toBeTruthy();
 		// the buttons that need it online say why
-		const reboot = box.getByRole("button", { name: "Reboot" });
+		const reboot = box.getByRole("button", { name: "Restart…" });
 		expect(reboot.getAttribute("aria-disabled")).toBe("true");
 		expect(
 			box.getByText(/box-2 is offline\. Those buttons are off/),
@@ -297,7 +294,7 @@ describe("Settings > Boxes with a box added", () => {
 		expect(box.getByText("neo-host has 0.9.4")).toBeTruthy();
 		expect(
 			box
-				.getByRole("button", { name: "Shut down" })
+				.getByRole("button", { name: "Shut down…" })
 				.getAttribute("aria-disabled"),
 		).toBe("true");
 		expect(
@@ -329,7 +326,9 @@ describe("Settings > Boxes with a box added", () => {
 		expect(box.getByText(/Installing release 0.9.4 on box-2/)).toBeTruthy();
 		expect(box.queryByRole("button", { name: "Try again" })).toBeNull();
 		expect(
-			box.getByRole("button", { name: "Reboot" }).getAttribute("aria-disabled"),
+			box
+				.getByRole("button", { name: "Restart…" })
+				.getAttribute("aria-disabled"),
 		).toBe("true");
 		expect(box.getAllByText(/box-2 is being updated\./).length).toBeGreaterThan(
 			0,
@@ -381,7 +380,9 @@ describe("Settings > Boxes with a box added", () => {
 		const box = within(await screen.findByRole("article", { name: "box-2" }));
 		expect(box.getByText("Connecting")).toBeTruthy();
 		expect(
-			box.getByRole("button", { name: "Reboot" }).getAttribute("aria-disabled"),
+			box
+				.getByRole("button", { name: "Restart…" })
+				.getAttribute("aria-disabled"),
 		).toBe("true");
 	});
 
@@ -398,57 +399,25 @@ describe("rebooting, switching off and removing a box", () => {
 		api.boxes.list.query.mockResolvedValue([local, second]);
 	});
 
-	it("asks before a reboot, names the box and reboots it", async () => {
-		const user = userEvent.setup();
-		renderPage();
-		const box = within(await screen.findByRole("article", { name: "box-2" }));
-		await user.click(box.getByRole("button", { name: "Reboot" }));
-		expect(dialog().getByText("Reboot box-2?")).toBeTruthy();
-		await user.click(dialog().getByRole("button", { name: "Reboot box-2" }));
-		await waitFor(() =>
-			expect(api.boxes.reboot.mutate).toHaveBeenCalledWith({ id: second.id }),
-		);
-		expect(await screen.findByText(/box-2 is rebooting/)).toBeTruthy();
-	});
-
-	it("asks for the password first when the server wants it, then shuts the box down", async () => {
-		const user = userEvent.setup();
-		api.boxes.shutdown.mutate
-			.mockRejectedValueOnce(confirmRequiredError())
-			.mockResolvedValueOnce(undefined);
-		renderPage();
-		const box = within(await screen.findByRole("article", { name: "box-2" }));
-		await user.click(box.getByRole("button", { name: "Shut down" }));
-		await user.click(dialog().getByRole("button", { name: "Shut down box-2" }));
-		await user.type(await screen.findByLabelText("Password"), "pw");
-		await user.click(screen.getByRole("button", { name: "Confirm" }));
-		await waitFor(() =>
-			expect(api.boxes.shutdown.mutate).toHaveBeenCalledTimes(2),
-		);
-		expect(api.auth.confirm.mutate).toHaveBeenCalledWith({ password: "pw" });
-	});
-
-	it("leaves the box alone when the dialog is cancelled", async () => {
-		const user = userEvent.setup();
-		renderPage();
-		const box = within(await screen.findByRole("article", { name: "box-2" }));
-		await user.click(box.getByRole("button", { name: "Reboot" }));
-		await user.click(dialog().getByRole("button", { name: "Cancel" }));
-		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-		expect(api.boxes.reboot.mutate).not.toHaveBeenCalled();
-	});
-
-	it("shows why a reboot was refused and keeps the dialog open", async () => {
-		const user = userEvent.setup();
-		api.boxes.reboot.mutate.mockRejectedValue(
-			trpcError("box-2 did not answer", "UNAVAILABLE"),
-		);
-		renderPage();
-		const box = within(await screen.findByRole("article", { name: "box-2" }));
-		await user.click(box.getByRole("button", { name: "Reboot" }));
-		await user.click(dialog().getByRole("button", { name: "Reboot box-2" }));
-		expect(await dialog().findByText("box-2 did not answer")).toBeTruthy();
-	});
+	it.each([
+		["Restart…", "Restart box-2?", "reboot"],
+		["Shut down…", "Shut down box-2?", "poweroff"],
+	])(
+		"%s opens the dialog of Power & services for this box",
+		async (button, title, action) => {
+			const user = userEvent.setup();
+			renderPage();
+			const box = within(await screen.findByRole("article", { name: "box-2" }));
+			await user.click(box.getByRole("button", { name: button }));
+			expect(await screen.findByRole("dialog", { name: title })).toBeTruthy();
+			expect(api.ops.power.impact.query).toHaveBeenCalledWith({
+				box: second.id,
+				action,
+			});
+			await user.click(dialog().getByRole("button", { name: "Cancel" }));
+			await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		},
+	);
 
 	it("removes a box after asking, with the password, and says so", async () => {
 		const user = userEvent.setup();

@@ -262,8 +262,6 @@ describe("settingsNav", () => {
 			["firewall", "soon"],
 			["vms", "soon"],
 			["sharing", "soon"],
-			["power", "soon"],
-			["logs", "soon"],
 		]);
 		expect(items.find((i) => i.id === "about")?.tag).toBeUndefined();
 	});

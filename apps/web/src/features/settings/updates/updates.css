@@ -242,3 +242,12 @@ div.upd-skip .upd-skip-head {
 		min-height: 44px;
 	}
 }
+
+.upd-power {
+	margin: 16px 0 0;
+}
+.upd-power a {
+	color: var(--accent);
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}

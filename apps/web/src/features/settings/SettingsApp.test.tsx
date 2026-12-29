@@ -116,8 +116,8 @@ describe("Settings in a desktop window", () => {
 			"Boxes",
 			"Updates",
 			"Notifications",
-			"Power & servicessoon",
-			"Logs & auditsoon",
+			"Power & services",
+			"Logs & audit",
 			"Advanced",
 			"About",
 		]);
@@ -209,8 +209,8 @@ describe("Settings in a desktop window", () => {
 			"File sharingsoon",
 			"Boxes",
 			"Notifications",
-			"Power & servicessoon",
-			"Logs & auditsoon",
+			"Power & services",
+			"Logs & audit",
 			"Advanced",
 			"About",
 		]);

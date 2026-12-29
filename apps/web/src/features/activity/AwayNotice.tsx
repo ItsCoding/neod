@@ -1,19 +1,15 @@
-import type { BoxView } from "@neo/shared";
-import { useMutation } from "@tanstack/react-query";
 import { NavLink } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
-import { useToast } from "@/components/ui/toast";
 import { mayOpen } from "@/features/access/model";
 import { useAccess } from "@/features/access/useAccess";
 import { momentText } from "@/features/diskuse/format";
 import { useBoxes } from "@/features/settings/boxes/queries";
-import { errorText } from "@/lib/errors";
+import { useWake } from "@/features/settings/boxes/useWake";
 import { useFeatures } from "@/lib/features";
 import { useHostInfo } from "@/lib/host";
-import { trpcClient } from "@/lib/trpc";
-import { isUpdating } from "./BoxSwitch";
 import type { ShownBox } from "./box-context";
+import { isUpdating } from "./box-state";
 import "./boxes.css";
 
 /** A text from elsewhere (the server, a box's installer), ended as a sentence, so that the next can follow it. */
@@ -46,25 +42,13 @@ export function AwayNotice({
 	about?: keyof typeof WORDS;
 }) {
 	const words = WORDS[about];
-	const toast = useToast();
 	const timeZone = useHostInfo().data?.timeZone;
 	const feature = useFeatures()?.includes("settings") === true;
 	const levels = useAccess()?.levels;
 	const settings = feature && mayOpen(levels, "settings");
 	// whether it can be woken is in the list of Settings > Boxes
 	const known = useBoxes({ enabled: settings && box.state === "away" }).data;
-	const wake = useMutation({
-		mutationFn: (to: BoxView) => trpcClient.boxes.wake.mutate({ id: to.id }),
-		onSuccess: (_data, to) =>
-			toast(`Sent a wake signal to ${to.name}. It can take a minute.`, {
-				kind: "info",
-			}),
-		onError: (error, to) =>
-			toast(`Could not wake ${to.name}`, {
-				kind: "error",
-				sub: errorText(error),
-			}),
-	});
+	const wake = useWake();
 	const { name } = box;
 	const open = (href: string, text: string) =>
 		settings ? (

@@ -10,17 +10,19 @@ import {
 import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
-import { RebootDialog } from "@/features/settings/updates/RebootDialog";
+import { PowerDialog } from "@/features/settings/power/PowerDialog";
 import { copyText } from "@/lib/hooks";
+import { panelName, useHostInfo } from "@/lib/host";
 import { useCover } from "@/lib/signed-out";
 import { attentionHref } from "./attention";
 import { FirmwareChoice } from "./FirmwareChoice";
 import { SettleMoveButton, useSettleMove } from "./SettleMoveDialog";
 import type { Connection } from "./useHostMetrics";
 
-/** The Reboot button of an item that waits for one (the encrypted state: auto-update does not reboot by itself). It asks first. */
+/** The Restart button of an item that waits for one (the encrypted state: auto-update does not reboot by itself). It asks first. */
 function RebootAction() {
 	const [open, setOpen] = useState(false);
+	const host = useHostInfo().data;
 	return (
 		<>
 			<Button
@@ -29,9 +31,16 @@ function RebootAction() {
 				icon="power"
 				onClick={() => setOpen(true)}
 			>
-				Reboot…
+				Restart…
 			</Button>
-			{open ? <RebootDialog onClose={() => setOpen(false)} /> : null}
+			{open ? (
+				<PowerDialog
+					box="local"
+					name={host ? panelName(host) : "this server"}
+					action="reboot"
+					onClose={() => setOpen(false)}
+				/>
+			) : null}
 		</>
 	);
 }
@@ -276,7 +285,7 @@ function useRowsOutOfSight(items: readonly AttentionItem[]) {
 
 /**
  * What needs the owner: one compact row per item (what happened, one line of why, where to look). The list scrolls where it
- * stands, says how many rows are out of sight, and pages to them. An item that waits for a reboot has the inline Reboot…; one of
+ * stands, says how many rows are out of sight, and pages to them. An item that waits for a reboot has the inline Restart…; one of
  * a restore whose UEFI and TPM state waits for the owner has the owner's choices.
  */
 export function AttentionList({

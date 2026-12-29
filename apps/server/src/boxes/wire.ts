@@ -93,6 +93,7 @@ export function createBoxes(
 		lan?: Pick<LanParts, "service">;
 		/** The machines whose move names a box: such a box is not removed (see `BoxServiceDeps.movesOn`). */
 		movesOn?: BoxServiceDeps["movesOn"];
+		expected?: BoxServiceDeps["expected"];
 		/** A job that works on a machine of a box (see `BoxServiceDeps.machineWork`). */
 		machineWork?: BoxServiceDeps["machineWork"];
 		apps?: BoxServiceDeps["apps"];

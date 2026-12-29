@@ -1,4 +1,4 @@
-import type { BoxView } from "@neo/shared";
+import type { BoxView, HostPowerAction } from "@neo/shared";
 import { useMutation } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Icon } from "@/components/icons";
@@ -10,14 +10,15 @@ import { Tile } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
 import { trpcClient } from "@/lib/trpc";
 import { errorText } from "../format";
+import { PowerDialog } from "../power/PowerDialog";
 import { SettingsHead } from "../SettingsHead";
 import "../settings.css";
 import { AddBoxDialog } from "./AddBoxDialog";
 import { BoxCard } from "./BoxCard";
-import { BoxPowerDialog, type PowerAction } from "./BoxPowerDialog";
 import { BoxTerminalDialog } from "./BoxTerminalDialog";
 import { addedBoxes, useBoxes } from "./queries";
 import { RemoveBoxDialog } from "./RemoveBoxDialog";
+import { useWake } from "./useWake";
 import "./boxes.css";
 
 /** The card that offers the first added box: what it is for, what the new computer needs, and the button. */
@@ -64,20 +65,12 @@ export function BoxesPage() {
 	const boxes = useBoxes({ watch: true });
 	const [adding, setAdding] = useState(false);
 	const [removing, setRemoving] = useState<BoxView>();
-	const [power, setPower] = useState<{ box: BoxView; action: PowerAction }>();
+	const [power, setPower] = useState<{
+		box: BoxView;
+		action: HostPowerAction;
+	}>();
 	const [terminal, setTerminal] = useState<{ box: BoxView; enable: boolean }>();
-	const wake = useMutation({
-		mutationFn: (box: BoxView) => trpcClient.boxes.wake.mutate({ id: box.id }),
-		onSuccess: (_data, box) =>
-			toast(`Sent a wake signal to ${box.name}. It can take a minute.`, {
-				kind: "info",
-			}),
-		onError: (error, box) =>
-			toast(`Could not wake ${box.name}`, {
-				kind: "error",
-				sub: errorText(error),
-			}),
-	});
+	const wake = useWake();
 
 	const retryUpdate = useMutation({
 		mutationFn: (box: BoxView) =>
@@ -140,7 +133,7 @@ export function BoxesPage() {
 						onTerminal={(b, enable) => setTerminal({ box: b, enable })}
 						onWake={(b) => wake.mutate(b)}
 						onReboot={(b) => setPower({ box: b, action: "reboot" })}
-						onShutdown={(b) => setPower({ box: b, action: "shutdown" })}
+						onShutdown={(b) => setPower({ box: b, action: "poweroff" })}
 						onRemove={setRemoving}
 					/>
 				))}
@@ -175,8 +168,9 @@ export function BoxesPage() {
 				/>
 			) : null}
 			{power ? (
-				<BoxPowerDialog
-					box={power.box}
+				<PowerDialog
+					box={power.box.id}
+					name={power.box.name}
 					action={power.action}
 					onClose={() => setPower(undefined)}
 				/>

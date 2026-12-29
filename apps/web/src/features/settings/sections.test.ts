@@ -137,8 +137,8 @@ describe("settings sections", () => {
 			firewall: SOON_TEXT,
 			vms: SOON_TEXT,
 			sharing: SOON_TEXT,
-			power: SOON_TEXT,
-			logs: SOON_TEXT,
+			power: "Restart, shut down, health of services",
+			logs: "The system's log, and who did what",
 			advanced: "neo.env, reset and run setup again",
 			signin: "Two-factor, passkeys, known devices",
 			keys: "SSH keys, known hosts, API tokens",
@@ -236,14 +236,12 @@ describe("settings sections", () => {
 describe("the pages that are not built yet", () => {
 	const soon = SETTINGS_SECTIONS.filter((s) => s.soon !== undefined);
 
-	it("are these six, and say that they are coming", () => {
+	it("are these four, and say that they are coming", () => {
 		expect(soon.map((s) => s.id)).toEqual([
 			"account",
 			"firewall",
 			"vms",
 			"sharing",
-			"power",
-			"logs",
 		]);
 		expect(SOON_TEXT).toBe("Under construction, coming soon");
 		for (const section of soon) expect(section.sub, section.id).toBe(SOON_TEXT);

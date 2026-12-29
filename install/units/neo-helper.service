@@ -54,6 +54,15 @@ After=media-neo.mount
 #     `systemctl restart --no-block`, reads their state with `systemctl show` and the end of their log (read-only, from
 #     /var/lib/neo-apt, which is root's), and asks systemd for a reboot. It needs no new write path and no capability. The
 #     caller names a unit from an enum; no command line, path or environment of the caller reaches the units.
+#   - Settings > Power & services (system.reboot, system.poweroff, service.restart): `systemctl --no-block reboot` and `poweroff`
+#     take no argument. The helper looks itself (`systemctl show` of a fixed list of units, run-guard.ts) and refuses while root
+#     work runs that a stop would cut in half, on a panel and on a second box alike. service.restart takes the id of a row of a
+#     fixed table (packages/shared/src/ops.ts) and restarts the units of that row through `systemd-run --on-active=2s` with one
+#     fixed command, so that the answer gets out first; a unit name of the caller never reaches it. No write path, no capability.
+#   - Settings > Logs (journal.read, journal.boots): `journalctl` with fixed arguments. The caller names one of the sources of
+#     packages/shared/src/journal.ts, and gives numbers, a cursor in journald's own shape, and a text to search for that is
+#     not given to journalctl: it is looked for here, in what is left once the secrets are out. Time, lines and bytes are limited, and what looks like a secret is taken out here (log-redact.ts), before anything
+#     leaves root. It reads /var/log/journal and /run/log/journal, which root may read anyway. No write path, no capability.
 #   - auto-update of the host (apt.upgrade.list, apt.needrestart.list, apt.needrestart.restart, autoupdate.bundle.create,
 #     autoupdate.bundle.prune): the helper still does not run apt-get. apt.upgrade.list writes ONE file, the package list
 #     /var/lib/neo-apt/upgrade-list.txt (a temporary file next to it, created with O_EXCL and O_NOFOLLOW, then renamed), after
@@ -166,7 +175,7 @@ After=media-neo.mount
 #     NEO_ROLE=worker, box.release deletes the two key files /etc/neo/ssh/agent.keys and /etc/neo/ssh/terminal.keys (the only way in
 #     for box 1) and nothing else; the folder is root's and the helper checks that before it deletes. That folder is the one new
 #     ReadWritePaths entry above (the "-" lets the unit start on a panel, which has none, and the operation is refused there).
-#     system.poweroff asks systemd for a switch-off, as system.reboot does for a reboot, and is refused on a panel too. No capability.
+#     system.poweroff is described above. No capability.
 #     box.terminal.set { enabled } is the terminal switch: it moves the one line of terminal.keys (the installer's terminal key of
 #     box 1, checked against its fixed shape) to terminal.keys.off, which sshd does not read, and back. It takes no key and no path,
 #     so it cannot add access that the installer did not give; box.release deletes the kept-aside file too.

@@ -23,6 +23,7 @@ export const NotificationEvent = z.enum([
 	"disk.failing",
 	"disk.missing",
 	"disk.wear",
+	"service.down",
 ]);
 export type NotificationEvent = z.infer<typeof NotificationEvent>;
 export const NOTIFICATION_EVENTS = NotificationEvent.options;
@@ -96,6 +97,10 @@ export const NOTIFICATION_EVENT_LABEL: Record<
 		title: "A drive shows early signs of wear",
 		hint: "A warning in the drive's readings, or less than a year left at the rate it is written to. E-mail only.",
 	},
+	"service.down": {
+		title: "A service of neod stopped",
+		hint: "The HTTPS gateway, local names, the tunnel, Tailscale or the root helper has been down for two minutes.",
+	},
 };
 
 /** The kinds, grouped by where the owner switches them: the backups card shows `backups`, the Claude card `claude`. */
@@ -105,18 +110,21 @@ export const NOTIFICATION_GROUPS: {
 	notes: NotificationEvent[];
 	drop: NotificationEvent[];
 	disks: NotificationEvent[];
+	system: NotificationEvent[];
 } = {
 	backups: NOTIFICATION_EVENTS.filter(
 		(e) =>
 			!e.startsWith("claude.") &&
 			!e.startsWith("notes.") &&
 			!e.startsWith("drop.") &&
-			!e.startsWith("disk."),
+			!e.startsWith("disk.") &&
+			!e.startsWith("service."),
 	),
 	claude: NOTIFICATION_EVENTS.filter((e) => e.startsWith("claude.")),
 	notes: NOTIFICATION_EVENTS.filter((e) => e.startsWith("notes.")),
 	drop: NOTIFICATION_EVENTS.filter((e) => e.startsWith("drop.")),
 	disks: NOTIFICATION_EVENTS.filter((e) => e.startsWith("disk.")),
+	system: NOTIFICATION_EVENTS.filter((e) => e.startsWith("service.")),
 };
 
 export const NotificationChannel = z.enum(["email", "push"]);

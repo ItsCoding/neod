@@ -303,14 +303,17 @@ describe("tunnel", () => {
 			process: {
 				writeToken: (t) => void written.push(t),
 				removeToken: () => {},
+				hasToken: () => written.length > 0,
 				restart: async () => {},
 				stop: async () => {},
 				logs: async () => [],
 				status: async () => ({ active: true, ready: true, version: null }),
 			},
 		});
+		expect(svc.tunnelWanted()).toBe(false);
 		const status = await svc.createTunnel("neo-host");
 		const t = tunnelOf();
+		expect(svc.tunnelWanted()).toBe(true);
 		expect(t?.config_src).toBe("cloudflare");
 		expect(status.tunnel).toMatchObject({ id: t?.id, name: "neo-host" });
 		expect(secrets.get(TUNNEL_TOKEN_SECRET)?.reveal()).toBe(t?.token);
@@ -322,6 +325,9 @@ describe("tunnel", () => {
 		expect(fake.tunnels.size).toBe(1);
 		const other = await svc.createTunnel("another").catch((e) => e);
 		expect(other.code).toBe("CONFLICT");
+		// its token is gone from this server: the unit cannot start, and nobody switched it off
+		written.length = 0;
+		expect(svc.tunnelWanted()).toBeNull();
 	});
 });
 

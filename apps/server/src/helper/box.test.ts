@@ -14,7 +14,6 @@ import { join } from "node:path";
 import { HELPER_OPS, helperOpTimeoutMs } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { BOX_KEY_FILES, createBoxModule } from "./box.js";
-import type { ChildCall } from "./limits.js";
 import { createOps, defaultOpsDeps, runOp } from "./ops.js";
 
 let dir: string;
@@ -34,20 +33,13 @@ const asWorker = () =>
 	writeFileSync(envFile, "NEO_HOST=real\nNEO_ROLE=worker\n");
 const asPanel = () => writeFileSync(envFile, "NEO_HOST=real\nNEO_PORT=8080\n");
 
-function module(extra: { code?: number; now?: () => number } = {}) {
-	const calls: ChildCall[] = [];
+function module() {
 	const m = createBoxModule({
 		envFile,
 		sshDir,
 		ownerUid: process.getuid?.() ?? 0,
-		systemctl: "/usr/bin/systemctl",
-		now: extra.now,
-		run: async (call) => {
-			calls.push(call);
-			return { code: extra.code ?? 0, stdout: "" };
-		},
 	});
-	return { ops: m.ops, calls };
+	return { ops: m.ops };
 }
 
 describe("box.release", () => {
@@ -122,54 +114,6 @@ describe("box.release", () => {
 		await module().ops["box.release"]({});
 		expect(existsSync(target)).toBe(true);
 		expect(existsSync(join(sshDir, "agent.keys"))).toBe(false);
-	});
-});
-
-describe("system.poweroff", () => {
-	test("asks systemd for one switch-off, with a fixed command", async () => {
-		asWorker();
-		const { ops, calls } = module();
-		await expect(ops["system.poweroff"]({})).resolves.toEqual({ ok: true });
-		expect(calls).toHaveLength(1);
-		expect(calls[0]?.file).toBe("/usr/bin/systemctl");
-		expect(calls[0]?.args).toEqual([
-			"--no-pager",
-			"--no-ask-password",
-			"--no-block",
-			"poweroff",
-		]);
-	});
-
-	test("is refused on a panel and runs nothing", async () => {
-		asPanel();
-		const { ops, calls } = module();
-		await expect(ops["system.poweroff"]({})).rejects.toMatchObject({
-			code: "FORBIDDEN",
-		});
-		expect(calls).toEqual([]);
-	});
-
-	test("a second request within a minute is refused", async () => {
-		asWorker();
-		let t = 1_000_000;
-		const { ops, calls } = module({ now: () => t });
-		await ops["system.poweroff"]({});
-		t += 30_000;
-		await expect(ops["system.poweroff"]({})).rejects.toMatchObject({
-			code: "UNAVAILABLE",
-		});
-		expect(calls).toHaveLength(1);
-		t += 31_000;
-		await expect(ops["system.poweroff"]({})).resolves.toEqual({ ok: true });
-	});
-
-	test("says so when systemd refuses", async () => {
-		asWorker();
-		await expect(
-			module({ code: 1 }).ops["system.poweroff"]({}),
-		).rejects.toMatchObject({
-			code: "UNAVAILABLE",
-		});
 	});
 });
 

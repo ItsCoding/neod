@@ -27,6 +27,7 @@ import type {
 	Machine,
 	MachineDetail,
 	NasPoolName,
+	OpsFacts,
 	PoolName,
 	PowerAction,
 	Preset,
@@ -2083,4 +2084,6 @@ export interface HostDrivers {
 	remote?: RemoteServerDriver;
 	/** The saved ssh servers: the host's ssh, or the pretend computers of the mock host. */
 	sshServers?: SshServerDriver;
+	/** What this computer says about itself for Settings > Power & services: its start, its units, what root is doing. No root. */
+	opsFacts?: () => Promise<OpsFacts>;
 }

@@ -290,13 +290,9 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		href: "/settings/power",
 		group: "system",
 		icon: "power",
-		sub: SOON_TEXT,
-		soon: {
-			before: "When updates need a restart, ",
-			link: "Maintenance",
-			href: "/maintenance",
-			after: " offers it.",
-		},
+		sub: "Restart, shut down, health of services",
+		words:
+			"reboot shutdown switch off uptime caddy dnsmasq cloudflared root helper",
 	},
 	{
 		id: "logs",
@@ -304,8 +300,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		href: "/settings/logs",
 		group: "system",
 		icon: "file-text",
-		sub: SOON_TEXT,
-		soon: "",
+		sub: "The system's log, and who did what",
+		words: "journal journalctl history audit log",
 	},
 	{
 		id: "advanced",

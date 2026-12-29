@@ -1,26 +1,21 @@
-import type {
-	AptRun,
-	AptRunDetail,
-	AptStatusView,
-	RebootImpact,
-} from "@neo/shared";
+import type { AptRun, AptRunDetail, AptStatusView } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { trpcClient } from "@/lib/trpc";
 
 export const aptStatusKey = ["updates", "apt", "status"] as const;
 export const aptRunsKey = ["updates", "apt", "runs"] as const;
 export const aptRunKey = (id: string) => ["updates", "apt", "run", id] as const;
-export const rebootImpactKey = ["updates", "apt", "rebootImpact"] as const;
 
 /** While a run is going the page looks every few seconds; otherwise now and then (a reboot flag can appear on its own). */
 const BUSY_MS = 2500;
 const IDLE_MS = 30_000;
 
-export function useAptStatus() {
+export function useAptStatus({ enabled = true }: { enabled?: boolean } = {}) {
 	return useQuery({
 		queryKey: aptStatusKey,
 		queryFn: (): Promise<AptStatusView> =>
 			trpcClient.updates.apt.status.query(),
+		enabled,
 		refetchInterval: (query) => (query.state.data?.running ? BUSY_MS : IDLE_MS),
 	});
 }
@@ -40,14 +35,5 @@ export function useAptRun(id: string, running: boolean) {
 		queryFn: (): Promise<AptRunDetail> =>
 			trpcClient.updates.apt.run.query({ id }),
 		refetchInterval: running ? BUSY_MS : false,
-	});
-}
-
-export function useRebootImpact(enabled: boolean) {
-	return useQuery({
-		queryKey: rebootImpactKey,
-		queryFn: (): Promise<RebootImpact> =>
-			trpcClient.updates.apt.rebootImpact.query(),
-		enabled,
 	});
 }

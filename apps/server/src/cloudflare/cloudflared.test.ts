@@ -73,7 +73,9 @@ describe("the token file", () => {
 
 	test("removeToken deletes it", () => {
 		cf.writeToken(TOKEN);
+		expect(cf.hasToken()).toBe(true);
 		cf.removeToken();
+		expect(cf.hasToken()).toBe(false);
 		expect(existsSync(join(dir, "cloudflared", "tunnel.token"))).toBe(false);
 		expect(() => cf.removeToken()).not.toThrow();
 	});

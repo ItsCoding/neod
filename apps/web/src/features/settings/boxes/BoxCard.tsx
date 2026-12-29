@@ -163,7 +163,7 @@ function CheckButton({ box, why }: { box: BoxView; why?: string }) {
 
 /**
  * One box on Settings > Boxes: its name, colour and state, what it has, and what the owner can do to it. This box (`local`) has no
- * actions: it is rebooted from Updates. A button that cannot be used says why.
+ * such actions: a link leads to Power & services. A button that cannot be used says why.
  */
 export function BoxCard({
 	box,
@@ -312,7 +312,9 @@ export function BoxCard({
 				<div className="bx-acts">
 					<CheckButton box={box} />
 					<span className="sp" />
-					<span className="t12 dim">To reboot {box.name}, use Updates.</span>
+					<Button icon="power" asChild>
+						<NavLink href="/settings/power">Restart or shut down</NavLink>
+					</Button>
 				</div>
 			) : (
 				<div className="bx-acts">
@@ -332,14 +334,14 @@ export function BoxCard({
 						disabledReason={why}
 						onClick={() => onReboot(box)}
 					>
-						Reboot
+						Restart…
 					</Button>
 					<Button
 						icon="power"
 						disabledReason={why}
 						onClick={() => onShutdown(box)}
 					>
-						Shut down
+						Shut down…
 					</Button>
 					<span className="sp" />
 					<Button variant="danger" icon="trash" onClick={() => onRemove(box)}>

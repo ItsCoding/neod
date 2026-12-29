@@ -525,6 +525,51 @@ describe("offline and back", () => {
 		expect(r.service.attention()).toEqual([]);
 	});
 
+	test("one the owner switched off raises nothing and says so; one they restarted has to come back", async () => {
+		const T0 = 10_000_000;
+		const state = { action: "poweroff" as "poweroff" | "reboot" | null };
+		const r = rig({
+			expected: {
+				get: () =>
+					state.action && {
+						action: state.action,
+						at: T0,
+						bootId: null,
+						asksPassword: true,
+					},
+				clear: () => {
+					state.action = null;
+				},
+			},
+		});
+		const row = seed(r);
+		await r.service.start();
+		await until(() => linkOf(r, row.id) === "online", "online");
+		// it was told, and has not gone yet
+		expect(r.service.list()[1]).not.toHaveProperty("expected");
+		r.box.up = false;
+		r.box.dropAll();
+		await until(() => linkOf(r, row.id) !== "online", "away");
+		expect(r.service.list()[1]?.expected).toEqual({
+			action: "poweroff",
+			at: T0,
+		});
+		r.advance(24 * 3_600_000);
+		expect(r.service.attention()).toEqual([]);
+		state.action = "reboot";
+		expect(r.service.attention()).toEqual([
+			expect.objectContaining({
+				id: `box-offline:${row.id}`,
+				title: "box-2 has not come back",
+				detail: expect.stringMatching(
+					/You restarted it on .+ UTC, .+encrypted: it may be waiting for the password/,
+				),
+			}),
+		]);
+		r.advance(-24 * 3_600_000 + 9 * 60_000);
+		expect(r.service.attention()).toEqual([]);
+	});
+
 	test("a host key that changed is raised at once, and the connection is not retried", async () => {
 		const r = rig();
 		const row = seed(r);

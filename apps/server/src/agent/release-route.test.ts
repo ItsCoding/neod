@@ -30,6 +30,7 @@ import {
 import type { ChildCall } from "../helper/child.js";
 import { createNeoUpdateModule } from "../helper/neo-update.js";
 import { type Handlers, runOp } from "../helper/ops.js";
+import { NOTHING_RUNS } from "../helper/systemd-standin.js";
 import {
 	gz,
 	releaseEntries,
@@ -61,18 +62,6 @@ beforeAll(() => {
 });
 
 const at = (...parts: string[]) => join(dir, ...parts);
-
-const APT_IDLE = [
-	"neo-apt-check.service",
-	"neo-apt-upgrade.service",
-	"neo-apt-simulate.service",
-	"neo-apt-security-on.service",
-	"neo-apt-security-off.service",
-]
-	.map(
-		(id) => `Id=${id}\nLoadState=loaded\nActiveState=inactive\nSubState=dead\n`,
-	)
-	.join("\n");
 
 /** One host: the folders the helper reads, a running release 1.0.0, and `trusted` as the only key it knows. */
 function host() {
@@ -124,9 +113,9 @@ function host() {
 		systemctl: "/usr/bin/systemctl",
 		run: async (call) => {
 			calls.push(call);
-			// `systemctl show` of the five apt units: none of them runs; `is-active` of neo-update: not active
+			// the look at what root is doing: nothing runs
 			if (call.file.endsWith("systemctl") && call.args.includes("show"))
-				return { code: 0, stdout: APT_IDLE };
+				return { code: 0, stdout: NOTHING_RUNS };
 			if (call.file.endsWith("systemctl"))
 				return { code: 3, stdout: "inactive\n" };
 			return { code: 0, stdout: "" };

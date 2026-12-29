@@ -48,6 +48,7 @@ import type { ChildCall } from "./child.js";
 import { createNeoUpdateModule, type NeoUpdateDeps } from "./neo-update.js";
 import type { Handlers } from "./ops.js";
 import { runOp } from "./ops.js";
+import { NOTHING_RUNS } from "./systemd-standin.js";
 
 // What the root check must never reach before the signature, the version rules and the tarball's hash passed.
 vi.mock("../updates/release.js", async (original) => {
@@ -76,7 +77,7 @@ let freeBytes: number;
 
 const aptBlock = (id: string, active: string, sub: string, load = "loaded") =>
 	`Id=${id}\nLoadState=${load}\nActiveState=${active}\nSubState=${sub}\n`;
-const APT_IDLE = [
+const APT_IDLE = `${NOTHING_RUNS}\n${[
 	"neo-apt-check.service",
 	"neo-apt-upgrade.service",
 	"neo-apt-simulate.service",
@@ -89,7 +90,7 @@ const APT_IDLE = [
 			? aptBlock(id, "active", "exited")
 			: aptBlock(id, "inactive", "dead"),
 	)
-	.join("\n");
+	.join("\n")}`;
 
 const uid = () => process.getuid?.() ?? 0;
 const pathIn = (base: string, name: string) => join(base, name);

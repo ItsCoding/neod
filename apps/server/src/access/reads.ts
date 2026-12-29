@@ -39,6 +39,11 @@ export const BEYOND_LOOKING = {
 	// the settings file neod starts with
 	"settings.env.get": "full",
 
+	// what programs wrote (names of files, devices and people), and who did what
+	"ops.journal.read": "full",
+	"ops.audit.list": "full",
+	"ops.audit.count": "full",
+
 	// a link that lets somebody in
 	"drop.links.freezeStatus": "full",
 
@@ -468,6 +473,12 @@ export const LOOKING: ReadonlySet<string> = new Set([
 	"terminal.sessions.watch",
 	"terminal.targets.list",
 	"totp.status",
+	"ops.audit.retention.get",
+	"ops.journal.boots",
+	"ops.power.impact",
+	"ops.power.status",
+	"ops.services.list",
+	"ops.services.restartResult",
 	"updates.apt.rebootImpact",
 	"updates.apt.run",
 	"updates.apt.runs",

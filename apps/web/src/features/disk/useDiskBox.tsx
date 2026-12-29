@@ -1,9 +1,9 @@
 import { type BoxId, diskHref } from "@neo/shared";
 import { useRouter } from "@tanstack/react-router";
 import { useLayoutEffect, useRef } from "react";
+import { BoxSwitch } from "@/components/BoxSwitch";
 import { NavLink } from "@/components/shell/nav";
 import { AwayNotice } from "@/features/activity/AwayNotice";
-import { BoxSwitch, isUpdating } from "@/features/activity/BoxSwitch";
 import {
 	type BoxAddresses,
 	useAddressBox,
@@ -11,6 +11,7 @@ import {
 } from "@/features/activity/box-address";
 import { createBoxChoice } from "@/features/activity/box-choice";
 import type { ShownBox } from "@/features/activity/box-context";
+import { choicesOf, isUpdating } from "@/features/activity/box-state";
 import { useShownBox } from "@/features/activity/useActivityBox";
 import { useFeatures } from "@/lib/features";
 
@@ -77,7 +78,7 @@ function Chips({ shown, hrefOf }: SwitchProps) {
 	return (
 		<div ref={own} className="dsk-boxes">
 			<BoxSwitch
-				boxes={shown.boxes}
+				boxes={choicesOf(shown.boxes)}
 				box={shown.box}
 				onChoose={(next) => {
 					diskChoice.choose(next);

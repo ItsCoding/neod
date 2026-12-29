@@ -7,7 +7,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HELPER_OPS, NeoError } from "@neo/shared";
+import { APT_LOG_MAX_BYTES, HELPER_OPS, NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	APT_UNIT_FILES,
@@ -59,23 +59,20 @@ function fakeSystemd() {
 		);
 		if (args[0] === "show") {
 			const names = args.slice(args.indexOf("--") + 1);
-			if (names.length === 1 && names[0] === "neo-update.service") {
-				// the transient unit of neo's own update: gone when it is not running (systemd still answers, not-found)
-				if (failUpdateShow) return { code: 1, stdout: "" };
-				return {
-					code: 0,
-					stdout: updateActive
-						? "Id=neo-update.service\nLoadState=loaded\nActiveState=active\nSubState=running\n"
-						: "Id=neo-update.service\nLoadState=not-found\nActiveState=inactive\nSubState=dead\n",
-				};
-			}
+			// the look of the run guard: also at the transient unit of neo's own update, gone when it is not running
+			if (names.includes("neo-update.service") && failUpdateShow)
+				return { code: 1, stdout: "" };
 			if (failShow) return { code: 1, stdout: "" };
 			return {
 				code: 0,
 				stdout: names
+					.filter((n) => !n.endsWith("*"))
 					.map((n) => {
+						if (n === "neo-update.service" && updateActive)
+							return `Id=${n}\nLoadState=loaded\nActiveState=active\nSubState=running`;
 						const s = state.get(n);
-						if (!s) return `Id=${n}\nLoadState=not-found\n`;
+						if (!s)
+							return `Id=${n}\nLoadState=not-found\nActiveState=inactive\nSubState=dead`;
 						return [
 							`Id=${n}`,
 							"LoadState=loaded",
@@ -104,8 +101,6 @@ function fakeSystemd() {
 			s.started = clock;
 			return { code: 0, stdout: "" };
 		}
-		if (args[0] === "--no-block" && args[1] === "reboot")
-			return { code: 0, stdout: "" };
 		throw new Error(`unexpected systemctl call: ${args.join(" ")}`);
 	};
 	return {
@@ -152,7 +147,6 @@ function module(
 		run: systemd.run,
 		logDir: dir,
 		startMinGapMs: 0,
-		rebootMinGapMs: 60_000,
 		now: () => now,
 		sleep: async (ms) => {
 			now += ms;
@@ -205,7 +199,7 @@ describe("apt units: what the helper starts", () => {
 		expect(out).toEqual({ ok: true, invocation: "1".padStart(32, "0") });
 	});
 
-	test("while any of the five runs, every start and the reboot are refused (CONFLICT) and nothing is restarted", async () => {
+	test("while any of the five runs, every start is refused (CONFLICT) and nothing is restarted", async () => {
 		const m = module();
 		await m.ops["apt.check"]({});
 		const before = m.systemd.restarts().length;
@@ -214,14 +208,12 @@ describe("apt units: what the helper starts", () => {
 			() => m.ops["apt.upgrade"]({ mode: "apply" }),
 			() => m.ops["apt.upgrade"]({ mode: "simulate" }),
 			() => m.ops["apt.security.set"]({ enabled: true }),
-			() => m.ops["system.reboot"]({}),
 		])
 			await expect(call()).rejects.toMatchObject({ code: "CONFLICT" });
 		expect(m.systemd.restarts().length).toBe(before);
-		expect(m.systemd.calls.some((c) => c.includes("reboot"))).toBe(false);
 	});
 
-	test("while neod's own update (neo-update.service) runs, every start and the reboot are refused; when it is over they work again", async () => {
+	test("while neod's own update (neo-update.service) runs, every start is refused; when it is over they work again", async () => {
 		const m = module();
 		m.systemd.updateActive(true);
 		for (const call of [
@@ -230,32 +222,28 @@ describe("apt units: what the helper starts", () => {
 			() => m.ops["apt.upgrade"]({ mode: "simulate" }),
 			() => m.ops["apt.security.set"]({ enabled: true }),
 			() => m.ops["apt.security.set"]({ enabled: false }),
-			() => m.ops["system.reboot"]({}),
 		])
 			await expect(call()).rejects.toMatchObject({
 				code: "CONFLICT",
 				message: expect.stringMatching(/neod is being updated/),
 			});
 		expect(m.systemd.restarts()).toEqual([]);
-		expect(m.systemd.calls.some((c) => c.includes("reboot"))).toBe(false);
 		// the status stays readable while it runs
 		await expect(m.ops["apt.status"]({})).resolves.toBeTruthy();
 		m.systemd.updateActive(false);
 		await expect(m.ops["apt.check"]({})).resolves.toMatchObject({ ok: true });
 	});
 
-	test("when systemd cannot say whether neod's own update runs, every start and the reboot are refused (fail closed)", async () => {
+	test("when systemd cannot say whether neod's own update runs, every start is refused (fail closed)", async () => {
 		const m = module();
 		m.systemd.failUpdateShow(true);
 		for (const call of [
 			() => m.ops["apt.check"]({}),
 			() => m.ops["apt.upgrade"]({ mode: "apply" }),
 			() => m.ops["apt.security.set"]({ enabled: false }),
-			() => m.ops["system.reboot"]({}),
 		])
 			await expect(call()).rejects.toMatchObject({ code: "UNAVAILABLE" });
 		expect(m.systemd.restarts()).toEqual([]);
-		expect(m.systemd.calls.some((c) => c.includes("reboot"))).toBe(false);
 		m.systemd.failUpdateShow(false);
 		await expect(m.ops["apt.check"]({})).resolves.toMatchObject({ ok: true });
 	});
@@ -431,23 +419,23 @@ describe("apt.log", () => {
 		expect(tailText(Buffer.from("a\nb\n"), false)).toBe("a\nb\n");
 		expect(tailText(Buffer.from("partial\nb\n"), true)).toBe("b\n");
 	});
-});
 
-describe("system.reboot", () => {
-	test("asks systemd once, with --no-block, and not again within a minute", async () => {
-		const m = module();
-		await expect(m.ops["system.reboot"]({})).resolves.toEqual({ ok: true });
-		expect(m.systemd.calls.at(-1)).toEqual([
-			"--no-pager",
-			"--no-ask-password",
-			"--no-block",
-			"reboot",
-		]);
-		await expect(m.ops["system.reboot"]({})).rejects.toMatchObject({
-			code: "UNAVAILABLE",
-		});
-		m.advance(61_000);
-		await expect(m.ops["system.reboot"]({})).resolves.toEqual({ ok: true });
+	test("tailText hides what the reader of the system's log hides, and is done with a full log in time", () => {
+		expect(
+			tailText(
+				Buffer.from("\u001b[1mtoken\u001b[0m=Spruce6Cove\r50%\n"),
+				false,
+			),
+		).toBe("token=[hidden] 50%\n");
+		const line =
+			"Get:12 https://deb.example.com trixie/main arm64 libssl3t64 arm64 3.5.4-1 [2,414 kB]\n";
+		const start = performance.now();
+		const text = tailText(
+			Buffer.from(line.repeat(Math.ceil(APT_LOG_MAX_BYTES / line.length))),
+			false,
+		);
+		expect(performance.now() - start).toBeLessThan(3000);
+		expect(text).toContain(line);
 	});
 });
 
@@ -464,7 +452,6 @@ describe("the operations through the allow-list", () => {
 			["apt.security.set", { enabled: "yes" }],
 			["apt.log", { unit: "../../etc/shadow" }],
 			["apt.log", { unit: "check", path: "/etc/shadow" }],
-			["system.reboot", { now: true }],
 		] as const)
 			await expect(runOp(handlers, op, args)).rejects.toMatchObject({
 				code: "INVALID",
@@ -478,7 +465,6 @@ describe("the operations through the allow-list", () => {
 			"apt.security.set",
 			"apt.status",
 			"apt.log",
-			"system.reboot",
 		] as const)
 			expect(HELPER_OPS[op].timeoutMs).toBeGreaterThan(0);
 	});

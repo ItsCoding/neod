@@ -1,17 +1,8 @@
 /* The switch between the computers and the notice of one that is not there: Activity and the Disk app. */
-/* The switch between the computers: the chips of the box filters, a long name cut at the end. */
-.chips.act-boxes {
+/* its chips are in components/box-chip.css */
+.act .chips.bx-switch,
+.dsk-boxes .chips.bx-switch {
 	flex: none;
-}
-.act-boxes .chip {
-	min-width: 0;
-	max-width: 100%;
-}
-.act-box-name {
-	max-width: 24ch;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
 }
 /* why a box has no live numbers: its button goes under the words where there is no room beside them */
 .act-away .banner {

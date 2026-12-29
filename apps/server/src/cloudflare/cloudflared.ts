@@ -1,6 +1,7 @@
 import {
 	chmodSync,
 	closeSync,
+	existsSync,
 	mkdirSync,
 	openSync,
 	readSync,
@@ -52,6 +53,10 @@ export class Cloudflared implements TunnelProcess {
 
 	removeToken(): void {
 		rmSync(this.o.tokenFile, { force: true });
+	}
+
+	hasToken(): boolean {
+		return existsSync(this.o.tokenFile);
 	}
 
 	async restart(): Promise<void> {

@@ -1111,6 +1111,18 @@ const INPUT: Record<string, () => unknown> = {
 	"storage.mounts.browse": () => ({ name: "media", rel: "" }),
 	"terminal.sessions.gone": () => ({ id: "aaaaaaaaaa" }),
 	"updates.apt.run": word,
+	"ops.power.impact": () => ({ box: "local", action: "reboot" }),
+	"ops.services.list": () => ({ box: "local" }),
+	"ops.journal.boots": () => ({ box: "local" }),
+	"ops.journal.read": () => ({
+		box: "local",
+		read: { source: "all", priority: 7, limit: 10 },
+	}),
+	"ops.audit.list": () => ({ filter: {} }),
+	"ops.audit.count": () => ({ filter: {} }),
+	"ops.services.restartResult": () => ({
+		id: "11111111-1111-4111-8111-111111111111",
+	}),
 	// the full reads: an input of the right shape, refused before it is looked at
 	"stacks.compose.get": stack,
 	"stacks.revisionCompose": () => ({ name: "seeded", rev: 1 }),
@@ -1394,6 +1406,7 @@ const NOT_CHECKED_BECAUSE: Record<string, readonly string[]> = {
 		"neoUpdate.log",
 		"neoUpdate.upload.status",
 		"updates.apt.run",
+		"ops.services.restartResult",
 	],
 	"needs a virtual machine that is updated": ["autoUpdate.vmSudo"],
 	"needs a published name": [

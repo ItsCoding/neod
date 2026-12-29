@@ -1,0 +1,257 @@
+/* Settings > Logs & audit: the filters, the lines of the system's log and the entries of who did what. */
+
+/* The rows follow the width of the card, which a wide window with a list beside it makes narrow. */
+.lg-card {
+	container: log-card / inline-size;
+}
+.lg-filters {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 14px;
+	align-items: end;
+}
+.lg-filters .field {
+	margin: 0;
+}
+.lg-filters.is-sheet {
+	grid-template-columns: minmax(0, 1fr);
+}
+.lg-search,
+.lg-between,
+.lg-filters .switch-row,
+.lg-filters > .switch,
+.lg-kinds {
+	grid-column: 1 / -1;
+}
+.lg-search-row {
+	display: flex;
+	gap: 8px;
+}
+.lg-search-row > :first-child {
+	flex: 1;
+	min-width: 0;
+}
+.lg-between {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-end;
+	gap: 14px;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	min-width: 0;
+}
+
+.lg-problem {
+	flex-basis: 100%;
+	margin: 0;
+	font-size: 12px;
+	color: var(--bad);
+}
+
+.lg-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-height: 40px;
+	padding: 4px 14px;
+	border-top: 1px solid var(--line);
+	border-bottom: 1px solid var(--line);
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.lg-card .lg-bar ~ .banner {
+	margin: 12px 14px;
+}
+
+.lg-lines {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.lg-line {
+	border-bottom: 1px solid var(--line);
+}
+.lg-line-b {
+	display: grid;
+	grid-template-columns: 118px 64px 116px minmax(0, 1fr) auto;
+	align-items: baseline;
+	gap: 10px;
+	width: 100%;
+	padding: 7px 14px;
+	border: 0;
+	background: none;
+	color: var(--fg);
+	font-size: 12.5px;
+	text-align: left;
+}
+button.lg-line-b {
+	cursor: pointer;
+}
+button.lg-line-b:hover {
+	background: var(--hover);
+}
+.lg-line-b:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+}
+.lg-line-b time {
+	color: var(--fg-3);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+.lg-line-b .badge {
+	justify-self: start;
+}
+.lg-who {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--fg-2);
+}
+.lg-msg {
+	font-family: var(--font-mono);
+	font-size: 12px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.lg-line-b.is-audit {
+	grid-template-columns: 118px minmax(0, 1.4fr) minmax(0, 1fr) auto;
+	padding-block: 9px;
+}
+.lg-what,
+.lg-by {
+	display: grid;
+	gap: 2px;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.lg-what b {
+	font-weight: 500;
+}
+.lg-what small,
+.lg-by small {
+	font-size: 11.5px;
+	color: var(--fg-3);
+}
+
+.lg-more {
+	padding: 4px 14px 14px;
+	display: grid;
+	gap: 10px;
+	justify-items: start;
+}
+.lg-more .kv {
+	width: 100%;
+}
+.lg-full,
+.lg-json {
+	margin: 0;
+	width: 100%;
+	padding: 10px 12px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--surface-2);
+	font-family: var(--font-mono);
+	font-size: 12px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+.lg-more p.dim {
+	margin: 0;
+}
+
+.lg-end {
+	display: grid;
+	justify-items: center;
+	gap: 10px;
+	padding: 14px;
+	font-size: 12px;
+	color: var(--fg-3);
+	text-align: center;
+}
+.lg-end:empty {
+	display: none;
+}
+.lg-end p,
+.lg-note,
+.lg-closed {
+	margin: 0;
+}
+.lg-end .banner {
+	width: 100%;
+	text-align: left;
+}
+.lg-note {
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.lg-closed {
+	color: var(--fg-2);
+}
+.lg-kept {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	font-size: 12.5px;
+}
+.lg-kept .select {
+	width: auto;
+}
+
+@container log-card (max-width: 479.98px) {
+	/* the button of a message goes below its words */
+	.lg-card .banner {
+		flex-wrap: wrap;
+	}
+	.lg-card .banner .bt {
+		flex-basis: calc(100% - 40px);
+	}
+	.lg-card .banner > .btn {
+		margin-left: 36px;
+	}
+	.lg-filters {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+/* A narrow card or the phone: a line is two, time and kind above, what it says below. */
+@container log-card (max-width: 719.98px) {
+	.lg-line-b {
+		grid-template-columns: auto auto minmax(0, 1fr) auto;
+		gap: 4px 8px;
+		padding-block: 9px;
+	}
+	.lg-msg {
+		grid-column: 1 / -1;
+		white-space: normal;
+		overflow-wrap: anywhere;
+		display: -webkit-box;
+		-webkit-line-clamp: 3;
+		-webkit-box-orient: vertical;
+	}
+	.lg-line-b.is-audit {
+		grid-template-columns: minmax(0, 1fr) auto;
+	}
+	.lg-line-b.is-audit .lg-what,
+	.lg-line-b.is-audit .lg-by {
+		grid-column: 1 / -1;
+	}
+	.lg-line-b.is-audit .lg-by {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 0 8px;
+		font-size: 12px;
+		color: var(--fg-2);
+	}
+	.lg-line-b.is-audit .badge {
+		grid-row: 1;
+		grid-column: 2;
+	}
+}

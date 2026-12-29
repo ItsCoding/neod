@@ -13,7 +13,7 @@ export const AttentionItem = z.object({
 	 * A client route that shows the cause, or null. The queries allowed are the Network app's `?filter=new` and the Backups app's
 	 * `?filter=(never|failed|overdue|incomplete|off)` (on `/backups` paths only). The only fragments are `#api-tokens` of
 	 * `/settings/keys` and `#encryption` of `/settings/sign-in`, the parts of those pages the token and the encryption notices point at.
-	 * On `/activity` and `/disk` paths also `?box=<id>`: the same page of a second box.
+	 * On `/activity` and `/disk` paths, `/settings/power` and `/settings/logs` also `?box=<id>`: the page with a second box chosen.
 	 * `/?approve=<id>` is no page: it opens the popup that answers a waiting browser.
 	 */
 	href: z
@@ -40,8 +40,11 @@ export const AttentionItem = z.object({
 		.refine(
 			(value) =>
 				!value.includes("?box=") ||
-				/^\/(activity|disk)(\/[^?]*)?\?/.test(value),
-			{ message: "a box belongs to /activity or /disk" },
+				/^\/((activity|disk)(\/[^?]*)?|settings\/(power|logs))\?/.test(value),
+			{
+				message:
+					"a box belongs to /activity, /disk, /settings/power or /settings/logs",
+			},
 		)
 		.nullable(),
 	/**

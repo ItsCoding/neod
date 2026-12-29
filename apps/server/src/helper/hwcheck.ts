@@ -20,9 +20,10 @@ import {
 	SMART_TEXT_MAX_BYTES,
 	type SmartReadResult,
 } from "@neo/shared";
-import { APT_UNIT_FILES, parseShow } from "./apt.js";
+import { parseShow } from "./apt.js";
 import { FIXED, LIMITS, type RunChild, runChild } from "./limits.js";
 import type { Handlers, OpsModule } from "./ops.js";
+import { createRunGuard, type RunGuard } from "./run-guard.js";
 
 // The hardware check (second box, phase 2). neo-helper cannot read a drive or test memory itself (no raw device access, no
 // memory, a read-only file system), so, like the apt operations, it starts ONE fixed systemd unit that the installer put in
@@ -32,8 +33,6 @@ import type { Handlers, OpsModule } from "./ops.js";
 // every line again. One check per box at a time; none while neod updates, an apt run runs or another check runs.
 
 export const HWCHECK_UNIT = "neo-hwcheck.service";
-/** The transient unit neo's own update runs in (helper/neo-update.ts). */
-const NEO_UPDATE_UNIT = "neo-update.service";
 const REQUEST_FILE = "request";
 const STATUS_FILE = "status";
 const REPORT_FILE = "report";
@@ -62,6 +61,7 @@ export interface HwcheckDeps {
 	smartWaitMs?: number;
 	/** How often `smart.read` looks at the unit's status (default 500 ms). */
 	pollMs?: number;
+	guard?: RunGuard;
 }
 
 export const defaultHwcheckDeps = (): HwcheckDeps => ({
@@ -106,6 +106,8 @@ export function createHwcheckModule(deps: HwcheckDeps): OpsModule & {
 		deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 	const smartWaitMs = deps.smartWaitMs ?? 80_000;
 	const pollMs = deps.pollMs ?? 500;
+	const guard =
+		deps.guard ?? createRunGuard({ run, systemctl: systemctlBin, sleep });
 
 	const systemctl = (args: string[]) =>
 		run({
@@ -145,18 +147,7 @@ export function createHwcheckModule(deps: HwcheckDeps): OpsModule & {
 
 	/** A check does not start while neod is updated or an apt run is under way (both want the package system and the disk). */
 	async function refuseWhileBusy(): Promise<void> {
-		const units = [NEO_UPDATE_UNIT, ...Object.values(APT_UNIT_FILES)];
-		const blocks = await show(units);
-		for (const unit of units) {
-			const block = blocks[unit];
-			if (block?.LoadState === "loaded" && isActive(block.ActiveState))
-				throw new NeoError(
-					"CONFLICT",
-					unit === NEO_UPDATE_UNIT
-						? "neod is being updated; wait until that is finished"
-						: "An update run is in progress; wait until it is finished",
-				);
-		}
+		await guard.refuse("host");
 		if (await running())
 			throw new NeoError("CONFLICT", "A hardware check is already running");
 	}

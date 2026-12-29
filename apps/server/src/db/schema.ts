@@ -152,7 +152,11 @@ export const audit = sqliteTable(
 		box: text("box"),
 	},
 	// The last row of one action (`passkeys.list` reads the last `passkey.code-off`) without scanning the table.
-	(table) => [index("audit_action_ts_idx").on(table.action, table.ts)],
+	(table) => [
+		index("audit_action_ts_idx").on(table.action, table.ts),
+		// Settings > Logs, and the removal of old rows
+		index("audit_ts_idx").on(table.ts),
+	],
 );
 
 export const setting = sqliteTable("setting", {

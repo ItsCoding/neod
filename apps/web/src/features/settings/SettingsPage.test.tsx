@@ -255,8 +255,6 @@ describe("SettingsPage in a native app", () => {
 			"/settings/account",
 			"/settings/firewall",
 			"/settings/sharing",
-			"/settings/power",
-			"/settings/logs",
 		]);
 	});
 

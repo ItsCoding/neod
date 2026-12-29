@@ -14,6 +14,7 @@ import {
 	BoxLoginUser,
 	type DiskCounters,
 	NeoError,
+	type OpsFacts,
 } from "@neo/shared";
 import {
 	type ActivityOpsDeps,
@@ -167,6 +168,8 @@ export interface AgentDeps {
 	activity?: ActivityOpsDeps;
 	/** The counters of this box's drives and cgroups (`disk.counters`). */
 	diskCounters?: () => Promise<DiskCounters>;
+	/** The units and the start of this box (`ops.facts`). */
+	opsFacts?: () => Promise<OpsFacts>;
 }
 
 /** The events of several sources on one control session. */
@@ -243,6 +246,14 @@ export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
 						"Disk counters cannot be read here",
 					);
 				return await deps.diskCounters();
+			},
+			"ops.facts": async () => {
+				if (!deps.opsFacts)
+					throw new NeoError(
+						"UNAVAILABLE",
+						"The services of this box cannot be read here",
+					);
+				return await deps.opsFacts();
 			},
 			"box.ping": async () => ({ t: deps.now() }),
 			"box.info": () => deps.info(),

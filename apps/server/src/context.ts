@@ -171,6 +171,8 @@ export interface AppServices {
 	jobs: JobService;
 	/** What a restart of neod would cut off, and whether new work is held back for one. Always present in the app. */
 	restart?: RestartGate;
+	/** Restart and switch-off of this server and the boxes, and their services. Always present in the app; tests may leave it out. */
+	ops?: import("./hostops/wire.js").HostOps;
 	/** What is open and follows the access policy (`access/follow.ts`). Always present in the app; tests may leave it out. */
 	follow?: Follow;
 	/** The network access policy at run time: the network classifier. Always present in the app; tests may leave it out. */
