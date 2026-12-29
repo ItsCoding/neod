@@ -1853,6 +1853,91 @@ describe("taking a disk out of use", () => {
 		await again;
 	});
 
+	describe("Use again and a stop at one time", () => {
+		const BUSY =
+			"The disk Archive is being taken out of use. Wait until that is done, then try again";
+		/** Holds the first call of `op` until it is released; the helper has done nothing by then. */
+		const holding = async (op: string) => {
+			let release = () => {};
+			let wait: Promise<void> | null = null;
+			const s: Setup = setup({
+				call: (asked, args) => {
+					if (asked !== op || !wait) return undefined;
+					const held = wait;
+					wait = null;
+					return held.then(() => s.mock.call(asked as never, args as never));
+				},
+			});
+			await done(s, await erase(s, STICK, "Archive"));
+			const drive = await driveOf(s, STICK);
+			const eject = () =>
+				s.disks.eject({
+					slot: "disk1",
+					driveId: STICK,
+					expect: driveLayoutDigest(drive),
+				});
+			return {
+				s,
+				eject,
+				hold: () => {
+					wait = new Promise<void>((r) => {
+						release = r;
+					});
+					s.calls.length = 0;
+				},
+				release: () => release(),
+				reached: () => vi.waitFor(() => expect(s.calls).toContain(op)),
+			};
+		};
+		const ejected = () => db.select().from(dataDisk).get()?.ejected;
+
+		test("while a disk is ejected it is not wanted again, and stays ejected", async () => {
+			const { s, eject, hold, release, reached } =
+				await holding("datadisk.eject");
+			hold();
+			const going = eject();
+			await reached();
+			await expect(s.disks.retry("disk1")).rejects.toThrow(BUSY);
+			expect(ejected()).toBe(true);
+			// nor by a second press that is refused, which must not end the wait of the first
+			await expect(s.disks.stop("disk1")).rejects.toThrow(BUSY);
+			await expect(s.disks.retry("disk1")).rejects.toThrow(BUSY);
+			release();
+			await going;
+			expect(ejected()).toBe(true);
+			expect(s.calls).not.toContain("datadisk.start");
+			await s.disks.refresh();
+			expect(await stateOf(s)).toBe("stopped");
+		});
+
+		test("an eject that begins while Use again looks at the disk is seen before anything is written", async () => {
+			const { s, eject, hold, release, reached } =
+				await holding("datadisk.status");
+			hold();
+			const again = s.disks.retry("disk1");
+			await reached();
+			const going = eject();
+			await vi.waitFor(() => expect(ejected()).toBe(true));
+			release();
+			await expect(again).rejects.toThrow(BUSY);
+			await going;
+			expect(ejected()).toBe(true);
+			expect(s.calls).not.toContain("datadisk.start");
+		});
+
+		test("an eject that begins while the disk is being connected has the last word", async () => {
+			const { s, eject, hold, release, reached } =
+				await holding("datadisk.start");
+			hold();
+			const again = s.disks.retry("disk1");
+			await reached();
+			await eject();
+			release();
+			await again.catch(() => {});
+			expect(ejected()).toBe(true);
+		});
+	});
+
 	test("a stop that did not work leaves the disk as it was", async () => {
 		const s = setup({
 			call: (op) =>
