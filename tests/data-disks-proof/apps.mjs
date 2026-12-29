@@ -681,7 +681,6 @@ systemctl restart neo; sync`);
 					);
 					vm.waitNeod();
 					waitDocker(vm);
-					const now = grows(vm, before, 240);
 					// neod waits up to five minutes for an app to come up
 					const from = Date.now();
 					// five tries of five minutes and one between them at the most
@@ -691,6 +690,9 @@ systemctl restart neo; sync`);
 						pause(3000);
 						v = view(vm);
 					}
+					const tookS = Math.round((Date.now() - from) / 1000);
+					// not before: until it is settled neod may stop the database to finish the switch
+					const now = grows(vm, before, 240);
 					const at = pgOnDisk(vm) ? "disk1" : "system";
 					group.note(
 						vm.sh(
@@ -700,9 +702,7 @@ systemctl restart neo; sync`);
 					group.note(
 						`${before} rows, now ${now}; at ${at}; blocked ${v.blocked}; old copies ${JSON.stringify(v.old)}`,
 					);
-					group.note(
-						`settled after ${Math.round((Date.now() - from) / 1000)} s`,
-					);
+					group.note(`settled ${tookS} s after neod answered`);
 					if (named) {
 						group.note(
 							`what Docker lost: ${vm.sh("journalctl -b -u docker --no-pager | grep -o 'RW layer for container [0-9a-f]*\\|RWLayer of container [0-9a-f]*' | sort -u || true") || "nothing"}`,
