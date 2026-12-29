@@ -7,7 +7,7 @@
 #   proof       one job per group of cases (tests/data-disks-proof/groups.txt), each on its own copy.
 #
 # It is started by hand only (about three hours of runner time for all groups):
-#   gh workflow run data-disks-proof.yml --ref <branch> [-f groups='apps docker'] [-f from=0.1.0-beta.12]
+#   gh workflow run data-disks-proof.yml --ref <branch> [-f groups='apps docker'] [-f from=0.1.0-beta.12] [-f published=0.1.0-beta.12]
 # No secrets: everything the guests use is a test value (a throwaway ssh key for localhost, a made-up owner password). A second start for the
 # same branch and the same groups ends the first.
 
@@ -24,7 +24,7 @@ on:
         description: "The published release the group update starts from"
         type: string
         default: "0.1.0-beta.12"
-      on:
+      published:
         description: "Run the groups on this published release (empty: on what is built from the branch)"
         type: string
         default: ""
@@ -32,7 +32,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: data-disks-proof-${{ github.ref }}-${{ inputs.groups }}-${{ inputs.on }}
+  group: data-disks-proof-${{ github.ref }}-${{ inputs.groups }}-${{ inputs.published }}
   cancel-in-progress: true
 
 env:
@@ -62,10 +62,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WANTED: ${{ inputs.groups }}
-          PUBLISHED: ${{ inputs.on }}
+          PUBLISHED: ${{ inputs.published }}
         run: |
           set -euo pipefail
-          [[ "$PUBLISHED" =~ ^([0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?)?$ ]] || { echo "::error::on: a version, like 0.1.0-beta.12"; exit 1; }
+          [[ "$PUBLISHED" =~ ^([0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?)?$ ]] || { echo "::error::published: a version, like 0.1.0-beta.12"; exit 1; }
           [[ "$WANTED" =~ ^[a-z\ -]*$ ]] || { echo "::error::groups: small letters, - and spaces only"; exit 1; }
           list="$(if [ -n "${WANTED// /}" ]; then tr -s ' ' '\n' <<<"$WANTED"; else grep -v '^#' tests/data-disks-proof/groups.txt; fi)"
           groups="$(jq -Rnc '[inputs | select(length > 0 and . != "dev-target" and . != "update")]' <<<"$list")"
@@ -96,7 +96,7 @@ jobs:
           NEO_DEV_TARGET_MIN_FREE_GB: "15"
           NEO_PREFLIGHT_WAIT_S: "120"
           GH_TOKEN: ${{ github.token }}
-          PUBLISHED: ${{ inputs.on }}
+          PUBLISHED: ${{ inputs.published }}
         run: |
           if [ -z "$PUBLISHED" ]; then bash install/release/build.sh; exit; fi
           mkdir -p dist-release
