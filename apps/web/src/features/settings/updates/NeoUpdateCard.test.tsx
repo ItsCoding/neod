@@ -604,6 +604,39 @@ describe("rolling back", () => {
 			},
 		});
 
+	it("things on a data disk that the older neod would not know: said, and not offered", async () => {
+		api.neoUpdate.get.query.mockResolvedValue(
+			rollbackState({
+				needsDatabaseCopy: true,
+				refused: "Move this back to the system disk first: the data of shop",
+			}),
+		);
+		mount();
+		expect(
+			await screen.findByText(/system disk first: the data of shop\./),
+		).toBeTruthy();
+		expect(
+			screen.getByRole<HTMLButtonElement>("button", {
+				name: `Roll back to ${OLD}…`,
+			}).disabled,
+		).toBe(true);
+	});
+
+	it("after an undone update it says what not to do", async () => {
+		api.neoUpdate.get.query.mockResolvedValue(
+			state({
+				last: run({ state: "rolled-back", finishedAt: 2 }),
+				careful: "Until neod is up to date again, do not deploy apps.",
+			}),
+		);
+		mount();
+		expect(
+			await screen.findByText(
+				"Do not deploy apps until neod is up to date again",
+			),
+		).toBeTruthy();
+	});
+
 	it("with the same migrations the database copy is optional and off", async () => {
 		api.neoUpdate.get.query.mockResolvedValue(rollbackState());
 		api.neoUpdate.rollback.mutate.mockResolvedValue(

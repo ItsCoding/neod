@@ -208,7 +208,9 @@ import {
 } from "./disk/data-disks/attention.js";
 import { dropAway, dropDiskUse, dropOnDisks } from "./disk/data-disks/drop.js";
 import { createBlockGate } from "./disk/data-disks/gate.js";
+import { leftBehind } from "./disk/data-disks/going-back.js";
 import type { DataDisks, DiskUser } from "./disk/data-disks/service.js";
+import { DataDiskStore } from "./disk/data-disks/store.js";
 import { promisedByDataMoves } from "./disk/data-move-rooms.js";
 import type { DockerStore } from "./disk/docker-store/service.js";
 import { createDockerStore } from "./disk/docker-store/wiring.js";
@@ -822,6 +824,27 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						jobs.list({ active: true, kind: "autoupdate.run" }).length > 0,
 					startBlocked: hwcheckBlocks,
 					restartBlocked: diskWork,
+					leftBehind: (dbCopy) =>
+						leftBehind(
+							{
+								db: deps.db,
+								machinesOn: async (slot) =>
+									(await machinePlaces?.keptOn(slot)) ?? [],
+								dockerPlace: async () =>
+									(await dockerStore?.place()) ?? "system",
+								moving: () => [
+									...(stackData?.moves.open().map((n) => n.stack) ?? []),
+									...jobs
+										.activeParams("stack.data-move")
+										.map((j) => (j.params as { stack: string }).stack),
+									...jobs
+										.activeParams("machine.disk-move")
+										.map((j) => (j.params as { name: string }).name),
+								],
+							},
+							dbCopy,
+						),
+					hasDataDisks: () => new DataDiskStore(deps.db).list().length > 0,
 					onError: (what, error) => failed(what)(error),
 				})
 			: undefined);
