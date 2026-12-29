@@ -76,6 +76,7 @@ beforeEach(() => {
 		depsOf: async (row) => gates.depsOf(await pathsOf(row)),
 		nextDepsOf: async (row) => gates.depsOf(await pathsOf(row)),
 		refused: (row, bad) => watch.refused(row.id, bad),
+		wanted: (row) => wanted.mark(row.id),
 		stopped: (row) => wanted.clear(row.id),
 		waiting: (row) => watch.waitingFor(row.id),
 	});
@@ -177,6 +178,30 @@ describe("a stack with a NAS folder", () => {
 		);
 	});
 
+	test("an app that a move of its data left waiting for its disk starts when the disk is there", async () => {
+		await deployed();
+		await over(
+			(
+				await h.service.action({
+					name: "media" as never,
+					action: "stop",
+					opId: opId(),
+				})
+			).jobId,
+		);
+		await watch.tick();
+		expect(await stateOf("media")).not.toBe("running");
+		const row = h.service.store.byName("media");
+		if (!row) throw new Error("no stack");
+		h.service.waitsForStorage(row);
+		await watch.tick();
+		await waitFor(
+			() => !h.service.busyByName().has("media"),
+			"the stack to be idle",
+		);
+		expect(await stateOf("media")).toBe("running");
+	});
+
 	test("a stack the owner stopped with stop is forgotten and not started when the share comes back", async () => {
 		await deployed();
 		await watch.tick();
@@ -260,6 +285,7 @@ describe("a stack with a folder on a data disk", () => {
 			depsOf: async () => gates.depsOf([]),
 			nextDepsOf: async () => gates.depsOf([]),
 			refused: (row, bad) => watch.refused(row.id, bad),
+			wanted: (row) => wanted.mark(row.id),
 			stopped: (row) => wanted.clear(row.id),
 			waiting: (row) => watch.waitingFor(row.id),
 		});

@@ -7,6 +7,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Checkbox, Field, Select } from "@/components/ui/fields";
 import { useJobRefusal } from "@/features/access/FullAccessOnly";
 import { MoveFailed, MoveProgress } from "@/features/disk/MoveJob";
+import { UNUSED } from "@/features/docker/data/queries";
 import { formatSize } from "@/features/docker/format";
 import { refreshVolumes, stackDetailKey } from "@/features/docker/queries";
 import { messageOf } from "@/features/docker/useStacks";
@@ -162,7 +163,7 @@ export function MoveDataDialog({
 						{view.running && items.length > 0 ? (
 							<Checkbox
 								label={`Stop ${name} for this`}
-								desc="It is off while its data is copied and checked, and is started again afterwards. When something fails it goes on from the old place."
+								desc="It is off while its data is copied and checked, and is started again afterwards. When the move fails it goes on from the old place, unless it may already have written to the new one."
 								checked={stop}
 								onChange={(event) => setStop(event.target.checked)}
 							/>
@@ -188,6 +189,7 @@ export function MoveDataDialog({
 															? `is on ${placeText(i.place, places)} already`
 															: `on ${placeText(i.place, places)}`,
 														i.bytes === null ? null : formatSize(i.bytes),
+														i.uses.length === 0 ? UNUSED : null,
 													]
 														.filter(Boolean)
 														.join(" · ")}

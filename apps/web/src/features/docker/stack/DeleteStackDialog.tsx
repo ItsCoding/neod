@@ -5,6 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Checkbox } from "@/components/ui/fields";
 import { useToast } from "@/components/ui/toast";
+import { useStackData } from "@/features/docker/data/queries";
+import { formatSize } from "@/features/docker/format";
 import {
 	isJobFailure,
 	JobErrorText,
@@ -47,6 +49,7 @@ export function DeleteStackDialog({
 }) {
 	const queryClient = useQueryClient();
 	const toast = useToast();
+	const old = useStackData(name, open && !far).data?.old ?? [];
 	const folderIsNeos = source !== "directory" || ownFolder === true;
 	const label = far ? `${name} on ${far.name}` : name;
 	// nothing can be done on a removed computer: its containers and volumes stay where they are
@@ -165,6 +168,35 @@ export function DeleteStackDialog({
 						onChange={(e) => setRemoveVolumes(e.target.checked)}
 					/>
 				)}
+				{old.length > 0 ? (
+					<div>
+						<p className="help">
+							{removeVolumes
+								? "Its old copies are deleted too. One that something else uses is kept, and stays on the list of volumes:"
+								: removeProjectDir && folderIsNeos
+									? "Its old copies are kept, except those in the project folder. You find them on the list of volumes:"
+									: "Its old copies are kept. You find them on the list of volumes:"}
+						</p>
+						<ul className="data-fixed">
+							{old.map((copy) => (
+								<li key={copy.id}>
+									<span className="mono">{copy.name}</span>
+									<span className="dim">
+										{[
+											`on ${copy.placeName}`,
+											copy.bytes === null ? null : formatSize(copy.bytes),
+											copy.gone
+												? "neod does not know this disk any more, so it stays there"
+												: null,
+										]
+											.filter(Boolean)
+											.join(" · ")}
+									</span>
+								</li>
+							))}
+						</ul>
+					</div>
+				) : null}
 				{gone ? null : folderIsNeos ? (
 					<Checkbox
 						name="delete-dir"

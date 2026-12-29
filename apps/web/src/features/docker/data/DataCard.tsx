@@ -10,7 +10,11 @@ import {
 	useCopyDeletion,
 } from "@/features/docker/data/DeleteCopyDialog";
 import { MoveDataDialog } from "@/features/docker/data/MoveDataDialog";
-import { MOVE_HASH, useStackData } from "@/features/docker/data/queries";
+import {
+	MOVE_HASH,
+	UNUSED,
+	useStackData,
+} from "@/features/docker/data/queries";
 import { formatSize, formatWhen } from "@/features/docker/format";
 import { hasChoice, placeText } from "@/features/machines/places";
 import { useHostInfo } from "@/lib/host";
@@ -40,6 +44,7 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 	const view = data.data;
 	if (!view || (!hasChoice(view.places) && view.old.length === 0)) return null;
 	const { items, places, old } = view;
+	const unused = items.filter((i) => i.uses.length === 0);
 	const on = [...new Set(items.map((i) => i.place))];
 	const where =
 		items.length === 0
@@ -72,6 +77,23 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 						</div>
 					) : null}
 				</div>
+				{unused.map((i) => (
+					<div className="lrow" key={i.id}>
+						<Tile icon="archive" />
+						<div className="name-2">
+							<b>{i.name}</b>
+							<span>
+								{[
+									placeText(i.place, places),
+									i.bytes === null ? null : formatSize(i.bytes),
+									UNUSED,
+								]
+									.filter(Boolean)
+									.join(" · ")}
+							</span>
+						</div>
+					</div>
+				))}
 				{old.map((copy) => (
 					<div className="lrow data-old" key={copy.id}>
 						<Tile icon="archive" />
@@ -82,7 +104,9 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 							</b>
 							<span>
 								{[
-									placeText(copy.place, places),
+									copy.gone
+										? `on a disk neod does not know any more (${copy.placeName})`
+										: placeText(copy.place, places),
 									copy.bytes === null ? null : formatSize(copy.bytes),
 									`${copy.why === "tried" ? "the app went back" : "moved"} ${formatWhen(copy.at, Date.now(), timeZone)}`,
 								]
@@ -95,16 +119,22 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 						) : (
 							<Button
 								size="sm"
-								variant="danger"
+								variant={copy.gone ? "secondary" : "danger"}
 								disabledReason={
 									job ? "Another copy is being deleted" : undefined
 								}
-								aria-label={`Delete the ${copy.why === "tried" ? "unused" : "old"} copy of ${copy.name}`}
+								aria-label={
+									copy.gone
+										? `Take the copy of ${copy.name} off the list`
+										: `Delete the ${copy.why === "tried" ? "unused" : "old"} copy of ${copy.name}`
+								}
 								onClick={() => setDeleting({ ...copy, stack: stack.name })}
 							>
-								{copy.why === "tried"
-									? "Delete the unused copy"
-									: "Delete the old copy"}
+								{copy.gone
+									? "Take off the list"
+									: copy.why === "tried"
+										? "Delete the unused copy"
+										: "Delete the old copy"}
 							</Button>
 						)}
 					</div>

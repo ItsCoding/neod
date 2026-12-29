@@ -1,4 +1,4 @@
-import { createMockDocker, type RunOnceSpec } from "@neo/host";
+import { createMockDocker, type RunOnceSpec, runOnceArgv } from "@neo/host";
 import { beforeEach, describe, expect, test } from "vitest";
 import { COPY_REFUSED, DataCopier } from "./copier.js";
 
@@ -31,6 +31,23 @@ beforeEach(() => {
 });
 
 describe("the container", () => {
+	test("as Docker is really asked: what is mounted below a folder is not in it", async () => {
+		await copier().copy(
+			to,
+			{ ...to, source: "/srv/disks/disk2/x" },
+			{
+				jobId: "abc123def456",
+			},
+		);
+		const mounts = runOnceArgv(calls[0] as RunOnceSpec).argv.filter((a) =>
+			a.startsWith("type="),
+		);
+		expect(mounts).toEqual([
+			"type=bind,source=/srv/disks/disk1/x,target=/from,readonly,bind-recursive=disabled",
+			"type=bind,source=/srv/disks/disk2/x,target=/to,bind-recursive=disabled",
+		]);
+	});
+
 	test("has no network, sees the two places alone and may write only the new one", async () => {
 		expect(await copier().copy(from, to, { jobId: "abc123def456" })).toEqual({
 			files: 3,

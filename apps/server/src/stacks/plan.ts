@@ -717,6 +717,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 						at,
 						ownsProjectDir(row, deps.roots.projects),
 						neoMounts,
+						new StackDataStore(deps.db).placedItems(row.id),
 					),
 					now: deps.clock(),
 					log,

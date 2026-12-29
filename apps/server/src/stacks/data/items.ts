@@ -42,9 +42,16 @@ export interface DataPiece {
 export interface DataOf {
 	pieces: DataPiece[];
 	fixed: StackDataFixed[];
+	/** Every folder and file of the host a container gets, by its whole path. */
+	binds: string[];
+	/** The files and folders the compose file itself reads. */
+	reads: string[];
+	/** Every volume it names, by Docker's name; `key` is the name in the file. */
+	volumes: { key: string; volume: string }[];
 }
 
-export type FolderLook = "folder" | "file" | "link" | "missing";
+/** `closed`: neod may not look there, which says nothing about what is in it. */
+export type FolderLook = "folder" | "file" | "link" | "missing" | "closed";
 
 export interface DataSource {
 	/** The stack's own folder, when it is neod's to keep; null: the owner keeps it (a folder of theirs, or a git checkout). */
@@ -54,6 +61,8 @@ export interface DataSource {
 	git: boolean;
 	/** The folders and volumes added in the panel. */
 	mounts: readonly NeoMount[];
+	/** What neod has put elsewhere: how the folder it came from looks now does not matter. */
+	placed?: ReadonlySet<StackDataId>;
 	look?: (path: string) => FolderLook;
 }
 
@@ -64,8 +73,10 @@ export function lookAtFolder(path: string): FolderLook {
 	if (realPath(path) !== path) return "link";
 	try {
 		return lstatSync(path).isDirectory() ? "folder" : "file";
-	} catch {
-		return "missing";
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT"
+			? "missing"
+			: "closed";
 	}
 }
 
@@ -99,6 +110,8 @@ export const WHY = {
 	whole: "It is the app's own folder, with its compose file and settings.",
 	file: "It is a single file, not a folder.",
 	link: "It is a link, or lies behind one.",
+	closed:
+		"neod may not look into the folder it lies in, so it cannot tell what is there.",
 	mountOptions: "The compose file mounts it with options of its own.",
 	nested: "Another folder of this app lies inside it, or it lies inside one.",
 	read: "The compose file itself reads files from it.",
@@ -168,12 +181,16 @@ export function dataOf(model: ComposeModel, from: DataSource): DataOf {
 			}
 		}
 	}
+	const added: string[] = [];
 	for (const m of from.mounts) {
 		const use = { service: m.service, target: m.target, readOnly: m.readOnly };
 		if (m.kind === "volume")
 			volumes.set(m.source, [...(volumes.get(m.source) ?? []), use]);
 		else if (m.kind === "nfs-volume") stay("volume", m.source, WHY.share);
-		else outside(m.source);
+		else {
+			added.push(normalize(m.source));
+			outside(m.source);
+		}
 	}
 
 	const pieces: DataPiece[] = [];
@@ -228,7 +245,10 @@ export function dataOf(model: ComposeModel, from: DataSource): DataOf {
 		const key = relative(own, source);
 		const meets = (other: string) =>
 			other !== source && (isInside(source, other) || isInside(other, source));
-		const at = source === own ? "folder" : look(source);
+		const at =
+			source === own || from.placed?.has(stackDataId("folder", key))
+				? "folder"
+				: look(source);
 		const reason =
 			source === own
 				? WHY.whole
@@ -236,15 +256,17 @@ export function dataOf(model: ComposeModel, from: DataSource): DataOf {
 					? WHY.file
 					: at === "link"
 						? WHY.link
-						: !plain
-							? WHY.mountOptions
-							: [...folders.keys()].some((o) => o !== own && meets(o))
-								? WHY.nested
-								: read.some((p) => p === source || isInside(source, p))
-									? WHY.read
-									: /[\0\n\r]/.test(key) || key.length > 300
-										? WHY.name
-										: null;
+						: at === "closed"
+							? WHY.closed
+							: !plain
+								? WHY.mountOptions
+								: [...folders.keys()].some(meets)
+									? WHY.nested
+									: read.some((p) => p === source || isInside(source, p))
+										? WHY.read
+										: /[\0\n\r]/.test(key) || key.length > 300
+											? WHY.name
+											: null;
 		if (reason) stay("folder", key === "" ? "." : `./${key}`, reason);
 		else
 			pieces.push({
@@ -264,6 +286,11 @@ export function dataOf(model: ComposeModel, from: DataSource): DataOf {
 	return {
 		pieces: pieces.filter((p) => !clash.has(p.id)),
 		fixed: [...fixed.values()],
+		binds: [...folders.keys(), ...added],
+		reads: read,
+		volumes: [...new Set([...volumes.keys(), ...Object.keys(declared)])].map(
+			(key) => ({ key, volume: nameOf(key) }),
+		),
 	};
 }
 
@@ -273,6 +300,7 @@ export function dataSourceOf(
 	layout: { projectDir: string; composeDir: string },
 	ownsFolder: boolean,
 	mounts: readonly NeoMount[],
+	placed: ReadonlySet<StackDataId>,
 ): DataSource {
 	const git = row.source.kind === "git";
 	return {
@@ -283,5 +311,6 @@ export function dataSourceOf(
 		baseDir: layout.composeDir,
 		git,
 		mounts,
+		placed,
 	};
 }

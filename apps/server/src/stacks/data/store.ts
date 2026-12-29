@@ -159,6 +159,13 @@ export class StackDataStore {
 		);
 	}
 
+	/** What of an app neod has put somewhere itself. */
+	placedItems(stackId: string): Set<StackDataId> {
+		return new Set(
+			this.rows(stackId).flatMap((r) => (r.volume !== null ? [r.item] : [])),
+		);
+	}
+
 	/** The apps with data on the disk at `slot`, on or off, by the name the owner knows. */
 	appsOn(slot: DataSlot): string[] {
 		return this.db

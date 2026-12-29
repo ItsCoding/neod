@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
 	type ComposeModel,
 	type ComposeProject,
@@ -99,6 +99,7 @@ import {
 	REMOVED_BOX,
 	type StackBoxes,
 } from "./boxes.js";
+import { busyText } from "./busy.js";
 import {
 	readTextOrNull,
 	sha256Hex,
@@ -219,6 +220,8 @@ export interface NasHooks {
 	): Promise<StackStorageDep[]>;
 	/** A start or deploy was refused: the owner wants the stack running, it waits for the storage. */
 	refused(row: StackRow, bad: NotReady): void;
+	/** It is to run as soon as its storage is there. */
+	wanted(row: StackRow): void;
 	/** The owner stopped the stack: forget that it wants it running. */
 	stopped(row: StackRow): void;
 	/** Wanted, not running, and a dependency is not ready: the kind of storage it waits for, or null. */
@@ -895,6 +898,11 @@ export class StackService {
 		return ownsProjectDir(row, this.roots.projects);
 	}
 
+	/** The project folder neo gives a stack of this name. */
+	ownDirOf(name: string): string {
+		return resolve(this.roots.projects, name);
+	}
+
 	// ---- views ----
 
 	/** Active jobs of the stack kinds, by stack name. */
@@ -945,7 +953,7 @@ export class StackService {
 	}
 
 	/** The moves of apps' data that are not settled (`data/move.ts`): the app is busy until they are. */
-	openMoves?: () => { stack: string; since: number }[];
+	openMoves?: () => { stack: string; since: number; held: boolean }[];
 
 	private async containersByProject(): Promise<Map<string, ContainerRecord[]>> {
 		const out = new Map<string, ContainerRecord[]>();
@@ -2422,11 +2430,10 @@ export class StackService {
 				if (input.confirm !== row.name)
 					throw new NeoError("INVALID", "Type the stack's name to confirm");
 				const active = this.busyByName().get(row.name);
-				if (active)
-					throw new NeoError(
-						"CONFLICT",
-						`The stack is busy (${active.op}); wait for it to finish`,
-					);
+				// a move of its data that nothing works on is over with the app: it must not keep the app for ever
+				const settling = this.openMoves?.().find((m) => m.stack === row.name);
+				if (active && (active.jobId !== null || settling?.held !== false))
+					throw new NeoError("CONFLICT", busyText(active.op));
 				const l = this.layoutOf(row);
 				const job = await this.opts.jobs.start("stack.delete", {
 					...(box ? { box: { id: box.id, name: box.name } } : {}),
@@ -2494,6 +2501,11 @@ export class StackService {
 		set: (stackId: string, place: StackDataPlace) => void;
 		of: (stackId: string) => StackDataPlace;
 	};
+
+	/** An app is to run and waits for storage (`nas-watch.ts`): it is started when that is there. */
+	waitsForStorage(row: StackRow): void {
+		this.nas?.wanted(row);
+	}
 
 	/** Before the rows of a deleted stack go: its data that neod placed is written down as kept, or deleted (`data/service.ts`). */
 	dataOfDeleted?: (
@@ -2874,11 +2886,7 @@ export class StackService {
 				if (row.source.kind !== "git")
 					throw new NeoError("INVALID", `${row.name} is not a git stack`);
 				const active = this.busyByName().get(row.name);
-				if (active)
-					throw new NeoError(
-						"CONFLICT",
-						`The stack is busy (${active.op}); wait for it to finish`,
-					);
+				if (active) throw new NeoError("CONFLICT", busyText(active.op));
 				// A directory stack runs Compose in the folder of its compose file. A git stack runs it in the root of the
 				// checkout whatever its compose path: only a file at the root keeps the project directory (and with it every
 				// relative path of the running containers) as it is.

@@ -15,6 +15,9 @@ export const dataKey = (name: string) =>
 const placesKey = ["docker", "data-places"] as const;
 export const copiesKey = ["docker", "volumes", "data-copies"] as const;
 
+/** Said of data neod has placed and the compose file no longer names. */
+export const UNUSED = "the compose file does not use it now";
+
 /** Where the data of an app lies, what stays and why, and its old copies. */
 export const useStackData = (name: string, on = true) =>
 	useQuery({

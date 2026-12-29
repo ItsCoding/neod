@@ -159,12 +159,14 @@ export function VolumesPage() {
 	const copyOf = (v: DockerVolume): OldCopy | null => {
 		const { data } = v;
 		if (!data?.copy) return null;
+		const listed = copies.find((c) => c.id === data.copy);
 		return {
 			id: data.copy,
 			stack: data.stack,
 			name: data.name,
 			placeName: data.placeName,
-			bytes: copies.find((c) => c.id === data.copy)?.bytes ?? null,
+			bytes: listed?.bytes ?? null,
+			gone: listed?.gone ?? false,
 			why: data.state === "used" ? "moved" : data.state,
 		};
 	};
@@ -654,13 +656,13 @@ export function VolumesPage() {
 								</div>
 								<Button
 									size="sm"
-									variant="danger"
+									variant={c.gone ? "secondary" : "danger"}
 									disabledReason={
 										copyJob ? "Another copy is being deleted" : undefined
 									}
 									onClick={() => setOldCopy(c)}
 								>
-									Delete the old copy
+									{c.gone ? "Take off the list" : "Delete the old copy"}
 								</Button>
 							</div>
 						))}

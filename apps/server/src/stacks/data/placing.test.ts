@@ -130,6 +130,83 @@ describe("later deploys", () => {
 	});
 });
 
+describe("a compose file that leads back to where the data was", () => {
+	const web = (volumes: string) =>
+		APP_COMPOSE.replace("      - ./files:/srv/files\n", volumes);
+	const refused = async (text: string, why: RegExp) => {
+		await save(text);
+		// the owner has allowed what else the file asks for
+		await expect(rig.deploy(undefined, true)).rejects.toThrow(why);
+	};
+	const moved = async () => {
+		rig = await dataRig();
+		mkdirSync(join(layout().projectDir, "files"), { recursive: true });
+		writeFileSync(join(layout().projectDir, "files", "a.env"), "A=1");
+		fill(rig, {
+			[`${APP}_data`]: "rows",
+			[join(layout().projectDir, "files")]: "pictures",
+		});
+		expect((await rig.move())?.state).toBe("succeeded");
+	};
+
+	test.each([
+		["a folder in it", "      - ./files/2024:/srv/files\n"],
+		["a file in it", "      - ./files/a.env:/a.env\n"],
+		["the app's whole folder", "      - .:/app\n      - ./files:/srv/files\n"],
+	])("%s is refused, and the app goes on", async (what, volumes) => {
+		await moved();
+		const before = await rig.mountOf("web", "/srv/files");
+		await refused(
+			web(volumes),
+			// with ./files named beside it, that is what the file gave another place
+			what === "the app's whole folder"
+				? /The data of \.\/files lies on Disk 1/
+				: /the data of \.\/files was moved away/,
+		);
+		expect(await rig.mountOf("web", "/srv/files")).toBe(before);
+	});
+
+	test("an environment file in it is refused", async () => {
+		await moved();
+		await refused(
+			APP_COMPOSE.replace(
+				"    image: nginx:1.27\n",
+				"    image: nginx:1.27\n    env_file: ./files/a.env\n",
+			),
+			/The data of \.\/files lies on Disk 1/,
+		);
+	});
+
+	test("the app's whole folder alone, and an old volume in the place of the new one", async () => {
+		await moved();
+		await refused(
+			web("      - .:/app\n"),
+			/uses the app's whole folder, and the data of \.\/files was moved away/,
+		);
+		await refused(
+			APP_COMPOSE.replaceAll("- data:", "- again:").replace(
+				"  data: {}\n",
+				`  again:\n    external: true\n    name: ${APP}_data\n`,
+			),
+			/is an old copy of data/,
+		);
+	});
+
+	test("the old volume under another name beside it is refused", async () => {
+		await moved();
+		await refused(
+			APP_COMPOSE.replace(
+				"  data: {}\n",
+				`  data: {}\n  again:\n    external: true\n    name: ${APP}_data\n`,
+			).replace(
+				"    image: busybox:1.36\n",
+				"    image: busybox:1.36\n    volumes:\n      - again:/again\n",
+			),
+			/The data of data lies on Disk 1|is an old copy of data/,
+		);
+	});
+});
+
 describe("what a deploy waits for", () => {
 	test("the disks of the data the file still names, and the one new data goes to", async () => {
 		rig = await dataRig({ place: "disk1" });
@@ -138,10 +215,16 @@ describe("what a deploy waits for", () => {
 		expect(dataPathsFor(store, id, APP_COMPOSE).sort()).toEqual(
 			[at(DATA), at(FILES), "/srv/disks/disk1/neod/apps"].sort(),
 		);
+		// a name in the text may be made of variables or come from another file: every place the app has counts
+		for (const text of [
+			"services:\n  web:\n    image: x\n",
+			`services:\n  web:\n    image: x\n    volumes: ["\${WHERE}:/x"]\n`,
+		])
+			expect(dataPathsFor(store, id, text)).toEqual(
+				expect.arrayContaining([at(DATA), at(FILES)]),
+			);
 		// an app without any data waits for no disk
-		expect(
-			dataPathsFor(store, id, "services:\n  web:\n    image: x\n"),
-		).toEqual([]);
+		for (const row of store.rows(id)) store.drop(id, row.item);
 		store.setPlace(id, "system");
 		expect(
 			dataPathsFor(store, id, "services: {}\nvolumes:\n  other: {}\n"),

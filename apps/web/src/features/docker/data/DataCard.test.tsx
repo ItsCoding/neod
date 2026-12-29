@@ -98,6 +98,7 @@ const OLD: StackDataView["old"][number] = {
 	bytes: 40 * GB,
 	at: 1_800_000_000_000,
 	why: "moved",
+	gone: false,
 };
 const job = (over: Partial<JobView> = {}): JobView => ({
 	id: JOB,
@@ -324,4 +325,42 @@ describe("Move data", () => {
 			await within(dialog).findByText("New data of shop goes to Films."),
 		).toBeTruthy();
 	});
+});
+
+describe("a copy on a disk neod does not know any more", () => {
+	it("is only taken off the list, without a job", async () => {
+		mocks.deleteCopy.mockResolvedValue({ jobId: null });
+		mocks.get.mockResolvedValue(
+			view({
+				old: [{ ...OLD, place: "disk1", placeName: "Films", gone: true }],
+			}),
+		);
+		const user = userEvent.setup();
+		show();
+		expect(
+			await screen.findByText(/on a disk neod does not know/),
+		).toBeTruthy();
+		await user.click(
+			screen.getByRole("button", { name: "Take the copy of db off the list" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain("What is on that disk stays there");
+		await user.click(
+			within(dialog).getByRole("button", { name: "Take off the list" }),
+		);
+		expect(mocks.deleteCopy).toHaveBeenCalledWith({ id: OLD.id });
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(screen.queryByText("Deleting…")).toBeNull();
+	});
+});
+
+it("data the compose file does not name now is shown with that", async () => {
+	mocks.get.mockResolvedValue(
+		view({ items: [DATA, { ...FILES, place: "disk1", uses: [] }] }),
+	);
+	show();
+	expect(
+		await screen.findByText(/the compose file does not use it now/),
+	).toBeTruthy();
+	expect(screen.getByText("./files")).toBeTruthy();
 });

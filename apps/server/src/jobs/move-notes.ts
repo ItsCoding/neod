@@ -26,6 +26,17 @@ export class MoveNotes<T extends { jobId: string }> {
 		});
 	}
 
+	/** The ones that cannot be read: another version of neod wrote them, and what they are about is not over. */
+	unreadable(): Record<string, unknown>[] {
+		return this.raw().flatMap((value) =>
+			typeof value === "object" &&
+			value !== null &&
+			!this.shape.safeParse(value).success
+				? [value as Record<string, unknown>]
+				: [],
+		);
+	}
+
 	put(note: T): void {
 		this.write([...this.others(note.jobId), this.shape.parse(note)]);
 	}
