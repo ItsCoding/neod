@@ -530,7 +530,7 @@ function cuts(group, kill, sort = "") {
 	// Compose has removed the old container, and the new one still has the name of the time between (F7)
 	const names = (to) =>
 		["db", "writer"].flatMap((service) =>
-			[1, 2].map((n) => [
+			[1].map((n) => [
 				`the new ${service} has no name of its own yet (${n})`,
 				`${switched(to)} and container('[0-9a-f]{12}_pg-${service}-1') and not container('pg-${service}-1')`,
 				0,
