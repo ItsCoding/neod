@@ -14,6 +14,7 @@ const GROUPS = {
 	moved: ["./moved.mjs", "moved"],
 	docker: ["./docker.mjs", "docker"],
 	"docker-enc": ["./docker.mjs", "dockerEnc"],
+	"docker-more": ["./docker.mjs", "dockerMore"],
 	"docker-cut-away": ["./docker.mjs", "dockerCutAway"],
 	"docker-cut-home": ["./docker.mjs", "dockerCutHome"],
 	apps: ["./apps.mjs", "apps"],

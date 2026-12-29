@@ -529,3 +529,130 @@ function cuts(group, id, to, points) {
 }
 export const dockerCutAway = (group) => cuts(group, "D7", "disk1", AWAY);
 export const dockerCutHome = (group) => cuts(group, "D8", "system", HOME);
+
+const INSTALL = `cd /root/release/neo && bash install/install.sh --allow-tcg --no-tailscale --no-cloudflared --no-virtio-win --skip-bridge --skip-gateway --no-netflows --login-user user --yes`;
+
+/** D12, D15 and E18: a slow disk under Docker, the installer again with the disk away and there, and the uninstall. */
+export function dockerMore(group) {
+	const { vm, data } = machine(group, "docker-more", "encrypted", {
+		memory: 5120,
+	});
+	let before = "";
+	const without = () => {
+		vm.off();
+		vm.disks = vm.disks.filter((d) => d !== data);
+		boot(vm);
+		waitState(vm, "missing");
+	};
+	const back = () => {
+		vm.plug(data);
+		vm.dev("one");
+		pause(15_000);
+		if (listed(vm).state !== "ready")
+			vm.neod("mutate", "disk.data.retry", { slot: "disk1" });
+		waitState(vm, "ready");
+		waitDocker(vm);
+		samePicture(vm, before);
+	};
+	const install = (what) => {
+		const r = vm.try(`${INSTALL} >/root/again.log 2>&1 </dev/null`, {
+			timeoutS: 900,
+		});
+		group.note(
+			`the installer, ${what}: exit ${r.code}\n${vm.sh("grep -i 'docker\\|disk\\|warn' /root/again.log | tail -n 25")}`,
+		);
+		assert.equal(r.code, 0);
+		vm.waitNeod();
+	};
+
+	group.case("D12.0", "Docker's images on an encrypted data disk", () => {
+		boot(vm);
+		waitDocker(vm);
+		setUp(vm, "one", "Data one");
+		fixtures(vm);
+		before = picture(vm);
+		const job = move(vm, "disk1");
+		assert.equal(job.state, "succeeded", JSON.stringify(job));
+		samePicture(vm, before);
+	});
+	group.case(
+		"D15a",
+		"the installer again with the disk there",
+		() => {
+			install("disk there");
+			waitDocker(vm);
+			samePicture(vm, before);
+			assert.equal(store(vm).place, "disk1");
+		},
+		{ needs: ["D12.0"] },
+	);
+	group.case(
+		"D15b",
+		"the installer again with the disk away, then it comes back",
+		() => {
+			without();
+			install("disk away");
+			assert.equal(
+				vm.sh("ls -A /srv/disks/disk1; ls -A /var/lib/containerd"),
+				"",
+			);
+			back();
+		},
+		{ needs: ["D15a"] },
+	);
+	group.case(
+		"D12",
+		"a disk that hardly answers does not hold up ssh and neod longer than docs/disk.md says",
+		() => {
+			vm.off();
+			data.iops = 2;
+			vm.start();
+			const ssh = vm.waitSsh(600);
+			vm.waitNeod(400);
+			const at = (unit) =>
+				Number(
+					vm.sh(
+						`systemctl show ${unit} -p ActiveEnterTimestampMonotonic --value`,
+					),
+				) / 1e6;
+			group.note(
+				`ssh answers after ${ssh} s; after the kernel: ssh ${at("ssh.service")} s, neod ${at("neo.service")} s, basic.target ${at("basic.target")} s, local-fs.target ${at("local-fs.target")} s\n${JSON.stringify(listed(vm))}`,
+			);
+			group.note(
+				vm.sh(
+					"journalctl -b --no-pager -o short-monotonic -u srv-disks-disk1.mount -u neo-data-disk-open@disk1.service -u neo-docker-store -u docker.socket | tail -n 25; systemctl list-jobs --no-legend",
+				),
+			);
+			assert(at("neo.service") < 135, "neod within the times of the docs");
+			vm.cutPower();
+			delete data.iops;
+			boot(vm);
+			waitState(vm, "ready");
+			waitDocker(vm);
+			samePicture(vm, before);
+		},
+		{ needs: ["D15b"] },
+	);
+	group.case(
+		"E18",
+		"uninstall while Docker's images are on the encrypted disk: volume closed, keys and files stay",
+		() => {
+			const r = vm.try(
+				"cd /root/release/neo && bash install/uninstall.sh --purge-data --yes </dev/null 2>&1",
+				{ timeoutS: 600 },
+			);
+			group.note(`exit ${r.code}\n${r.out.slice(-3500)}`);
+			group.note(
+				vm.sh(
+					"ls /dev/mapper; ls -la /etc/neo/disk-keys; ls /srv/disks 2>&1; ls /etc/systemd/system | grep -i neo || true",
+				),
+			);
+			assert.equal(r.code, 0);
+			assert.equal(vm.sh("ls /dev/mapper | paste -sd' '"), "control neo-root");
+			const part = `/dev/${vm.dev("one")}1`;
+			vm.sh(`cryptsetup open --key-file /etc/neo/disk-keys/disk1.key ${part} byhand; mkdir -p /mnt/byhand; mount -o ro /dev/mapper/byhand /mnt/byhand
+ls /mnt/byhand/neod/docker/containerd | grep -q snapshotter; umount /mnt/byhand; cryptsetup close byhand`);
+		},
+		{ needs: ["D12"] },
+	);
+}
