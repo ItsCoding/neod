@@ -90,7 +90,7 @@ export function update(group) {
 docker inspect pg-db-1 --format 'container {{.Id}} {{.State.StartedAt}} {{json .Mounts}}'
 docker volume ls -q | sort | tr '\\n' ' '; echo
 find /srv/old-machines /mnt/disks /home/user /srv/mine -printf '%p %i %m %u:%g %y\\n' | sort
-sha256sum /etc/fstab /etc/exports /etc/network/interfaces /srv/mine/*
+sha256sum /etc/fstab /etc/exports /srv/mine/* $(find /etc/network /etc/netplan /etc/systemd/network -type f 2>/dev/null | sort)
 for d in $(lsblk -dno NAME | grep -v loop); do sfdisk -d /dev/$d 2>/dev/null | sha256sum; done
 virsh pool-list --all --name | sort | tr '\\n' ' '; echo; virsh net-list --all --name | sort | tr '\\n' ' '`);
 	let before = "";
