@@ -7,7 +7,13 @@ import { type DiskWork, MachinePlaces } from "./places.js";
 type Slot = "disk1" | "disk2";
 export type RigDisks = Record<
 	Slot,
-	{ state: DataDiskState; name: string; files: boolean }
+	{
+		state: DataDiskState;
+		name: string;
+		files: boolean;
+		/** What the last look found, when that was before the disk became what it is now. */
+		seen?: DataDiskState;
+	}
 >;
 
 export const rigDisks = (): RigDisks => ({
@@ -44,7 +50,12 @@ export function rigDataDisks(disks: RigDisks) {
 				);
 			return `/srv/disks/${slot}`;
 		},
-		seenNow: () => [row("disk1"), row("disk2")],
+		seenNow: () =>
+			(["disk1", "disk2"] as const).map((slot) => ({
+				...row(slot),
+				state: disks[slot].seen ?? disks[slot].state,
+			})),
+		lookAt: async (slot: string) => row(slot as Slot),
 		list: async () => ({
 			disks: (["disk1", "disk2"] as const).map((slot) => ({
 				...row(slot),
