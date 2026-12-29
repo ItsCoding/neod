@@ -311,7 +311,7 @@ mv /usr/bin/docker /usr/local/lib/proof-docker
 cat >/usr/bin/docker <<'PROOF'
 #!/bin/bash
 if [ "$1" = events ] && [ -e /run/proof-no-events ] && [[ " $* " == *" --until "* ]]; then
-	echo "asked" >>/run/proof-no-events
+	logger -t proof-docker asked # neod runs as a user that may not write to a file here
 	echo "no events" >&2
 	exit 1
 fi
@@ -403,7 +403,9 @@ PROOF`);
 					// the question neod asks (packages/host/src/real/docker.ts, containerEvents): it has to know the start by hand, also when the
 					// container is gone
 					if (answer === "gives no events") {
-						const asked = vm.sh("grep -c asked /run/proof-no-events || true");
+						const asked = vm.sh(
+							"journalctl -b -t proof-docker -o cat | grep -c asked || true",
+						);
 						group.note(`neod asked for events ${asked} times`);
 						assert.notEqual(asked, "0", "neod asked and got nothing");
 						vm.sh("rm /run/proof-no-events");
