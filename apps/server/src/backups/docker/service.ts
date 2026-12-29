@@ -2006,8 +2006,11 @@ export class DockerBackupService {
 			} else {
 				const into = input.target === "in-place" ? plan.into : name;
 				let volume = live.find((v) => v.name === into);
-				if (!volume && input.target === "in-place") {
-					// Docker has lost it: neod makes the right one, before a container for the restore gets an empty one from Docker
+				if (
+					input.target === "in-place" &&
+					(!volume || stackDataVolumeHash(into) !== null)
+				) {
+					// one Docker has lost is made by neod, before a container for the restore gets an empty one from Docker; a wrong one is refused
 					await this.d.data?.readyFor(row, into);
 					volume = (await this.d.volumes()).find((v) => v.name === into);
 				}

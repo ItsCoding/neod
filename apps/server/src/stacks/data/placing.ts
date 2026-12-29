@@ -187,6 +187,15 @@ export async function placeForDeploy(
 	let volumes: Set<string> | null = null;
 	for (const piece of found.pieces) {
 		const row = rows.find((r) => r.item === piece.id);
+		// an app made again starts from the volume the one before it left: that is its data now, in its backups, and no old copy
+		if (piece.volume !== null && (row?.volume ?? null) === null)
+			for (const old of d.store.olds())
+				if (old.stackId !== stack.id && old.volume === piece.volume) {
+					d.store.dropOld(old.id);
+					log(
+						`${pieceName(piece)} starts from the volume ${piece.volume}, which was on the list of old copies`,
+					);
+				}
 		if (row) {
 			const placed = asPlaced(piece, row);
 			if (placed) out.push(placed);
