@@ -512,13 +512,14 @@ export function ended(group) {
 		PG.replaceAll("restart: always", "restart: unless-stopped"),
 	);
 	let n = 0;
-	for (const [off, to] of [
+	for (const [off, to, killed] of [
 		[true, "system"],
 		[false, "disk1"],
+		[true, "system", true],
 	])
 		group.case(
 			`A19.${++n}`,
-			`power cut on the way to ${to} while the db is replaced, the app was ${off ? "off" : "on"}; the owner ends the open move while neod compares`,
+			`power cut on the way to ${to} while the db is replaced, the app was ${off ? "off" : "on"}; ${killed ? "the comparison is killed once" : "the owner ends the open move while neod compares"}`,
 			() => {
 				const { vm } = ctx;
 				vm.back(to === "disk1" ? "system" : "disk1");
@@ -557,6 +558,36 @@ systemd-run --quiet --unit=proof-halt -p StandardOutput=file:/run/proof-halt.log
 					`while it compares: ${JSON.stringify({ place: during.place, blocked: during.blocked, openMove: during.openMove, comparing: during.comparing, running: during.running })}`,
 				);
 				assert.equal(during.running, false, "it is off while neod compares");
+				if (killed) {
+					group.note(
+						`killed: ${vm.sh("docker kill $(docker ps --format '{{.Names}}' | grep '^neo-data-.*-compare-')")}`,
+					);
+					const end = Date.now() + 300_000;
+					while (view(vm).openMove && Date.now() < end) pause(3000);
+					const now = view(vm);
+					const names = vm
+						.sh(
+							`docker events --since ${from} --until $(date +%s) --filter type=container --filter event=create --format '{{index .Actor.Attributes "name"}}' | grep -- '-compare-' | sort -u`,
+						)
+						.split("\n");
+					group.note(
+						`${JSON.stringify({ place: now.place, openMove: now.openMove, old: now.old })}; compared by ${names}`,
+					);
+					group.note(said(vm));
+					assert.equal(now.openMove, false, "the move is settled");
+					assert(names.length > 1, "it was compared anew");
+					assert.equal(now.place, to, "nothing was written: it goes on");
+					up(vm, group);
+					assert.equal(
+						query(
+							vm,
+							`select count(*) from t where id = ${row.id} and extract(epoch from at) = ${row.rowAt}`,
+						).out.trim(),
+						"1",
+						"its last row is there",
+					);
+					return;
+				}
 				const answer = vm.neodTry("mutate", "stacks.data.endMove", {
 					name: "pg",
 				});
@@ -573,6 +604,12 @@ systemd-run --quiet --unit=proof-halt -p StandardOutput=file:/run/proof-halt.log
 				assert.equal(after.openMove, false);
 				assert.equal(after.place, to === "disk1" ? "system" : "disk1");
 				assert.equal(volumeNow(vm), old, "it is back on its old place");
+				group.note(`the list: ${JSON.stringify(after.old)}`);
+				assert.deepEqual(
+					after.old.map((o) => [o.place, o.why]),
+					[[to, "unused"]],
+					"the copy that was made is listed as unused",
+				);
 				up(vm, group);
 				const has = query(
 					vm,

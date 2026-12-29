@@ -402,6 +402,34 @@ virsh pool-list --all --name | sort | tr '\\n' ' '; echo; virsh net-list --all -
 				whole("after a restart");
 				done("stacks.deploy", { name: "pg", opId: "auto", acknowledge: [] });
 				whole("after a deploy");
+				// the copy beta.12 left on the system disk; neod knew nothing then of whether a copy is whole
+				const copy = () =>
+					sql(
+						"select id || ' ' || why || ' ' || ifnull(whole, 'not known') from stack_data_old",
+					);
+				const offered = () => {
+					const v = vm.neod("query", "stacks.data.get", { name: "pg" });
+					group.note(
+						`${copy()}; the page: ${JSON.stringify({ away: v.away, other: v.other, old: v.old })}`,
+					);
+					assert.equal(v.old.length, 1, "it is still listed");
+					assert(v.away, "the app waits for its disk");
+					return v.other;
+				};
+				assert.match(copy(), / moved not known$/);
+				const two = vm.unplug("two");
+				waitState(vm, "missing");
+				assert(offered(), "a copy the app was moved away from is offered");
+				// as beta.12 lists a copy of a move that was ended in the middle
+				const change = (why) =>
+					vm.sh(`sqlite3 ${DB} "update stack_data_old set why = '${why}'"`);
+				change("tried");
+				assert.equal(offered(), null, "one that may be a part is not");
+				change("moved");
+				vm.plug(two);
+				vm.dev("two");
+				pause(15_000);
+				whole("after its disk was away");
 				goTo(OLD);
 				whole(`back to ${OLD}`);
 				done("stacks.deploy", { name: "pg", opId: "auto", acknowledge: [] });
