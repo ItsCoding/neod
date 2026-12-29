@@ -47,11 +47,14 @@ const rows = (vm) =>
 	Number(
 		vm.sh("docker exec pg-db-1 psql -U postgres -Atc 'select count(*) from t'"),
 	);
+/** The app's database by its labels: a cut in the middle of Compose's exchange of a container can leave it with Compose's name for the time between. */
+const dbOf = (name) =>
+	`$(docker ps -aq -f label=com.docker.compose.project=${name} -f label=com.docker.compose.service=db | head -n 1)`;
 /** What the first 60,000 rows hold, as it was when it was first asked for: the same after every move, cut and start. */
 const held = new Map();
 const intact = (vm, name) => {
 	const now = vm.sh(
-		`docker exec ${name}-db-1 psql -U postgres -Atc "select count(*) || ' ' || md5(string_agg(md5(id || pad), '' order by id)) from t where id <= 60000"`,
+		`docker exec ${dbOf(name)} psql -U postgres -Atc "select count(*) || ' ' || md5(string_agg(md5(id || pad), '' order by id)) from t where id <= 60000"`,
 	);
 	const key = `${vm.name}/${name}`;
 	if (!held.has(key)) held.set(key, now);
@@ -62,7 +65,7 @@ const grows = (vm, from, limitS = 180, name = "pg") => {
 	let now = -1;
 	while (Date.now() < end) {
 		const r = vm.try(
-			`docker exec ${name}-db-1 psql -U postgres -Atc 'select count(*) from t'`,
+			`docker exec ${dbOf(name)} psql -U postgres -Atc 'select count(*) from t'`,
 		);
 		now = r.code === 0 ? Number(r.out) : -1;
 		if (now > from) {
@@ -78,7 +81,7 @@ const grows = (vm, from, limitS = 180, name = "pg") => {
 /** The volumes of the app's container, each with the folder it is bound to. */
 const placeOf = (vm, name = "pg") =>
 	vm.sh(
-		`for v in $(docker inspect ${name}-${name === "files" ? "files" : "db"}-1 --format '{{range .Mounts}}{{.Name}} {{end}}'); do docker volume inspect "$v" --format '{{.Name}} {{index .Options "device"}}'; done`,
+		`for v in $(docker inspect ${name === "files" ? "files-files-1" : dbOf(name)} --format '{{range .Mounts}}{{.Name}} {{end}}'); do docker volume inspect "$v" --format '{{.Name}} {{index .Options "device"}}'; done`,
 	);
 const view = (vm, name = "pg") => vm.neod("query", "stacks.data.get", { name });
 function move(vm, to, name = "pg") {
@@ -466,9 +469,9 @@ export const apps = (group) => everyday(group, "plain");
 export const appsEnc = (group) => everyday(group, "encrypted");
 
 /** A3 and A4: the power, or neod, goes at each step of the move, both ways. */
-function cuts(group, kill) {
-	const letter = kill ? "A4" : "A3";
-	const { vm } = machine(group, `apps-${kill ? "kill" : "cut"}`, "plain", {
+function cuts(group, kill, fine = false) {
+	const letter = `${kill ? "A4" : "A3"}${fine ? "f" : ""}`;
+	const { vm } = machine(group, group.name, "plain", {
 		gib: 4,
 		memory: 5120,
 	});
@@ -516,16 +519,25 @@ function cuts(group, kill) {
 			"new",
 		],
 	];
+	// closer together, where the containers are made anew
+	const closer = (to) =>
+		[0.2, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.1, 1.3].map((delayS) => [
+			`${delayS} s after the override is written`,
+			switched(to),
+			delayS,
+			null,
+		]);
+	const all = fine ? closer : points;
 	let n = 0;
-	for (const to of ["disk1", "system"])
-		for (const i of [0, 1, 2, 3, 4, 5, 6]) {
+	for (const to of fine ? ["system", "disk1"] : ["disk1", "system"])
+		for (const i of all(to).keys()) {
 			n++;
-			const what = points(to)[i][0];
+			const what = all(to)[i][0];
 			group.case(
 				`${letter}.${n}`,
 				`${kill ? "neod killed" : "power cut"} on the way to ${to}: ${what}`,
 				() => {
-					const [, condition, delayS, side] = points(to)[i];
+					const [, condition, delayS, side] = all(to)[i];
 					vm.back(to === "disk1" ? "system" : "disk1");
 					vm.waitNeod();
 					waitDocker(vm);
@@ -552,6 +564,11 @@ function cuts(group, kill) {
 					}
 					const at = pgOnDisk(vm) ? "disk1" : "system";
 					group.note(
+						vm.sh(
+							"docker ps -a --format '{{.Names}} {{.Status}}'; docker inspect pg-db-1 --format 'pg-db-1 is there' || true",
+						),
+					);
+					group.note(
 						`${before} rows, now ${now}; at ${at}; blocked ${v.blocked}; old copies ${JSON.stringify(v.old)}`,
 					);
 					assert.equal(v.blocked, null);
@@ -568,3 +585,4 @@ function cuts(group, kill) {
 }
 export const appsCut = (group) => cuts(group, false);
 export const appsKill = (group) => cuts(group, true);
+export const appsCutFine = (group) => cuts(group, false, true);

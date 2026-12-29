@@ -9,7 +9,7 @@ const HOME = "/var/lib/libvirt/images/neo-vms";
 const ON_DISK = "/srv/disks/disk1/neod/machines";
 const NAME = "proof";
 
-const make = (vm, name, file) => {
+export const make = (vm, name, file) => {
 	vm.put(
 		join(HERE, "guest/make-machine.sh"),
 		"/root/proof/make-machine.sh",
@@ -25,7 +25,7 @@ const make = (vm, name, file) => {
 		60,
 	);
 };
-const fileOf = (vm, name = NAME) =>
+export const fileOf = (vm, name = NAME) =>
 	vm.sh(
 		`virsh dumpxml --inactive ${name} | sed -n "s/.*<source file='\\([^']*\\)'.*/\\1/p" | head -n 1`,
 	);
@@ -43,12 +43,12 @@ const starts = (vm, file) =>
 		) || 0,
 	);
 /** The 300 MB the machine was made with (from 16 MB on; it writes its counter and the time before that). */
-const content = (vm, file) =>
+export const content = (vm, file) =>
 	vm.sh(
 		`qemu-img convert -U -f qcow2 -O raw ${file} /var/tmp/proof.raw; dd if=/var/tmp/proof.raw bs=1M skip=16 count=300 status=none | sha256sum; rm /var/tmp/proof.raw`,
 		{ timeoutS: 300 },
 	);
-const runsWith = (vm, n, name = NAME, limitS = 150) => {
+export const runsWith = (vm, n, name = NAME, limitS = 150) => {
 	const end = Date.now() + limitS * 1000;
 	let seen = -1;
 	while (Date.now() < end) {
@@ -62,11 +62,11 @@ const runsWith = (vm, n, name = NAME, limitS = 150) => {
 		`${name} did not come to start ${n}: ${state(vm, name)}, its disk says ${seen}`,
 	);
 };
-const stop = (vm, name = NAME) => {
+export const stop = (vm, name = NAME) => {
 	vm.sh(`virsh -q shutdown ${name}`);
 	vm.until("it is off", `virsh domstate ${name} | grep -q 'shut off'`, 60);
 };
-function move(vm, to, name = NAME, more = {}) {
+export function move(vm, to, name = NAME, more = {}) {
 	const r = vm.neodTry("mutate", "machines.disks.move", {
 		opId: "auto",
 		name,

@@ -22,12 +22,14 @@ const GROUPS = {
 	apps: ["./apps.mjs", "apps"],
 	"apps-enc": ["./apps.mjs", "appsEnc"],
 	"apps-cut": ["./apps.mjs", "appsCut"],
+	"apps-cut-fine": ["./apps.mjs", "appsCutFine"],
 	"apps-kill": ["./apps.mjs", "appsKill"],
 	drop: ["./drop.mjs", "drop"],
 	"drop-enc": ["./drop.mjs", "dropEnc"],
 	machines: ["./machines.mjs", "machines"],
 	"machines-enc": ["./machines.mjs", "machinesEnc"],
 	"machines-cut": ["./machines.mjs", "machinesCut"],
+	rest: ["./rest.mjs", "rest"],
 };
 const name = process.argv[2];
 const found = GROUPS[name];

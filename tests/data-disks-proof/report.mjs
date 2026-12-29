@@ -68,7 +68,11 @@ export class Group {
 			if (vm.running()) {
 				const r = vm.try(
 					`journalctl -b --no-pager -o short-precise -p info -n 600 2>&1 | grep -v ' sshd\\| sudo\\|pam_unix' || true
-echo; lsblk -o NAME,SIZE,TYPE,FSTYPE,SERIAL,MOUNTPOINTS; systemctl --failed --no-legend; systemctl list-jobs --no-legend; neo disks list || true`,
+echo; lsblk -o NAME,SIZE,TYPE,FSTYPE,SERIAL,MOUNTPOINTS; systemctl --failed --no-legend; systemctl list-jobs --no-legend; neo disks list || true
+echo; journalctl -b --no-pager -o short-precise -u neo -u docker -n 80 2>&1 | cut -c1-400
+timeout 20 docker ps -a --no-trunc --format '{{.ID}} {{.Names}} {{.Status}} {{.CreatedAt}} {{.Mounts}}'; timeout 20 docker volume ls
+sqlite3 -readonly /var/lib/neo/neo.db "select kind, state, target, message, time(created_at / 1000, 'unixepoch'), time(updated_at / 1000, 'unixepoch') from job order by created_at desc limit 8" 2>&1 | cut -c1-600
+for f in $(find / -xdev -name 'override*.yaml' -path '*neo*' 2>/dev/null | head -n 6); do echo "== $f"; head -c 1500 "$f"; done`,
 					{ timeoutS: 60 },
 				);
 				text += `journal:\n${r.out}${r.err}`;
