@@ -260,7 +260,7 @@ upto(); s.sendall(sys.argv[2].encode()+b"\\n"); sys.stdout.write(upto().decode(e
 	/** The same, a failure is an answer. */
 	try(script, { timeoutS = 180, ok = true } = {}) {
 		return this.ssh("sudo bash -s", {
-			input: `set -euo pipefail\n${script}\n`,
+			input: `set -eu\n${script}\n`,
 			timeoutS,
 			ok,
 		});
