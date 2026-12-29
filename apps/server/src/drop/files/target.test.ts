@@ -394,7 +394,10 @@ describe("a data disk", () => {
 		away = null;
 		since = "disk1:1";
 		mkdirSync(join(mount(), "neod", "drop"), { recursive: true });
-		settings = { ...settings, target: { kind: "disk", disk: "disk1" } };
+		settings = {
+			...settings,
+			target: { kind: "disk", disk: "disk1", diskId: "a".repeat(32) },
+		};
 	});
 
 	test("Drop has its own folder there, says whether the disk is encrypted, and stages uploads on the system disk", async () => {
@@ -412,14 +415,19 @@ describe("a data disk", () => {
 	});
 
 	test("a link in the place of one of its folders is refused, wherever it leads", async () => {
+		// UNAVAILABLE is what a guest is told nothing about
+		const refused = {
+			code: "UNAVAILABLE",
+			message: expect.stringContaining("A link is in the way"),
+		};
 		mkdirSync(join(dir, "elsewhere", "drop"), { recursive: true });
 		rmSync(join(mount(), "neod"), { recursive: true });
 		symlinkSync(join(dir, "elsewhere"), join(mount(), "neod"));
-		await expect(onDisk().resolve()).rejects.toThrow(/A link is in the way/);
+		await expect(onDisk().resolve()).rejects.toMatchObject(refused);
 		rmSync(join(mount(), "neod"));
 		mkdirSync(join(mount(), "neod"));
 		symlinkSync(join(dir, "elsewhere", "drop"), join(mount(), "neod", "drop"));
-		await expect(onDisk().resolve()).rejects.toThrow(/A link is in the way/);
+		await expect(onDisk().resolve()).rejects.toMatchObject(refused);
 	});
 
 	test("a disk that is away is one sentence, and nothing is made in its place", async () => {
@@ -445,6 +453,75 @@ describe("a data disk", () => {
 		since = "disk1:2";
 		await p.ensure();
 		expect(restarts).toBe(2);
+	});
+
+	test("lets go also after a restart of neod, when it has not asked for the disk itself yet", async () => {
+		const disksRoot = dir;
+		await placement({ resolver: onDisk() }).ensure();
+		const { rootLink } = runPaths(runDir);
+		restarts = 0;
+		// neod is new; the process started again with it and has the disk's folder open by the link that is still there
+		await unit.start();
+		away = "The disk Photos is not connected";
+		await placement({ resolver: onDisk(), disksRoot }).letGo();
+		expect(readlinkSync(rootLink)).toBe(join(dir, "local"));
+		expect(restarts).toBe(1);
+	});
+
+	test("a process that has no disk open is left alone, also after a restart of neod", async () => {
+		settings.target = { kind: "local" };
+		await placement().ensure();
+		restarts = 0;
+		await placement({ disksRoot: join(dir, "disk1") }).letGo();
+		expect(restarts).toBe(0);
+	});
+
+	test("a call that was told of the disk before it left does not take it back", async () => {
+		const target = onDisk();
+		const p = placement({ resolver: target });
+		await p.ensure();
+		const { rootLink } = runPaths(runDir);
+		// the answer comes, and only then the disk leaves
+		const resolve = target.resolve.bind(target);
+		let known!: () => void;
+		const answered = new Promise<void>((r) => {
+			known = r;
+		});
+		let go!: () => void;
+		const told = new Promise<void>((r) => {
+			go = r;
+		});
+		vi.spyOn(target, "resolve").mockImplementationOnce(async () => {
+			const found = await resolve();
+			known();
+			await told;
+			return { ...found, since: "disk1:2" };
+		});
+		const late = p.ensure().catch((e: Error) => e.message);
+		await answered;
+		away = "The disk Photos is not connected";
+		const gone = p.letGo();
+		go();
+		await gone;
+		expect(await late).toBe(away);
+		expect(readlinkSync(rootLink)).toBe(join(dir, "local"));
+	});
+
+	test("nor one that asks while the process is pointed elsewhere", async () => {
+		const target = onDisk();
+		let asked: Promise<unknown> | undefined;
+		const p = placement({
+			resolver: target,
+			restart: async () => {
+				if (away) asked ??= p.ensure().catch((e: Error) => e.message);
+				await unit.start();
+			},
+		});
+		await p.ensure();
+		away = "The disk Photos is not connected";
+		await p.letGo();
+		expect(await asked).toBe(away);
+		expect(readlinkSync(runPaths(runDir).rootLink)).toBe(join(dir, "local"));
 	});
 
 	test("lets go of the disk: the file process looks at the local folder until the disk is back", async () => {

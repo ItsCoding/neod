@@ -64,6 +64,8 @@ export interface DropStorageDeps {
 	/** Where the file process is (see `files/target.ts`). Default: the same server in this process (dev and tests). */
 	files?: FilesPlacement;
 	clock: () => number;
+	/** Where it is said what is wrong on a data disk with the Drop folder. */
+	log?: (message: string, detail?: Record<string, unknown>) => void;
 }
 
 export interface ZipResult {
@@ -152,6 +154,7 @@ export class DropStorage {
 					settings: deps.settings,
 					storage: deps.storage,
 					disks: deps.disks,
+					log: deps.log,
 					localRoot: deps.localRoot,
 					stagingRoot: deps.stagingRoot,
 					stateRoot: deps.stateRoot,
@@ -444,9 +447,6 @@ export class DropStorage {
 				"The neod host does not have enough free disk space to take this upload",
 			);
 		}
-	}
-
-	// ---------------------------------------------------------------------------------------------------------------------
 		await this.assertDiskSpace(bytes);
 	}
 
@@ -471,6 +471,9 @@ export class DropStorage {
 				.get()?.n ?? 0;
 		if (free - open < bytes + STAGING_MARGIN_BYTES)
 			throw new DropError("quota", "There is not enough room left in Drop");
+	}
+
+	// ---------------------------------------------------------------------------------------------------------------------
 	// The files of one upload, in its staging folder (`<stagingDir>/files/<path>`)
 
 	/** The folder of the upload's files exists and is a real folder, not a link someone put in its place. */

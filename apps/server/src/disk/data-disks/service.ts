@@ -226,8 +226,11 @@ export class DataDisks {
 					status.slots.find((s) => s.slot === row.slot),
 					status.unreadable.includes(row.slot),
 				);
-				if (state !== "ready" && state !== "read-only")
+				if (state !== "ready" && state !== "read-only") {
+					// said before anybody closes it, so that nobody opens it again meanwhile
+					this.latest.set(row.slot, state);
 					await this.closedBy(row.slot);
+				}
 			}
 			if (await this.reconnect(rows, status, before))
 				status = await this.status();
@@ -365,6 +368,7 @@ export class DataDisks {
 
 	/** What neod knows of the disk of a place without asking anybody; null when it has none there. */
 	about(slot: DataSlot): {
+		diskId: string;
 		name: string;
 		encrypted: boolean;
 		state: DataDiskState | null;
@@ -375,11 +379,13 @@ export class DataDisks {
 		return {
 			name: row.name,
 			encrypted: row.encrypted,
-			state: this.latest.get(slot) ?? null,
+			diskId: row.diskId,
+			state: this.stopping.has(slot)
+				? "stopped"
+				: (this.latest.get(slot) ?? null),
 			readyAt: this.found.get(slot)?.readyAt ?? null,
 		};
 	}
-			diskId: row.diskId,
 
 	/** How the disk of a place is now; null when neod has none there. */
 	async lookAt(slot: DataSlot): Promise<DiskNow | null> {
@@ -491,13 +497,13 @@ export class DataDisks {
 			name: under?.name ?? row.name,
 			path: dataDiskPath(row.slot),
 			state,
+			diskId: row.diskId,
 			fsType: fsType.success ? fsType.data : null,
 			encrypted: row.encrypted,
 			locked: at?.locked === true && at.uuid === row.fsUuid,
 			headerCopies: row.encrypted
 				? {
 						here: row.headerHere,
-			diskId: row.diskId,
 						// one on a share the backups have left does not count
 						share:
 							row.headerShare !== null &&
@@ -780,8 +786,14 @@ export class DataDisks {
 	}
 
 	/** The owner's word that the recovery key is written down, or that it is not. The key itself is never asked for here. */
-	recoveryKey({ slot, written }: DataDiskKeyInput, by: string): void {
-		if (!this.finishedRow(slot).encrypted)
+	recoveryKey({ slot, diskId, written }: DataDiskKeyInput, by: string): void {
+		const row = this.finishedRow(slot);
+		if (row.diskId !== diskId)
+			throw new NeoError(
+				"CONFLICT",
+				"Another disk is at that place now. Look at the list again.",
+			);
+		if (!row.encrypted)
 			throw new NeoError("INVALID", "That disk is not encrypted");
 		if (written) this.deps.store.keyWritten(row, this.deps.clock(), by);
 		else this.deps.store.keyOpen(slot);
