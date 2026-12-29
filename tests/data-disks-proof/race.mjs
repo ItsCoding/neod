@@ -67,7 +67,7 @@ function settled(vm, limitS) {
 		pause(3000);
 		v = view(vm);
 	}
-	return `after ${Math.round((Date.now() - from) / 1000)} s: ${JSON.stringify({ place: v.place, blocked: v.blocked, old: v.old })}`;
+	return `after ${Math.round((Date.now() - from) / 1000)} s: ${JSON.stringify({ place: v.place, blocked: v.blocked, away: v.away, other: v.other, old: v.old })}`;
 }
 const said = (vm) =>
 	vm.sh(
@@ -166,6 +166,19 @@ export function away(group) {
 					`the database started ${JSON.stringify(now.starts)}; the app has ${volumeNow(vm)}`,
 				);
 				const elsewhere = now.starts.filter((s) => s.volume !== volume);
+				// neod goes back to the copy that was written and waits for its disk
+				const without = view(vm);
+				const start = vm.neodTry("mutate", "stacks.action", {
+					name: "pg",
+					action: "up",
+					opId: "auto",
+				});
+				const started = start.answer?.jobId
+					? vm.neod("job", start.answer.jobId)
+					: start;
+				group.note(
+					`Start without the disk: ${JSON.stringify(started).slice(0, 500)}`,
+				);
 				if (how === "pulled") {
 					vm.plug(data);
 					vm.dev("one");
@@ -179,6 +192,12 @@ export function away(group) {
 				}
 				waitState(vm, "ready", 180);
 				group.note(`with the disk, ${settled(vm, 420)}`);
+				let byItself = false;
+				for (let i = 0; i < 30 && !byItself; i++) {
+					byItself = query(vm, "select 1").code === 0;
+					if (!byItself) pause(3000);
+				}
+				group.note(`it runs again by itself: ${byItself}`);
 				up(vm, group);
 				const has = query(
 					vm,
@@ -193,6 +212,15 @@ export function away(group) {
 					[],
 					"the app did not start on the older copy while the disk was away",
 				);
+				assert.equal(without.place, "disk1", "it stayed on that copy");
+				assert.match(
+					without.away ?? "",
+					/Data one/,
+					"it says what it waits for",
+				);
+				assert.notEqual(started.state, "succeeded", "Start waits for the disk");
+				if (!off)
+					assert(byItself, "an app that ran starts when the disk is back");
 			},
 			{ needs: ["A16.0"] },
 		);
@@ -241,6 +269,7 @@ PROOF`);
 				`the database is started by hand after neod's last look, on the way to ${to}${cut ? ", while neod settles it after a power cut" : ""}`,
 				() => {
 					const { vm } = ctx;
+					let job;
 					vm.back(to === "disk1" ? "system" : "disk1");
 					vm.waitNeod();
 					waitDocker(vm);
@@ -264,7 +293,7 @@ PROOF`);
 					} else {
 						watch();
 						const { jobId } = begin(vm, to);
-						const job = vm.neod("job", jobId);
+						job = vm.neod("job", jobId);
 						group.note(
 							`the job: ${job.state}: ${job.message}\n${job.log.slice(-25).join("\n").slice(0, 2500)}`,
 						);
@@ -283,6 +312,14 @@ PROOF`);
 						`the row written on ${old} is ${has === "1" ? "" : "NOT "}in what the app has (${volumeNow(vm)})`,
 					);
 					assert.equal(has, "1", "what was written is in the app");
+					assert.equal(volumeNow(vm), old, "it keeps its old place");
+					if (job) {
+						assert.equal(job.state, "failed", "the move is given up");
+						assert.match(
+							`${job.message} ${JSON.stringify(job.log)}`,
+							/pg was started meanwhile/,
+						);
+					}
 				},
 				{ needs: ["A17.0"] },
 			);
