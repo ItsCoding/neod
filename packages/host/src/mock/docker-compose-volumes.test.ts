@@ -59,6 +59,20 @@ describe("volumes and Compose", () => {
 		expect(await volume("app.old")).toBeDefined();
 	});
 
+	it("one of the wanted name with no labels is used as it is", async () => {
+		await docker.createVolume({
+			name: "app.disk1",
+			driver: "local",
+			options: {},
+			labels: {},
+		});
+		await up(DISK);
+		expect(await volume("app.disk1")).toMatchObject({
+			options: {},
+			labels: {},
+		});
+	});
+
 	it("one without a hash stands for the key whatever its name is: Docker then makes a plain, empty one by the new name", async () => {
 		await docker.createVolume({
 			name: "app.old",

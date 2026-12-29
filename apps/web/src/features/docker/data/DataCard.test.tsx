@@ -199,7 +199,7 @@ describe("the card", () => {
 		expect(await screen.findByText("Deleting…")).toBeTruthy();
 	});
 
-	it("says of a copy the app went back from that it may hold what is nowhere else", async () => {
+	it("says of a copy of an ended move that neod does not know which copy is the newer one", async () => {
 		mocks.get.mockResolvedValue(
 			view({
 				old: [{ ...OLD, why: "tried", place: "disk1", placeName: "Films" }],
@@ -207,16 +207,16 @@ describe("the card", () => {
 		);
 		const user = userEvent.setup();
 		show();
-		expect(await screen.findByText("Unused copy of db")).toBeTruthy();
+		expect(await screen.findByText("Second copy of db")).toBeTruthy();
 		await user.click(
-			screen.getByRole("button", { name: "Delete the unused copy of db" }),
+			screen.getByRole("button", { name: "Delete the second copy of db" }),
 		);
 		const dialog = await screen.findByRole("dialog");
 		expect(dialog.textContent).toContain(
-			"What it wrote here meanwhile is nowhere else",
+			"neod does not know which copy is the newer one. Look at the app first",
 		);
 		await user.click(
-			within(dialog).getByRole("button", { name: "Delete the unused copy" }),
+			within(dialog).getByRole("button", { name: "Delete the second copy" }),
 		);
 		expect(mocks.deleteCopy).toHaveBeenCalledWith({ id: OLD.id });
 	});
