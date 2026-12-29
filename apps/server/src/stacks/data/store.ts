@@ -15,6 +15,7 @@ import {
 	stackDataOld,
 	stackDataPlace,
 } from "../../db/schema.js";
+import { DataDiskStore } from "../../disk/data-disks/store.js";
 
 // The rows about where apps' data lies. No rules here: those are in `placing.ts` (a deploy), `move.ts` (a move) and `service.ts`.
 
@@ -25,6 +26,8 @@ export interface PlacedRow {
 	kind: StackDataKind;
 	key: string;
 	place: StackDataPlace;
+	/** The id of the data disk; null on the system disk. */
+	disk: string | null;
 	/** The Docker volume it is; null: as the compose file has it. */
 	volume: string | null;
 	/** Its folder on the data disk; null on the system disk. */
@@ -55,22 +58,68 @@ const toOld = (r: typeof stackDataOld.$inferSelect): OldRow => ({
 	why: StackDataOld.shape.why.parse(r.why),
 });
 
+/** A place, and which disk that was. */
+export interface OnDisk {
+	place: StackDataPlace;
+	disk: string | null;
+}
+
 export const newOldId = (): string => randomBytes(6).toString("hex");
 
 export class StackDataStore {
-	constructor(private readonly db: Db) {}
+	private readonly disks: DataDiskStore;
+
+	constructor(private readonly db: Db) {
+		this.disks = new DataDiskStore(db);
+	}
+
+	/** The id of the disk neod has at this place now; null on the system disk and where it has none. */
+	diskAt(place: StackDataPlace): string | null {
+		return place === "system" ? null : (this.disks.get(place)?.diskId ?? null);
+	}
+
+	/**
+	 * Why the disk this lies on is not the one neod has at its place, or null. A disk that was forgotten leaves its place free, and the next
+	 * one that is set up may get it. Every use of a place asks this first: what lies on the disk before counts as away.
+	 */
+	notHere({ place, disk }: OnDisk): string | null {
+		if (place === "system") return null;
+		const now = this.diskAt(place);
+		if (now === null) return `neod has no disk at the place ${place} now`;
+		return now === disk
+			? null
+			: `Another disk is at the place ${place} now, not the one the data is on`;
+	}
+
+	/** The same for one of Docker's volumes; null for one neod has not placed. */
+	volumeNotHere(volume: string): string | null {
+		const row = this.allRows().find((r) => r.volume === volume);
+		return row ? this.notHere(row) : null;
+	}
+
+	private isAt(slot: DataSlot, r: OnDisk): boolean {
+		// where neod has no disk nobody can tell them apart
+		return r.place === slot && (this.diskAt(slot) ?? r.disk) === r.disk;
+	}
 
 	/** Where new data of the app goes. */
 	place(stackId: string): StackDataPlace {
+		return this.newData(stackId).place;
+	}
+
+	newData(stackId: string): OnDisk {
 		const row = this.db
 			.select()
 			.from(stackDataPlace)
 			.where(eq(stackDataPlace.stackId, stackId))
 			.get();
-		return row ? StackDataPlace.parse(row.place) : "system";
+		return row
+			? { place: StackDataPlace.parse(row.place), disk: row.disk }
+			: { place: "system", disk: null };
 	}
 
 	setPlace(stackId: string, place: StackDataPlace): void {
+		const disk = this.diskAt(place);
 		if (place === "system")
 			this.db
 				.delete(stackDataPlace)
@@ -79,10 +128,10 @@ export class StackDataStore {
 		else
 			this.db
 				.insert(stackDataPlace)
-				.values({ stackId, place })
+				.values({ stackId, place, disk })
 				.onConflictDoUpdate({
 					target: stackDataPlace.stackId,
-					set: { place },
+					set: { place, disk },
 				})
 				.run();
 	}
@@ -168,27 +217,33 @@ export class StackDataStore {
 
 	/** The apps with data on the disk at `slot`, on or off, by the name the owner knows. */
 	appsOn(slot: DataSlot): string[] {
-		return this.db
-			.selectDistinct({ name: stack.name })
+		const names = this.db
+			.select({
+				name: stack.name,
+				disk: stackData.disk,
+			})
 			.from(stackData)
 			.innerJoin(stack, eq(stack.id, stackData.stackId))
 			.where(eq(stackData.place, slot))
 			.orderBy(stack.name)
 			.all()
+			.filter((r) => this.isAt(slot, { place: slot, disk: r.disk }))
 			.map((s) => `stack ${s.name}`);
+		return [...new Set(names)];
 	}
 
 	/** The ids of the stacks with data on the disk at `slot`, or whose new data goes there. */
 	stacksOn(slot: DataSlot): Set<string> {
 		return new Set([
 			...this.allRows()
-				.filter((r) => r.place === slot)
+				.filter((r) => this.isAt(slot, r))
 				.map((r) => r.stackId),
 			...this.db
 				.select()
 				.from(stackDataPlace)
 				.where(eq(stackDataPlace.place, slot))
 				.all()
+				.filter((r) => this.isAt(slot, { place: slot, disk: r.disk }))
 				.map((r) => r.stackId),
 		]);
 	}

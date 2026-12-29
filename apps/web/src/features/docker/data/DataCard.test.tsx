@@ -68,6 +68,8 @@ const DATA: StackDataItem = {
 	kind: "volume",
 	name: "db",
 	place: "system",
+	placeName: "System disk",
+	gone: false,
 	uses: [{ service: "web", target: "/db" }],
 	home: true,
 	bytes: 40 * GB,
@@ -91,6 +93,7 @@ const view = (over: Partial<StackDataView> = {}): StackDataView => ({
 	jobId: null,
 	blocked: null,
 	openMove: false,
+	placeGone: false,
 	...over,
 });
 const OLD: StackDataView["old"][number] = {
@@ -219,6 +222,38 @@ describe("the card", () => {
 			within(dialog).getByRole("button", { name: "Delete the second copy" }),
 		);
 		expect(mocks.deleteCopy).toHaveBeenCalledWith({ id: OLD.id });
+	});
+
+	it("says that the data is on a disk neod does not have any more, and does not call the new one its place", async () => {
+		const blocked =
+			"The data of shop is not at hand: Another disk is at the place disk1 now.";
+		mocks.get.mockResolvedValue(
+			view({
+				place: "disk1",
+				placeGone: true,
+				items: [{ ...DATA, place: "disk1", placeName: "Disk 1", gone: true }],
+				blocked,
+			}),
+		);
+		show();
+		expect(
+			await screen.findByText("on a disk neod does not know any more"),
+		).toBeTruthy();
+		expect(screen.getAllByText(blocked).length).toBeGreaterThan(0);
+		expect(screen.queryByText("Films")).toBeNull();
+	});
+
+	it("lets the place of new data be chosen again when its disk is gone", async () => {
+		mocks.get.mockResolvedValue(
+			view({ place: "disk1", placeGone: true, items: [] }),
+		);
+		mocks.move.mockResolvedValue({ jobId: null });
+		const { user, dialog } = await open();
+		await user.selectOptions(within(dialog).getByRole("combobox"), "disk1");
+		await user.click(go(dialog));
+		expect(mocks.move).toHaveBeenCalledWith(
+			expect.objectContaining({ to: "disk1" }),
+		);
 	});
 
 	it("opens the dialog when a container's menu led here, once", async () => {

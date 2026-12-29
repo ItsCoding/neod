@@ -69,8 +69,13 @@ come up, neod stops it and compares the copies again. Only when nothing was writ
 says so, and the old copy is still there. After a power cut it goes back only when no container has run on the new place.
 
 When the app has run on its new place and Docker then has another volume by that name, neod cannot tell which data is the newest. It stops
-the app, keeps both copies and leaves the move open; the job or neod's log names the volume. Remove the app's containers and that volume, and
-neod goes on by itself.
+the app and keeps both copies; the job or neod's log names the volume. Remove the app's containers and that volume, and neod goes on by itself.
+
+**After a power cut** neod looks at the move when it starts. A container Docker made in the last moments before the cut may not be whole: it
+stays "Created" and cannot be started. neod removes the containers of the app that never ran, and Compose makes them again; one that ran is
+never removed for this. Then what ran before is started, and neod waits up to five minutes for it. A move neod cannot finish does not
+hold the app for ever: after five tries, a minute apart, it is ended. Nothing is deleted. The app keeps the place its containers have, the
+other copy is on the Storage tab, neod's log says so, and the app can be started, stopped, deployed, restored and deleted.
 
 If the disk the app is on goes away meanwhile, the move ends, and the app waits for the disk like any other app. It can be stopped, and
 deleted.
@@ -115,8 +120,11 @@ If the disk is **broken for good**, the app goes on waiting: neod does not start
    from the old volume when that is still there: that one is the app's data again, and no old copy any more. Else it gets a new volume; what
    was kept on the disk stays as it is. Restore its **volumes in place** from its last backup when that is newer. A folder of the app's own
    is restored as a copy, and you put the files into the folder; in place only when the new app has that folder on a data disk.
-4. Last, forget the disk (`sudo neo disks forget <disk> --yes`), then take what was on it off the list of volumes. Set up no new disk at
-   its place before that.
+4. Last, forget the disk (`sudo neo disks forget <disk> --yes`), then take what was on it off the list of volumes.
+
+A disk you set up later may get the same place (`/srv/disks/disk1`). neod tells the two apart by the id of the disk: the data of an app that
+was on the old one still counts as away. The app is not started, the last copy on the system disk is not deleted, and nothing new goes to
+the new disk before you choose it on the Storage tab.
 
 ## Backups
 

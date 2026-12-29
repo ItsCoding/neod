@@ -73,18 +73,39 @@ export class StackData {
 		];
 	}
 
-	/** The pieces of an app whose data in use lies on a disk that is not at hand: an old copy may be all that can be reached. */
-	private async awayItems(stackId: string): Promise<Set<string>> {
-		const away = new Set<string>();
-		for (const { item, place, volume } of this.store.rows(stackId)) {
-			if (volume === null || place === "system") continue;
+	/**
+	 * The pieces of an app whose data in use is not at hand, and why: its disk is away, another disk has its place, or the folder is not on
+	 * it. An old copy may be all that can be reached. Docker does not tell: its volume and its containers still name the same folder.
+	 */
+	private async awayItems(stackId: string): Promise<Map<string, string>> {
+		const away = new Map<string, string>();
+		for (const r of this.store.rows(stackId)) {
+			if (r.volume === null || r.path === null) continue;
 			// not known counts as away: then more is kept
-			const why = this.moves.knows(place)
-				? await this.moves.awayText([place]).catch(() => "not looked at yet")
+			const why = this.moves.knows(r)
+				? await this.moves.awayText([r]).catch(() => "not looked at yet")
 				: "forgotten";
-			if (why !== null) away.add(item);
+			if (why !== null)
+				away.set(
+					r.item,
+					this.store.diskAt(r.place) !== null && !this.moves.knows(r)
+						? "another disk is at the place of its disk"
+						: "its disk is away",
+				);
+			else if ((await this.moves.onDisk(r.path)) === false)
+				away.set(r.item, `its folder ${r.path} is not on the disk`);
 		}
 		return away;
+	}
+
+	/** Why neod does not start this app: its data is on another disk than the one at its place now. Null when it is not. */
+	otherDisk(row: StackRow): string | null {
+		const lost = this.store
+			.rows(row.id)
+			.find((r) => r.volume !== null && !this.moves.knows(r));
+		return lost
+			? `The data of ${row.name} (${pieceName(lost)}) is not at hand: ${this.store.notHere(lost)}`
+			: null;
 	}
 
 	/** Why the project folder of this app must not go with it, or null: it holds the last copy of a folder neod can reach. */
@@ -119,13 +140,13 @@ export class StackData {
 		]);
 		return (old) => {
 			const last = away.has(old.item);
-			if (old.why === "unfinished" || !this.moves.knows(old.place))
+			if (old.why === "unfinished" || !this.moves.knows(old))
 				return { last, held: null };
 			const piece = at?.pieces.find((p) => p.piece.id === old.item);
-			const why = !piece
-				? null
-				: last
-					? "its disk is away"
+			const why = last
+				? (away.get(old.item) ?? null)
+				: !piece
+					? null
 					: !containers || !volumes
 						? "Docker does not answer"
 						: notShown(piece, row.name, containers, volumes);
@@ -147,11 +168,11 @@ export class StackData {
 			id: old.id,
 			name: pieceName(old),
 			place: old.place,
-			placeName: this.moves.nameOf(old.place),
+			placeName: this.moves.nameOf(old.place, old.disk),
 			bytes: old.bytes,
 			at: old.at,
 			why: old.why,
-			gone: !this.moves.knows(old.place),
+			gone: !this.moves.knows(old),
 			...now,
 		};
 	}
@@ -167,6 +188,7 @@ export class StackData {
 		const busy = this.stacks.busyByName().get(row.name);
 		const open = this.moves.unsettled(row.id);
 		const standing = await this.standing(row);
+		const lost = this.otherDisk(row);
 		return {
 			place: this.store.place(row.id),
 			places: isElsewhere(row) ? [] : places,
@@ -175,6 +197,8 @@ export class StackData {
 				kind: piece.kind,
 				name: pieceName(piece),
 				place: end.place,
+				placeName: this.moves.nameOf(end.place, end.disk),
+				gone: !this.moves.knows(end),
 				uses: piece.uses.map(({ service, target }) => ({ service, target })),
 				home: placed === null || placed.volume === null,
 				bytes:
@@ -197,14 +221,17 @@ export class StackData {
 				? "This app is on another computer. neod moves the data of apps on this server only."
 				: open && !busy?.jobId
 					? `${open}.`
-					: null,
+					: lost
+						? `${lost}. neod does not start the app without it, and cannot move it.`
+						: null,
 			openMove: open !== null && !busy?.jobId,
+			placeGone: !this.moves.knows(this.store.newData(row.id)),
 		};
 	}
 
 	/** The place of the data of a new app. A disk that is not connected is refused, so that the app does not start out waiting. */
 	async check(place: StackDataPlace): Promise<void> {
-		await this.moves.ready([place]);
+		await this.moves.ready([this.moves.here(place)]);
 	}
 
 	move(input: MoveStackDataInput) {
@@ -241,8 +268,8 @@ export class StackData {
 			throw new NeoError("NOT_FOUND", "This old copy is not there any more");
 		this.refuseOpen(old);
 		await this.refuseHeld(old);
-		if (this.moves.knows(old.place)) {
-			await this.moves.ready([old.place]);
+		if (this.moves.knows(old)) {
+			await this.moves.ready([old]);
 			return { jobId: await this.startDelete([old]), old };
 		}
 		await this.forgetVolume(old);
@@ -274,7 +301,7 @@ export class StackData {
 	async readyFor(row: StackRow, name: string): Promise<void> {
 		const placed = this.store.rows(row.id).find((r) => r.volume === name);
 		if (!placed || placed.volume === null) return;
-		await this.moves.ready([placed.place]);
+		await this.moves.ready([placed]);
 		await readyVolumes(
 			this.moves.deps.docker,
 			[
@@ -340,7 +367,12 @@ export class StackData {
 		else if (old.path !== null && stackDataAt(old.path) === null)
 			throw new NeoError("INTERNAL", "The place of the old copy is not valid");
 		await this.moves.removeEnd(
-			{ place: old.place, volume: old.volume, path: old.path },
+			{
+				place: old.place,
+				disk: old.disk,
+				volume: old.volume,
+				path: old.path,
+			},
 			run.jobId,
 			run.signal,
 		);
@@ -364,7 +396,14 @@ export class StackData {
 		if (at && usesItself(at, old)) return `the app ${at.row.name}`;
 		return this.moves.others(
 			{ id: old.stackId, name: old.stackName },
-			[{ place: old.place, volume: old.volume, path: old.path }],
+			[
+				{
+					place: old.place,
+					disk: old.disk,
+					volume: old.volume,
+					path: old.path,
+				},
+			],
 			true,
 		);
 	}
@@ -417,6 +456,7 @@ export class StackData {
 					kind,
 					key,
 					place: end.place,
+					disk: end.disk,
 					volume: end.volume,
 					path: end.path,
 					bytes,
@@ -436,6 +476,7 @@ export class StackData {
 					kind: r.kind,
 					key: r.key,
 					place: r.place,
+					disk: r.disk,
 					volume: r.volume,
 					path: r.path,
 					bytes: r.bytes,
@@ -546,7 +587,7 @@ export class StackData {
 			state: used ? "used" : (old?.why ?? "kept"),
 			stack,
 			name: pieceName({ kind: r.kind, key: r.key }),
-			placeName: this.moves.nameOf(r.place),
+			placeName: this.moves.nameOf(r.place, r.disk),
 			...(old ? { copy: old.id } : {}),
 		};
 	}

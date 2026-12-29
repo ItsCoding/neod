@@ -77,7 +77,7 @@ export function DeleteCopyDialog({
 }
 
 const LAST =
-	"The disk with the data the app uses now is away. This may be the last copy you can reach. ";
+	"neod cannot reach the data the app uses now. This may be the last copy you can reach. ";
 
 function messageFor(copy: OldCopy, size: string): string {
 	const { name, stack, placeName } = copy;

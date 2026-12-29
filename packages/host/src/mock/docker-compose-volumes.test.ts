@@ -139,3 +139,56 @@ describe("volumes and Compose", () => {
 		expect(await volume("app.own")).toBeUndefined();
 	});
 });
+
+describe("how Compose replaces a container", () => {
+	const app = async () =>
+		(await docker.containers({ project: "app", all: true })).map(
+			(c) => `${c.name} ${c.state}`,
+		);
+	const cutAfter = async (step: "create" | "remove" | "rename") => {
+		await up("    name: app.old\n");
+		const cut = new Promise<void>((done) => {
+			docker.replacing.at = (now) => {
+				if (now !== step) return Promise.resolve();
+				done();
+				return new Promise(() => {});
+			};
+		});
+		void up(DISK);
+		await cut;
+		docker.replacing.at = null;
+	};
+	const ODD = /^[0-9a-f]{12}_app-db-1 /;
+
+	it("the new one is made beside the old one under a name of its own, which it loses last", async () => {
+		await cutAfter("create");
+		expect(await app()).toEqual([
+			"app-db-1 running",
+			expect.stringMatching(ODD),
+		]);
+		await up(DISK);
+		await up(DISK);
+		await up("    name: app.old\n");
+		expect(await app()).toEqual(["app-db-1 running"]);
+	});
+
+	it("cut before the old one was removed, the next up removes it and starts nothing; the one after it does", async () => {
+		await cutAfter("create");
+		await up(DISK);
+		expect(await app()).toEqual([
+			expect.stringMatching(/^[0-9a-f]{12}_app-db-1 created$/),
+		]);
+		await up(DISK);
+		expect(await app()).toEqual([
+			expect.stringMatching(/^[0-9a-f]{12}_app-db-1 running$/),
+		]);
+	});
+
+	it("cut before the new name, it is started and keeps the odd one", async () => {
+		await cutAfter("remove");
+		await up(DISK);
+		expect(await app()).toEqual([
+			expect.stringMatching(/^[0-9a-f]{12}_app-db-1 running$/),
+		]);
+	});
+});
