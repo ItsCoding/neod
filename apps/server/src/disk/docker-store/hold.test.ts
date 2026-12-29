@@ -15,6 +15,8 @@ test("a job that needs Docker waits with the reason, so a schedule tries later; 
 		"volume.backup",
 		"image.build",
 		"neo.backup",
+		"takeout.close",
+		"takeout.move",
 	] as const)
 		expect(guard(kind)).toBe(`busy: ${WHY}`);
 	for (const kind of [
