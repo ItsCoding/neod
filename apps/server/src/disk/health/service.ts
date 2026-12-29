@@ -1,6 +1,7 @@
 import type { BoxConnection } from "@neo/host/box";
 import {
 	type AttentionItem,
+	type BoxAway,
 	BoxId,
 	type BoxView,
 	DRIVE_CHART_DAYS,
@@ -31,6 +32,7 @@ import {
 } from "@neo/shared";
 import { and, eq, isNotNull } from "drizzle-orm";
 import { bucketKeys, hostZone } from "../../backups/time.js";
+import { mismatchRefusal } from "../../boxes/mismatch.js";
 import type { Db } from "../../db/open.js";
 import { diskCountState, diskDrive, diskDriveDay } from "../../db/schema.js";
 import { type DriveCounts, driveKey } from "../../diskuse/contract.js";
@@ -76,7 +78,7 @@ const USB_GIVEN_UP =
 
 /** The boxes as this service sees them (the `BoxService` fits). */
 export interface HealthBoxes {
-	list(): Array<Pick<BoxView, "id" | "name" | "color" | "link">>;
+	list(): Array<Pick<BoxView, "id" | "name" | "color" | "link" | "update">>;
 	connection(id: string): Pick<BoxConnection, "call">;
 	onChange(callback: () => void): () => void;
 }
@@ -103,7 +105,8 @@ interface Place {
 	name: string;
 	color: BoxView["color"] | null;
 	/** Null: it answers. */
-	why: "offline" | "updating" | null;
+	why: BoxAway["why"] | null;
+	update: BoxView["update"];
 }
 
 /** The last time a drive was asked, since neod started. */
@@ -605,6 +608,7 @@ export class DriveHealthService {
 				name: local?.name ?? this.d.serverName(),
 				color: local?.color ?? null,
 				why: null,
+				update: undefined,
 			},
 			...boxes
 				.filter((b) => b.id !== "local")
@@ -613,9 +617,17 @@ export class DriveHealthService {
 						b.link === "online"
 							? null
 							: b.link === "mismatch"
-								? "updating"
+								? b.update?.step === "failed"
+									? "old"
+									: "updating"
 								: "offline";
-					return { id: b.id, name: b.name, color: b.color, why };
+					return {
+						id: b.id,
+						name: b.name,
+						color: b.color,
+						why,
+						update: b.update,
+					};
 				}),
 		];
 	}
@@ -854,9 +866,9 @@ export class DriveHealthService {
 		if (place.why !== null)
 			throw new NeoError(
 				"UNAVAILABLE",
-				place.why === "updating"
-					? `${place.name} is being updated`
-					: `${place.name} is offline`,
+				place.why === "offline"
+					? `${place.name} is offline`
+					: mismatchRefusal(place),
 			);
 		const id = `${box}/${key}`;
 		if ((this.timeouts.get(id) ?? 0) >= USB_TIMEOUTS)

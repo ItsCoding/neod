@@ -1104,6 +1104,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						address: b.address,
 						link: b.link,
 						since: b.since,
+						update: b.update,
 					}
 				: null;
 		},

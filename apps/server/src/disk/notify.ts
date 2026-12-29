@@ -59,7 +59,8 @@ export function attachDiskNotify(options: DiskNotifyOptions): {
 			else if (
 				kind === "data-disk-missing" ||
 				kind === "data-disk-failed" ||
-				kind === "data-disk-wrong"
+				kind === "data-disk-wrong" ||
+				kind === "data-disk-errors"
 			) {
 				still.add(about);
 				const since = gone.get(about) ?? now;

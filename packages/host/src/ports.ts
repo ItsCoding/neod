@@ -1726,6 +1726,19 @@ export type ShellPty = Pick<
 	"onData" | "onExit" | "write" | "resize" | "pause" | "resume" | "kill"
 >;
 
+/** See `DockerDriver.follow`. */
+export interface DockerFollow {
+	/** Whether a start of this container was told since. */
+	started(id: string): boolean;
+	/**
+	 * Waits until the removal of each of these was told. Docker tells things in their order, so every start of them was told by then as well.
+	 * false: it was not told in time, or Docker stopped telling or never began (its own restart does that). `started` then also knows the
+	 * starts that Docker still remembers, but that it knows none does not say that there was none.
+	 */
+	toldRemoved(ids: string[]): Promise<boolean>;
+	stop(): void;
+}
+
 /** The only way neo talks to Docker (D1):the `docker` and `docker compose` CLIs, never the Engine socket. */
 export interface DockerDriver {
 	info(): Promise<DockerInfo>;
@@ -1786,6 +1799,11 @@ export interface DockerDriver {
 	networks(): Promise<NetworkRecord[]>;
 	createNetwork(spec: NetworkSpec): Promise<void>;
 	removeNetwork(name: string): Promise<void>;
+	/**
+	 * Listens to what Docker does with containers from now on. Docker's own list of the past is not enough for that: it holds 256 events of
+	 * any kind, and a few health checks fill it in seconds.
+	 */
+	follow?(): Promise<DockerFollow>;
 	/** A hint stream (D10): every view re-reads after an event. Returns the unsubscribe function. */
 	watch(listener: (e: DockerEvent) => void): () => void;
 	logs(

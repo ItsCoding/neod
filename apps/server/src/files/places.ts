@@ -41,6 +41,7 @@ const DISK_REASONS: Record<DataDiskState, string | null> = {
 	missing: "Not connected",
 	failed: "Could not be connected",
 	wrong: "Another disk is in its place",
+	errors: "Has errors, and neod cannot read it",
 	stopped: "Not in use now",
 	preparing: "Being set up",
 	"not-finished": "Not set up to the end",

@@ -10,7 +10,7 @@ import {
 	type DataDiskFolderArgs,
 	DataDiskFs,
 	DataDiskId,
-	type DataDiskPeekResult,
+	DataDiskPeekResult,
 	type DataDiskSlotStatus,
 	DataFsUuid,
 	DataSlot,
@@ -227,6 +227,7 @@ const Look = z.strictObject({
 		.strictObject({ diskId: DataDiskId, slot: DataSlot, fsUuid: DataFsUuid })
 		.nullable(),
 	neodTaken: z.boolean(),
+	neod: DataDiskPeekResult.shape.neod,
 	totalBytes: z.number().nonnegative(),
 	freeBytes: z.number().nonnegative(),
 });
@@ -240,6 +241,7 @@ const SlotLooks = z.strictObject({
 			stale: z.boolean(),
 			readOnly: z.boolean(),
 			markerDiskId: DataDiskId.nullable(),
+			markerUnread: z.literal(true).optional(),
 			markerFor: z
 				.strictObject({ slot: DataSlot, fsUuid: DataFsUuid })
 				.nullable(),
@@ -255,6 +257,8 @@ const SlotLooks = z.strictObject({
  */
 const NOT_MOUNTED =
 	"neod could not check this disk. neod did not delete any of its files.";
+const NOT_MOUNTED_HERE =
+	"The disk did not mount, although it is there. It may have errors.";
 /** A failure of neod's own says nothing about the files, so these offer no erase. */
 const UNCHECKED = "neod could not check this disk. Nothing was changed.";
 const UNCHECKED_FINISHED =
@@ -570,12 +574,13 @@ export function createDataDiskOpsModule(
 		scope: string,
 		uuid: string,
 		partition?: string,
-	): Promise<void> {
+	): Promise<string | null> {
 		const found = await devicesWith(scope, uuid);
 		if (partition === undefined ? found.length > 1 : found.length !== 1)
 			throw new NeoError("CONFLICT", TWINS);
 		if (partition !== undefined && found[0] !== partition)
 			throw new NeoError("CONFLICT", TWINS);
+		return found[0] ?? null;
 	}
 
 	/** The device number of the disk a unit mounts; null when the host has no such disk. */
@@ -902,6 +907,7 @@ export function createDataDiskOpsModule(
 				more: 0,
 				empty: false,
 				marker: null,
+				neod: null,
 				// A table with no file system neod knows is nothing it can keep.
 				cannotKeep: !blank && withFs.length === 0 ? "type" : null,
 				encrypts: await volumes.rootEncrypted().catch(() => null),
@@ -944,6 +950,7 @@ export function createDataDiskOpsModule(
 				more: look.more,
 				empty: look.empty,
 				marker: look.marker,
+				neod: look.neod,
 				cannotKeep: look.neodTaken ? "folder" : null,
 			};
 		});
@@ -1525,49 +1532,78 @@ export function createDataDiskOpsModule(
 		});
 	}
 
+	/** Mounts the disk of a slot unless it is mounted. */
+	async function connect(
+		slot: DataSlot,
+		unit: DataUnit,
+		there: boolean,
+	): Promise<void> {
+		if ((await topAt(slot, unit)) === "none") {
+			await requireSlotFolder(slot);
+			// Closed first unless it is open as it should be: a volume whose disk was pulled out leads nowhere, one that was
+			// closed by hand still counts as open for its unit, and one that could not be closed by the last stop has a unit that
+			// would open it a second time and fail.
+			if (unit.volume !== null) {
+				const open = await volumes.at(slot, unit.volume);
+				const { ActiveState } = await deps.units.show(dataDiskOpenUnit(slot), [
+					"ActiveState",
+				]);
+				if (open === null || open.gone || ActiveState !== "active")
+					await volumes.close(slot, unit.volume);
+			}
+		}
+		try {
+			await deps.units.start(dataDiskUnit(slot));
+		} catch {
+			// The wait for the start ends before the mount does. A mount that finishes a long journal is left to it: closing the volume
+			// would break it off.
+			const { ActiveState } = await deps.units
+				.show(dataDiskUnit(slot), ["ActiveState"])
+				.catch(() => ({ ActiveState: "" }));
+			if (ActiveState === "activating")
+				throw new NeoError(
+					"UNAVAILABLE",
+					"The disk is still being checked. That can take a few minutes; it is connected when it is done.",
+				);
+			// Not left open with nothing mounted from it.
+			if (unit.volume !== null)
+				await volumes.close(slot, unit.volume).catch(() => {});
+			throw new NeoError(
+				"UNAVAILABLE",
+				there
+					? NOT_MOUNTED_HERE
+					: "The disk did not mount. Check that it is connected.",
+			);
+		}
+	}
+
 	async function start(args: { slot: DataSlot }) {
 		kit.requireFree(copyKey(args.slot));
 		return kit.exclusive(slotKey(args.slot), async () => {
 			const { slot } = args;
 			const unit = await requireUnit(slot);
 			await freeSlot(slot, unit, true);
-			await requireOneDevice(slot, shownId(unit));
-			if ((await topAt(slot, unit)) === "none") {
-				await requireSlotFolder(slot);
-				// Closed first unless it is open as it should be: a volume whose disk was pulled out leads nowhere, one that was
-				// closed by hand still counts as open for its unit, and one that could not be closed by the last stop has a unit that
-				// would open it a second time and fail.
-				if (unit.volume !== null) {
-					const open = await volumes.at(slot, unit.volume);
-					const { ActiveState } = await deps.units.show(
-						dataDiskOpenUnit(slot),
-						["ActiveState"],
-					);
-					if (open === null || open.gone || ActiveState !== "active")
-						await volumes.close(slot, unit.volume);
-				}
-			}
-			try {
-				await deps.units.start(dataDiskUnit(slot));
-			} catch {
-				// The wait for the start ends before the mount does. A mount that finishes a long journal is left to it: closing the volume
-				// would break it off.
-				const { ActiveState } = await deps.units
-					.show(dataDiskUnit(slot), ["ActiveState"])
-					.catch(() => ({ ActiveState: "" }));
-				if (ActiveState === "activating")
+			// a disk whose first part cannot be read any more still has its name
+			const there =
+				(await requireOneDevice(slot, shownId(unit))) !== null ||
+				(await unitDevice(shownId(unit))) !== null;
+			await connect(slot, unit, there).catch(async (error) => {
+				// Asked for and there: the next start of the host tries it again. After the try and not before it, or a disk that takes the
+				// host down with it would do so at every start.
+				const wanted =
+					there &&
+					(await deps.units.setEnabled(dataDiskUnit(slot), true).then(
+						() => true,
+						() => false,
+					));
+				// promised only when it is so
+				if (wanted && (error as Error).message === NOT_MOUNTED_HERE)
 					throw new NeoError(
 						"UNAVAILABLE",
-						"The disk is still being checked. That can take a few minutes; it is connected when it is done.",
+						`${NOT_MOUNTED_HERE} The next start of the server tries it again.`,
 					);
-				// Not left open with nothing mounted from it.
-				if (unit.volume !== null)
-					await volumes.close(slot, unit.volume).catch(() => {});
-				throw new NeoError(
-					"UNAVAILABLE",
-					"The disk did not mount. Check that it is connected.",
-				);
-			}
+				throw error;
+			});
 			// A disk that was stopped is connected by the system again from now on.
 			await deps.units.setEnabled(dataDiskUnit(slot), true).catch(() => {
 				throw new NeoError(
@@ -1872,6 +1908,13 @@ export function createDataDiskOpsModule(
 		const open = units.some(([, unit]) => unit.volume !== null)
 			? await volumes.all()
 			: new Map<DataSlot, OpenVolume>();
+		const table = await text(HOST_MOUNTS);
+		/** Whether what is on top at the place is this very device; what cannot be told is no reason to say no. */
+		const onTop = async (slot: DataSlot, device: () => Promise<string>) => {
+			const top = mountStateAt(table, pathOf(slot)).device;
+			const its = await device().catch(() => null);
+			return top === null || its === null || top === its;
+		};
 		const slots: DataDiskSlotStatus[] = [];
 		for (const [slot, unit] of units) {
 			const shown = await deps.units.show(dataDiskUnit(slot), [
@@ -1903,9 +1946,16 @@ export function createDataDiskOpsModule(
 				locked: unit.volume !== null && drive !== undefined && !left && !opened,
 				driveId: drive?.id ?? null,
 				mounted: look?.mounted ?? false,
-				ours: part?.mountpoints.includes(pathOf(slot)) ?? false,
+				ours:
+					part?.mountpoints.includes(pathOf(slot)) === true &&
+					(await onTop(slot, async () =>
+						unit.volume === null
+							? deviceNumberOf(part.path)
+							: (at?.volume === unit.volume && at.device) || Promise.reject(),
+					)),
 				readOnly: look?.readOnly ?? false,
 				markerDiskId: look?.markerDiskId ?? null,
+				...(look?.markerUnread ? { markerUnread: true as const } : {}),
 				markerFits:
 					look?.markerFor?.slot === slot && look.markerFor.fsUuid === unit.uuid,
 				totalBytes: look?.totalBytes ?? null,

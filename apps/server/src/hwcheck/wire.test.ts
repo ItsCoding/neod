@@ -90,6 +90,9 @@ describe("busyReason", () => {
 			})(id),
 		).toMatch(/box-2 is being updated/);
 		expect(
+			await busyReason({ jobs: jobs(), boxes: boxes("failed") })(id),
+		).toMatch(/box-2 .*could not be updated/);
+		expect(
 			await busyReason({ jobs: jobs("vm.backup"), boxes: boxes("current") })(
 				id,
 			),

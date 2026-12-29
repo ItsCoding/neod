@@ -648,6 +648,20 @@ export const stacksRouter = router({
 				);
 				return { uses: names(uses), listed: names(listed) };
 			}),
+		/**
+		 * The app goes on with its other copy while the disk with its data is away. Deletes and starts nothing. No tool of the Assistant or of
+		 * a token calls this.
+		 */
+		useOther: authedProcedure
+			.input(StackRefInput)
+			.output(z.object({ place: z.string() }))
+			.mutation(async ({ ctx, input }) => {
+				const data = dataOfApps(ctx);
+				const { place } = await data.useOther(input.name);
+				const name = data.moves.nameOf(place);
+				auditStack(ctx, "stack.data.useOther", `${input.name} on ${name}`);
+				return { place: name };
+			}),
 		/** For good; no job for one that is only taken off the list. No tool of the Assistant or of a token calls this. */
 		deleteCopy: authedProcedure
 			.input(StackDataCopyInput)

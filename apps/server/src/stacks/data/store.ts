@@ -43,6 +43,8 @@ export interface OldRow extends Omit<PlacedRow, "at"> {
 	at: number;
 	why: StackDataOld["why"];
 	ran: StackDataOld["ran"];
+	/** It is all of the data: the app's own, or a copy that was compared to the end. Null where nobody wrote that down. */
+	whole: boolean | null;
 }
 
 const toPlaced = (r: typeof stackData.$inferSelect): PlacedRow => ({

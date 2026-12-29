@@ -228,7 +228,11 @@ describe("the published panel through the tunnel ingress", () => {
 	test("with a fake-issued JWT the panel answers; a password alone does not sign in through the tunnel (sign-in is off on the Internet)", async () => {
 		const health = await tunnel("GET", "/healthz", jwt());
 		expect(health.status).toBe(200);
-		expect(health.json()).toEqual({ ok: true, version: "9.9.9" });
+		expect(health.json()).toEqual({
+			ok: true,
+			version: "9.9.9",
+			instance: expect.any(String),
+		});
 		const res = await tunnel(
 			"POST",
 			"/trpc/auth.login",

@@ -9,6 +9,7 @@
 // Prints `CHECKPOINT <name> <detail>` and waits for a line on stdin there (the test looks at the machine meanwhile), and
 // a last line `RESULT <json>` with what it observed.
 import { createHash, randomBytes } from "node:crypto";
+import { EventEmitter } from "node:events";
 import {
 	existsSync,
 	mkdirSync,
@@ -87,6 +88,7 @@ const machines = {
 	list: () => [machine],
 	start: async () => {},
 	stop: async () => {},
+	events: new EventEmitter(),
 };
 const vmMetrics = { start() {}, stop() {} };
 

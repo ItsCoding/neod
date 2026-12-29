@@ -6,11 +6,11 @@ import type {
 	ComposeModel,
 	ContainerRecord,
 	DockerDriver,
+	DockerFollow,
 	HelperClient,
 	VolumeRecord,
 } from "@neo/host";
 import {
-	ANONYMOUS_VOLUME,
 	type MoveStackDataInput,
 	NeoError,
 	ServiceName,
@@ -40,7 +40,12 @@ import { lifecycleInput } from "../lifecycle-input.js";
 import { readNeoMounts } from "../mounts.js";
 import type { StackService } from "../service.js";
 import type { StackRow } from "../store.js";
-import type { DataCopier, DataEnd } from "./copier.js";
+import {
+	CopyRefused,
+	type CopyRun,
+	type DataCopier,
+	type DataEnd,
+} from "./copier.js";
 import {
 	type DataOf,
 	type DataPiece,
@@ -136,6 +141,18 @@ export const DataMoveNote = z.object({
 	switched: z.boolean(),
 	/** Phase `back`: the containers as they were when neod knew that nothing had been written to the new copies. */
 	seen: z.array(z.object({ id: z.string(), startedAt: z.number().nullable() })),
+	/**
+	 * The containers as they were when the app was off and nothing was copied yet, with Docker's own start times. One on the old place that
+	 * started since has written there. Null in a note of a version that did not write it down.
+	 */
+	rest: z
+		.array(z.object({ id: z.string(), startedAt: z.number().nullable() }))
+		.nullable()
+		.default(null),
+	/** Nobody can tell whether the app wrote to the copy it does not use, so that one may be the newer one. */
+	unsure: z.boolean().default(false),
+	/** The owner chose this older copy, for the disk with the newer one is away (`useOther`). */
+	chosen: z.boolean().default(false),
 	/** What ran, and whether it was well. */
 	before: z.array(z.object({ service: z.string(), well: z.boolean() })),
 	/** `back`: decided, the app goes back to its old place. `clean`: the app is settled, only an unfinished copy is still to be removed. */
@@ -174,6 +191,8 @@ export type LeftCopy = Pick<MoveItem, "id" | "kind" | "key"> & {
 	bytes: number | null;
 	why: OldRow["why"];
 	ran?: OldRow["ran"];
+	/** Left out: not known. */
+	whole?: boolean;
 };
 
 export interface DataMovesDeps {
@@ -217,6 +236,24 @@ export const SETTLING =
 export const OPEN_MOVE =
 	"A move of this app's data was not finished, and this version of neod cannot read how far it got. End the open move on its Storage tab first";
 
+/** The owner ended the move while its copies were compared again (`endOpen`). */
+const ENDED = new NeoError("CONFLICT", "The move was ended");
+
+/** How often a comparison after a cut is begun anew when something ended it, before that counts as "cannot be compared". */
+const COMPARE_TRIES = 3;
+/** One of those. It is no try of the settling itself: at the end of those the app would stay where it is. */
+class ComparisonCut extends NeoError {}
+
+/** A comparison after a cut, for the Storage tab and for who ends the move. */
+interface Comparing {
+	stackId: string;
+	percent: number | null;
+	/** Stops it. Answers once it is decided which place the app gets. */
+	end(): Promise<{ uses: StackDataPlace[]; listed: StackDataPlace[] }>;
+}
+
+type Compared = "same" | "different" | "failed" | "open" | "ended";
+
 /** The end of a sentence about what the owner can do while a move is still tried. */
 const GOES_ON = `. neod tries again every minute, ${SETTLE_TRIES} times in all, and goes on once that is done`;
 
@@ -229,8 +266,16 @@ const isCopy = (
 ) =>
 	isRight(volume, { path, project }) &&
 	(path !== null || born === null || volume.createdAt === born);
+/** Whether a copy a move made has all there was. */
+const isWhole = (i: Pick<MoveItem, "whole" | "there">) => i.whole || !i.there;
 const runs = (c: ContainerRecord) =>
 	c.state === "running" || c.state === "restarting";
+type Rest = readonly Pick<ContainerRecord, "id" | "startedAt">[];
+/** Whether it runs, or did since it was noted so. By Docker's own times alone: the clock may jump at a start of the server. */
+export const startedSince = (c: ContainerRecord, rest: Rest): boolean =>
+	runs(c) ||
+	(c.startedAt !== null &&
+		!rest.some((r) => r.id === c.id && r.startedAt === c.startedAt));
 const well = (c: ContainerRecord) =>
 	c.state === "running" && c.health !== "unhealthy" && c.health !== "starting";
 
@@ -274,6 +319,10 @@ export class DataMoves {
 	/** How often a move could not be settled since neod started. */
 	private readonly failed = new Map<string, number>();
 	private readonly diskRows: DataDiskStore;
+	/** By the id of the move. */
+	private readonly comparing = new Map<string, Comparing>();
+	/** How often the comparison of a move was ended by something else. */
+	private readonly comparisonsCut = new Map<string, number>();
 
 	constructor(readonly deps: DataMovesDeps) {
 		this.notes = new MoveNotes(
@@ -314,8 +363,19 @@ export class DataMoves {
 	 * started, stopped, deployed, restored and deleted.
 	 */
 	unsettled(stackId: string): string | null {
-		if (this.openFor(stackId)) return SETTLING;
+		const open = this.openFor(stackId);
+		if (open)
+			return this.comparisonOf(stackId)
+				? `A move of the data of ${open.stack} was cut off, and neod compares both copies once more. ${open.stack} stays off until that is done, or until you end the move on its Storage tab`
+				: SETTLING;
 		return this.unreadable(stackId).length > 0 ? OPEN_MOVE : null;
+	}
+
+	/** How far the comparison after a cut is; null when there is none. */
+	comparisonOf(stackId: string): { percent: number | null } | null {
+		for (const c of this.comparing.values())
+			if (c.stackId === stackId) return { percent: c.percent };
+		return null;
 	}
 
 	/** The apps with a move that is not settled. `held`: something works on it this moment; else the app may still be deleted. */
@@ -350,7 +410,13 @@ export class DataMoves {
 						: i.whole
 							? "unused"
 							: "unfinished";
-					left.push({ ...i, end: i.to, bytes: i.there ? i.bytes : null, why });
+					left.push({
+						...i,
+						end: i.to,
+						bytes: i.there ? i.bytes : null,
+						why,
+						whole: isWhole(i),
+					});
 				}
 				this.notes.drop(note.jobId);
 			}
@@ -370,7 +436,8 @@ export class DataMoves {
 	/**
 	 * The owner ends a move nothing works on. Nothing is deleted and no container is touched: the app keeps the place its containers have
 	 * now, for a start by hand would run them there. Where they do not tell, it is the new one when the app ran on it, else the one the
-	 * override names. The other one goes on the list, with what is known of where the app ran.
+	 * override names. The other one goes on the list, with what is known of where the app ran. While both copies are compared after a cut that
+	 * is stopped, and the app goes back to its old place, where nothing can be missing; `settle` sees to that.
 	 */
 	async endOpen(
 		row: StackRow,
@@ -382,6 +449,8 @@ export class DataMoves {
 		if (!note && raw.length === 0)
 			throw conflict(`There is no open move of the data of ${row.name}`);
 		if (!note) return this.end(row, note, raw);
+		const comparing = this.comparing.get(note.jobId);
+		if (comparing) return comparing.end();
 		if (this.working.has(note.jobId)) throw conflict(busyText("data-move"));
 		// while Docker is asked nothing else settles it, which would write the note again
 		this.working.add(note.jobId);
@@ -412,13 +481,20 @@ export class DataMoves {
 			return items.some((i) => text.includes(i.to.volume ?? "-"));
 		};
 		const ran = note ? this.ranThere(note, containers) : "no";
-		// on another volume by that name it did not run on the copy
+		const wrote =
+			note !== null && !note.chosen && this.wroteOld(note, containers);
+		// on another volume by that name it did not run on the copy; and when it ran on both, or may have, neither is known to be the newer one
 		const known =
-			ran === "yes" && note && (await this.wrongVolumes(note)).length === 0;
+			ran === "yes" &&
+			note &&
+			!wrote &&
+			!note.unsure &&
+			note.rest !== null &&
+			(await this.wrongVolumes(note)).length === 0;
 		const isNew =
 			on("to") !== on("from")
 				? on("to")
-				: (note?.phase === "switch" && ran !== "no") || named();
+				: (note?.phase === "switch" && ran !== "no") || (!wrote && named());
 		if (items.length > 0) {
 			// what a later start reads has to say the same as the rows
 			if (isNew && !named()) {
@@ -444,12 +520,18 @@ export class DataMoves {
 					});
 				const end = isNew ? i.from : i.to;
 				const half = !isNew && "whole" in i && i.whole === false;
+				const move = note?.items.find((x) => x.id === i.id);
+				const whole = move && isWhole(move);
 				this.list(row, {
-					...i,
+					id: i.id,
+					kind: i.kind,
+					key: i.key,
 					end,
 					bytes: null,
 					why: half ? "unfinished" : "tried",
-					ran: known ? (isNew ? "inUse" : "here") : null,
+					ran: known && whole ? (isNew ? "inUse" : "here") : null,
+					// the old place has the app's own data
+					...(move ? { whole: isNew || whole } : {}),
 				});
 				listed.add(end.place);
 			}
@@ -464,7 +546,7 @@ export class DataMoves {
 
 	/** Puts a copy on the list of old ones, once. */
 	private list(app: { id: string; name: string }, left: LeftCopy): void {
-		const { id, kind, key, end, bytes, why, ran = null } = left;
+		const { id, kind, key, end, bytes, why, ran = null, whole = null } = left;
 		const { place, disk, volume, path } = end;
 		if (
 			this.store
@@ -493,6 +575,7 @@ export class DataMoves {
 			at: this.deps.clock(),
 			why,
 			ran,
+			whole,
 		});
 	}
 
@@ -869,6 +952,7 @@ export class DataMoves {
 			noStart?: boolean;
 			createOnly?: { services: string[] | null };
 			service?: string;
+			beforeUp?: () => Promise<void>;
 		},
 	): Promise<void> {
 		await applyStack(
@@ -890,6 +974,7 @@ export class DataMoves {
 				progress: () => {},
 				...(o.noStart ? { noStart: true } : {}),
 				...(o.createOnly ? { createOnly: o.createOnly } : {}),
+				...(o.beforeUp ? { beforeUp: o.beforeUp } : {}),
 			},
 		);
 	}
@@ -901,6 +986,266 @@ export class DataMoves {
 	/** Makes every container of the app anew from the override that is there, and starts none. */
 	remake(row: StackRow, log: (line: string) => void): Promise<void> {
 		return this.compose(row, "up", { log, noStart: true });
+	}
+
+	/**
+	 * Like `remake`, for containers that may be started by others until Compose has replaced them (`left`, as they were in `rest`): Docker's
+	 * own start does that to a container with `restart: always` that was stopped. Looks at their start times directly before; after it at the
+	 * times of those that are still there, and for those that are gone at what Docker told live meanwhile. `ran`: one was started, and may
+	 * have written to the place that is left. `unsure`: Docker did not tell all of it. `error`: what Compose failed with, for the caller to
+	 * throw.
+	 */
+	async replace(
+		row: StackRow,
+		log: (line: string) => void,
+		left: (c: ContainerRecord) => boolean,
+		rest: Rest,
+	): Promise<{ how: "same" | "ran" | "unsure"; error: unknown }> {
+		const seen: { live: DockerFollow | null; old: string[] | null } = {
+			live: null,
+			old: null,
+		};
+		let ran = false;
+		let failed: unknown = null;
+		try {
+			try {
+				await this.compose(row, "up", {
+					log,
+					noStart: true,
+					beforeUp: async () => {
+						// first this: what is started after the look is told
+						seen.live =
+							(await this.deps.docker.follow?.().catch(() => null)) ?? null;
+						const now = (await this.containers(row.name)).filter(left);
+						ran = now.some((c) => startedSince(c, rest));
+						if (ran) throw conflict(`${row.name} was started meanwhile`);
+						seen.old = now.map((c) => c.id);
+					},
+				});
+			} catch (error) {
+				if (ran) return { how: "ran", error };
+				// Compose was not run: nothing was replaced
+				if (seen.old === null) throw error;
+				failed = error;
+			}
+			const { live } = seen;
+			const old = seen.old ?? [];
+			const now = await this.containers(row.name).catch(() => null);
+			if (now === null) return { how: "unsure", error: failed };
+			const gone = old.filter((id) => !now.some((c) => c.id === id));
+			const told =
+				seen.old !== null &&
+				(gone.length === 0 || (await live?.toldRemoved(gone)) === true);
+			if (
+				now.some((c) => old.includes(c.id) && startedSince(c, rest)) ||
+				old.some((id) => live?.started(id))
+			)
+				return { how: "ran", error: failed };
+			return { how: told ? "same" : "unsure", error: failed };
+		} finally {
+			seen.live?.stop();
+		}
+	}
+
+	/**
+	 * For a move nobody can tell of whether the app wrote to one of its places while its containers were replaced (`unsure`), and that has not
+	 * started on the place it is to use: compares both copies again. The app is off for that. `different`: the place it is to use lacks
+	 * something. `failed`: both are there, and could not be compared. `cut`: the comparison was ended before it could tell, by Docker or by
+	 * hand. `ended`: by the owner. `open`: the other one cannot be reached, or somebody started the app.
+	 */
+	async compareAgain(
+		note: DataMoveNote,
+		run: Omit<CopyRun, "jobId">,
+	): Promise<{ how: Compared | "cut"; why: string }> {
+		const rest = [...(note.rest ?? []), ...note.seen];
+		const ran = async () =>
+			(await this.containers(note.stack)).some(
+				(c) =>
+					note.items.some(
+						(i) => hasMounted(c, i.from) || (i.to && hasMounted(c, i.to)),
+					) && startedSince(c, rest),
+			);
+		const started = { how: "open", why: `${note.stack} was started` } as const;
+		if (await ran()) return started;
+		const away = await this.awayText(
+			note.items.flatMap((i) => (i.to ? [i.from, i.to] : [])),
+		);
+		if (away) return { how: "open", why: away };
+		const volumes = new Set(
+			(await this.deps.docker.volumes()).map((v) => v.name),
+		);
+		// Docker would make an empty volume for one that is gone
+		const there = async (end: End) =>
+			end.path === null
+				? volumes.has(end.volume ?? "")
+				: end.place === "system"
+					? lookAtFolder(end.path) !== "missing"
+					: (await this.onDisk(end.path)) !== false;
+		let compared = 0;
+		try {
+			for (const { from, to, there: copied, ...item } of note.items) {
+				if (!to) continue;
+				if (!copied) {
+					// there was nothing to copy: is there now?
+					if (
+						(await there(from)) &&
+						(
+							await this.deps.copier.survey(dataEnd(from), {
+								...run,
+								jobId: note.jobId,
+							})
+						).files > 0
+					)
+						return { how: "different", why: `${pieceName(item)} is new` };
+					continue;
+				}
+				for (const end of [from, to])
+					if (!(await there(end)))
+						return {
+							how: "open",
+							why: `${pieceName(item)} on ${this.nameOf(end.place, end.disk)} is gone`,
+						};
+				const before = compared;
+				await this.deps.copier.compare(dataEnd(from), dataEnd(to), {
+					...run,
+					onProgress: ({ files, bytes }) =>
+						run.onProgress?.({ files, bytes: before + bytes }),
+					jobId: note.jobId,
+				});
+				compared += item.bytes;
+			}
+			return { how: "same", why: "" };
+		} catch (error) {
+			const ended = run.signal?.aborted && run.signal.reason === ENDED;
+			// neod stops: the next start looks at it anew
+			if (!ended) run.signal?.throwIfAborted();
+			if (await ran()) return started;
+			if (ended) return { how: "ended", why: messageOf(ENDED) };
+			const reason = error instanceof CopyRefused ? error.reason : "no-answer";
+			return {
+				how:
+					reason === "different"
+						? "different"
+						: reason === "no-answer"
+							? "cut"
+							: "failed",
+				why: messageOf(error),
+			};
+		}
+	}
+
+	/**
+	 * `compareAgain` while a move is settled. It can take hours and holds the app for that, so the owner can end it. Ended by something else it
+	 * throws and is begun anew, some times. `isNew`: which place the app gets by the outcome.
+	 */
+	private async compareSettling(
+		row: StackRow,
+		note: DataMoveNote,
+		opts: { own?: boolean; signal?: AbortSignal },
+		log: (line: string) => void,
+		isNew: (how: Compared) => boolean,
+	): Promise<Compared> {
+		const total = note.items.reduce(
+			(sum, i) => sum + (i.there ? i.bytes : 0),
+			0,
+		);
+		const stop = new AbortController();
+		let tell: (how: Compared) => void = () => {};
+		let fail: (error: unknown) => void = () => {};
+		const outcome = new Promise<Compared>((done, no) => {
+			tell = done;
+			fail = no;
+		});
+		// nobody may wait for it
+		outcome.catch(() => {});
+		const state: Comparing = {
+			stackId: row.id,
+			percent: null,
+			end: async () => {
+				stop.abort(ENDED);
+				const now = isNew(await outcome);
+				const olds = [...new Set(note.items.map((i) => i.from.place))];
+				return now
+					? { uses: [note.to], listed: olds }
+					: { uses: olds, listed: [note.to] };
+			},
+		};
+		const cuts = this.comparisonsCut.get(note.jobId) ?? 0;
+		this.comparing.set(note.jobId, state);
+		this.deps.stacks.touch(row.name);
+		try {
+			let { how, why } = await this.compareAgain(note, {
+				log,
+				signal: AbortSignal.any([
+					stop.signal,
+					...(opts.signal ? [opts.signal] : []),
+				]),
+				onProgress: ({ bytes }) => {
+					state.percent =
+						total > 0 ? Math.min(100, Math.floor((100 * bytes) / total)) : null;
+				},
+			});
+			if (why) log(why);
+			if (how === "cut") {
+				if (!opts.own && cuts + 1 < COMPARE_TRIES) {
+					this.comparisonsCut.set(note.jobId, cuts + 1);
+					throw new ComparisonCut(
+						"UNAVAILABLE",
+						`The comparison of both copies was stopped before its end: ${why}`,
+					);
+				}
+				how = "failed";
+			}
+			this.comparisonsCut.delete(note.jobId);
+			// its disk went away meanwhile: then the app cannot go there
+			if (
+				how === "ended" &&
+				(await this.awayText(note.items.map((i) => i.from)))
+			)
+				how = "open";
+			tell(how);
+			return how;
+		} catch (error) {
+			fail(error);
+			throw error;
+		} finally {
+			this.comparing.delete(note.jobId);
+		}
+	}
+
+	/** Whether the copy this move has left on the old place may be the newer one, for the words of its end. */
+	leftInDoubt(note: Pick<DataMoveNote, "items">): boolean {
+		return this.store
+			.olds()
+			.some(
+				(o) =>
+					o.why === "tried" &&
+					o.ran === null &&
+					note.items.some(
+						({ from }) =>
+							from.place === o.place &&
+							from.disk === o.disk &&
+							from.volume === o.volume &&
+							from.path === o.path,
+					),
+			);
+	}
+
+	/**
+	 * Whether the app wrote to its old place since it was off for the move. Without `rest` a start that is later than the move tells; that there
+	 * is none says nothing, for the clock may have been set back.
+	 */
+	private wroteOld(
+		note: DataMoveNote,
+		now: readonly ContainerRecord[],
+	): boolean {
+		return now.some(
+			(c) =>
+				note.items.some((i) => hasMounted(c, i.from)) &&
+				(note.rest
+					? startedSince(c, note.rest)
+					: runs(c) || (c.startedAt ?? 0) > note.since),
+		);
 	}
 
 	/**
@@ -1185,6 +1530,8 @@ export class DataMoves {
 			own?: boolean;
 			startFailed?: boolean;
 			log?: (line: string) => void;
+			/** Ends a comparison, which may take long, when neod stops. */
+			signal?: AbortSignal;
 		} = {},
 	): Promise<"moved" | "undone"> {
 		const log = opts.log ?? (() => {});
@@ -1194,7 +1541,14 @@ export class DataMoves {
 		if (row && note.phase !== "clean") {
 			if (note.phase === "back" && (await this.ranSince(note))) {
 				// cut while it went back, and started on the new copies meanwhile: those are the newer ones now
-				note = { ...note, phase: "switch", ran: true, fresh: [] };
+				note = {
+					...note,
+					phase: "switch",
+					ran: true,
+					fresh: [],
+					// that was about the new copies, and is known now
+					unsure: false,
+				};
 				this.notes.put(note);
 			}
 			if (note.phase === "switch") {
@@ -1206,6 +1560,93 @@ export class DataMoves {
 		}
 		await this.putDown(this.latest(note));
 		return "undone";
+	}
+
+	/**
+	 * The app goes on with these copies, for the disk with the data it uses is away: the switch of a move, without the copying. What it used
+	 * goes on the list, as what may be newer. Cut anywhere, it is settled like a move.
+	 */
+	async useOther(
+		row: StackRow,
+		at: Situation,
+		copies: readonly OldRow[],
+	): Promise<void> {
+		const open = this.unsettled(row.id);
+		if (open) throw conflict(open);
+		const busy = this.deps.stacks.busyByName().get(row.name);
+		if (busy) throw conflict(busyText(busy.op));
+		const [first] = copies;
+		if (!first) throw new NeoError("INTERNAL", "no copy was chosen");
+		const now = await this.containers(row.name);
+		if (now.some(runs) || now.some((c) => c.state === "paused"))
+			throw conflict(`${row.name} is running. Stop it first`);
+		const volumes = await this.deps.docker.volumes();
+		const items = copies.map((copy): MoveItem => {
+			const { place, disk, volume, path } = copy;
+			const found = at.pieces.find((p) => p.piece.id === copy.item);
+			if (!found) throw new NeoError("INTERNAL", "A copy is of no known data");
+			return {
+				id: copy.item,
+				kind: copy.kind,
+				key: copy.key,
+				from: found.at,
+				to: { place, disk, volume, path, made: false },
+				bytes: copy.bytes ?? 0,
+				there: true,
+				whole: true,
+				born:
+					path === null
+						? (volumes.find((v) => v.name === volume)?.createdAt ?? null)
+						: null,
+				services: [...new Set(found.piece.uses.map((u) => u.service))],
+			};
+		});
+		const note: DataMoveNote = {
+			jobId: newOldId(),
+			stackId: row.id as DataMoveNote["stackId"],
+			stack: row.name as DataMoveNote["stack"],
+			to: first.place,
+			toDisk: first.disk,
+			all: true,
+			start: false,
+			ran: false,
+			fresh: [],
+			switched: true,
+			seen: [],
+			rest: now.map(({ id, startedAt }) => ({ id, startedAt })),
+			unsure: false,
+			chosen: true,
+			before: [],
+			phase: "switch",
+			items,
+			override: null,
+			since: this.deps.clock(),
+		};
+		// Docker was asked meanwhile: another call may have been faster. From here to the note nothing is waited for
+		const meanwhile = this.unsettled(row.id);
+		if (meanwhile) throw conflict(meanwhile);
+		const work = this.deps.stacks.busyByName().get(row.name);
+		if (work) throw conflict(busyText(work.op));
+		if (this.situation(row)?.print !== at.print)
+			throw conflict(`${row.name} was changed meanwhile. Look at it again`);
+		this.working.add(note.jobId);
+		try {
+			this.keepOverride(at.layout);
+			this.notes.put(note);
+			if ((await this.settle(note)) !== "moved") {
+				const other = await this.awayText([first]);
+				throw conflict(
+					other
+						? `The other copy of ${row.name} cannot be reached any more (${other}), so ${row.name} keeps the place it had`
+						: (await this.awayText(items.map((i) => i.from)))
+							? `neod could not switch ${row.name} to the other copy, so it keeps the place it had`
+							: `The disk with the data of ${row.name} is there again, so ${row.name} stays on it`,
+				);
+			}
+		} finally {
+			this.working.delete(note.jobId);
+			this.deps.stacks.touch(row.name);
+		}
 	}
 
 	private latest(note: DataMoveNote): DataMoveNote {
@@ -1267,6 +1708,7 @@ export class DataMoves {
 			ran: ran !== "no",
 			// its containers are made anew now, and tell no more of it
 			fresh: ran === "yes" ? [] : latest.fresh,
+			unsure: false,
 			phase: "back",
 			seen: seen.map(({ id, startedAt }) => ({ id, startedAt })),
 		});
@@ -1277,7 +1719,7 @@ export class DataMoves {
 	private async goesOn(
 		row: StackRow,
 		note: DataMoveNote,
-		opts: { own?: boolean; startFailed?: boolean },
+		opts: { own?: boolean; startFailed?: boolean; signal?: AbortSignal },
 		log: (line: string) => void,
 	): Promise<boolean> {
 		const layout = this.deps.stacks.layoutOf(row);
@@ -1290,6 +1732,8 @@ export class DataMoves {
 			});
 		const known = this.ranThere(note, now);
 		const ran = known !== "no";
+		// a version that did not note how the containers were
+		if (!note.rest && !note.chosen) note = { ...note, unsure: true };
 		const proof = await this.proof(note);
 		if (proof === "volume") {
 			// the app ran on the new copies and one is still there: going back would take the older data for the newest
@@ -1311,12 +1755,51 @@ export class DataMoves {
 			{ place: note.to, disk: note.toDisk },
 		]);
 		if (proof !== "right" || !this.isSwitched(layout, note)) {
-			// half switched. The new copies are whole: they are taken when the app ran on them, and when they are all there is
-			if (!ran && (newAway || !(await oldAway())))
+			// Half switched. The new copies are whole: they are taken when the app ran on them, and when they are all there is. Not when it ran on
+			// the old ones since they were copied, as Docker's own start lets it: then those are the newer ones, wherever their disk is.
+			const wrote = !note.chosen && this.wroteOld(note, now);
+			if (!ran && (newAway || wrote || !(await oldAway())))
 				return this.goBack(note, now);
-			note = await this.forward(row, note, newAway !== null, log);
-			remade = newAway === null;
+			// it ran on both
+			if (wrote) {
+				note = { ...note, unsure: true };
+				this.notes.put(note);
+			}
+			const sure = ran || note.chosen;
+			const next = await this.forward(row, note, newAway !== null, sure, log);
 			now = await this.containers(note.stack);
+			if (!next) return this.goBack(note, now);
+			note = next;
+			remade = newAway === null;
+		}
+		if (note.unsure && !ran) {
+			const gone = await oldAway();
+			if (newAway && !gone) return this.goBack(note, now);
+			// without the old one there is nothing to compare with
+			if (gone) log(gone);
+			else {
+				if (!opts.own && !this.comparisonsCut.has(note.jobId))
+					this.deps.say(
+						row.name,
+						`The move of the data of ${row.name} was cut off while it was switched. neod compares both copies once more; ${row.name} stays off until that is done. You can end the move on its Storage tab, then ${row.name} goes back to its old place`,
+					);
+				log("comparing both copies once more");
+				const how = await this.compareSettling(
+					row,
+					note,
+					opts,
+					log,
+					(x) => x === "same" || x === "open",
+				);
+				// nothing was started since `now`: one that is started after all is seen by that
+				if (how === "ended") return this.goBack(note, now);
+				if (how === "different" || how === "failed")
+					return this.goBack(note, await this.containers(note.stack));
+				if (how === "same") {
+					note = { ...note, unsure: false };
+					this.notes.put(note);
+				}
+			}
 		}
 		const found = !opts.own && !remade && !newAway;
 		if (found && !note.start) {
@@ -1367,13 +1850,15 @@ export class DataMoves {
 		);
 	}
 
-	/** Finishes a switch that was cut in the middle: every container is made for the new places. */
+	/** Finishes a switch that was cut in the middle: every container is made for the new places. Null when the app ran on the old ones meanwhile. */
 	private async forward(
 		row: StackRow,
 		note: DataMoveNote,
 		away: boolean,
+		/** The new copies are the ones to take, whatever happens to the old ones now. */
+		sure: boolean,
 		log: (line: string) => void,
-	): Promise<DataMoveNote> {
+	): Promise<DataMoveNote | null> {
 		const layout = this.deps.stacks.layoutOf(row);
 		if (!this.isSwitched(layout, note)) {
 			if (!existsSync(layout.override)) this.putOverrideBack(layout);
@@ -1385,17 +1870,35 @@ export class DataMoves {
 			this.notes.put(note);
 			this.writeOverride(layout, next);
 		}
-		const old = (await this.containers(note.stack)).filter((c) =>
-			note.items.some((i) => hasMounted(c, i.from)),
-		);
-		if (old.some(runs)) await this.stop(row, log);
+		const isOld = (c: ContainerRecord) =>
+			note.items.some((i) => hasMounted(c, i.from));
+		const now = await this.containers(note.stack);
+		const old = now.filter(isOld);
+		if (sure && old.some(runs)) await this.stop(row, log);
 		if (away) {
 			// none can be made for a disk that is not there: without them the next start makes them from the override
 			for (const c of old)
 				await this.deps.docker.containerAction(c.id, "remove");
 			return note;
 		}
-		await this.remake(row, log);
+		if (sure) await this.remake(row, log);
+		else {
+			const { unsure } = note;
+			note = { ...note, unsure: true };
+			this.notes.put(note);
+			const { how, error } = await this.replace(
+				row,
+				log,
+				isOld,
+				note.rest ?? now,
+			);
+			if (how === "ran") return null;
+			if (how === "same") {
+				note = { ...note, unsure };
+				this.notes.put(note);
+			}
+			if (error) throw error;
+		}
 		await this.assertNew(note);
 		return note;
 	}
@@ -1445,6 +1948,10 @@ export class DataMoves {
 			for (const item of note.items) {
 				if (!item.to) continue;
 				const { id, kind, key } = item;
+				// a copy that is used again is no old one
+				for (const old of this.store.olds())
+					if (old.volume !== null && old.volume === item.to.volume)
+						this.store.dropOld(old.id);
 				this.store.put({
 					stackId: row.id,
 					item: id,
@@ -1467,8 +1974,11 @@ export class DataMoves {
 					...item.from,
 					bytes: item.bytes,
 					at,
-					why: "moved",
-					ran: null,
+					// the copy the app does not use is the newer one, or may be: it is not called an old one
+					why: note.chosen || note.unsure ? "tried" : "moved",
+					ran: note.chosen ? "here" : null,
+					// the app's own data, not a copy that was made
+					whole: true,
 				});
 			}
 			if (note.all) this.store.setPlace(row.id, note.to);
@@ -1484,6 +1994,11 @@ export class DataMoves {
 		} catch (error) {
 			this.deps.onError(`the settings of ${row.name}'s backup`, error);
 		}
+		if (note.unsure)
+			this.deps.say(
+				row.name,
+				`neod could not tell whether ${row.name} wrote to its old place while it was switched, nor compare the two copies. It uses the copy on ${this.nameOf(note.to, note.toDisk)}; the other one may be the newer one. There is no way back to that one in neod: look at the app before you delete it on the Storage tab`,
+			);
 		const layout = this.deps.stacks.layoutOf(row);
 		this.dropSaved(layout);
 		if (row.deployedRev !== null && existsSync(layout.deployedOverride))
@@ -1496,12 +2011,26 @@ export class DataMoves {
 	private async back(
 		row: StackRow,
 		note: DataMoveNote,
-		opts: { own?: boolean },
+		opts: { own?: boolean; signal?: AbortSignal },
 		log: (line: string) => void,
 	): Promise<void> {
 		const layout = this.deps.stacks.layoutOf(row);
 		const isNew = (c: ContainerRecord) =>
 			note.items.some((i) => i.to !== null && hasMounted(c, i.to));
+		/** The new copies are the newer ones after all: the next look goes on to them. */
+		const forward = (from: DataMoveNote) => {
+			this.notes.put({
+				...from,
+				phase: "switch",
+				ran: true,
+				fresh: [],
+				unsure: false,
+			});
+			return new NeoError(
+				"UNAVAILABLE",
+				`${row.name} was started while it went back to its old place`,
+			);
+		};
 		if (note.phase === "back") this.putOverrideBack(layout);
 		const made = (await this.containers(note.stack)).filter(isNew);
 		if (made.some(runs)) await this.stop(row, log);
@@ -1519,12 +2048,36 @@ export class DataMoves {
 			// none can be made for a disk that is not there: without them the next start makes them from the override, on the old place
 			for (const c of made)
 				await this.deps.docker.containerAction(c.id, "remove");
+		} else if (made.some((c) => c.startedAt !== null)) {
+			// they ran, so they can be started: then the new copies are the newer ones after all
+			this.notes.put({ ...note, unsure: true });
+			const { how, error } = await this.replace(row, log, isNew, note.seen);
+			if (how === "ran") throw forward(note);
+			if (how === "same") this.notes.put({ ...note, unsure: false });
+			if (error) throw error;
 		} else if (made.length > 0) await this.remake(row, log);
 		if ((await this.containers(note.stack)).some(isNew))
 			throw new NeoError(
 				"UNAVAILABLE",
 				`${row.name} could not be put back on its old place yet`,
 			);
+		const latest = this.latest(note);
+		if (latest.unsure && !latest.ran) {
+			const how = await this.compareSettling(
+				row,
+				latest,
+				opts,
+				log,
+				(x) => x === "different",
+			);
+			if (how === "different") throw forward(latest);
+			if (how === "same") this.notes.put({ ...latest, unsure: false });
+			else
+				this.deps.say(
+					row.name,
+					`neod could not tell whether ${row.name} wrote to the copy on ${this.nameOf(note.to, note.toDisk)} before it went back to its old place, nor compare the two. That copy may be the newer one. Look at the app before you delete it on the Storage tab`,
+				);
+		}
 		if (!note.start) {
 			if (!opts.own && note.switched && made.length === 0 && !away)
 				await this.clearTwins(row, log, AbortSignal.timeout(WAIT_MS));
@@ -1562,12 +2115,14 @@ export class DataMoves {
 					bytes: i.there ? i.bytes : null,
 					why,
 					ran: note.ran && note.fresh.length === 0 ? "here" : null,
+					whole: isWhole(i),
 				});
 		};
 		// with the end of the note: a second look finds nothing left to list
 		this.store.together(() => {
 			for (const i of made)
-				if (!rest.includes(i)) list(i, note.ran ? "tried" : "unused");
+				if (!rest.includes(i))
+					list(i, note.ran || note.unsure ? "tried" : "unused");
 			if (rest.length === 0) this.notes.drop(note.jobId);
 			else
 				this.notes.put({ ...note, phase: "clean", start: false, items: rest });
@@ -1690,13 +2245,18 @@ export class DataMoves {
 							note.stack,
 							end === "moved"
 								? `The move to ${this.nameOf(note.to, note.toDisk)} was cut off at its end. The app is on its new place`
-								: `The move to ${this.nameOf(note.to, note.toDisk)} was cut off. The app is on its old place, as it was${this.leftText(note)}`,
+								: `The move to ${this.nameOf(note.to, note.toDisk)} was cut off. The app is on its old place${this.leftText(note)}`,
 						);
 				} catch (error) {
 					this.deps.onError(
 						`the move of the data of ${note.stack} could not be settled yet`,
 						error,
 					);
+					// begun anew in a minute, and counted there
+					if (error instanceof ComparisonCut) {
+						this.deps.stacks.touch(note.stack);
+						continue;
+					}
 					// while Docker does not answer nothing can be done with the app either: that is no try
 					const answers = await this.deps.docker.volumes().then(
 						() => true,

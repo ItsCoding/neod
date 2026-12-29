@@ -35,6 +35,7 @@ import {
 } from "@neo/shared";
 import { z } from "zod";
 import type { Context } from "../context.js";
+import { readDesktopPrefs } from "../desktop/prefs.js";
 import { imageFromDiskPlan } from "../images/identity.js";
 import { readySystem } from "../images/ready.js";
 import {
@@ -482,6 +483,7 @@ export const isoRouter = router({
 						arch,
 						name,
 						newest: newestList(ctx.deps.db, { system: input.id, arch }),
+						regional: readDesktopPrefs(ctx.deps.db).regional,
 						...(box === "local" ? {} : { box }),
 						origin: { kind: "ready", ref: input.id },
 					},

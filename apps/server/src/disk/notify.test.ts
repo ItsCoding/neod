@@ -92,6 +92,9 @@ describe("messages about drives", () => {
 		await r.look();
 		r.state.items = [item("data-disk-wrong:disk1")];
 		expect(await r.look()).toEqual([]);
+		r.state.items = [item("data-disk-errors:disk1")];
+		r.state.now += 121_000;
+		expect(await r.look()).toMatchObject([{ key: "disk.missing:disk1" }]);
 		r.watch.detach();
 	});
 

@@ -69,8 +69,8 @@ test("the sidebar lists the sections of Settings, with no strip of tabs, and Bac
 		"File sharingsoon",
 		"Boxes",
 		"Notifications",
-		"Power & servicessoon",
-		"Logs & auditsoon",
+		"Power & services",
+		"Logs & audit",
 		"Advanced",
 		"About",
 	]);

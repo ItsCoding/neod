@@ -17,6 +17,8 @@ export interface DataDisksWiringDeps {
 	onError: (what: string, error: unknown) => void;
 	/** Why no disk may be set up now (neod is being updated), or null. */
 	blocked?: () => string | null;
+	/** How long what has a disk open may take to close it (tests). */
+	closeMs?: number;
 }
 
 export function createDataDisks(deps: DataDisksWiringDeps): DataDisks {

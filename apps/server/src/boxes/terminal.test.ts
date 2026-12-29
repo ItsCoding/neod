@@ -113,6 +113,20 @@ describe("the terminal targets of the boxes", () => {
 		}
 	});
 
+	test("a box on another release: whether its update runs or has failed", async () => {
+		for (const [update, text] of [
+			[undefined, "box-2 is being updated"],
+			[
+				{ step: "failed", message: "The installer failed" },
+				"box-2 runs another release of neod and could not be updated. Open Settings > Boxes and choose Try again",
+			],
+		] as const) {
+			const r = rig({ link: "mismatch", update });
+			await expect(r.targets.resolve(ID)).rejects.toThrow(text);
+			r.close();
+		}
+	});
+
 	test("an unknown box is not found, and the box itself (local) is no target", async () => {
 		const r = rig();
 		await expect(r.targets.resolve("box-ffffffff")).rejects.toMatchObject({

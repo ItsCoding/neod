@@ -8,6 +8,7 @@ import {
 	type JournalReadArgs,
 	NeoError,
 } from "@neo/shared";
+import { mismatchWords } from "../boxes/mismatch.js";
 import { plainText } from "../helper/log-redact.js";
 
 // The system's log of this server and of a box, for the page. The root helper of that computer reads it and takes the secrets out; here
@@ -103,7 +104,7 @@ export class JournalReader {
 		throw new NeoError(
 			"UNAVAILABLE",
 			box.link === "mismatch"
-				? `${box.name} is being updated, so its log cannot be read now.`
+				? `${mismatchWords(box)}, so its log cannot be read now.`
 				: `${box.name} does not answer, so its log cannot be read.`,
 		);
 	}

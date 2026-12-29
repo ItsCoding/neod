@@ -116,6 +116,7 @@ const look = (over: Partial<DataDiskPeekResult> = {}): DataDiskPeekResult => ({
 	more: 4,
 	empty: false,
 	marker: null,
+	neod: null,
 	cannotKeep: null,
 	encrypts: false,
 	...over,
@@ -179,10 +180,16 @@ describe("the card", () => {
 	it.each([
 		["ready", {}, "Connected", ["Open in Files", "Rename", "Stop using…"]],
 		["missing", { driveId: null }, "Missing", ["Look again", "Rename"]],
-		["failed", {}, "Not connected", ["Look again", "Rename"]],
-		["failed", { locked: true, encrypted: true }, "Locked", ["Look again"]],
+		["failed", {}, "Not connected", ["Look again", "Rename", "Stop using…"]],
+		[
+			"failed",
+			{ locked: true, encrypted: true },
+			"Locked",
+			["Look again", "Stop using…"],
+		],
 		["read-only", {}, "Read only", ["Open in Files", "Look again"]],
 		["wrong", { driveId: null }, "Wrong disk", ["Look again"]],
+		["errors", {}, "Errors", ["Rename", "Stop using…"]],
 		["stopped", { comesBack: false }, "Stopped", ["Use again", "Rename"]],
 		[
 			"stopped",
@@ -213,12 +220,178 @@ describe("the card", () => {
 				"the command that takes it off",
 			);
 			expect(wayOut?.textContent ?? null).toBe(
-				["Missing", "Not connected", "Locked"].includes(chip)
+				["Missing", "Not connected", "Locked", "Errors"].includes(chip)
 					? "sudo neo disks forget disk1"
 					: null,
 			);
 		},
 	);
+
+	it("a disk with errors is not called another disk, names what works, and promises nothing about the files", async () => {
+		disks(disk({ state: "errors" }));
+		await open();
+		const it = await card();
+		expect(it.textContent).toContain(
+			"The disk had errors, and neod cannot read it now.",
+		);
+		// only the mark of the disk may be damaged: the terminal can read what neod does not
+		expect(it.textContent).toContain(
+			"copy what can still be read off it in the terminal of the server: its files are at /srv/disks/disk1",
+		);
+		expect(it.textContent).toContain("Restart the server");
+		expect(it.textContent).toContain("Stop using, then Use again");
+		expect(it.textContent).toContain("look at Health details");
+		expect(it.textContent).not.toMatch(/another disk|nothing to it/i);
+		// it would find the disk connected and change nothing
+		expect(within(it).queryByRole("button", { name: "Look again" })).toBeNull();
+		expect(
+			within(it).queryByRole("link", { name: "Open in Files" }),
+		).toBeNull();
+		await userEvent.click(
+			within(it).getByRole("button", { name: "Stop using…" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).not.toContain("Every file stays on the disk");
+	});
+
+	it("a disk with errors that something uses: says that a restart needs none of it stopped, and what else would work", async () => {
+		disks(disk({ state: "errors" }));
+		users({ kind: "app", name: "stack immich", now: true });
+		await open();
+		await userEvent.click(
+			within(await card()).getByRole("button", { name: "Stop using…" }),
+		);
+		const dialog = await screen.findByRole("dialog", {
+			name: "Photos is still in use",
+		});
+		const text = () => dialog.textContent;
+		await waitFor(() => expect(text()).toContain("immich"));
+		expect(text()).toContain(
+			"Restart the server instead: that connects the disk anew, and nothing of this has to be stopped for it.",
+		);
+		// "Stop" is not offered for an app that only waits, "Take down" is
+		expect(text()).toContain("Take down");
+		// nothing can be moved off a disk that cannot be read
+		expect(text()).not.toMatch(/move/i);
+	});
+
+	it.each([
+		["docker", "Docker's images"],
+		["drop", "Drop"],
+	] as const)(
+		"%s on a disk with errors: only a restart is named",
+		async (kind, name) => {
+			disks(disk({ state: "errors" }));
+			users({ kind, name, now: true });
+			await open();
+			await userEvent.click(
+				within(await card()).getByRole("button", { name: "Stop using…" }),
+			);
+			const dialog = await screen.findByRole("dialog", {
+				name: "Photos is still in use",
+			});
+			expect(dialog.textContent).toContain("Restart the server instead");
+			expect(dialog.textContent).not.toContain("Take down");
+		},
+	);
+
+	it("a disk that is not connected can be put aside; the question says only what is true then", async () => {
+		disks(disk({ state: "failed" }));
+		await open();
+		const it = await card();
+		await userEvent.click(
+			within(it).getByRole("button", { name: "Stop using…" }),
+		);
+		const dialog = await screen.findByRole("dialog", {
+			name: "Stop using Photos?",
+		});
+		expect(dialog.textContent).toContain(
+			"neod does not try to connect the disk any more, until you press Use again. Nothing on it is changed.",
+		);
+		expect(dialog.textContent).not.toMatch(/disconnects|Every file/);
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Stop using it" }),
+		);
+		expect(api.disk.data.stop.mutate).toHaveBeenCalledWith({ slot: "disk1" });
+	});
+
+	it("not while it is being connected", async () => {
+		disks(disk({ state: "failed", connecting: true }));
+		await open();
+		expect(
+			within(await card()).queryByRole("button", { name: "Stop using…" }),
+		).toBeNull();
+	});
+
+	it.each([
+		[
+			"app",
+			"stack immich",
+			"for the disk. Start it yourself once the disk is in use again.",
+		],
+		["docker", "Docker's images", "press Use the system disk again"],
+		[
+			"drop",
+			"Drop",
+			"while it has items on the disk, the disk cannot be put aside. Connect it again, or take it off the list with the command on its card",
+		],
+	] as const)(
+		"not connected and needed by %s: says what lets go of it",
+		async (kind, name, says) => {
+			disks(disk({ state: "failed" }));
+			users({ kind, name, now: true });
+			await open();
+			await userEvent.click(
+				within(await card()).getByRole("button", { name: "Stop using…" }),
+			);
+			const dialog = await screen.findByRole("dialog", {
+				name: "Photos is still in use",
+			});
+			await waitFor(() => expect(dialog.textContent).toContain(says));
+			expect(dialog.textContent).not.toMatch(/move them|Restart the server/);
+		},
+	);
+
+	it("not connected and needed by an app, Docker and Drop: names the way for each", async () => {
+		disks(disk({ state: "failed" }));
+		users(
+			{ kind: "app", name: "stack immich", now: true },
+			{ kind: "docker", name: "Docker's images", now: true },
+			{ kind: "drop", name: "Drop", now: true },
+		);
+		await open();
+		await userEvent.click(
+			within(await card()).getByRole("button", { name: "Stop using…" }),
+		);
+		const dialog = await screen.findByRole("dialog", {
+			name: "Photos is still in use",
+		});
+		for (const way of [
+			"Take down",
+			"Use the system disk again",
+			"Connect it again",
+		])
+			expect(dialog.textContent).toContain(way);
+	});
+
+	it("a stopped disk: nothing is said about its files, which nobody has looked at since", async () => {
+		disks(disk({ state: "stopped", comesBack: false }));
+		await open();
+		const text = (await card()).textContent;
+		expect(text).toContain("You took it out of use.");
+		expect(text).not.toMatch(/file is still|files are/i);
+	});
+
+	it("a state this page does not know breaks nothing", async () => {
+		disks(
+			disk({ state: "from-the-future" as DataDiskView["state"] }),
+			disk({ slot: "disk2", name: "Films" }),
+		);
+		await open();
+		const it = await card();
+		expect(it.textContent).toContain("Reload this page");
+		expect(within(await card("Films")).getByText("Connected")).toBeTruthy();
+	});
 
 	it("an ejected disk connects by itself when it is plugged in; a stopped one waits for Use again", async () => {
 		disks(
@@ -754,6 +927,100 @@ describe("setting up a disk", () => {
 			await screen.findByText(/were copied from a data disk of neod/),
 		).toBeTruthy();
 		expect(screen.queryByText(/It was a data disk of neod before/)).toBeNull();
+	});
+
+	describe("a disk with neod's own things on it and no other files", () => {
+		const marker = {
+			diskId: "a".repeat(32),
+			slot: "disk1" as const,
+			fsUuid: "u1",
+		};
+		const only = (over: Partial<DataDiskPeekResult>) =>
+			look({ entries: [], more: 0, empty: true, usedBytes: 9 * GB, ...over });
+
+		it.each([
+			["with its marker", marker],
+			["without a marker", null],
+		])("%s: says so, and the erase names it", async (_what, mark) => {
+			drives(drive());
+			api.disk.data.peek.mutate.mockResolvedValue(
+				only({ marker: mark, neod: ["apps", "machines", "docker", "drop"] }),
+			);
+			await start();
+			expect(
+				await screen.findByText(
+					"This was a data disk of neod, and its things are still on it",
+				),
+			).toBeTruthy();
+			const things =
+				"the data of apps, disks of machines, Docker's images and files of Drop";
+			const text = () => screen.getByRole("dialog").textContent;
+			expect(text()).toContain(`neod kept on it: ${things}.`);
+			expect(text()).not.toMatch(/no files/i);
+			expect(text()).toContain(`That takes ${things} too.`);
+			await userEvent.click(screen.getByRole("radio", { name: /^Erase/ }));
+			await next();
+			await next();
+			expect(
+				within(screen.getByRole("list", { name: "What is lost" }))
+					.getAllByRole("listitem")
+					.map((li) => li.textContent),
+			).toContain(`What neod kept on it: ${things}`);
+			expect(text()).toContain("Type erase sdb to confirm");
+			expect(text()).toContain("This drive is not empty");
+			expect(text()).not.toMatch(JARGON);
+		});
+
+		it("beside files of the owner both are named", async () => {
+			api.disk.data.peek.mutate.mockResolvedValue(
+				look({ marker, neod: ["apps"] }),
+			);
+			await start();
+			await screen.findByText(
+				"This was a data disk of neod, and its things are still on it",
+			);
+			expect(screen.getByRole("dialog").textContent).toContain(
+				"On it: documents, photos and 4 more.",
+			);
+		});
+
+		it.each([
+			["only the marker", { marker }],
+			["neod's folders with nothing in them", { marker: null, neod: [] }],
+		])("%s: a data disk of neod, not one with no files", async (_w, over) => {
+			api.disk.data.peek.mutate.mockResolvedValue(only(over));
+			await start();
+			expect(
+				await screen.findByText("This was a data disk of neod"),
+			).toBeTruthy();
+			const text = screen.getByRole("dialog").textContent;
+			expect(text).toContain("neod found nothing it kept there.");
+			expect(text).not.toMatch(/no files/i);
+			expect(text).not.toContain("That takes");
+		});
+
+		it("only the marker, and files of the owner", async () => {
+			api.disk.data.peek.mutate.mockResolvedValue(look({ marker }));
+			await start();
+			expect(
+				await screen.findByText(
+					"This was a data disk of neod, and there are files on it",
+				),
+			).toBeTruthy();
+		});
+
+		it("a copy is not called the disk itself", async () => {
+			api.disk.data.peek.mutate.mockResolvedValue(
+				only({ marker: { ...marker, fsUuid: "u2" }, neod: ["other"] }),
+			);
+			await start();
+			expect(
+				await screen.findByText("This disk holds a copy of neod's things"),
+			).toBeTruthy();
+			expect(screen.getByRole("dialog").textContent).toContain(
+				"neod kept on it: other things of neod.",
+			);
+		});
 	});
 
 	it("a drive that changed since the look can be looked at again", async () => {

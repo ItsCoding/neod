@@ -1,6 +1,7 @@
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
+	defaultDesktopPrefs,
 	ImageOrigin,
 	ISO_UPLOAD,
 	IsoDownloadInput,
@@ -10,6 +11,7 @@ import {
 	NormalisedAbsolutePath,
 	ReadyArch,
 	ReadySystemId,
+	Regional,
 } from "@neo/shared";
 import { z } from "zod";
 import { fetchReady, listAge } from "../../images/ready.js";
@@ -42,6 +44,8 @@ const Params = z.union([
 		origin: ImageOrigin,
 		/** The time of the newest list of it that neod has used: an older one is refused. */
 		newest: z.number().int().optional(),
+		/** The owner's form of a date, for the log and the reason. */
+		regional: Regional.default(() => defaultDesktopPrefs().regional),
 	}),
 	IsoDownloadInput.extend(Staged),
 ]);
@@ -113,6 +117,7 @@ export function createIsoDownloadJob(
 								id: ctx.id,
 								now,
 								newest: p.newest,
+								regional: p.regional,
 								onList: () => {
 									ctx.step(0, "done");
 									ctx.step(1, "running");
@@ -126,7 +131,8 @@ export function createIsoDownloadJob(
 									: {}),
 							});
 				const listAt = got.listAt ?? null;
-				if (listAt !== null) ctx.log(listAge(listAt, now()));
+				if (listAt !== null && "ready" in p)
+					ctx.log(listAge(listAt, now(), p.regional));
 				ctx.step(adding - 1, "done");
 				ctx.step(adding, "running");
 				ctx.progress(null, "Checking the image");

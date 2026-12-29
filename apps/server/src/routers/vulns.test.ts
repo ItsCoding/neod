@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -73,6 +74,7 @@ async function setup(opts: { features?: FeatureId[] } = {}) {
 				start: () => {},
 				stop: () => {},
 				subscribe: () => () => {},
+				events: new EventEmitter(),
 			} as never,
 		},
 		config: {
