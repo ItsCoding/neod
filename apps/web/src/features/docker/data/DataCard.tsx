@@ -23,6 +23,8 @@ import { useHostInfo } from "@/lib/host";
 
 const capital = (text: string) => `${text[0]?.toUpperCase()}${text.slice(1)}`;
 
+const UNKNOWN_DISK = "on a disk neod does not know any more";
+
 /**
  * On which disk the app's data lies, "Move data", and the old copies. Nothing is shown while there is no data disk and no old copy: with
  * one disk there is nothing to know.
@@ -49,19 +51,30 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 	const view = data.data;
 	if (
 		!view ||
-		(!hasChoice(view.places) && view.old.length === 0 && !view.openMove)
+		(!hasChoice(view.places) &&
+			view.old.length === 0 &&
+			!view.openMove &&
+			!view.placeGone &&
+			!view.items.some((i) => i.gone))
 	)
 		return null;
 	const { items, places, old } = view;
 	const unused = items.filter((i) => i.uses.length === 0);
-	const on = [...new Set(items.map((i) => i.place))];
-	const where =
-		items.length === 0
-			? `New data goes to ${placeText(view.place, places)}`
-			: on.map((p) => placeText(p, places)).join(" and ");
+	const on = [
+		...new Set(
+			items.map((i) => (i.gone ? UNKNOWN_DISK : placeText(i.place, places))),
+		),
+	];
+	const lost = items.some((i) => i.gone);
+	const next = view.placeGone
+		? "New data was to go to a disk neod does not know any more. Choose its place again"
+		: `New data goes to ${placeText(view.place, places)}`;
+	const where = items.length === 0 ? next : on.join(" and ");
 	const later =
-		items.length > 0 && (on.length > 1 || on[0] !== view.place)
-			? `New data goes to ${placeText(view.place, places)}`
+		items.length > 0 &&
+		(on.length > 1 ||
+			(view.placeGone ? !lost : on[0] !== placeText(view.place, places)))
+			? next
 			: null;
 	return (
 		<Card className="mb12">
@@ -72,6 +85,7 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 						<b>{items.length === 0 ? "No data yet" : "This app's data"}</b>
 						<span>{where}</span>
 						{later ? <span>{later}</span> : null}
+						{lost && !view.openMove ? <span>{view.blocked}</span> : null}
 					</div>
 					{hasChoice(places) ? (
 						<div className="lrow-trail">
@@ -125,7 +139,7 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 							<span>
 								{[
 									copy.gone
-										? `on a disk neod does not know any more (${copy.placeName})`
+										? `${UNKNOWN_DISK} (${copy.placeName})`
 										: placeText(copy.place, places),
 									copy.bytes === null ? null : formatSize(copy.bytes),
 									`${COPY_WORDS[copy.why].past} ${formatWhen(copy.at, Date.now(), timeZone)}`,

@@ -92,6 +92,9 @@ export const StackDataItem = z.strictObject({
 	/** The volume's name in the compose file, or `./folder`. */
 	name: z.string(),
 	place: StackDataPlace,
+	placeName: z.string(),
+	/** neod does not have the disk it lies on any more; another one may be at its place. */
+	gone: z.boolean(),
 	/** Where the app has it: the service, and the path in its container. Empty: the compose file does not use it now. */
 	uses: z.array(z.strictObject({ service: z.string(), target: z.string() })),
 	/** It lies where the compose file has it; else neod has given it another place, once or more often. */
@@ -155,6 +158,8 @@ export const StackDataView = z.strictObject({
 	blocked: z.string().nullable(),
 	/** A move is not over and nothing works on it: the owner can end it. */
 	openMove: z.boolean(),
+	/** New data was to go to a disk neod does not have any more: a place has to be chosen again. */
+	placeGone: z.boolean(),
 });
 export type StackDataView = z.infer<typeof StackDataView>;
 

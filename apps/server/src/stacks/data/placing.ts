@@ -25,6 +25,7 @@ import {
 } from "./items.js";
 import type { PlacedData } from "./override.js";
 import type { OldRow, PlacedRow, StackDataStore } from "./store.js";
+import { usedVolumes } from "./volumes.js";
 
 // What a deploy does about the places of an app's data: what neod has placed stays there, whatever the compose file of the revision says,
 // and data that is new goes where the app's data goes. Data that is there already is never replaced by an empty place.
@@ -32,6 +33,7 @@ import type { OldRow, PlacedRow, StackDataStore } from "./store.js";
 /** A place for one copy that nothing else has: the volume's name, and on a data disk its folder, which is new and empty. */
 export interface NewPlace {
 	place: StackDataPlace;
+	disk: string | null;
 	volume: string;
 	path: string | null;
 }
@@ -60,16 +62,22 @@ export async function newPlace(
 	before: (at: NewPlace) => void = () => {},
 ): Promise<NewPlace> {
 	const known = d.store.knownVolumes();
+	const disk = d.store.diskAt(place);
 	for (let n = 1; n <= STACK_DATA_COPIES; n += 1) {
 		const volume = stackDataVolume(stack, id, place, n);
 		if (known.has(volume) || volumes.has(volume)) continue;
 		if (place === "system") {
-			const at = { place, volume, path: null };
+			const at = { place, disk, volume, path: null };
 			before(at);
 			return at;
 		}
 		const folder: StackDataFolder = `${id}.${n}`;
-		const at = { place, volume, path: stackDataPath(place, stack, folder) };
+		const at = {
+			place,
+			disk,
+			volume,
+			path: stackDataPath(place, stack, folder),
+		};
 		before(at);
 		try {
 			await makeFolder(d.helper, place, stack, folder);
@@ -182,20 +190,11 @@ export async function placeForDeploy(
 		o.source.projectDir ?? o.source.baseDir,
 	);
 	if (problem) throw new NeoError("INVALID", problem);
-	const place = d.store.place(stack.id);
+	const { place, disk } = d.store.newData(stack.id);
 	const out: PlacedData[] = [];
 	let volumes: Set<string> | null = null;
 	for (const piece of found.pieces) {
 		const row = rows.find((r) => r.item === piece.id);
-		// an app made again starts from the volume the one before it left: that is its data now, in its backups, and no old copy
-		if (piece.volume !== null && (row?.volume ?? null) === null)
-			for (const old of d.store.olds())
-				if (old.stackId !== stack.id && old.volume === piece.volume) {
-					d.store.dropOld(old.id);
-					log(
-						`${pieceName(piece)} starts from the volume ${piece.volume}, which was on the list of old copies`,
-					);
-				}
 		if (row) {
 			const placed = asPlaced(piece, row);
 			if (placed) out.push(placed);
@@ -215,12 +214,24 @@ export async function placeForDeploy(
 			at: o.now,
 		};
 		if (has) {
-			d.store.put({ ...base, place: "system", volume: null, path: null });
+			d.store.put({
+				...base,
+				place: "system",
+				disk: null,
+				volume: null,
+				path: null,
+			});
 			log(
 				`${pieceName(piece)} has data on the system disk already and stays there. Move it on the app's Storage tab`,
 			);
 			continue;
 		}
+		const other = d.store.notHere({ place, disk });
+		if (other)
+			throw new NeoError(
+				"UNAVAILABLE",
+				`New data of ${stack.name} (${pieceName(piece)}) was to go to a disk that is not there: ${other}. Choose the place of its data on the app's Storage tab`,
+			);
 		const made = await newPlace(d, stack.name, piece.id, place, volumes);
 		const placed: PlacedRow = { ...base, ...made };
 		d.store.put(placed);
@@ -246,4 +257,42 @@ export function dataPathsFor(
 	if (place !== "system" && /\bvolumes\b/.test(composeText))
 		paths.push(stackDataRoot(place));
 	return paths;
+}
+
+/**
+ * After `up`: an app that was made again runs on the volumes the one before it left. Those are its data now, in its backups, and no old
+ * copies. One of an app that is still there stays on the list, whoever else names it.
+ */
+export function takeOver(
+	store: StackDataStore,
+	stack: { id: string; name: string },
+	model: {
+		services: Record<string, unknown>;
+		volumes?: Record<string, unknown> | undefined;
+	},
+	/** Whether neod still has the app of this id. */
+	there: (stackId: string) => boolean,
+	log: (line: string) => void,
+): void {
+	const placed = new Set(
+		store.rows(stack.id).flatMap((r) => (r.volume === null ? [] : [r.item])),
+	);
+	const used = usedVolumes(model);
+	for (const [key, value] of Object.entries(model.volumes ?? {})) {
+		const def = (value ?? {}) as { name?: string; external?: unknown };
+		if (
+			def.external ||
+			!used.has(key) ||
+			placed.has(stackDataId("volume", key))
+		)
+			continue;
+		const name = def.name || `${stack.name}_${key}`;
+		for (const old of store.olds())
+			if (old.volume === name && !there(old.stackId)) {
+				store.dropOld(old.id);
+				log(
+					`${pieceName(old)} is in the volume ${name}, which was on the list of old copies`,
+				);
+			}
+	}
 }

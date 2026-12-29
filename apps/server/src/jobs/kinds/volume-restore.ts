@@ -152,9 +152,10 @@ export function createVolumeRestoreJob(getDeps: () => BackupJobDeps) {
 					throw new Error(
 						`${p.at ? "the unnamed volume" : "the volume of"} ${p.label ?? name} changed while the restore was starting; nothing was touched, start it again`,
 					);
-				const placed = new StackDataStore(stackDeps.db)
-					.rows(p.stackId)
-					.find((r) => r.volume === name);
+				const data = new StackDataStore(stackDeps.db);
+				const away = data.volumeNotHere(name);
+				if (away) throw new Error(`${away}. Nothing was restored`);
+				const placed = data.rows(p.stackId).find((r) => r.volume === name);
 				// the app would not start on another one afterwards
 				if (placed && !isRight(there, { path: placed.path, project: p.stack }))
 					throw new Error(other({ name, project: p.stack }));

@@ -483,7 +483,12 @@ export class StackService {
 			: await nas.depsOf(row);
 		if (deps.length === 0) return;
 		const bad = await nas.gates.firstNotReady(deps);
-		if (!bad) return;
+		if (!bad) {
+			// a disk is ready there, and it is not the one with the app's data
+			const other = this.otherDisk?.(row);
+			if (other) throw new NeoError("CONFLICT", other);
+			return;
+		}
 		// a stack that never ran has nothing to start later; a deployed one starts when the storage is back, and only what
 		// it runs from is waited for
 		const waits =
@@ -2513,6 +2518,9 @@ export class StackService {
 	waitsForStorage(row: StackRow): void {
 		this.nas?.wanted(row);
 	}
+
+	/** Why the data neod placed for this stack is not at hand though its place has a disk, or null (`data/service.ts`). */
+	otherDisk?: (row: StackRow) => string | null;
 
 	/** Before the rows of a deleted stack go: its data that neod placed is written down as kept, or deleted (`data/service.ts`). */
 	dataOfDeleted?: (

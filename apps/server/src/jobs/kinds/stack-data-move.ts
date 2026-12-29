@@ -107,7 +107,7 @@ async function moveData(
 		)
 			throw changed(p.stack);
 		const ends = pieces.map((x) => x.at);
-		await moves.ready([p.to, ...ends.map((e) => e.place)]);
+		await moves.ready([moves.here(p.to), ...ends]);
 		await moves.refuseShared(row, ends);
 		const before = await moves.containers(p.stack);
 		moves.refuseAsleep(row, before);
@@ -148,6 +148,7 @@ async function moveData(
 			stackId: row.id as DataMoveNote["stackId"],
 			stack: p.stack,
 			to: p.to,
+			toDisk: moves.store.diskAt(p.to),
 			all: p.all,
 			start: ran.length > 0,
 			ran: false,
@@ -255,7 +256,7 @@ async function moveData(
 			);
 		await moves.refuseShared(row, ends);
 		await moves.refuseMounts(named(pieces));
-		await moves.ready([p.to]);
+		await moves.ready([{ place: note.to, disk: note.toDisk }]);
 		ctx.signal.throwIfAborted();
 
 		// ---- switch ----

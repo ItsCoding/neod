@@ -812,6 +812,7 @@ describe("the disk the data comes from dies", () => {
 			stackId: row.id,
 			stack: APP,
 			to: "disk2",
+			toDisk: "2".repeat(32),
 			all: false,
 			start: true,
 			ran: true,
@@ -825,11 +826,13 @@ describe("the disk the data comes from dies", () => {
 					key: "data",
 					from: {
 						place: "disk1",
+						disk: "1".repeat(32),
 						volume: from?.volume ?? "",
 						path: from?.path ?? "",
 					},
 					to: {
 						place: "disk2",
+						disk: "2".repeat(32),
 						volume: "neod-data.shop.half",
 						path: at("disk2", DATA),
 						made: true,
@@ -912,12 +915,17 @@ describe("a note another version of neod wrote", () => {
 	const half = async () => {
 		await app();
 		const items = [
-			[DATA, "volume", "data", { place: "system", volume: VOLUME, path: null }],
+			[
+				DATA,
+				"volume",
+				"data",
+				{ place: "system", disk: null, volume: VOLUME, path: null },
+			],
 			[
 				FILES,
 				"folder",
 				"files",
-				{ place: "system", volume: null, path: folder() },
+				{ place: "system", disk: null, volume: null, path: folder() },
 			],
 		].map(([id, kind, key, from]) => ({
 			id,
@@ -926,6 +934,7 @@ describe("a note another version of neod wrote", () => {
 			from,
 			to: {
 				place: "disk1",
+				disk: "1".repeat(32),
 				volume: `neod.${APP}.${id}.disk1.1`,
 				path: at("disk1", id as string),
 				made: true,
@@ -994,9 +1003,15 @@ describe("a note another version of neod wrote", () => {
 				key: r.key,
 				from:
 					r.item === DATA
-						? { place: "system", volume: VOLUME, path: null }
-						: { place: "system", volume: null, path: folder() },
-				to: { place: r.place, volume: r.volume, path: r.path, made: true },
+						? { place: "system", disk: null, volume: VOLUME, path: null }
+						: { place: "system", disk: null, volume: null, path: folder() },
+				to: {
+					place: r.place,
+					disk: r.disk,
+					volume: r.volume,
+					path: r.path,
+					made: true,
+				},
 				bytes: 1,
 				new: 1,
 			})),

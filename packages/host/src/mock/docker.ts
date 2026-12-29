@@ -100,6 +100,20 @@ export type MockDocker = DockerDriver & {
 	dataTrees: MockDataTrees;
 	/** How many `readVolume` processes were killed before they ended. */
 	volumeReadKills: { count: number };
+	/**
+	 * Containers (by id) whose writable layer a power cut took, as Docker syncs neither it nor their description: each start fails, and
+	 * Compose does not make them anew, for their configuration is unchanged.
+	 */
+	layerless: Set<string>;
+	/** Told after each step by which `up` replaces a container: a test that never answers cuts Compose off there. */
+	replacing: {
+		at:
+			| ((
+					step: "create" | "remove" | "rename",
+					service: string,
+			  ) => Promise<void>)
+			| null;
+	};
 };
 
 interface Ctr {
@@ -272,6 +286,8 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 	const readVolumeCalls: VolumeReadSpec[] = [];
 	const volumeFiles = new Map<string, MockVolumeFiles>();
 	const killed = { count: 0 };
+	const replacing: MockDocker["replacing"] = { at: null };
+	const layerless: MockDocker["layerless"] = new Set();
 	const dataTrees = new MockDataTrees((name) => {
 		const vol = volumes.get(name);
 		return vol
@@ -822,6 +838,8 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 	}
 
 	function startContainer(c: Ctr) {
+		// it stays "created", and Compose goes on waiting for it
+		if (layerless.has(c.id)) return;
 		c.state = "running";
 		c.exitCode = null;
 		c.startedAt = Math.max(clock(), (c.startedAt ?? 0) + 1);
@@ -1069,30 +1087,48 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 					unhealthyTags.has(withTag(image)) &&
 					digest === mockRemoteDigest(withTag(image));
 				// the image id is part of the hash, as in Compose: a moved tag recreates the container
-				const hash = configHashOf(svc, [...attached].join() + imageId + digest);
-				const found = [...containers.values()].find(
-					(c) => c.project === p.name && c.service === n,
+				const hash = configHashOf(
+					svc,
+					[...attached.keys()].join() + imageId + digest,
 				);
-				if (
-					found &&
-					found.configHash === hash &&
+				const upToDate = (c: Ctr) =>
+					c.configHash === hash &&
 					!opts.noStart &&
-					!opts.recreate
-				) {
-					if (found.state !== "running") startContainer(found);
+					!opts.recreate &&
+					// `hasVolumeMismatch`: the hash does not tell what a volume is called now
+					mounts.every(
+						({ volume }) =>
+							!volume ||
+							volumes.get(volume)?.labels["com.docker.volume.anonymous"] ===
+								"" ||
+							c.volumes.has(volume),
+					);
+				// Two of one service are what a cut left while one replaced the other. Compose keeps the one that is up to date, else the
+				// newest, and removes the other one as too many. Both have the number 1, so its start phase takes the one that is left for
+				// the removed one and does not start it (`reconcile.go`, `sortContainers` and `removedByPlan`).
+				const [found, ...more] = [...containers.values()]
+					.filter((c) => c.project === p.name && c.service === n)
+					.reverse()
+					.sort((a, b) => Number(upToDate(b)) - Number(upToDate(a)));
+				const taken = more.some((c) => c.name === `${p.name}-${n}-1`);
+				for (const c of more) removeContainer(c);
+				const skipped = more.length > 0;
+				if (found && upToDate(found)) {
+					if (found.state !== "running" && !skipped) startContainer(found);
 					opts.onLine(` Container ${found.name}  Running`);
 					continue;
 				}
-				if (found) removeContainer(found);
+				const name = `${p.name}-${n}-1`;
 				const out = scriptOutput(svc.command);
 				const c: Ctr = {
 					id: fakeId(`container:${p.name}:${n}:${++counter}:${clock()}`, 64),
-					name: `${p.name}-${n}-1`,
+					// the new one is made beside the old one, which is removed then, and gets its name last
+					name: found ? `${found.id.slice(0, 12)}_${name}` : name,
 					project: p.name,
 					service: n,
 					image,
 					imageId,
-					state: transitionMs > 0 || opts.noStart ? "created" : "running",
+					state: "created",
 					health: bad ? "unhealthy" : null,
 					exitCode: null,
 					startedAt: null,
@@ -1114,10 +1150,23 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 				};
 				containers.set(c.id, c);
 				emitContainer("create", c);
+				if (found) {
+					await replacing.at?.("create", n);
+					removeContainer(found);
+					await replacing.at?.("remove", n);
+					// nothing orders the new name after the removal of the one that is too many: here it comes first
+					if (taken)
+						throw new NeoError(
+							"CONFLICT",
+							`Conflict. The container name "/${name}" is already in use`,
+						);
+					c.name = name;
+					await replacing.at?.("rename", n);
+				}
 				const at = clock();
 				for (const [i, text] of out.lines.entries())
 					c.lines.push({ at: at + i, stream: "stdout", text });
-				if (opts.noStart) {
+				if (opts.noStart || skipped) {
 					opts.onLine(` Container ${c.name}  Created`);
 					continue;
 				}
@@ -1292,7 +1341,17 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 			assertDockerId(id);
 			const c = [...containers.values()].find((x) => x.id.startsWith(id));
 			if (!c) throw new NeoError("NOT_FOUND", "No such container");
+			if (action === "discard" && c.state === "running")
+				throw new NeoError(
+					"CONFLICT",
+					`cannot remove container "/${c.name}": container is running: stop the container before removing or force remove`,
+				);
 			if (action === "start") {
+				if (layerless.has(c.id))
+					throw new NeoError(
+						"INTERNAL",
+						`RWLayer of container ${c.id} is unexpectedly nil`,
+					);
 				if (c.state !== "running") startContainer(c);
 			} else if (action === "stop" || action === "kill") {
 				if (c.state === "running" || c.state === "restarting") {
@@ -1764,6 +1823,8 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 		readVolumeCalls,
 		dataTrees,
 		volumeReadKills: killed,
+		replacing,
+		layerless,
 		setNasDown(path, down) {
 			if (down) nasDown.add(path);
 			else nasDown.delete(path);

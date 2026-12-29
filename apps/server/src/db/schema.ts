@@ -4563,6 +4563,8 @@ export const stackDataPlace = sqliteTable("stack_data_place", {
 	stackId: text("stack_id").primaryKey(),
 	/** `system`, or the place of a data disk. */
 	place: text("place").notNull(),
+	/** `data_disk.disk_id` of the disk there when the place was chosen; null on the system disk. */
+	disk: text("disk_id"),
 });
 
 /** A volume or folder of an app that neod has placed. One without a row is where the compose file puts it. */
@@ -4577,6 +4579,8 @@ export const stackData = sqliteTable(
 		/** The volume's name in the compose file, or the folder's path inside the stack's folder. */
 		key: text("key").notNull(),
 		place: text("place").notNull(),
+		/** `data_disk.disk_id`: another disk may get this place later. Null on the system disk. */
+		disk: text("disk_id"),
 		/** The Docker volume it is; null: as the compose file has it (it was there before the app got its place). */
 		volume: text("volume"),
 		/** The folder on the data disk; null on the system disk. */
@@ -4598,6 +4602,8 @@ export const stackDataOld = sqliteTable("stack_data_old", {
 	kind: text("kind").notNull(),
 	key: text("key").notNull(),
 	place: text("place").notNull(),
+	/** `data_disk.disk_id`; null on the system disk. */
+	disk: text("disk_id"),
 	/** The Docker volume it is; null for a folder that lies in the stack's folder. */
 	volume: text("volume"),
 	/** The folder on a data disk, or the one in the stack's folder; null for a volume Docker keeps itself. */

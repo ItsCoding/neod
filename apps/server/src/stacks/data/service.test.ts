@@ -441,6 +441,7 @@ describe("the app is deleted through a move that is not over", () => {
 		stackId: rig.row().id,
 		stack: APP,
 		to: "disk1",
+		toDisk: "1".repeat(32),
 		all: true,
 		start: false,
 		ran: false,
@@ -455,11 +456,13 @@ describe("the app is deleted through a move that is not over", () => {
 			key: i === 0 ? "data" : "files",
 			from: {
 				place: "system",
+				disk: null,
 				volume: i === 0 ? `${APP}_data` : null,
 				path: i === 0 ? null : folder(),
 			},
 			to: {
 				place: "disk1",
+				disk: "1".repeat(32),
 				volume: `neod.${APP}.${id}.disk1.1`,
 				path: at(id),
 				made: true,

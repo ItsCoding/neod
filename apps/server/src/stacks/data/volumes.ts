@@ -99,7 +99,7 @@ export function dataVolumesOf(override: string, project: string): DataVolume[] {
 }
 
 /** Whether the folder is there. Null when that cannot be told, as on a machine without data disks: Docker refuses a missing one itself. */
-async function folderThere(path: string): Promise<boolean | null> {
+export async function folderThere(path: string): Promise<boolean | null> {
 	const slot = stackDataAt(path)?.slot;
 	const look = (at: string) =>
 		lstat(at).then(
@@ -118,11 +118,22 @@ async function folderThere(path: string): Promise<boolean | null> {
 export async function readyVolumes(
 	docker: Volumes,
 	wanted: readonly DataVolume[],
-	o: { log?: (line: string) => void; empty?: boolean } = {},
+	o: {
+		log?: (line: string) => void;
+		empty?: boolean;
+		/** Why the disk of this volume is not the one that is there now, or null (`StackDataStore.volumeNotHere`). */
+		notHere?: (volume: string) => string | null;
+	} = {},
 ): Promise<void> {
 	if (wanted.length === 0) return;
 	const all = await docker.volumes();
 	for (const want of wanted) {
+		const away = o.notHere?.(want.name);
+		if (away)
+			throw new NeoError(
+				"UNAVAILABLE",
+				`${away}. neod does not start ${want.project} without its data. Connect the right disk again. When it is broken for good, look at the old copies on the Storage tab, delete the app without its volumes and make it again`,
+			);
 		const there = all.find((v) => v.name === want.name);
 		if (there) {
 			if (!isRight(there, want)) throw new NeoError("CONFLICT", other(want));
@@ -158,6 +169,22 @@ const texts = (of: unknown): Record<string, string> =>
 			)
 		: {};
 
+/** The volumes a service mounts, by their key in the file: Compose makes no others. */
+export const usedVolumes = (model: {
+	services: Record<string, unknown>;
+}): Set<string> =>
+	new Set(
+		Object.values(model.services).flatMap((service) => {
+			const mounts = (service as { volumes?: unknown } | null)?.volumes;
+			return (Array.isArray(mounts) ? mounts : []).flatMap(
+				(m: { type?: unknown; source?: unknown }) =>
+					m?.type === "volume" && typeof m.source === "string"
+						? [m.source]
+						: [],
+			);
+		}),
+	);
+
 /**
  * Before `up`: the volumes of the compose file Compose would not make. A volume with its labels for project and key and no hash (a kept copy
  * neod made, or one of an older Compose) stands for the key whatever its name is, and Docker then makes a plain one with the container: with
@@ -180,18 +207,9 @@ export async function readyNamed(
 		),
 	);
 	if (taken.size === 0) return;
-	const { services, volumes } = await merged();
-	const used = new Set(
-		Object.values(services).flatMap((service) => {
-			const mounts = (service as { volumes?: unknown }).volumes;
-			return (Array.isArray(mounts) ? mounts : []).flatMap(
-				(m: { type?: unknown; source?: unknown }) =>
-					m?.type === "volume" && typeof m.source === "string"
-						? [m.source]
-						: [],
-			);
-		}),
-	);
+	const model = await merged();
+	const { volumes } = model;
+	const used = usedVolumes(model);
 	for (const [key, value] of Object.entries(volumes ?? {})) {
 		const def = (value ?? {}) as {
 			name?: string;

@@ -335,7 +335,11 @@ export function createRealDocker(
 		async containerAction(id, action) {
 			assertDockerId(id);
 			const args =
-				action === "remove" ? ["rm", "--force", "--", id] : [action, "--", id];
+				action === "remove"
+					? ["rm", "--force", "--", id]
+					: action === "discard"
+						? ["rm", "--", id]
+						: [action, "--", id];
 			await cli.run(args, { timeoutMs: DOCKER_TIMEOUTS.action });
 		},
 
