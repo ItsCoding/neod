@@ -184,6 +184,7 @@ describe("the card", () => {
 		["failed", { locked: true, encrypted: true }, "Locked", ["Look again"]],
 		["read-only", {}, "Read only", ["Open in Files", "Look again"]],
 		["wrong", { driveId: null }, "Wrong disk", ["Look again"]],
+		["errors", {}, "Errors", ["Rename", "Stop using…"]],
 		["stopped", { comesBack: false }, "Stopped", ["Use again", "Rename"]],
 		[
 			"stopped",
@@ -220,6 +221,29 @@ describe("the card", () => {
 			);
 		},
 	);
+
+	it("a disk with errors is not called another disk, names what works, and promises nothing about the files", async () => {
+		disks(disk({ state: "errors" }));
+		await open();
+		const it = await card();
+		expect(it.textContent).toContain(
+			"The disk had errors, and it can neither be read nor written now.",
+		);
+		expect(it.textContent).toContain("Restart the server");
+		expect(it.textContent).toContain("Stop using, then Use again");
+		expect(it.textContent).toContain("look at Health details");
+		expect(it.textContent).not.toMatch(/another disk|nothing to it/i);
+		// it would find the disk connected and change nothing
+		expect(within(it).queryByRole("button", { name: "Look again" })).toBeNull();
+		expect(
+			within(it).queryByRole("link", { name: "Open in Files" }),
+		).toBeNull();
+		await userEvent.click(
+			within(it).getByRole("button", { name: "Stop using…" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).not.toContain("Every file stays on the disk");
+	});
 
 	it("an ejected disk connects by itself when it is plugged in; a stopped one waits for Use again", async () => {
 		disks(

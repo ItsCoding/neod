@@ -124,6 +124,8 @@ export interface DiskSlotLook {
 	stale: boolean;
 	readOnly: boolean;
 	markerDiskId: string | null;
+	/** It could not be read for an error of the disk. Only there when it is so. */
+	markerUnread?: true;
 	/** The place and the file system that marker was written for. */
 	markerFor: { slot: DataSlot; fsUuid: string } | null;
 	totalBytes: number | null;
@@ -168,6 +170,14 @@ const lstatOrNull = (path: string) =>
 		if (error.code === "ENOENT") return null;
 		throw error;
 	});
+
+/**
+ * What a read of a disk with errors ends with on Linux: EIO, also from a file system that has shut itself down, EUCLEAN for one that is
+ * damaged and EBADMSG for a wrong checksum. By number, for Node has no names for the last two. EROFS is not one: it is about writes.
+ */
+const DISK_ERRORS: ReadonlySet<number> = new Set([5, 117, 74]);
+const isDiskError = (error: unknown): boolean =>
+	DISK_ERRORS.has(Math.abs((error as NodeJS.ErrnoException)?.errno ?? 0));
 
 type MarkerRead =
 	| { kind: "none" }
@@ -518,10 +528,14 @@ async function status(
 		const state = await deps.mountState(path);
 		let markerDiskId: string | null = null;
 		let markerFor: DiskSlotLook["markerFor"] = null;
+		let unread = false;
 		let space: { total: number; free: number } | null = null;
 		// A disk with errors answers some of this and not the rest: what cannot be read stays null.
 		if (state.mounted) {
-			const marker = await readMarker(path, deps.rootUid).catch(() => null);
+			const marker = await readMarker(path, deps.rootUid).catch((error) => {
+				unread = isDiskError(error);
+				return null;
+			});
 			if (marker?.kind === "file" && marker.marker) {
 				markerDiskId = marker.marker.diskId;
 				markerFor = { slot: marker.marker.slot, fsUuid: marker.marker.fsUuid };
@@ -534,6 +548,7 @@ async function status(
 			stale: state.stale,
 			readOnly: state.readOnly,
 			markerDiskId,
+			...(unread ? { markerUnread: true as const } : {}),
 			markerFor,
 			totalBytes: space?.total ?? null,
 			freeBytes: space?.free ?? null,

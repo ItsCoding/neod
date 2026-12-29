@@ -241,6 +241,7 @@ const SlotLooks = z.strictObject({
 			stale: z.boolean(),
 			readOnly: z.boolean(),
 			markerDiskId: DataDiskId.nullable(),
+			markerUnread: z.literal(true).optional(),
 			markerFor: z
 				.strictObject({ slot: DataSlot, fsUuid: DataFsUuid })
 				.nullable(),
@@ -1909,6 +1910,7 @@ export function createDataDiskOpsModule(
 				ours: part?.mountpoints.includes(pathOf(slot)) ?? false,
 				readOnly: look?.readOnly ?? false,
 				markerDiskId: look?.markerDiskId ?? null,
+				...(look?.markerUnread ? { markerUnread: true as const } : {}),
 				markerFits:
 					look?.markerFor?.slot === slot && look.markerFor.fsUuid === unit.uuid,
 				totalBytes: look?.totalBytes ?? null,

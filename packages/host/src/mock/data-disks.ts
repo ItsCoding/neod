@@ -68,7 +68,13 @@ interface Slot {
 
 /** What can be wrong with a data disk of the mock host. */
 export type MockDiskTrouble =
-	"missing" | "failed" | "read-only" | "wrong" | "connecting" | "unreadable";
+	| "missing"
+	| "failed"
+	| "read-only"
+	| "wrong"
+	| "errors"
+	| "connecting"
+	| "unreadable";
 export interface MockDataDiskTroubles {
 	slots: ReadonlyMap<DataSlot, MockDiskTrouble>;
 	/** What a look at a drive answers instead: why its files cannot be kept, `foreign`, an encrypted disk this system has no key for, or
@@ -81,6 +87,7 @@ const TROUBLES: readonly string[] = [
 	"failed",
 	"read-only",
 	"wrong",
+	"errors",
 	"connecting",
 	"unreadable",
 ] satisfies MockDiskTrouble[];
@@ -542,10 +549,12 @@ export function createMockDataDisks(
 					if (
 						trouble !== null &&
 						trouble !== "read-only" &&
-						trouble !== "wrong"
+						trouble !== "wrong" &&
+						trouble !== "errors"
 					)
 						state.mounted = false;
 					const mounted = state.mounted && at !== null;
+					const unread = mounted && trouble === "errors";
 					return [
 						{
 							slot,
@@ -568,8 +577,10 @@ export function createMockDataDisks(
 							mounted,
 							ours: mounted && trouble !== "wrong",
 							readOnly: mounted && trouble === "read-only",
-							markerDiskId: mounted ? state.diskId : null,
-							markerFits: mounted && markers.get(state.uuid)?.slot === slot,
+							markerDiskId: mounted && !unread ? state.diskId : null,
+							...(unread ? { markerUnread: true as const } : {}),
+							markerFits:
+								mounted && !unread && markers.get(state.uuid)?.slot === slot,
 							totalBytes: mounted ? total : null,
 							freeBytes:
 								mounted && total !== null

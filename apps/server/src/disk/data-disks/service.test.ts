@@ -1155,6 +1155,22 @@ describe("what a disk is now", () => {
 			"Something else is at the place of the disk Archive",
 		],
 		[{ readOnly: true }, "read-only", "The disk Archive can only be read now"],
+		[
+			{ markerDiskId: null, markerUnread: true as const },
+			"errors",
+			"The disk Archive had errors and can neither be read nor written now. Restart the server. When nothing uses the disk, you can stop using it and use it again instead. If that happens again, look at its Health details: the drive may be broken",
+		],
+		// another file system is mounted there, or a marker was read: that is another disk
+		[
+			{ ours: false, markerDiskId: null, markerUnread: true as const },
+			"wrong",
+			"Something else is at the place of the disk Archive",
+		],
+		[
+			{ markerDiskId: "f".repeat(32), markerUnread: true as const },
+			"wrong",
+			"Something else is at the place of the disk Archive",
+		],
 	])("%o is told as %s", async (over, state, why) => {
 		const change = withSlot(over);
 		const s = setup({ status: (a) => change.status(a) });
@@ -1167,11 +1183,40 @@ describe("what a disk is now", () => {
 		});
 	});
 
+	test("a disk with errors is closed by what has it open, is not connected over and over, and works again after a stop", async () => {
+		const change = withSlot({
+			markerDiskId: null,
+			markerUnread: true as const,
+		});
+		const s = setup({ status: (a) => change.status(a) });
+		await done(s, await keep(s, SPARE, "Archive"));
+		const letGo = vi.fn(async () => {});
+		s.disks.registerUser({ kind: "drop", usedBy: async () => [], letGo });
+		change.on = true;
+		s.calls.length = 0;
+		await s.disks.refresh();
+		await s.disks.refresh();
+		expect(letGo).toHaveBeenCalled();
+		expect(s.calls).not.toContain("datadisk.start");
+		expect(s.disks.fences()[0]?.away).toContain("had errors");
+		expect((await one(s))?.driveId).toBe(SPARE);
+		expect((await one(s))?.totalBytes).toBeNull();
+		await s.disks.stop("disk1");
+		change.on = false;
+		expect(await stateOf(s)).toBe("stopped");
+		await s.disks.retry("disk1");
+		expect(await stateOf(s)).toBe("ready");
+	});
+
 	// The unit at the place of a disk can name another file system than neod remembers: it is not this disk's.
 	const other = { uuid: "0f0f0f0f-0000-4000-8000-000000000000" };
 
 	test("another file system set up at its place is told as wrong, mounted or not", async () => {
-		for (const over of [other, { ...other, mounted: false, ours: false }]) {
+		for (const over of [
+			other,
+			{ ...other, mounted: false, ours: false },
+			{ ...other, markerDiskId: null, markerUnread: true as const },
+		]) {
 			db.$client.exec("DELETE FROM data_disk");
 			const change = withSlot(over);
 			const s = setup({ status: (a) => change.status(a) });

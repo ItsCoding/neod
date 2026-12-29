@@ -95,6 +95,10 @@ describe("the gate of data disks", () => {
 		["stopped", "The disk Films is not connected"],
 		["read-only", "The disk Films can only be read now"],
 		["wrong", "Something else is at the place of the disk Films"],
+		[
+			"errors",
+			"The disk Films had errors and can neither be read nor written now. Restart the server. When nothing uses the disk, you can stop using it and use it again instead. If that happens again, look at its Health details: the drive may be broken",
+		],
 	] as const)(
 		"a disk that is %s stops what runs on it: %s",
 		async (state, why) => {

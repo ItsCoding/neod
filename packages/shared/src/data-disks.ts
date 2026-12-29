@@ -388,6 +388,11 @@ export const DataDiskSlotStatus = z.strictObject({
 	readOnly: z.boolean(),
 	/** The disk id of the marker at the slot, when mounted and readable. */
 	markerDiskId: DataDiskId.nullable(),
+	/**
+	 * The marker could not be read for an error of the disk, so nothing says whether it is this one's. Only there when it is so: during an
+	 * update one side can be of a release without it.
+	 */
+	markerUnread: z.literal(true).optional(),
 	/** That marker was written for this place and for the file system the unit names. */
 	markerFits: z.boolean(),
 	totalBytes: Bytes.nullable(),
@@ -406,7 +411,8 @@ export type DataDiskStatus = z.infer<typeof DataDiskStatus>;
 
 /**
  * How a data disk is now. `ready` and `read-only`: connected. `preparing`: being set up. `stopped`: the owner took it out of
- * use. `missing`: not there. `failed`: there, and not connected. `wrong`: something else is at its place. `not-set-up`: neod
+ * use. `missing`: not there. `failed`: there, and not connected. `wrong`: something else is at its place. `errors`: connected, and its
+ * file system had an error, so it can neither be read nor written until it is connected anew. `not-set-up`: neod
  * remembers it, but this system has no way to connect it (`neo disks repair`). `not-finished`: its set up was cut off; it
  * can be set up again or taken off. `unreadable`: the unit of its place was changed by hand.
  */
@@ -418,6 +424,7 @@ export const DataDiskState = z.enum([
 	"missing",
 	"failed",
 	"wrong",
+	"errors",
 	"not-set-up",
 	"not-finished",
 	"unreadable",

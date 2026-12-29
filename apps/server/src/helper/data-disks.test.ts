@@ -2042,6 +2042,40 @@ describe("datadisk.status", () => {
 		}
 	});
 
+	it("says when the marker could not be read for an error of the disk, and only then", async () => {
+		const r = rig();
+		await r.attach();
+		const look = async () => {
+			const { slots } = (await r.call("datadisk.status", {})) as {
+				slots: object[];
+			};
+			return slots[0];
+		};
+		// a neod that does not know the word yet reads the answer for a sound disk
+		expect(await look()).not.toHaveProperty("markerUnread");
+		r.world.child.set("status", {
+			ok: true,
+			slots: [
+				{
+					slot: "disk1",
+					mounted: true,
+					stale: false,
+					readOnly: false,
+					markerDiskId: null,
+					markerFor: null,
+					markerUnread: true,
+					totalBytes: null,
+					freeBytes: null,
+				},
+			],
+		});
+		expect(await look()).toMatchObject({
+			ours: true,
+			markerDiskId: null,
+			markerUnread: true,
+		});
+	});
+
 	it("says per slot what the host shows, with no file names", async () => {
 		const r = rig();
 		await r.attach();
