@@ -126,6 +126,7 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 							<span>
 								{`On ${view.other.placeName}${view.other.older ? ", older than the data the app waits for" : ", which may be older"}`}
 							</span>
+							{view.other.skipped ? <span>{view.other.skipped}</span> : null}
 						</div>
 						<Button
 							size="sm"

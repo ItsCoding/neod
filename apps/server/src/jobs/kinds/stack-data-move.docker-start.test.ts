@@ -486,6 +486,52 @@ test("a note of a version that did not write down how the containers were: compa
 	expect(olds()).toEqual(["disk1 unused null", "disk1 unused null"]);
 });
 
+const dataService = () =>
+	new StackData({
+		moves: rig.moves,
+		sizes: async () => ({}),
+		system: async () => null,
+	});
+
+describe("an app went on in doubt, and then the disk it is on dies", () => {
+	/** disk1 to the system and back, so that an old copy is on disk1; then the move to disk2 that is cut. */
+	const died = async () => {
+		await app(true, true);
+		for (const to of ["system", "disk1"] as const) {
+			rig.h.now.value += 60_000;
+			expect((await rig.move({ to }))?.state).toBe("succeeded");
+		}
+		rig.h.now.value += 60_000;
+		const own = await rig.mountOf("db", DB);
+		await cutAt("remove web", "disk2");
+		rig.disks.disk1.state = "missing" as never;
+		await settle();
+		expect(olds()).toContain("disk1 tried null");
+		rig.disks.disk1.state = "ready" as never;
+		rig.disks.disk2.state = "missing" as never;
+		return own;
+	};
+
+	test("its own data from before is offered, and not the older copy beside it", async () => {
+		const own = await died();
+		const { other } = await dataService().view(APP);
+		expect(other).toMatchObject({ older: false, skipped: null });
+		await dataService().useOther(APP);
+		expect(await rig.mountOf("db", DB)).toBe(own);
+	});
+
+	test("an entry of a version that did not write down whether it is complete is not taken, and named", async () => {
+		await died();
+		for (const old of rig.moves.store.olds()) {
+			if (old.why !== "tried") continue;
+			rig.moves.store.dropOld(old.id);
+			rig.moves.store.putOld({ ...old, whole: null });
+		}
+		const { other } = await dataService().view(APP);
+		expect(other?.skipped).toMatch(/may be newer.*whether it is complete/);
+	});
+});
+
 test("ended by the owner after it wrote on its old place: it stays there, and no copy is said to be the older one", async () => {
 	await app(false, false);
 	await cutAt("rename db", "disk1");
@@ -601,7 +647,12 @@ describe("the other copy is taken on purpose", () => {
 		expect((await data.view(APP)).other).not.toBeNull();
 		for (const old of rig.moves.store.olds()) {
 			rig.moves.store.dropOld(old.id);
-			rig.moves.store.putOld({ ...old, why: "tried", ran: null });
+			rig.moves.store.putOld({
+				...old,
+				why: "tried",
+				ran: null,
+				whole: null,
+			});
 		}
 		expect((await data.view(APP)).other).toBeNull();
 		await expect(data.useOther(APP)).rejects.toThrow(/no other copy/);

@@ -125,7 +125,8 @@ it…** lets the app use that one. neod says whether it is the older one. Nothin
 list, as what may be newer. **There is no way back from this**: neod cannot switch the app to that data again, also when the disk is back
 five minutes later, and does not bring the two together. If the disk may come back, wait for it. The parts of the app can be copies of
 different days, when you moved them one by one; the day neod names is the oldest. A folder that still lies in the project folder is not
-offered that way, nor is a copy that may be half made.
+offered that way, nor is a copy neod does not know to be complete. When such a copy, or one on a disk that is away too, may be newer than
+the one offered, neod names it.
 
 If the disk is **broken for good**, the app goes on waiting: neod does not start it empty. The way out is to delete it and restore it:
 

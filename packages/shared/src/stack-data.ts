@@ -170,10 +170,16 @@ export const StackDataView = z.strictObject({
 	away: z.string().nullable(),
 	/**
 	 * While it is away: the other copy the app can go on with when the owner wants that (`useOther`), and since when that one is left as it
-	 * is. `older`: neod knows that it is the older one. Null when there is none that can be reached for each piece.
+	 * is. `older`: neod knows that it is the older one. `skipped`: which copy may be newer than that and why neod cannot use it, or null.
+	 * Null when there is none that can be reached for each piece.
 	 */
 	other: z
-		.object({ placeName: z.string(), at: z.number(), older: z.boolean() })
+		.object({
+			placeName: z.string(),
+			at: z.number(),
+			older: z.boolean(),
+			skipped: z.string().nullable(),
+		})
 		.nullable(),
 });
 export type StackDataView = z.infer<typeof StackDataView>;

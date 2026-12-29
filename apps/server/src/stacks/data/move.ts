@@ -191,6 +191,8 @@ export type LeftCopy = Pick<MoveItem, "id" | "kind" | "key"> & {
 	bytes: number | null;
 	why: OldRow["why"];
 	ran?: OldRow["ran"];
+	/** Left out: not known. */
+	whole?: boolean;
 };
 
 export interface DataMovesDeps {
@@ -246,6 +248,8 @@ const isCopy = (
 ) =>
 	isRight(volume, { path, project }) &&
 	(path !== null || born === null || volume.createdAt === born);
+/** Whether a copy a move made has all there was. */
+const isWhole = (i: Pick<MoveItem, "whole" | "there">) => i.whole || !i.there;
 const runs = (c: ContainerRecord) =>
 	c.state === "running" || c.state === "restarting";
 type Rest = readonly Pick<ContainerRecord, "id" | "startedAt">[];
@@ -373,7 +377,13 @@ export class DataMoves {
 						: i.whole
 							? "unused"
 							: "unfinished";
-					left.push({ ...i, end: i.to, bytes: i.there ? i.bytes : null, why });
+					left.push({
+						...i,
+						end: i.to,
+						bytes: i.there ? i.bytes : null,
+						why,
+						whole: isWhole(i),
+					});
 				}
 				this.notes.drop(note.jobId);
 			}
@@ -474,18 +484,18 @@ export class DataMoves {
 					});
 				const end = isNew ? i.from : i.to;
 				const half = !isNew && "whole" in i && i.whole === false;
+				const move = note?.items.find((x) => x.id === i.id);
+				const whole = move && isWhole(move);
 				this.list(row, {
-					...i,
+					id: i.id,
+					kind: i.kind,
+					key: i.key,
 					end,
 					bytes: null,
 					why: half ? "unfinished" : "tried",
-					// only of a copy that is whole for certain: the app can go on with such a one later
-					ran:
-						known && "whole" in i && "there" in i && (i.whole || !i.there)
-							? isNew
-								? "inUse"
-								: "here"
-							: null,
+					ran: known && whole ? (isNew ? "inUse" : "here") : null,
+					// the old place has the app's own data
+					...(move ? { whole: isNew || whole } : {}),
 				});
 				listed.add(end.place);
 			}
@@ -500,7 +510,7 @@ export class DataMoves {
 
 	/** Puts a copy on the list of old ones, once. */
 	private list(app: { id: string; name: string }, left: LeftCopy): void {
-		const { id, kind, key, end, bytes, why, ran = null } = left;
+		const { id, kind, key, end, bytes, why, ran = null, whole = null } = left;
 		const { place, disk, volume, path } = end;
 		if (
 			this.store
@@ -529,6 +539,7 @@ export class DataMoves {
 			at: this.deps.clock(),
 			why,
 			ran,
+			whole,
 		});
 	}
 
@@ -1825,6 +1836,8 @@ export class DataMoves {
 					// the copy the app does not use is the newer one, or may be: it is not called an old one
 					why: note.chosen || note.unsure ? "tried" : "moved",
 					ran: note.chosen ? "here" : null,
+					// the app's own data, not a copy that was made
+					whole: true,
 				});
 			}
 			if (note.all) this.store.setPlace(row.id, note.to);
@@ -1959,6 +1972,7 @@ export class DataMoves {
 					bytes: i.there ? i.bytes : null,
 					why,
 					ran: note.ran && note.fresh.length === 0 ? "here" : null,
+					whole: isWhole(i),
 				});
 		};
 		// with the end of the note: a second look finds nothing left to list

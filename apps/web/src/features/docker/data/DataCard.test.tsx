@@ -469,7 +469,7 @@ it.each([
 				items: [{ ...DATA, place: "disk1", placeName: "Films" }],
 				running: false,
 				away: "Films (disk1) is not connected",
-				other: { placeName: "System disk", at: OLD.at, older },
+				other: { placeName: "System disk", at: OLD.at, older, skipped: null },
 			}),
 		);
 		const user = userEvent.setup();
@@ -521,6 +521,28 @@ it("an open move can be ended: nothing is deleted, and both places are named", a
 	expect(
 		await screen.findByText(/uses System disk; on the list: Films/),
 	).toBeTruthy();
+});
+
+it("a copy that may be newer and is not taken is named, also before the owner says yes", async () => {
+	const skipped = "The copy of db on Films may be newer";
+	mocks.get.mockResolvedValue(
+		view({
+			running: false,
+			away: "Games is not connected",
+			other: {
+				placeName: "System disk",
+				at: 1_800_000_000_000,
+				older: true,
+				skipped,
+			},
+		}),
+	);
+	show();
+	expect(await screen.findByText(skipped)).toBeTruthy();
+	await userEvent
+		.setup()
+		.click(screen.getByRole("button", { name: "Go on with it…" }));
+	expect((await screen.findByRole("dialog")).textContent).toContain(skipped);
 });
 
 it("a copy neod holds back cannot be deleted, and the reason is there", async () => {
