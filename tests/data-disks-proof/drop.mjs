@@ -256,11 +256,16 @@ volumes: { data: {} }
 			const mine = () => vm.sh("docker exec own-own-1 cat /data/mine");
 			const { diskId } = waitState(vm, "ready");
 			done("stacks.action", { name: "own", action: "stop" });
-			vm.neod("mutate", "disk.data.stop", { slot: "disk1" });
-			waitState(vm, "stopped");
+			// pulled out, as "Stop using" is refused while Drop keeps its files there
+			const refused = vm.neodTry("mutate", "disk.data.stop", { slot: "disk1" });
+			group.note(`Stop using: ${JSON.stringify(refused).slice(0, 300)}`);
+			assert(refused.error);
+			vm.unplug("one");
+			waitState(vm, "missing");
 			const gone = forget(vm);
 			group.note(gone.out);
 			assert.equal(gone.code, 0);
+			vm.plug(data);
 			connectAgain();
 			assert.equal(waitState(vm, "ready").diskId, diskId, "it kept its id");
 			done("stacks.action", { name: "own", action: "up" });
