@@ -504,9 +504,12 @@ the wrong partition makes that partition unreadable, so compare the ids first:
    `sudo neo disks read-header /tmp/copy /root/disk1.header`. It asks for the recovery key of the disk and says the id.
 2. `sudo cryptsetup luksUUID /dev/sdb1` must say the same id. When the damaged disk says none, find it by its model and serial number
    (Disk > Drives) and go on only when you are sure that it is this disk.
-3. `sudo systemctl stop srv-disks-disk1.mount neo-data-disk-open@disk1.service`, then
+3. When the disk is connected, press **Stop using...** in Disk > Drives first: otherwise neod connects it again while you work on it.
+   A disk that does not open has no such button and needs none. Then
+   `sudo systemctl stop srv-disks-disk1.mount neo-data-disk-open@disk1.service` and
    `sudo cryptsetup luksHeaderRestore /dev/sdb1 --header-backup-file <the header>`.
-4. `sudo systemctl start srv-disks-disk1.mount` connects the disk again. Remove the files you made in step 1.
+4. Press **Use again**, or **Look again** when the disk did not open. After "Stop using" only that button makes it stay: a disk that was
+   connected by hand is off again after the next restart of the server. Remove the files you made in step 1.
 
 ## Drive health
 

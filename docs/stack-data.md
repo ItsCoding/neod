@@ -88,7 +88,7 @@ comparison, neod begins it anew a minute later, three times in all, and goes bac
 **After a power cut** neod looks at the move when it starts, starts what ran before and waits up to five minutes for it. When the cut came
 while Docker was replacing a container of the app, its container may keep a name with 12 characters in front, like `0123456789ab_app-db-1`.
 The app runs with its data, and the next deploy that makes the container again gives it its usual name. Should a service stay down, press
-Start when neod is done with the move. A move neod cannot finish does not hold the app for ever: after five tries, a minute apart, it is
+Start when neod is done with the move. A service that was paused in between runs again. A move neod cannot finish does not hold the app for ever: after five tries, a minute apart, it is
 ended; a try while Docker does not answer does not count. Nothing is deleted. The app keeps the place its containers have, the other copy is
 on the Storage tab, which also says where the app ran last when neod knows it, neod's log says that the move was ended, and the app can be
 started, stopped, deployed, restored and deleted.
@@ -99,8 +99,8 @@ deleted.
 A move that another version of neod began, and that this one cannot read, stops only a new move and the deletion of copies. **End the open
 move** on the Storage tab deletes nothing: the app keeps the place it uses, and the other one goes on the list.
 
-No app ever runs on a partial copy, and no two containers on two copies. An app that was off stays off; whether it runs from the new
-place shows at its next start.
+No app ever runs on a partial copy, and no two containers on two copies. An app that was off stays off, unless Docker starts it by
+itself, as it does with `restart: always` at every start of the system; whether it runs from the new place shows at its next start.
 
 A move is refused while another job works on the app, when the app is paused, when another container or app uses the same data, and when
 the app was changed while the move waited. It is refused, too, when **something else is mounted in the data** (a NAS share or another disk

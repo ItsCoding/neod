@@ -388,9 +388,10 @@ s="$(systemctl show proof-op -p SubState --value)"; [ "$s" = exited ] || [ "$s" 
 		return true;
 	}
 	/**
-	 * Runs `begin` and resets the guest the moment `condition` (guest/cut-when.py) is true, `delayS` later. False when that did not come.
+	 * Runs `begin` and resets the guest the moment `condition` (guest/cut-when.py) is true, `delayS` later (`how`: `kill` only neod, `docker`
+	 * restarts Docker alone). False when that did not come.
 	 */
-	cutWhen(condition, begin, { delayS = 0, limitS = 300, kill = false } = {}) {
+	cutWhen(condition, begin, { delayS = 0, limitS = 300, how = "" } = {}) {
 		const old = this.bootId();
 		this.put(join(HERE, "guest/cut-when.py"), "/root/proof/cut-when.py");
 		this.sh(
@@ -398,7 +399,7 @@ s="$(systemctl show proof-op -p SubState --value)"; [ "$s" = exited ] || [ "$s" 
 systemd-run --quiet --unit=proof-cut -p StandardOutput=file:/run/proof-cut.log python3 -I /root/proof/cut-when.py "$(cat <<'PROOF'
 ${condition}
 PROOF
-)" ${delayS} ${kill ? "kill" : ""}
+)" ${delayS} ${how}
 until grep -q watching /run/proof-cut.log; do sleep 0.1; done`,
 		);
 		begin();
@@ -406,7 +407,10 @@ until grep -q watching /run/proof-cut.log; do sleep 0.1; done`,
 		for (;;) {
 			const id = this.bootId();
 			if (id !== null && id !== old) return true;
-			if (kill && this.try("grep -q killed /run/proof-cut.log").code === 0)
+			if (
+				how &&
+				this.try("grep -q 'killed\\|restarted' /run/proof-cut.log").code === 0
+			)
 				return true;
 			if (Date.now() > end) {
 				if (id !== null) this.sh("systemctl stop proof-cut");
