@@ -47,13 +47,40 @@ const mutate = async (path, input = {}) =>
 		}),
 	);
 
+/** The log of a job that is over: a stream of events that ends with the last line. */
+async function log(id) {
+	const url = new URL(`${BASE}/trpc/jobs.logTail`);
+	url.searchParams.set("input", JSON.stringify({ id, fromLine: 0 }));
+	const lines = [];
+	let rest = "";
+	try {
+		const { body } = await fetch(url, {
+			headers: { ...headers, accept: "text/event-stream" },
+			signal: AbortSignal.timeout(5000),
+		});
+		for await (const chunk of body.pipeThrough(new TextDecoderStream())) {
+			rest += chunk;
+			const events = rest.split("\n");
+			rest = events.pop();
+			for (const line of events) {
+				if (!line.startsWith("data: {")) continue;
+				const piece = JSON.parse(line.slice("data: ".length));
+				lines.push(...(piece.lines ?? piece.data?.lines ?? []));
+				if (piece.final ?? piece.data?.final) return lines;
+			}
+		}
+	} catch (error) {
+		lines.push(`(the log could not be read to its end: ${error.message})`);
+	}
+	return lines;
+}
+
 async function job(id, seconds = 900) {
 	const end = Date.now() + seconds * 1000;
 	for (;;) {
 		const view = await query("jobs.get", { id });
 		if (view.state !== "running" && view.state !== "queued") {
-			const { lines } = await query("jobs.logTail", { id, fromLine: 0 });
-			return { ...view, log: lines };
+			return { ...view, log: await log(id) };
 		}
 		if (Date.now() > end)
 			throw new Error(`the job still runs: ${JSON.stringify(view)}`);
