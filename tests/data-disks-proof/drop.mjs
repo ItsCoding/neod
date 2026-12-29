@@ -19,6 +19,10 @@ function cases(group, image) {
 		"a disk set up while Drop runs is chosen for it, and takes a file",
 		() => {
 			boot(vm);
+			// the image has no gateway, and the rule that lets neod start Drop's file process again comes with the gateway's stage
+			vm.sh(
+				"install -m 0644 /root/release/neo/install/polkit/51-neo-gateway.rules /etc/polkit-1/rules.d/; systemctl restart polkit",
+			);
 			vm.neod("drop-put", "before.bin", String(MIB));
 			vm.neod("mutate", "drop.items.remove", {
 				id: vm.neod("query", "drop.items.list", {}).items[0].id,
