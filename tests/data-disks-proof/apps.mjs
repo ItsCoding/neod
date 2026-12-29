@@ -47,6 +47,16 @@ const rows = (vm) =>
 	Number(
 		vm.sh("docker exec pg-db-1 psql -U postgres -Atc 'select count(*) from t'"),
 	);
+/** What the first 60,000 rows hold, as it was when it was first asked for: the same after every move, cut and start. */
+const held = new Map();
+const intact = (vm, name) => {
+	const now = vm.sh(
+		`docker exec ${name}-db-1 psql -U postgres -Atc "select count(*) || ' ' || md5(string_agg(md5(id || pad), '' order by id)) from t where id <= 60000"`,
+	);
+	const key = `${vm.name}/${name}`;
+	if (!held.has(key)) held.set(key, now);
+	assert.equal(now, held.get(key), "the rows the database had");
+};
 const grows = (vm, from, limitS = 180, name = "pg") => {
 	const end = Date.now() + limitS * 1000;
 	let now = -1;
@@ -55,7 +65,10 @@ const grows = (vm, from, limitS = 180, name = "pg") => {
 			`docker exec ${name}-db-1 psql -U postgres -Atc 'select count(*) from t'`,
 		);
 		now = r.code === 0 ? Number(r.out) : -1;
-		if (now > from) return now;
+		if (now > from) {
+			if (now > 60_000) intact(vm, name);
+			return now;
+		}
 		pause(2000);
 	}
 	throw new Error(

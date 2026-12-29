@@ -6,7 +6,7 @@
 //   neod.mjs erase sdb NAME | keep sdb PARTITION NAME [takeOver]    sets a disk up and waits; --start: does not wait
 //   neod.mjs peek sdb | partition sdb PARTS | format sdb TARGET LABEL
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 const BASE = "http://127.0.0.1:8080";
@@ -105,7 +105,55 @@ async function attach(name, how) {
 	return waits ? { slot, ...(await job(jobId)) } : { slot, jobId };
 }
 
+const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const raw = async (method, path, body, more = {}) => {
+	const r = await fetch(`${BASE}${path}`, {
+		method,
+		headers: {
+			...headers,
+			origin: "http://localhost:8080",
+			"x-neo-csrf": session.csrf,
+			...more,
+		},
+		body,
+	});
+	if (!r.ok) throw new Error(`${path}: ${r.status} ${await r.text()}`);
+	return r;
+};
+
 const commands = {
+	/** A file of random bytes into Drop, as the page sends it: its hash. */
+	"drop-put": async () => {
+		const bytes = randomBytes(Number(b));
+		const json = { "content-type": "application/json" };
+		const begin = { name: a, size: bytes.length, kind: "file" };
+		const { id, chunkBytes } = await (
+			await raw("POST", "/api/drop/upload/begin", JSON.stringify(begin), json)
+		).json();
+		for (let at = 0; at < bytes.length; at += chunkBytes) {
+			const part = bytes.subarray(at, at + chunkBytes);
+			await raw("PUT", `/api/drop/upload/${id}?offset=${at}`, part, {
+				"content-type": "application/octet-stream",
+				"x-neo-sha256": sha(part),
+			});
+		}
+		await raw("POST", `/api/drop/upload/${id}/commit`, "{}", json);
+		// a slow target takes the file after the answer
+		for (let tries = 0; tries < 60; tries += 1) {
+			const { items } = await query("drop.items.list", {});
+			if (items.some((one) => one.name === a)) return sha(bytes);
+			await pause(1000);
+		}
+		throw new Error(`Drop does not list ${a} after a minute`);
+	},
+	/** The hash of an item, read back through neod. */
+	"drop-get": async () => {
+		const { items } = await query("drop.items.list", {});
+		const item = items.find((one) => one.name === a);
+		if (!item) throw new Error(`Drop does not list ${a}`);
+		const r = await raw("GET", `/api/drop/item/${item.id}/content`);
+		return sha(Buffer.from(await r.arrayBuffer()));
+	},
 	query: () => query(a, b === undefined ? undefined : JSON.parse(b)),
 	mutate: () => mutate(a, b === undefined ? {} : JSON.parse(b)),
 	job: () => job(a, b === undefined ? undefined : Number(b)),

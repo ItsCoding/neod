@@ -1,10 +1,8 @@
 # The groups a push runs, one per line (tests/data-disks-proof/run.mjs knows them; dev-target is the workflow's own job for the files of
 # tests/integration-real). A # in front leaves one out for now.
-enc
-enc-setup
-enc-slow
-locked
-docker-cut-away
-docker-more
-machines
-moved
+apps
+apps-enc
+apps-cut
+drop
+plain
+dev-target

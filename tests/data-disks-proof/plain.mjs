@@ -102,4 +102,29 @@ export function plain(group) {
 		},
 		{ needs: ["G3"] },
 	);
+
+	group.case(
+		"G2c",
+		"Stop using a plain disk, and a restart: it stays off until it is wanted again",
+		() => {
+			const { slot } = listed(vm, "disk2") ?? listed(vm);
+			vm.neod("mutate", "disk.data.stop", { slot });
+			waitState(vm, "stopped", 60, slot);
+			vm.reboot();
+			vm.waitNeod();
+			pause(45_000);
+			group.note(
+				`${JSON.stringify(listed(vm, slot))}; ${vm.sh(`systemctl is-enabled srv-disks-${slot}.mount || true; findmnt /srv/disks/${slot} || echo 'not mounted'`)}`,
+			);
+			assert.equal(listed(vm, slot).state, "stopped");
+			assert.equal(
+				vm.sh(`findmnt /srv/disks/${slot} || echo 'not mounted'`),
+				"not mounted",
+			);
+			vm.neod("mutate", "disk.data.retry", { slot });
+			waitState(vm, "ready", 60, slot);
+			assert.equal(vm.sh(`cat /srv/disks/${slot}/mine`), "mine");
+		},
+		{ needs: ["G2b"] },
+	);
 }

@@ -23,6 +23,8 @@ const GROUPS = {
 	"apps-enc": ["./apps.mjs", "appsEnc"],
 	"apps-cut": ["./apps.mjs", "appsCut"],
 	"apps-kill": ["./apps.mjs", "appsKill"],
+	drop: ["./drop.mjs", "drop"],
+	"drop-enc": ["./drop.mjs", "dropEnc"],
 	machines: ["./machines.mjs", "machines"],
 	"machines-enc": ["./machines.mjs", "machinesEnc"],
 	"machines-cut": ["./machines.mjs", "machinesCut"],

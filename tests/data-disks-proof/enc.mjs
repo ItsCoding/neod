@@ -503,6 +503,7 @@ export function encAgain(group) {
 		},
 	);
 
+	const RECOVERY_FILE = "tr -d '\\n-' </root/proof/key";
 	const cuts = () =>
 		calls.flatMap((call, i) =>
 			/luksAddKey|luksKillSlot/.test(call)
@@ -553,7 +554,6 @@ export function encAgain(group) {
 		},
 		{ needs: ["E8.0"] },
 	);
-	const RECOVERY_FILE = "tr -d '\\n-' </root/proof/key";
 }
 
 /** E9: the power goes in the set-up, at every program that changes the disk; "set up again" has to work, keys of nothing are not left in use. */

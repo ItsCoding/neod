@@ -18,7 +18,8 @@ on:
 permissions: {}
 
 concurrency:
-  group: data-disks-proof-${{ github.ref }}
+  # a push replaces the run before it; one that says [beside] runs other groups and leaves that run alone
+  group: data-disks-proof-${{ contains(github.event.head_commit.message, '[beside]') && github.sha || github.ref }}
   cancel-in-progress: true
 
 env:
