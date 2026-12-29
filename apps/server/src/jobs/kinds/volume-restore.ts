@@ -36,6 +36,8 @@ import {
 	restoreAreaProblem,
 	spaceDepsOf,
 } from "../../backups/space.js";
+import { StackDataStore } from "../../stacks/data/store.js";
+import { isRight, other } from "../../stacks/data/volumes.js";
 import { composeProjectOf, stackLayout } from "../../stacks/layout.js";
 import { StackStore } from "../../stacks/store.js";
 import { defineJob } from "../service.js";
@@ -143,10 +145,19 @@ export function createVolumeRestoreJob(getDeps: () => BackupJobDeps) {
 				(p.from || stackDataVolumeHash(p.item.name) !== null)
 			) {
 				const name = p.item.name;
-				if (!(await ctx.host.docker.volumes()).some((v) => v.name === name))
+				const there = (await ctx.host.docker.volumes()).find(
+					(v) => v.name === name,
+				);
+				if (!there)
 					throw new Error(
 						`${p.at ? "the unnamed volume" : "the volume of"} ${p.label ?? name} changed while the restore was starting; nothing was touched, start it again`,
 					);
+				const placed = new StackDataStore(stackDeps.db)
+					.rows(p.stackId)
+					.find((r) => r.volume === name);
+				// the app would not start on another one afterwards
+				if (placed && !isRight(there, { path: placed.path, project: p.stack }))
+					throw new Error(other({ name, project: p.stack }));
 			}
 			if (p.item.kind === "projectDir") {
 				if (!p.projectDir) throw new Error("the stack has no project folder");

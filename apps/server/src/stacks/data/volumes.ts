@@ -1,5 +1,5 @@
 import { lstat } from "node:fs/promises";
-import type { DockerDriver, VolumeRecord } from "@neo/host";
+import type { ComposeModel, DockerDriver, VolumeRecord } from "@neo/host";
 import {
 	dataDiskPath,
 	NeoError,
@@ -27,6 +27,7 @@ type Volumes = Pick<DockerDriver, "volumes" | "createVolume">;
 
 const PROJECT = "com.docker.compose.project";
 const KEY = "com.docker.compose.volume";
+const HASH = "com.docker.compose.config-hash";
 
 /** The name of a piece among the volumes of the override. */
 export const volumeKey = (piece: Pick<PlacedData, "id" | "kind" | "key">) =>
@@ -75,7 +76,7 @@ export async function makeVolume(
 	return made;
 }
 
-const other = (want: DataVolume) =>
+export const other = (want: Pick<DataVolume, "name" | "project">) =>
 	`Docker has another volume by the name ${want.name}, which is not where neod put the data of ${want.project}. Nothing was started. Look at what is in it; when you do not need it, take the app down, remove it with "docker volume rm ${want.name}" and start the app again`;
 
 /** The volumes neod has placed, as this override names them. */
@@ -130,18 +131,91 @@ export async function readyVolumes(
 		if (want.path === null && !o.empty)
 			throw new NeoError(
 				"CONFLICT",
-				`The volume ${want.name} with data of ${want.project} is gone from Docker. neod does not start the app with an empty one. Restore it in place from a backup`,
+				`The volume ${want.name} with data of ${want.project} is gone from Docker. neod does not start the app with an empty one. Restore it in place from a backup. Without a backup, delete the app and make it again`,
 			);
 		if (want.path !== null && (await folderThere(want.path)) === false)
 			throw new NeoError(
 				"CONFLICT",
-				`The folder ${want.path} with data of ${want.project} is not on its disk. neod does not start the app without it`,
+				`The folder ${want.path} with data of ${want.project} is not on its disk. neod does not start the app without it. When the right disk is not to be had any more, delete the app, make it again and restore its data from a backup`,
 			);
 		await makeVolume(docker, want);
 		o.log?.(
 			want.path === null
 				? `made the volume ${want.name} anew`
-				: `Docker did not know the volume ${want.name} any more: made it again for ${want.path}`,
+				: `Docker had no volume ${want.name}: made it for ${want.path}`,
+		);
+	}
+}
+
+const texts = (of: unknown): Record<string, string> =>
+	typeof of === "object" && of !== null
+		? Object.fromEntries(
+				// `compose config` writes every dollar twice
+				Object.entries(of).map(([k, v]) => [
+					k,
+					String(v ?? "").replaceAll("$$", "$"),
+				]),
+			)
+		: {};
+
+/**
+ * Before `up`: the volumes of the compose file Compose would not make. A volume with its labels for project and key and no hash (a kept copy
+ * neod made, or one of an older Compose) stands for the key whatever its name is, and Docker then makes a plain one with the container: with
+ * no label, so in no backup, and without the driver and options of the file. neod makes the volume as the file says. All others are
+ * Compose's own.
+ */
+export async function readyNamed(
+	docker: Volumes,
+	project: string,
+	/** Asked only when there is such a volume. */
+	merged: () => Promise<ComposeModel>,
+	log: (line: string) => void,
+): Promise<void> {
+	const all = await docker.volumes();
+	const taken = new Set(
+		all.flatMap((v) =>
+			v.labels[PROJECT] === project && !v.labels[HASH] && v.labels[KEY]
+				? [v.labels[KEY]]
+				: [],
+		),
+	);
+	if (taken.size === 0) return;
+	const { services, volumes } = await merged();
+	const used = new Set(
+		Object.values(services).flatMap((service) => {
+			const mounts = (service as { volumes?: unknown }).volumes;
+			return (Array.isArray(mounts) ? mounts : []).flatMap(
+				(m: { type?: unknown; source?: unknown }) =>
+					m?.type === "volume" && typeof m.source === "string"
+						? [m.source]
+						: [],
+			);
+		}),
+	);
+	for (const [key, value] of Object.entries(volumes ?? {})) {
+		const def = (value ?? {}) as {
+			name?: string;
+			external?: unknown;
+			driver?: string;
+			driver_opts?: unknown;
+			labels?: unknown;
+		};
+		if (def.external || !used.has(key) || !taken.has(key)) continue;
+		const name = def.name || `${project}_${key}`;
+		if (all.some((v) => v.name === name)) continue;
+		if (def.driver && def.driver !== "local")
+			throw new NeoError(
+				"CONFLICT",
+				`Docker has an older volume of ${project} for "${key}", which Compose would take for ${name}, and neod makes no volumes of the driver ${def.driver}. Nothing was started. Give "${key}" another name in the compose file`,
+			);
+		await docker.createVolume({
+			name,
+			driver: "local",
+			options: texts(def.driver_opts),
+			labels: { ...texts(def.labels), [PROJECT]: project, [KEY]: key },
+		});
+		log(
+			`made the volume ${name}: Compose would have taken another one of ${project} for it`,
 		);
 	}
 }

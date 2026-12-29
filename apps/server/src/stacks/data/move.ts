@@ -357,8 +357,22 @@ export class DataMoves {
 		const raw = this.unreadable(row.id);
 		if (!note && raw.length === 0)
 			throw conflict(`There is no open move of the data of ${row.name}`);
-		if (note && this.working.has(note.jobId))
-			throw conflict(busyText("data-move"));
+		if (!note) return this.end(row, note, raw);
+		if (this.working.has(note.jobId)) throw conflict(busyText("data-move"));
+		// while Docker is asked nothing else settles it, which would write the note again
+		this.working.add(note.jobId);
+		try {
+			return await this.end(row, note, raw);
+		} finally {
+			this.working.delete(note.jobId);
+		}
+	}
+
+	private async end(
+		row: StackRow,
+		note: DataMoveNote | null,
+		raw: Record<string, unknown>[],
+	): Promise<{ uses: StackDataPlace[]; listed: StackDataPlace[] }> {
 		const containers = await this.containers(row.name);
 		const layout = this.deps.stacks.layoutOf(row);
 		const items: LooseItem[] = [
@@ -1458,6 +1472,8 @@ export class DataMoves {
 			);
 			for (const note of this.notes.list()) {
 				if (running.has(note.jobId) || this.working.has(note.jobId)) continue;
+				// ended while another one was settled
+				if (!this.notes.list().some((n) => n.jobId === note.jobId)) continue;
 				// the app is being deleted: that ends the move too
 				if (this.deps.stacks.busyByName().get(note.stack)?.jobId) continue;
 				this.working.add(note.jobId);

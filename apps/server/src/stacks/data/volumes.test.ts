@@ -1,11 +1,11 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { stackDataId } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
 import { createStackDataDeleteJob } from "../../jobs/kinds/stack-data-delete.js";
 import type { JobImpl } from "../../jobs/service.js";
 import { composeProjectOf } from "../layout.js";
-import { opId } from "../test-support.js";
+import { inlineInput, opId, waitFor } from "../test-support.js";
 import { APP, APP_COMPOSE, type DataRig, dataRig, fill } from "./rig.js";
 import { StackData } from "./service.js";
 
@@ -263,6 +263,29 @@ describe("a cut after the app ran on its new place, and its volume is not there 
 		expect((await volume(name))?.options.device).toBe(at(DATA));
 	});
 
+	test("the owner ends the move while neod looks for open ones: only one of them works on it", async () => {
+		await pruned();
+		let looked = false;
+		const next = rig.again(async (name, go) => {
+			if (/containers$/.test(name) && !looked) {
+				looked = true;
+				await next.moves.recover();
+			}
+			return go();
+		});
+		await next.h.jobs.startup();
+		await next.moves.endOpen(rig.row());
+		expect(looked).toBe(true);
+		expect(rig.said.join()).not.toContain("was cut off");
+		expect(rig.moves.notes.list()).toEqual([]);
+		expect(rig.moves.store.olds().map((o) => o.why)).toEqual([
+			"tried",
+			"tried",
+		]);
+		await next.moves.recover();
+		expect(rig.moves.notes.list()).toEqual([]);
+	});
+
 	test("back on the system disk one volume is gone and the other has what the app wrote: that one is not called unused", async () => {
 		await app({ place: "disk1" });
 		let dead = false;
@@ -297,6 +320,103 @@ describe("a cut after the app ran on its new place, and its volume is not there 
 			"tried",
 		);
 	});
+});
+
+describe("a new app with the name of a deleted one whose data was kept on the disk", () => {
+	const OWN = "driver_opts: { type: tmpfs, device: tmpfs, o: size=10m }";
+	const remove = async (removeVolumes: boolean) => {
+		const { jobId } = await rig.h.service.delete({
+			name: APP,
+			confirm: APP,
+			removeVolumes,
+			removeProjectDir: false,
+			opId: opId(),
+		} as never);
+		await rig.h.jobs.ended(jobId);
+		await waitFor(() => rig.h.service.store.byName(APP) === null, "deleted");
+	};
+
+	for (const place of ["system", "disk1"] as const)
+		for (const own of [false, true])
+			test(`made on ${place}, its volume ${own ? "with driver_opts" : "plain"}: it gets a volume of its own, and the kept one stays`, async () => {
+				await app({ place: "disk1" });
+				rig.h.service.dataOfDeleted = (gone, o) => data.appDeleted(gone, o);
+				const kept = rowOf(DATA)?.volume ?? "";
+				const dir = rig.h.service.layoutOf(rig.row()).projectDir;
+				await remove(false);
+				renameSync(dir, `${dir}-before`);
+				await rig.h.service.create(
+					inlineInput(APP, {
+						compose: own
+							? APP_COMPOSE.replace(
+									"  data: {}\n",
+									`  data:\n    labels: { team: a }\n    ${OWN}\n`,
+								)
+							: APP_COMPOSE,
+					}),
+				);
+				rig.moves.store.setPlace(rig.row().id, place);
+				await rig.deploy(undefined, true);
+
+				const name = (await rig.mountOf("db", DB)) ?? "";
+				expect(name).not.toBe(kept);
+				const made = await volume(name);
+				expect(made?.labels).toMatchObject({
+					"com.docker.compose.project": APP,
+					"com.docker.compose.volume": "data",
+					...(own ? { team: "a" } : {}),
+				});
+				if (own || place === "system") expect(name).toBe(`${APP}_data`);
+				if (own)
+					expect(made?.options).toEqual({
+						type: "tmpfs",
+						device: "tmpfs",
+						o: "size=10m",
+					});
+				// the next start finds the same one
+				expect((await act("up"))?.state).toBe("succeeded");
+				expect(await rig.mountOf("db", DB)).toBe(name);
+
+				await remove(true);
+				expect(await volume(name)).toBeUndefined();
+				expect((await volume(kept))?.options.device).toBe(at(DATA));
+				expect(rig.docker.dataTrees.get(at(DATA))?.content).toBe("rows");
+				expect(rig.moves.store.olds().some((o) => o.volume === kept)).toBe(
+					true,
+				);
+			});
+});
+
+test("a volume an older Compose made, given another name in the file: the new one is the app's, as the file says; of another driver it is refused", async () => {
+	const named = (name: string, more = "") =>
+		`services:\n  idle:\n    image: busybox:1.36\n    volumes:\n      - extra:/extra\nvolumes:\n  extra:\n    name: ${name}\n${more}    driver_opts: { type: tmpfs, device: tmpfs, o: "x=$$1" }\n`;
+	rig = await dataRig({ compose: named("shop_more"), deploy: false });
+	await rig.docker.createVolume({
+		name: "shop_extra",
+		driver: "local",
+		options: {},
+		labels: {
+			"com.docker.compose.project": APP,
+			"com.docker.compose.volume": "extra",
+		},
+	});
+	await rig.deploy(undefined, true);
+	expect(await volume("shop_more")).toMatchObject({
+		labels: { "com.docker.compose.project": APP },
+		options: { o: "x=$1" },
+	});
+
+	const now = await rig.h.service.composeGet(APP);
+	await rig.h.service.composeSave({
+		name: APP,
+		text: named("shop_far", "    driver: far\n"),
+		baseSha256: now.sha256,
+		opId: opId(),
+	} as never);
+	await expect(rig.deploy(undefined, true)).rejects.toThrow(
+		"Compose would take for shop_far",
+	);
+	expect(await volume("shop_far")).toBeUndefined();
 });
 
 describe("a deploy and a start of an app with data on the disk", () => {

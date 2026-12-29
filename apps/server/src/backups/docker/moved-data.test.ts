@@ -253,6 +253,47 @@ for (const to of ["disk1", "system"] as const)
 		expect(made?.labels["com.docker.compose.volume"]).toBe("db");
 	});
 
+test("a restore in place into another volume of that name is refused, also when it was put there after the restore was asked for", async () => {
+	await move("disk1");
+	const held = volumeOf(DB);
+	const snap = await backup();
+	const { service, jobs, host } = t.rig.h;
+	let asked: unknown = null;
+	const off = jobs.onSettled((view, params) => {
+		if (view.kind === "volume.restore") asked = params;
+	});
+	const what = { kind: "volume", name: held } as const;
+	expect(await restore(snap.id, what, "in-place")).toMatchObject({
+		state: "succeeded",
+	});
+	off();
+	expect(asked).not.toBeNull();
+	const down = await service.action({
+		name: "app",
+		action: "down",
+		opId: opId(),
+	} as never);
+	await jobs.ended(down.jobId);
+	await host.docker.removeVolume(held);
+	await host.docker.createVolume({
+		name: held,
+		driver: "local",
+		options: {},
+		labels: {},
+	});
+	const before = t.rig.restic.calledWith("restore").length;
+	await expect(restore(snap.id, what, "in-place")).rejects.toThrow(
+		"another volume by the name",
+	);
+	const { id } = await jobs.start("volume.restore", asked as never);
+	await jobs.ended(id);
+	expect(jobs.get(id)).toMatchObject({
+		state: "failed",
+		message: expect.stringContaining("another volume by the name"),
+	});
+	expect(t.rig.restic.calledWith("restore")).toHaveLength(before);
+});
+
 test("a disk that is broken for good: the app is stopped, deleted, made again without it, and has its data back from the backup", async () => {
 	await move("disk1");
 	const held = volumeOf(DB);
@@ -302,4 +343,56 @@ test("a disk that is broken for good: the app is stopped, deleted, made again wi
 	);
 	expect(job).toMatchObject({ state: "succeeded" });
 	expect(intoOf(held)).toBe("app_db");
+	// the new volume is this app's: it is in the next backup, and nobody is offered it as one of no app
+	const { tags } = await backup();
+	expect(tags).toContain("volume:app_db");
+	expect(tags).not.toContain(`volume:${held}`);
+	expect(
+		(await t.rig.volumes.list()).find((v) => v.name === "app_db")?.stack,
+	).toBe("app");
+});
+
+test("made again on the system disk after its data was kept on the disk: the next backup holds the volume it uses", async () => {
+	const { service, jobs, host } = t.rig.h;
+	await move("disk1");
+	// an app that was on the disk from the start has no volume of its own on the system disk
+	const down = await service.action({
+		name: "app",
+		action: "down",
+		opId: opId(),
+	} as never);
+	await jobs.ended(down.jobId);
+	for (const old of moves.store.olds())
+		if (old.volume) {
+			await host.docker.removeVolume(old.volume);
+			moves.store.dropOld(old.id);
+		}
+	const held = volumeOf(DB);
+	service.dataOfDeleted = (gone, o) => data.appDeleted(gone, o);
+	const dir = service.layoutOf(row()).projectDir;
+	const gone = await service.delete({
+		name: "app",
+		confirm: "app",
+		removeVolumes: false,
+		removeProjectDir: false,
+		opId: opId(),
+	} as never);
+	await jobs.ended(gone.jobId);
+	await waitFor(() => service.store.byName("app") === null, "deleted");
+	renameSync(dir, `${dir}-before`);
+	await t.rig.deploy("app", COMPOSE);
+	const { tags } = await backup();
+	expect(tags.filter((x) => x.startsWith("volume:"))).toEqual([
+		"volume:app_db",
+	]);
+	const stop = await service.action({
+		name: "app",
+		action: "down",
+		opId: opId(),
+	} as never);
+	await jobs.ended(stop.jobId);
+	// `volume_prune` takes what belongs to no app and is no data neod placed
+	const listed = await t.rig.volumes.list();
+	expect(listed.find((v) => v.name === "app_db")?.stack).toBe("app");
+	expect(listed.find((v) => v.name === held)?.data?.state).toBe("kept");
 });
