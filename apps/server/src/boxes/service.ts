@@ -744,6 +744,7 @@ export class BoxService {
 		hostKey: string;
 		enabled: boolean;
 		link: BoxView["link"];
+		update?: BoxView["update"];
 	}> {
 		return this.d.store.list().map((box) => ({
 			id: box.id,
@@ -753,6 +754,7 @@ export class BoxService {
 			hostKey: box.hostKey,
 			enabled: box.terminalEnabled,
 			link: this.live.get(box.id)?.conn.state.link ?? "refused",
+			...this.updateView(box.id),
 		}));
 	}
 
