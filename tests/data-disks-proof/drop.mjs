@@ -36,9 +36,10 @@ function cases(group, image) {
 				id: vm.neod("query", "drop.items.list", {}).items[0].id,
 			});
 			setUp(vm, "one", "Data one");
-			assert.equal(waitState(vm, "ready").encrypted, image === "encrypted");
+			const { diskId, encrypted } = waitState(vm, "ready");
+			assert.equal(encrypted, image === "encrypted");
 			const change = {
-				target: { kind: "disk", disk: "disk1" },
+				target: { kind: "disk", disk: "disk1", diskId },
 				quotaBytes: 1024 * MIB,
 			};
 			if (image === "plain") {
@@ -147,9 +148,9 @@ export function swap(group) {
 				"install -m 0644 /root/release/neo/install/polkit/51-neo-gateway.rules /etc/polkit-1/rules.d/; systemctl restart polkit",
 			);
 			setUp(vm, "one", "Data one");
-			waitState(vm, "ready");
+			const { diskId } = waitState(vm, "ready");
 			vm.neod("mutate", "drop.settings.set", {
-				target: { kind: "disk", disk: "disk1" },
+				target: { kind: "disk", disk: "disk1", diskId },
 				quotaBytes: 1024 * MIB,
 				acceptPlain: true,
 			});
