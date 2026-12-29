@@ -110,7 +110,7 @@ export interface DiskNow {
  * finds it connected and changes nothing.
  */
 export const ERRORS_TODO =
-	"Restart the server. When nothing uses the disk, you can stop using it and use it again instead. If that happens again, look at its Health details: the drive may be broken";
+	"Restart the server. When nothing uses the disk, you can stop using it and use it again instead. If that does not help, copy what can still be read off it in the terminal and look at its Health details: the drive may be broken";
 
 /** What somebody is told who wants to use a disk that is not ready. */
 export function unusable(
@@ -122,7 +122,7 @@ export function unusable(
 	const why: Partial<Record<DataDiskState, string>> = {
 		"read-only": `The disk ${name} can only be read now`,
 		wrong: `Something else is at the place of the disk ${name}`,
-		errors: `The disk ${name} had errors and can neither be read nor written now. ${ERRORS_TODO}`,
+		errors: `The disk ${name} had errors and neod cannot read it now. ${ERRORS_TODO}`,
 		preparing: `The disk ${name} is being set up`,
 		"not-finished": `The disk ${name} was not set up to the end`,
 		"not-set-up": `The disk ${name} is not set up in this system (sudo neo disks repair)`,

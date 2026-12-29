@@ -326,10 +326,10 @@ to do. neod looks every half a minute and connects the disk when it is back; **L
 |---|---|
 | Missing | The disk is not there. Check its cable and power |
 | Being checked | It is there and is being connected. That can take minutes on a large disk |
-| Not connected | It is there and could not be connected. It may have errors; neod does not repair disks |
+| Not connected | It is there and could not be connected, also after **Use again**. It may have errors; neod does not repair disks. **Look again** and every start of the server try it once more |
 | Locked | It is encrypted, and this server's key does not open it. See "An encrypted data disk" |
 | Read only | It had errors, and nothing new is saved on it. Copy what can still be read, and look at **Health details** |
-| Errors | It had errors and can neither be read nor written now. Restart the server: that connects it anew. When nothing uses the disk, **Stop using...** and then **Use again** does the same. If it happens again, look at **Health details**: the drive may be broken |
+| Errors | It had errors, and neod cannot read it now. Restart the server: that connects it anew. When nothing uses the disk, **Stop using...** and then **Use again** does the same. If neither helps, copy what can still be read off it in the terminal of the server (its files are at `/srv/disks/disk1`), then look at **Health details**: the drive may be broken |
 | Wrong disk | Another disk is in its place. neod does not touch it |
 | Not set up here | neod remembers it, but this system does not connect it, for example after the system was installed again: `sudo neo disks repair` |
 | Cannot be read | The file that connects it was changed by hand. The card says which one to remove |
@@ -350,7 +350,7 @@ keeps the old copies.
    command line can do that.
 5. Drop then asks for another place. Now you can set up a new disk.
 
-The card of a disk that is missing or cannot be connected says the same and shows the command of step 4.
+The card of a disk that is missing, cannot be connected or has errors says the same and shows the command of step 4.
 
 A disk that you set up afterwards may get the same place (`/srv/disks/disk1`). It is another disk for neod: Drop does not go to it until you
 choose it, with the tick when it is not encrypted, and a stack that waited for the old one is not started on it by itself. Start the stack

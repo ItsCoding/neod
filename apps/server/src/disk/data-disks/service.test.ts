@@ -1159,7 +1159,7 @@ describe("what a disk is now", () => {
 		[
 			{ markerDiskId: null, markerUnread: true as const },
 			"errors",
-			"The disk Archive had errors and can neither be read nor written now. Restart the server. When nothing uses the disk, you can stop using it and use it again instead. If that happens again, look at its Health details: the drive may be broken",
+			"The disk Archive had errors and neod cannot read it now. Restart the server. When nothing uses the disk, you can stop using it and use it again instead. If that does not help, copy what can still be read off it in the terminal and look at its Health details: the drive may be broken",
 		],
 		// another file system is mounted there, or a marker was read: that is another disk
 		[

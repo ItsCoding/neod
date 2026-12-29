@@ -215,7 +215,7 @@ describe("the card", () => {
 				"the command that takes it off",
 			);
 			expect(wayOut?.textContent ?? null).toBe(
-				["Missing", "Not connected", "Locked"].includes(chip)
+				["Missing", "Not connected", "Locked", "Errors"].includes(chip)
 					? "sudo neo disks forget disk1"
 					: null,
 			);
@@ -227,7 +227,11 @@ describe("the card", () => {
 		await open();
 		const it = await card();
 		expect(it.textContent).toContain(
-			"The disk had errors, and it can neither be read nor written now.",
+			"The disk had errors, and neod cannot read it now.",
+		);
+		// only the mark of the disk may be damaged: the terminal can read what neod does not
+		expect(it.textContent).toContain(
+			"copy what can still be read off it in the terminal of the server: its files are at /srv/disks/disk1",
 		);
 		expect(it.textContent).toContain("Restart the server");
 		expect(it.textContent).toContain("Stop using, then Use again");
@@ -243,6 +247,66 @@ describe("the card", () => {
 		);
 		const dialog = await screen.findByRole("dialog");
 		expect(dialog.textContent).not.toContain("Every file stays on the disk");
+	});
+
+	it("a disk with errors that something uses: says that a restart needs none of it stopped, and what else would work", async () => {
+		disks(disk({ state: "errors" }));
+		users({ kind: "app", name: "stack immich", now: true });
+		await open();
+		await userEvent.click(
+			within(await card()).getByRole("button", { name: "Stop using…" }),
+		);
+		const dialog = await screen.findByRole("dialog", {
+			name: "Photos is still in use",
+		});
+		const text = () => dialog.textContent;
+		await waitFor(() => expect(text()).toContain("immich"));
+		expect(text()).toContain(
+			"Restart the server instead: that connects the disk anew, and nothing of this has to be stopped for it.",
+		);
+		// "Stop" is not offered for an app that only waits, "Take down" is
+		expect(text()).toContain("Take down");
+		// nothing can be moved off a disk that cannot be read
+		expect(text()).not.toMatch(/move/i);
+	});
+
+	it.each([
+		["docker", "Docker's images"],
+		["drop", "Drop"],
+	] as const)(
+		"%s on a disk with errors: only a restart is named",
+		async (kind, name) => {
+			disks(disk({ state: "errors" }));
+			users({ kind, name, now: true });
+			await open();
+			await userEvent.click(
+				within(await card()).getByRole("button", { name: "Stop using…" }),
+			);
+			const dialog = await screen.findByRole("dialog", {
+				name: "Photos is still in use",
+			});
+			expect(dialog.textContent).toContain("Restart the server instead");
+			expect(dialog.textContent).not.toContain("Take down");
+		},
+	);
+
+	it("a stopped disk: nothing is said about its files, which nobody has looked at since", async () => {
+		disks(disk({ state: "stopped", comesBack: false }));
+		await open();
+		const text = (await card()).textContent;
+		expect(text).toContain("You took it out of use.");
+		expect(text).not.toMatch(/file is still|files are/i);
+	});
+
+	it("a state this page does not know breaks nothing", async () => {
+		disks(
+			disk({ state: "from-the-future" as DataDiskView["state"] }),
+			disk({ slot: "disk2", name: "Films" }),
+		);
+		await open();
+		const it = await card();
+		expect(it.textContent).toContain("Reload this page");
+		expect(within(await card("Films")).getByText("Connected")).toBeTruthy();
 	});
 
 	it("an ejected disk connects by itself when it is plugged in; a stopped one waits for Use again", async () => {

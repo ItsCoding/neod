@@ -112,6 +112,8 @@ export function StopDialog({
 	const toast = useToast();
 	const now = users.filter((u) => u.now);
 	const later = users.filter((u) => !u.now);
+	// Docker's images cannot be moved off a disk that cannot be read, and Drop would need another place first: no way for a short stop
+	const fixed = now.some((u) => u.kind === "docker" || u.kind === "drop");
 	if (now.length > 0)
 		return (
 			<Dialog
@@ -123,11 +125,28 @@ export function StopDialog({
 			>
 				<div className="stack-16">
 					<UserRows users={now} onLeave={onClose} />
-					<p>
-						Stop these, or move them to another disk. Then you can{" "}
-						{eject ? "eject" : "stop using"} this one. Your own files do not
-						block it.
-					</p>
+					{disk.state === "errors" ? (
+						<>
+							<p>
+								Restart the server instead: that connects the disk anew, and
+								nothing of this has to be stopped for it.
+							</p>
+							{fixed ? null : (
+								<p>
+									Without a restart, all of these have to be off first: shut
+									down a machine on its page, and press <b>Take down</b> on the
+									Settings tab of an app, also of one that only waits for the
+									disk. Start it yourself afterwards.
+								</p>
+							)}
+						</>
+					) : (
+						<p>
+							Stop these, or move them to another disk. Then you can{" "}
+							{eject ? "eject" : "stop using"} this one. Your own files do not
+							block it.
+						</p>
+					)}
 				</div>
 			</Dialog>
 		);

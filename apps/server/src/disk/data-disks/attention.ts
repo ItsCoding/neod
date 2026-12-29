@@ -34,7 +34,7 @@ const todo = (disk: DiskNow, waiting: number): string => {
 				? "1 app waits for it. "
 				: `${waiting} apps wait for it. `;
 	if (disk.state === "errors")
-		return `${apps}It can neither be read nor written. ${ERRORS_TODO}.`;
+		return `${apps}neod cannot read it. ${ERRORS_TODO}.`;
 	if (disk.state === "read-only")
 		return `${apps}Check the drive, then connect it again.`;
 	return `${apps}Nothing is written elsewhere.`;

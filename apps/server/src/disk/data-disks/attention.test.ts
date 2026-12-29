@@ -66,7 +66,7 @@ describe("data disk items", () => {
 			new Map([["disk1", 1]]),
 		)[0]?.detail;
 		expect(detail).toBe(
-			"1 app waits for it. It can neither be read nor written. Restart the server. When nothing uses the disk, you can stop using it and use it again instead. If that happens again, look at its Health details: the drive may be broken.",
+			"1 app waits for it. neod cannot read it. Restart the server. When nothing uses the disk, you can stop using it and use it again instead. If that does not help, copy what can still be read off it in the terminal and look at its Health details: the drive may be broken.",
 		);
 	});
 

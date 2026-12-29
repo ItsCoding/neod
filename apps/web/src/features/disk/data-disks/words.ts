@@ -58,7 +58,7 @@ export function diskWords(disk: DataDiskView, seen: string | null): DiskWords {
 					}
 				: {
 						chip: { kind: "neutral", text: "Stopped" },
-						lead: "You took it out of use. Every file is still on it.",
+						lead: "You took it out of use. neod does not connect it before you press Use again.",
 					};
 		case "missing":
 			return {
@@ -83,7 +83,7 @@ export function diskWords(disk: DataDiskView, seen: string | null): DiskWords {
 				: {
 						chip: { kind: "error", text: "Not connected" },
 						lead: "The disk is there, but neod could not connect it. It may have errors.",
-						todo: "Press Look again. If it fails again, look at Health details: the drive may be broken. neod does not repair disks.",
+						todo: "Press Look again; a restart of the server tries it too. If it fails again, look at Health details: the drive may be broken. neod does not repair disks.",
 						last,
 						bad: true,
 					};
@@ -104,9 +104,10 @@ export function diskWords(disk: DataDiskView, seen: string | null): DiskWords {
 		case "errors":
 			return {
 				chip: { kind: "error", text: "Errors" },
-				lead: "The disk had errors, and it can neither be read nor written now.",
+				lead: "The disk had errors, and neod cannot read it now.",
 				// "Look again" would find it connected and change nothing
-				todo: "Restart the server: that connects the disk anew. When nothing uses the disk, you can press Stop using, then Use again instead. If it happens again, look at Health details: the drive may be broken.",
+				todo: `Restart the server: that connects the disk anew. When nothing uses the disk, you can press Stop using, then Use again instead. If neither helps, copy what can still be read off it in the terminal of the server: its files are at ${disk.path}. Then look at Health details: the drive may be broken.`,
+				last,
 				bad: true,
 			};
 		case "not-set-up":
@@ -130,6 +131,12 @@ export function diskWords(disk: DataDiskView, seen: string | null): DiskWords {
 				chip: { kind: "error", text: "Cannot be read" },
 				lead: dataDiskByHand(disk.slot),
 				bad: true,
+			};
+		default:
+			// neod was updated under an open page and says something that page has no words for
+			return {
+				chip: { kind: "neutral", text: "Not known" },
+				lead: "neod says something about this disk that this page does not know yet. Reload this page.",
 			};
 	}
 }
