@@ -1,10 +1,13 @@
 import type { HelperClient, VmDriver } from "@neo/host";
 import {
 	DataSlot,
+	DOCKER_STORE_PROBLEMS,
+	DockerPlace,
 	DriveDevicePath,
 	dataDiskOpenUnit,
 	dataDiskPath,
 	dataDiskUnit,
+	dockerStorePath,
 	escapeUnsafeNameChars,
 	NeoError,
 } from "@neo/shared";
@@ -13,6 +16,8 @@ import type { Db } from "../db/open.js";
 import { headerShare } from "../disk/data-disks/header-copy.js";
 import { DataDisks } from "../disk/data-disks/service.js";
 import { DataDiskStore } from "../disk/data-disks/store.js";
+import { DockerStoreNotes } from "../disk/docker-store/notes.js";
+import { SHELL_WAITS_MS } from "../disk/docker-store/service.js";
 import { DISK_KEYS_DIR } from "../helper/disk-key-child.js";
 import { JobStore } from "../jobs/store.js";
 import {
@@ -23,7 +28,7 @@ import {
 import { fitsText } from "./disk-keys.js";
 import { EXIT } from "./exit.js";
 
-// `neo disks list|repair|forget`: the data disks from the server's own shell, for when the panel cannot help (a restore on
+// `neo disks list|repair|forget|docker`: the data disks from the server's own shell, for when the panel cannot help (a restore on
 // another system, a set up that was cut off). None of them writes to a disk.
 
 export type DisksCommand =
@@ -32,6 +37,8 @@ export type DisksCommand =
 	| { sub: "header-backup"; slot: DataSlot }
 	/** `yes`: also when machines that are off have a disk there. */
 	| { sub: "forget"; slot: DataSlot; yes: boolean }
+	/** Where Docker's images are, and with a place: to that disk. `yes`: every app may stop for it. */
+	| { sub: "docker"; to: DockerPlace | null; yes: boolean }
 	/** Before and after `use-again` (cli/disk-keys.ts), as the service user: may the disk go there, and connect it. */
 	| { sub: "fits"; slot: DataSlot; partition: string }
 	| { sub: "connect"; slot: DataSlot; partition: string };
@@ -41,6 +48,14 @@ export function parseDisks(
 	rest: string[],
 ): DisksCommand | null {
 	if ((sub === "list" || sub === "repair") && rest.length === 0) return { sub };
+	if (sub === "docker") {
+		if (rest.length === 0) return { sub, to: null, yes: false };
+		const to = DockerPlace.safeParse(rest[0]);
+		const yes = rest[1] === "--yes";
+		return to.success && rest.length === (yes ? 2 : 1)
+			? { sub, to: to.data, yes }
+			: null;
+	}
 	const slot = DataSlot.safeParse(rest[0]);
 	if ((sub === "fits" || sub === "connect") && rest.length === 2) {
 		const partition = DriveDevicePath.safeParse(rest[1]);
@@ -69,6 +84,8 @@ export async function disksCommand(
 		err: (line: string) => void;
 		now: () => number;
 		actor: string;
+		/** Between two looks for neod's answer (`docker <place>`). */
+		wait?: () => Promise<void>;
 	},
 ): Promise<number> {
 	const { db, out, err } = deps;
@@ -163,6 +180,7 @@ export async function disksCommand(
 		audit("disk.data.use-again", command.slot);
 		return EXIT.done;
 	}
+	if (command.sub === "docker") return dockerCommand(command, deps, audit);
 	const places = new MachinePlaces({
 		driver: deps.vm,
 		helper: deps.helper,
@@ -176,6 +194,12 @@ export async function disksCommand(
 			(await places.usedBy(slot)).filter((name) => name !== UNSEEN_MACHINES),
 		keptOn: (slot) => places.keptOn(slot),
 	});
+	let store: DockerPlace | undefined;
+	const dockerOn = async (slot: DataSlot) => {
+		store ??= (await deps.helper.call("docker.store.status", {})).place;
+		return store === slot ? ["Docker's images"] : [];
+	};
+	disks.registerUser({ usedBy: dockerOn, keptOn: dockerOn });
 	const row = new DataDiskStore(db).get(command.slot);
 	if (row) {
 		await disks.forget(command.slot, { leave: command.yes });
@@ -200,4 +224,67 @@ export async function disksCommand(
 	}
 	audit("disk.data.forget", command.slot);
 	return EXIT.done;
+}
+
+/** neod itself does the work (it has the jobs and knows the stacks): this asks it, and says what it answered. */
+async function dockerCommand(
+	{ to, yes }: { to: DockerPlace | null; yes: boolean },
+	deps: {
+		db: Db;
+		helper: HelperClient;
+		out: (line: string) => void;
+		err: (line: string) => void;
+		now: () => number;
+		wait?: () => Promise<void>;
+	},
+	audit: (action: string, target: string) => void,
+): Promise<number> {
+	const { out, err, now } = deps;
+	const status = await deps.helper.call("docker.store.status", {});
+	if (to === null) {
+		out(
+			`Docker's images\t${dockerStorePath(status.place)}\t${
+				status.running
+					? "Docker runs"
+					: status.inPlace
+						? "Docker does not run"
+						: "the disk is not connected, so Docker does not run (sudo neo disks docker system goes back without it)"
+			}`,
+		);
+		for (const place of status.copies)
+			out(
+				`old copy\t${place}\tnot used (delete it in the panel, Disk > Drives)`,
+			);
+		if (status.problem) out(DOCKER_STORE_PROBLEMS[status.problem]);
+		return EXIT.done;
+	}
+	if (!yes) {
+		err(
+			status.inPlace
+				? "Every app stops while Docker's images are copied, which can take hours. To start: the same command with --yes"
+				: status.oldFits
+					? "Docker starts with the copy on the system disk from before the move. To do it: the same command with --yes"
+					: "Docker starts with no images on the system disk. neod makes the apps of its stacks again and fetches their images. Lost are images built on this server, containers made by hand, and files an app wrote outside its volumes. To do it: the same command with --yes",
+		);
+		return EXIT.usage;
+	}
+	const notes = new DockerStoreNotes(deps.db, now);
+	const at = now();
+	notes.change({ wanted: { to, at, answer: null } });
+	audit("disk.docker.move", to);
+	const wait =
+		deps.wait ?? (() => new Promise<void>((done) => setTimeout(done, 1000)));
+	out("Asking neod ...");
+	for (let n = 0; n < SHELL_WAITS_MS / 1000; n++) {
+		const answer = notes.read().wanted?.answer;
+		if (answer) {
+			notes.change({ wanted: null });
+			(answer.ok ? out : err)(answer.said);
+			return answer.ok ? EXIT.done : EXIT.failed;
+		}
+		await wait();
+	}
+	notes.change({ wanted: null });
+	err("neod did not answer. Is it running? sudo systemctl status neo");
+	return EXIT.failed;
 }
