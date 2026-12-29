@@ -9,10 +9,13 @@ import { useWatchJob } from "@/lib/use-watch-job";
 
 export type OldCopy = Pick<
 	StackDataOld,
-	"id" | "name" | "placeName" | "bytes" | "why"
+	"id" | "name" | "placeName" | "bytes" | "why" | "gone"
 > & { stack: string };
 
-/** "Delete the old copy": asks once, and says what the app has besides. `onStarted` gets the job. */
+/**
+ * "Delete the old copy": asks once, and says what the app has besides. `onStarted` gets the job. A copy on a disk neod does not know any
+ * more is only taken off the list, without a job.
+ */
 export function DeleteCopyDialog({
 	copy,
 	onClose,
@@ -22,6 +25,23 @@ export function DeleteCopyDialog({
 	onClose: () => void;
 	onStarted: (jobId: string) => void;
 }) {
+	const toast = useToast();
+	const queryClient = useQueryClient();
+	if (copy.gone)
+		return (
+			<ConfirmDialog
+				open
+				onOpenChange={(open) => !open && onClose()}
+				title="Take this copy off the list?"
+				confirmLabel="Take off the list"
+				message={`neod does not know the disk any more that this copy of ${copy.name} of ${copy.stack} is on, so it cannot delete it. It is only taken off the list. What is on that disk stays there.`}
+				onConfirm={async () => {
+					await trpcClient.stacks.data.deleteCopy.mutate({ id: copy.id });
+					refreshVolumes(queryClient);
+					toast("Taken off the list", { kind: "success" });
+				}}
+			/>
+		);
 	const size = copy.bytes === null ? "" : ` (${formatSize(copy.bytes)})`;
 	const which = copy.why === "tried" ? "unused" : "old";
 	return (
@@ -42,7 +62,9 @@ export function DeleteCopyDialog({
 				const { jobId } = await trpcClient.stacks.data.deleteCopy.mutate({
 					id: copy.id,
 				});
-				onStarted(jobId);
+				// its disk was forgotten a moment ago: then it was only taken off the list
+				if (jobId) onStarted(jobId);
+				else refreshVolumes(queryClient);
 			}}
 		/>
 	);
