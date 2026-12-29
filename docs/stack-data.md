@@ -122,8 +122,10 @@ and asks for `--yes`.
 
 The Storage tab says what the app waits for. When there is another whole copy of all its data on a disk that can be reached, **Go on with
 it…** lets the app use that one. neod says whether it is the older one. Nothing is deleted: the data on the disk that is away stays on the
-list, as what may be newer, and neod does not bring the two together when that disk is back. A folder that still lies in the project folder
-is not offered that way.
+list, as what may be newer. **There is no way back from this**: neod cannot switch the app to that data again, also when the disk is back
+five minutes later, and does not bring the two together. If the disk may come back, wait for it. The parts of the app can be copies of
+different days, when you moved them one by one; the day neod names is the oldest. A folder that still lies in the project folder is not
+offered that way, nor is a copy that may be half made.
 
 If the disk is **broken for good**, the app goes on waiting: neod does not start it empty. The way out is to delete it and restore it:
 
