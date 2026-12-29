@@ -929,60 +929,6 @@ export class DataMoves {
 			);
 	}
 
-	/**
-	 * Before anything is made or started after a cut: the containers of the app that never ran go. Docker syncs neither a new container's
-	 * description nor its writable layer, and a power cut may leave the first without the second: it cannot be started then, and Compose
-	 * does not make it anew. One Compose had not named yet is such a one too, and so is one of the two of a service it was cut off between.
-	 * One that ran stays, whatever its state. One that alone has the unnamed volumes of the container it replaced stays as well: Compose
-	 * hands them on when it makes it anew. `anew`: that has to be asked of it, as `up` alone does not do it.
-	 */
-	private async dropUnstarted(
-		note: DataMoveNote,
-		log: (line: string) => void,
-	): Promise<{ note: DataMoveNote; anew: boolean }> {
-		const { docker } = this.deps;
-		const never = (c: ContainerRecord | null) =>
-			c?.project === note.stack && c.state === "created" && !c.startedAt;
-		const unnamed = (c: ContainerRecord) =>
-			(c.mounts ?? []).flatMap((m) =>
-				m.volume && ANONYMOUS_VOLUME.test(m.volume) ? [m.volume] : [],
-			);
-		const all = await this.containers(note.stack);
-		const found = all.filter(never);
-		const gone = new Set<string>();
-		let kept = false;
-		for (const { id, name } of found) {
-			try {
-				const c = await docker.container(id);
-				if (!c || !never(c)) continue;
-				const others = all.filter((o) => o.id !== id && !gone.has(o.id));
-				if (
-					unnamed(c).some((v) => !others.some((o) => unnamed(o).includes(v)))
-				) {
-					kept = true;
-					continue;
-				}
-				await docker.containerAction(id, "discard");
-				gone.add(id);
-				log(`removed the container ${name}, which never ran`);
-			} catch (error) {
-				log(`could not remove the container ${name}: ${messageOf(error)}`);
-				this.deps.onError(`the container ${name} was not removed`, error);
-			}
-		}
-		if (note.ran && note.fresh.some((id) => gone.has(id))) {
-			// one that is gone may have run, but not these
-			const fresh = note.fresh.filter((id) => !gone.has(id));
-			note = { ...note, ran: fresh.length > 0, fresh };
-			this.notes.put(note);
-		}
-		// `up` makes what is missing; an app that was off is not brought up
-		return {
-			note,
-			anew: kept || (gone.size > 0 && !note.start),
-		};
-	}
-
 	/** Everything that ran and was well does so again. */
 	private async asBefore(note: DataMoveNote): Promise<boolean> {
 		const now = await this.containers(note.stack);
@@ -1170,23 +1116,16 @@ export class DataMoves {
 		await this.deps.copier.clear(note.jobId);
 		const row = this.deps.stacks.store.byId(note.stackId);
 		if (row && note.phase !== "clean") {
-			// the job itself has just made its containers
-			const looked = opts.own
-				? { note, anew: false }
-				: await this.dropUnstarted(note, log);
-			note = looked.note;
-			const { anew } = looked;
 			if (note.phase === "back" && (await this.ranSince(note))) {
 				// cut while it went back, and started on the new copies meanwhile: those are the newer ones now
 				note = { ...note, phase: "switch", ran: true, fresh: [] };
 				this.notes.put(note);
 			}
 			if (note.phase === "switch") {
-				if (await this.goesOn(row, note, { ...opts, anew }, log))
-					return "moved";
+				if (await this.goesOn(row, note, opts, log)) return "moved";
 				note = this.latest(note);
 			}
-			await this.back(row, note, { ...opts, anew }, log);
+			await this.back(row, note, opts, log);
 			this.dropSaved(this.deps.stacks.layoutOf(row));
 		}
 		await this.putDown(this.latest(note));
@@ -1236,7 +1175,7 @@ export class DataMoves {
 	private async goesOn(
 		row: StackRow,
 		note: DataMoveNote,
-		opts: { own?: boolean; startFailed?: boolean; anew?: boolean },
+		opts: { own?: boolean; startFailed?: boolean },
 		log: (line: string) => void,
 	): Promise<boolean> {
 		const layout = this.deps.stacks.layoutOf(row);
@@ -1278,17 +1217,6 @@ export class DataMoves {
 			if (!ran && (newAway || !(await oldAway())))
 				return this.goBack(note, now);
 			note = await this.forward(row, note, newAway !== null, log);
-			now = await this.containers(note.stack);
-		}
-		if (!newAway && opts.anew) {
-			// that the app ran is told by the note from here on, no more by its containers
-			if (ran) {
-				note = { ...note, ran: true, fresh: [] };
-				this.notes.put(note);
-			}
-			if (now.some(runs)) await this.stop(row, log);
-			await this.remake(row, log);
-			await this.assertNew(note);
 			now = await this.containers(note.stack);
 		}
 		if (!note.start || (await this.asBefore(note))) {
@@ -1459,7 +1387,7 @@ export class DataMoves {
 	private async back(
 		row: StackRow,
 		note: DataMoveNote,
-		opts: { own?: boolean; anew?: boolean },
+		opts: { own?: boolean },
 		log: (line: string) => void,
 	): Promise<void> {
 		const layout = this.deps.stacks.layoutOf(row);
@@ -1475,14 +1403,14 @@ export class DataMoves {
 				`${row.name} was started while it went back to its old place`,
 			);
 		const away =
-			note.start || made.length > 0 || opts.anew
+			note.start || made.length > 0
 				? await this.awayText(note.items.map((i) => i.from))
 				: null;
 		if (away) {
 			// none can be made for a disk that is not there: without them the next start makes them from the override, on the old place
 			for (const c of made)
 				await this.deps.docker.containerAction(c.id, "remove");
-		} else if (made.length > 0 || opts.anew) await this.remake(row, log);
+		} else if (made.length > 0) await this.remake(row, log);
 		if ((await this.containers(note.stack)).some(isNew))
 			throw new NeoError(
 				"UNAVAILABLE",

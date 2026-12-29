@@ -100,11 +100,6 @@ export type MockDocker = DockerDriver & {
 	dataTrees: MockDataTrees;
 	/** How many `readVolume` processes were killed before they ended. */
 	volumeReadKills: { count: number };
-	/**
-	 * Containers (by id) whose writable layer a power cut took, as Docker syncs neither it nor their description: each start fails, and
-	 * Compose does not make them anew, for their configuration is unchanged.
-	 */
-	layerless: Set<string>;
 	/** Told after each step by which `up` replaces a container: a test that never answers cuts Compose off there. */
 	replacing: {
 		at:
@@ -287,7 +282,6 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 	const volumeFiles = new Map<string, MockVolumeFiles>();
 	const killed = { count: 0 };
 	const replacing: MockDocker["replacing"] = { at: null };
-	const layerless: MockDocker["layerless"] = new Set();
 	const dataTrees = new MockDataTrees((name) => {
 		const vol = volumes.get(name);
 		return vol
@@ -838,8 +832,6 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 	}
 
 	function startContainer(c: Ctr) {
-		// it stays "created", and Compose goes on waiting for it
-		if (layerless.has(c.id)) return;
 		c.state = "running";
 		c.exitCode = null;
 		c.startedAt = Math.max(clock(), (c.startedAt ?? 0) + 1);
@@ -1341,17 +1333,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 			assertDockerId(id);
 			const c = [...containers.values()].find((x) => x.id.startsWith(id));
 			if (!c) throw new NeoError("NOT_FOUND", "No such container");
-			if (action === "discard" && c.state === "running")
-				throw new NeoError(
-					"CONFLICT",
-					`cannot remove container "/${c.name}": container is running: stop the container before removing or force remove`,
-				);
 			if (action === "start") {
-				if (layerless.has(c.id))
-					throw new NeoError(
-						"INTERNAL",
-						`RWLayer of container ${c.id} is unexpectedly nil`,
-					);
 				if (c.state !== "running") startContainer(c);
 			} else if (action === "stop" || action === "kill") {
 				if (c.state === "running" || c.state === "restarting") {
@@ -1824,7 +1806,6 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 		dataTrees,
 		volumeReadKills: killed,
 		replacing,
-		layerless,
 		setNasDown(path, down) {
 			if (down) nasDown.add(path);
 			else nasDown.delete(path);

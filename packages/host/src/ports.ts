@@ -1714,10 +1714,9 @@ export interface DockerDriver {
 		partial?: boolean;
 	}): Promise<ContainerRecord[]>;
 	container(id: string): Promise<ContainerRecord | null>;
-	/** `discard` is a `remove` without force: it fails for one that runs. Neither takes the unnamed volumes with it. */
 	containerAction(
 		id: string,
-		action: "start" | "stop" | "restart" | "kill" | "remove" | "discard",
+		action: "start" | "stop" | "restart" | "kill" | "remove",
 	): Promise<void>;
 	stats(): Promise<ContainerStats[]>;
 	images(): Promise<ImageRecord[]>;

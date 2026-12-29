@@ -227,14 +227,7 @@ describe("arguments", () => {
 	test("container actions", async () => {
 		const { docker, calls } = driver();
 		const id = "a".repeat(64);
-		for (const a of [
-			"start",
-			"stop",
-			"restart",
-			"kill",
-			"remove",
-			"discard",
-		] as const)
+		for (const a of ["start", "stop", "restart", "kill", "remove"] as const)
 			await docker.containerAction(id, a);
 		expect(calls.map((c) => c.args)).toEqual([
 			["start", "--", id],
@@ -242,8 +235,6 @@ describe("arguments", () => {
 			["restart", "--", id],
 			["kill", "--", id],
 			["rm", "--force", "--", id],
-			// no force: one that runs stays; and no `--volumes`
-			["rm", "--", id],
 		]);
 	});
 

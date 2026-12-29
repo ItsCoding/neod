@@ -425,11 +425,7 @@ export function fill(rig: DataRig, places: Record<string, string>): void {
 }
 
 /** Containers of somebody else on the same Docker, made from this compose file. */
-export async function startOther(
-	rig: DataRig,
-	text: string,
-	noStart = false,
-): Promise<void> {
+export async function startOther(rig: DataRig, text: string): Promise<void> {
 	const file = join(rig.h.dirs.base, "other.yaml");
 	writeFileSync(file, text);
 	await rig.docker.compose.up(
@@ -441,7 +437,6 @@ export async function startOther(
 		} as never,
 		{
 			pull: "never",
-			...(noStart ? { noStart } : {}),
 			build: false,
 			wait: false,
 			waitTimeoutS: 1,
