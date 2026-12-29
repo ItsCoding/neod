@@ -47,12 +47,12 @@ const rows = (vm) =>
 	Number(
 		vm.sh("docker exec pg-db-1 psql -U postgres -Atc 'select count(*) from t'"),
 	);
-const grows = (vm, from, limitS = 180) => {
+const grows = (vm, from, limitS = 180, name = "pg") => {
 	const end = Date.now() + limitS * 1000;
 	let now = -1;
 	while (Date.now() < end) {
 		const r = vm.try(
-			"docker exec pg-db-1 psql -U postgres -Atc 'select count(*) from t'",
+			`docker exec ${name}-db-1 psql -U postgres -Atc 'select count(*) from t'`,
 		);
 		now = r.code === 0 ? Number(r.out) : -1;
 		if (now > from) return now;
@@ -65,7 +65,7 @@ const grows = (vm, from, limitS = 180) => {
 /** The volumes of the app's container, each with the folder it is bound to. */
 const placeOf = (vm, name = "pg") =>
 	vm.sh(
-		`for v in $(docker inspect ${name}-${name === "pg" ? "db" : "files"}-1 --format '{{range .Mounts}}{{.Name}} {{end}}'); do docker volume inspect "$v" --format '{{.Name}} {{index .Options "device"}}'; done`,
+		`for v in $(docker inspect ${name}-${name === "files" ? "files" : "db"}-1 --format '{{range .Mounts}}{{.Name}} {{end}}'); do docker volume inspect "$v" --format '{{.Name}} {{index .Options "device"}}'; done`,
 	);
 const view = (vm, name = "pg") => vm.neod("query", "stacks.data.get", { name });
 function move(vm, to, name = "pg") {
@@ -78,12 +78,12 @@ function move(vm, to, name = "pg") {
 	return vm.neod("job", r.jobId);
 }
 /** What Docker has of the app's data: every volume with its device and labels, what is mounted, what lies in each folder. */
-const facts = (vm) =>
+const facts = (vm, name = "pg") =>
 	vm.sh(`docker volume ls -q | grep -v '^[0-9a-f]\\{64\\}$' | while read -r v; do docker volume inspect "$v" --format '{{.Name}} at {{.CreatedAt}} options {{json .Options}} labels {{json .Labels}}'; done
 docker ps -a --format '{{.Names}} {{.Status}}'
-docker inspect pg-db-1 --format 'mounts {{json .Mounts}}'
-docker exec pg-db-1 grep postgresql /proc/self/mountinfo || true
-du -sm ${APPS}/pg/* /var/lib/docker/volumes/*/_data 2>/dev/null || true`);
+docker inspect ${name}-db-1 --format 'mounts {{json .Mounts}}'
+docker exec ${name}-db-1 grep postgresql /proc/self/mountinfo || true
+du -sm ${APPS}/${name}/* /var/lib/docker/volumes/*/_data 2>/dev/null || true`);
 const watch = (vm) =>
 	vm.sh(
 		'systemctl is-active -q proof-events || systemd-run -q --unit proof-events sh -c "exec docker events --filter type=volume --filter type=container --format \'{{.Time}} {{.Type}} {{.Action}} {{.Actor.ID}} {{index .Actor.Attributes \\"name\\"}} {{index .Actor.Attributes \\"container\\"}}\' >/root/proof/events"',
@@ -91,7 +91,8 @@ const watch = (vm) =>
 const watched = (vm) =>
 	vm.try("grep -v -e exec_ -e health_status /root/proof/events | tail -n 120")
 		.out;
-const pgOnDisk = (vm) => /neod\/apps\/pg\//.test(placeOf(vm));
+const pgOnDisk = (vm, name = "pg") =>
+	placeOf(vm, name).includes(`/neod/apps/${name}/`);
 
 function startWith(group, name, image) {
 	const { vm, data } = machine(group, name, image, { gib: 4 });
@@ -108,35 +109,40 @@ function everyday(group, image) {
 	let data;
 	let count = 0;
 
-	group.case(id("A2"), "PostgreSQL moved to the disk and back", () => {
+	/** One move, and the database goes on with every row it had; the old copy is deleted then. */
+	const moved = (to, name = "pg") => {
+		const job = move(vm, to, name);
+		group.note(`to ${to}: ${job.state}\n${job.log.join("\n")}`);
+		group.note(facts(vm, name));
+		assert.equal(job.state, "succeeded", JSON.stringify(job));
+		try {
+			count = grows(vm, count, 60, name);
+		} catch (error) {
+			group.note(`Docker's events:\n${watched(vm)}`);
+			throw error;
+		}
+		group.note(placeOf(vm, name));
+		assert.equal(pgOnDisk(vm, name), to === "disk1");
+		const old = view(vm, name).old;
+		group.note(`old copies: ${JSON.stringify(old)}`);
+		for (const one of old) {
+			const r = vm.neod("mutate", "stacks.data.deleteCopy", { id: one.id });
+			if (r?.jobId) assert.equal(vm.neod("job", r.jobId).state, "succeeded");
+		}
+	};
+	const fill = (name = "pg") =>
+		vm.sh(
+			`docker exec ${name}-db-1 psql -h localhost -U postgres -c "insert into t (pad) select repeat(md5(g::text), 40) from generate_series(1, 60000) g"`,
+			{ timeoutS: 300 },
+		);
+
+	group.case(id("A2"), "PostgreSQL moved to the disk", () => {
 		({ vm, data } = startWith(group, `apps-${image}`, image));
 		stack(vm, "pg", PG);
 		watch(vm);
-		vm.sh(
-			'docker exec pg-db-1 psql -h localhost -U postgres -c "insert into t (pad) select repeat(md5(g::text), 40) from generate_series(1, 60000) g"',
-			{ timeoutS: 300 },
-		);
+		fill();
 		count = grows(vm, 60_000);
-		for (const to of ["disk1", "system", "disk1"]) {
-			const job = move(vm, to);
-			group.note(`to ${to}: ${job.state}\n${job.log.join("\n")}`);
-			group.note(facts(vm));
-			assert.equal(job.state, "succeeded", JSON.stringify(job));
-			try {
-				count = grows(vm, count, 60);
-			} catch (error) {
-				group.note(`Docker's events:\n${watched(vm)}`);
-				throw error;
-			}
-			group.note(placeOf(vm));
-			assert.equal(pgOnDisk(vm), to === "disk1");
-			const old = view(vm).old;
-			group.note(`old copies: ${JSON.stringify(old)}`);
-			for (const one of old) {
-				const r = vm.neod("mutate", "stacks.data.deleteCopy", { id: one.id });
-				if (r?.jobId) assert.equal(vm.neod("job", r.jobId).state, "succeeded");
-			}
-		}
+		moved("disk1");
 		assert.equal(
 			vm.sh("docker exec pg-db-1 stat -c '%U %a' /var/lib/postgresql/data"),
 			"postgres 700",
@@ -399,6 +405,35 @@ cd "$m"; mkdir small; cd small; seq 1 20000 | xargs touch; chown -R 1000:1000 .`
 			);
 		},
 		{ needs: ["A5"] },
+	);
+
+	group.case(
+		id("A2b"),
+		"back to the system disk, and to the data disk a second time",
+		() => {
+			watch(vm);
+			stack(vm, "twice", PG);
+			fill("twice");
+			count = grows(vm, 60_000, 180, "twice");
+			for (const to of ["disk1", "system", "disk1"]) moved(to, "twice");
+		},
+		{ needs: [id("A2")] },
+	);
+
+	group.case(
+		id("A2c"),
+		"a volume of an older Compose (its labels, no hash of its configuration) moved to the disk",
+		() => {
+			watch(vm);
+			vm.sh(
+				"docker volume create --label com.docker.compose.project=older --label com.docker.compose.volume=db --label com.docker.compose.version=2.20.0 older_db",
+			);
+			stack(vm, "older", PG);
+			fill("older");
+			count = grows(vm, 60_000, 180, "older");
+			moved("disk1", "older");
+		},
+		{ needs: [id("A2")] },
 	);
 }
 export const apps = (group) => everyday(group, "plain");
