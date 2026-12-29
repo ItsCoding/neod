@@ -349,7 +349,7 @@ systemctl start srv-disks-disk1.mount`);
 				`cd /opt/neo/current/app/dist && /opt/neo/node/bin/node -e 'import("/opt/neo/current/app/dist/statelock/recovery.js").then((r) => console.log(r.formatRecoveryKey(r.newRecoveryKey())))'`,
 			);
 			const make = (inside) =>
-				other.sh(`wipefs -qa /dev/${dev}1 2>/dev/null || true; sgdisk -q -Z /dev/${dev} >/dev/null || true; sgdisk -q -n 1:0:0 -t 1:8309 /dev/${dev}; udevadm settle
+				other.sh(`wipefs -qa /dev/${dev}1 2>/dev/null || true; wipefs -qa /dev/${dev}; echo 'type=CA7D7CCB-63ED-4C53-861C-1742536059CC' | sfdisk -q --label gpt /dev/${dev}; udevadm settle
 head -c 64 /dev/urandom >/run/k0
 cryptsetup luksFormat --batch-mode --type luks2 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file /run/k0 /dev/${dev}1
 printf %s '${key.replaceAll("-", "")}' | cryptsetup luksAddKey --batch-mode --key-slot 1 --key-file /run/k0 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 -- /dev/${dev}1 -

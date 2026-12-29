@@ -200,7 +200,7 @@ function encrypted() {
 				`export DEBIAN_FRONTEND=noninteractive
 apt-get install -y -qq cryptsetup cryptsetup-initramfs >/dev/null
 d=/dev/${dev}
-sgdisk -q -n 1:0:+2M -t 1:ef02 -n 2:0:+1G -t 2:8300 -n 3:0:0 -t 3:8309 "$d"
+printf '%s\\n' 'label: gpt' 'size=2M, type=21686148-6449-6E6F-744E-656564454649' 'size=1G, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4' 'type=CA7D7CCB-63ED-4C53-861C-1742536059CC' | sfdisk -q "$d"
 partprobe "$d" || true
 for i in $(seq 50); do udevadm settle; [ -b "\${d}3" ] && break; sleep 0.2; done
 lsblk "$d"
