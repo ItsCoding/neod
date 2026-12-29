@@ -7,9 +7,12 @@ import { trpcClient } from "@/lib/trpc";
 /** Ends a move nothing works on any more. Nothing is deleted; the place the app does not use goes on the list of its copies. */
 export function EndMoveDialog({
 	name,
+	comparing,
 	onClose,
 }: {
 	name: string;
+	/** neod compares both copies: ending the move stops that. */
+	comparing: boolean;
 	onClose: () => void;
 }) {
 	const toast = useToast();
@@ -20,7 +23,11 @@ export function EndMoveDialog({
 			onOpenChange={(open) => !open && onClose()}
 			title="End the open move?"
 			confirmLabel="End the open move"
-			message={`Nothing is deleted. ${name} keeps the place it uses now. The other copy goes on the list below, for neod cannot tell which of the two is newer. Look at the app before you delete it.`}
+			message={
+				comparing
+					? `neod stops comparing, and ${name} goes back to its old place. When the disk of that place is away, it stays on the new one. Nothing is deleted: the other copy goes on the list below.`
+					: `Nothing is deleted. ${name} keeps the place it uses now. The other copy goes on the list below, for neod cannot tell which of the two is newer. Look at the app before you delete it.`
+			}
 			onConfirm={async () => {
 				const { uses, listed } = await trpcClient.stacks.data.endMove.mutate({
 					name,

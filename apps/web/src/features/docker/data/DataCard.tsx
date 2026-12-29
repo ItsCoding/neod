@@ -110,8 +110,15 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 					<div className="lrow data-old">
 						<Tile icon="alert-triangle" />
 						<div className="name-2">
-							<b>A move is not over</b>
+							<b>
+								{view.comparing
+									? "Both copies are compared once more"
+									: "A move is not over"}
+							</b>
 							<span>{view.blocked}</span>
+							{view.comparing && view.comparing.percent !== null ? (
+								<span>{`${view.comparing.percent} % compared`}</span>
+							) : null}
 						</div>
 						<Button size="sm" onClick={() => setEnding(true)}>
 							End the open move…
@@ -126,6 +133,7 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 							<span>
 								{`On ${view.other.placeName}${view.other.older ? ", older than the data the app waits for" : ", which may be older"}`}
 							</span>
+							{view.other.skipped ? <span>{view.other.skipped}</span> : null}
 						</div>
 						<Button
 							size="sm"
@@ -206,7 +214,11 @@ export function DataCard({ stack }: { stack: StackDetail }) {
 				))}
 			</div>
 			{ending ? (
-				<EndMoveDialog name={stack.name} onClose={() => setEnding(false)} />
+				<EndMoveDialog
+					name={stack.name}
+					comparing={view.comparing !== null}
+					onClose={() => setEnding(false)}
+				/>
 			) : null}
 			{goingOn && view.other ? (
 				<UseOtherDialog

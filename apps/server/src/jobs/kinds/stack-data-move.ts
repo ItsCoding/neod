@@ -361,7 +361,7 @@ async function moveData(
 	deps.stacks.touch(p.stack);
 	const left =
 		note && moves.leftInDoubt(note)
-			? `Done, but neod could not check the copy once more: the one on the old place may be the newer one. Look at ${p.stack} before you delete it`
+			? `Done, but neod could not check the copy once more: the one on the old place may be the newer one, and there is no way back to it in neod. Look at ${p.stack} before you delete it`
 			: "Done. The old copy stays until you delete it";
 	ctx.progress(
 		100,

@@ -95,6 +95,7 @@ const view = (over: Partial<StackDataView> = {}): StackDataView => ({
 	jobId: null,
 	blocked: null,
 	openMove: false,
+	comparing: null,
 	placeGone: false,
 	away: null,
 	other: null,
@@ -469,7 +470,7 @@ it.each([
 				items: [{ ...DATA, place: "disk1", placeName: "Films" }],
 				running: false,
 				away: "Films (disk1) is not connected",
-				other: { placeName: "System disk", at: OLD.at, older },
+				other: { placeName: "System disk", at: OLD.at, older, skipped: null },
 			}),
 		);
 		const user = userEvent.setup();
@@ -521,6 +522,45 @@ it("an open move can be ended: nothing is deleted, and both places are named", a
 	expect(
 		await screen.findByText(/uses System disk; on the list: Films/),
 	).toBeTruthy();
+});
+
+it("a comparison after a cut shows how far it is, and ending the move says what happens then", async () => {
+	mocks.get.mockResolvedValue(
+		view({
+			openMove: true,
+			blocked: "neod compares both copies.",
+			comparing: { percent: 43 },
+		}),
+	);
+	show();
+	expect(await screen.findByText("43 % compared")).toBeTruthy();
+	await userEvent
+		.setup()
+		.click(screen.getByRole("button", { name: "End the open move…" }));
+	const dialog = await screen.findByRole("dialog");
+	expect(dialog.textContent).toContain("shop goes back to its old place");
+});
+
+it("a copy that may be newer and is not taken is named, also before the owner says yes", async () => {
+	const skipped = "The copy of db on Films may be newer";
+	mocks.get.mockResolvedValue(
+		view({
+			running: false,
+			away: "Games is not connected",
+			other: {
+				placeName: "System disk",
+				at: 1_800_000_000_000,
+				older: true,
+				skipped,
+			},
+		}),
+	);
+	show();
+	expect(await screen.findByText(skipped)).toBeTruthy();
+	await userEvent
+		.setup()
+		.click(screen.getByRole("button", { name: "Go on with it…" }));
+	expect((await screen.findByRole("dialog")).textContent).toContain(skipped);
 });
 
 it("a copy neod holds back cannot be deleted, and the reason is there", async () => {
