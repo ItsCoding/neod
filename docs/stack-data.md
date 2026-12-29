@@ -115,7 +115,11 @@ If the disk is **broken for good**, the app goes on waiting: neod does not start
    from the old volume when that is still there: that one is the app's data again, and no old copy any more. Else it gets a new volume; what
    was kept on the disk stays as it is. Restore its **volumes in place** from its last backup when that is newer. A folder of the app's own
    is restored as a copy, and you put the files into the folder; in place only when the new app has that folder on a data disk.
-4. Forget the disk (`sudo neo disks forget <disk> --yes`), then take what was on it off the list of volumes.
+4. Last, forget the disk (`sudo neo disks forget <disk> --yes`), then take what was on it off the list of volumes.
+
+A disk you set up later may get the same place (`/srv/disks/disk1`). neod tells the two apart by the id of the disk: the data of an app that
+was on the old one still counts as away. The app is not started, the last copy on the system disk is not deleted, and nothing new goes to
+the new disk before you choose it on the Storage tab.
 
 ## Backups
 

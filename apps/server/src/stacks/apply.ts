@@ -111,6 +111,8 @@ export interface ApplyEnv extends StepSink {
 	kill?: KillPoint;
 	/** With the action `up`: every container is made anew, and none is started. */
 	noStart?: boolean;
+	/** Why the data disk of this Docker volume is not the one that is there now, or null: then nothing of the app starts. */
+	dataNotHere?: (volume: string) => string | null;
 	/** This is the unit of another box: only the deploy of an inline stack, and nothing that runs outside its containers. */
 	boxed?: boolean;
 }
@@ -254,8 +256,12 @@ async function dataReady(
 	stack: string,
 	log: (line: string) => void,
 	up: ComposeProject | null,
+	notHere: ApplyEnv["dataNotHere"],
 ): Promise<void> {
-	await readyVolumes(docker, dataVolumesOf(override, stack), { log });
+	await readyVolumes(docker, dataVolumesOf(override, stack), {
+		log,
+		...(notHere ? { notHere } : {}),
+	});
 	if (up)
 		await readyNamed(
 			docker,
@@ -417,6 +423,7 @@ async function applyAction(
 				input.name,
 				log,
 				action === "up" && !env.boxed ? project : null,
+				env.dataNotHere,
 			);
 		// a stack that sleeps paused: Compose starts nothing that is frozen, and a frozen process cannot stop cleanly
 		if (action !== "pause" && action !== "unpause")
@@ -792,6 +799,7 @@ async function applyDeploy(
 			input.name,
 			log,
 			env.boxed ? null : project,
+			env.dataNotHere,
 		);
 		await unpausePaused(compose, project, log);
 		markStarting(l);

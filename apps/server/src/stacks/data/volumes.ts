@@ -99,7 +99,7 @@ export function dataVolumesOf(override: string, project: string): DataVolume[] {
 }
 
 /** Whether the folder is there. Null when that cannot be told, as on a machine without data disks: Docker refuses a missing one itself. */
-async function folderThere(path: string): Promise<boolean | null> {
+export async function folderThere(path: string): Promise<boolean | null> {
 	const slot = stackDataAt(path)?.slot;
 	const look = (at: string) =>
 		lstat(at).then(
@@ -118,11 +118,22 @@ async function folderThere(path: string): Promise<boolean | null> {
 export async function readyVolumes(
 	docker: Volumes,
 	wanted: readonly DataVolume[],
-	o: { log?: (line: string) => void; empty?: boolean } = {},
+	o: {
+		log?: (line: string) => void;
+		empty?: boolean;
+		/** Why the disk of this volume is not the one that is there now, or null (`StackDataStore.volumeNotHere`). */
+		notHere?: (volume: string) => string | null;
+	} = {},
 ): Promise<void> {
 	if (wanted.length === 0) return;
 	const all = await docker.volumes();
 	for (const want of wanted) {
+		const away = o.notHere?.(want.name);
+		if (away)
+			throw new NeoError(
+				"UNAVAILABLE",
+				`${away}. neod does not start ${want.project} without its data. Connect the right disk again. When it is broken for good, look at the old copies on the Storage tab, delete the app without its volumes and make it again`,
+			);
 		const there = all.find((v) => v.name === want.name);
 		if (there) {
 			if (!isRight(there, want)) throw new NeoError("CONFLICT", other(want));

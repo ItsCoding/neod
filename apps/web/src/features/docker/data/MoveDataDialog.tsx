@@ -33,7 +33,11 @@ export function MoveDataDialog({
 	const here = new Set(items.map((i) => i.place));
 	const only = here.size === 1 ? [...here][0] : undefined;
 	// a place everything is on already is no choice
-	const from = items.length === 0 ? view.place : only;
+	const from = view.placeGone
+		? undefined
+		: items.length === 0
+			? view.place
+			: only;
 	const options = placeOptions(places, from);
 	const [to, setTo] = useState<StackDataPlace | "">(
 		options.find((o) => !o.disabled)?.value ?? "",
@@ -63,7 +67,7 @@ export function MoveDataDialog({
 		view.blocked ??
 		(!target
 			? "There is no other disk that is connected."
-			: items.length > 0 && picked.length === 0
+			: items.length > 0 && picked.length === 0 && !view.placeGone
 				? "Pick what to move."
 				: target.freeBytes !== null && target.freeBytes < bytes
 					? `${target.name} has not enough room for this.`

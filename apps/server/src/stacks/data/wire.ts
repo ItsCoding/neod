@@ -101,6 +101,7 @@ export function createStackData(o: {
 	jobs.register(createStackDataDeleteJob(() => data) as JobImpl<unknown>);
 	stacks.openMoves = () => moves.open();
 	stacks.folderHolds = (row) => data.folderHolds(row);
+	stacks.otherDisk = (row) => data.otherDisk(row);
 	stacks.dataOfDeleted = (row, asked) => data.appDeleted(row, asked);
 	stacks.dataPlaces = {
 		check: (place) => data.check(place),

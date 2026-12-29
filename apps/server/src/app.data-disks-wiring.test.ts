@@ -15,7 +15,7 @@ import { createAuth } from "./auth/sessions.js";
 import { issueSetupToken } from "./auth/setup-token.js";
 import { runMigrations } from "./db/migrate.js";
 import { openDb } from "./db/open.js";
-import { audit, neoUpdate } from "./db/schema.js";
+import { audit, neoUpdate, stackData } from "./db/schema.js";
 import { RestartGate } from "./host-settings/gate.js";
 
 // Data disks inside the real app on the mock host: setting one up and an update of neod wait for each other, and so does a
@@ -547,6 +547,23 @@ describe("data disks in the app", () => {
 		await new Promise((r) => setTimeout(r, 200));
 		t.time.ahead += 31_000;
 		await reaches("running");
+
+		// its data was on the disk that had this place before: one that is ready there does not do
+		const [is] = t.db.select().from(stackData).all();
+		t.db
+			.update(stackData)
+			.set({ disk: "9".repeat(32) })
+			.run();
+		expect(messageOf(await deploy(8))).toContain(
+			"Another disk is at the place disk1 now",
+		);
+		expect((await data()).blocked).toContain(
+			"Another disk is at the place disk1 now",
+		);
+		t.db
+			.update(stackData)
+			.set({ disk: is?.disk ?? null })
+			.run();
 
 		const moved = await t.mutate("stacks.data.move", {
 			name: "notes",

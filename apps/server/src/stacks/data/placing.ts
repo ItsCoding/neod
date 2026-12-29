@@ -33,6 +33,7 @@ import { usedVolumes } from "./volumes.js";
 /** A place for one copy that nothing else has: the volume's name, and on a data disk its folder, which is new and empty. */
 export interface NewPlace {
 	place: StackDataPlace;
+	disk: string | null;
 	volume: string;
 	path: string | null;
 }
@@ -61,16 +62,22 @@ export async function newPlace(
 	before: (at: NewPlace) => void = () => {},
 ): Promise<NewPlace> {
 	const known = d.store.knownVolumes();
+	const disk = d.store.diskAt(place);
 	for (let n = 1; n <= STACK_DATA_COPIES; n += 1) {
 		const volume = stackDataVolume(stack, id, place, n);
 		if (known.has(volume) || volumes.has(volume)) continue;
 		if (place === "system") {
-			const at = { place, volume, path: null };
+			const at = { place, disk, volume, path: null };
 			before(at);
 			return at;
 		}
 		const folder: StackDataFolder = `${id}.${n}`;
-		const at = { place, volume, path: stackDataPath(place, stack, folder) };
+		const at = {
+			place,
+			disk,
+			volume,
+			path: stackDataPath(place, stack, folder),
+		};
 		before(at);
 		try {
 			await makeFolder(d.helper, place, stack, folder);
@@ -183,7 +190,7 @@ export async function placeForDeploy(
 		o.source.projectDir ?? o.source.baseDir,
 	);
 	if (problem) throw new NeoError("INVALID", problem);
-	const place = d.store.place(stack.id);
+	const { place, disk } = d.store.newData(stack.id);
 	const out: PlacedData[] = [];
 	let volumes: Set<string> | null = null;
 	for (const piece of found.pieces) {
@@ -207,12 +214,24 @@ export async function placeForDeploy(
 			at: o.now,
 		};
 		if (has) {
-			d.store.put({ ...base, place: "system", volume: null, path: null });
+			d.store.put({
+				...base,
+				place: "system",
+				disk: null,
+				volume: null,
+				path: null,
+			});
 			log(
 				`${pieceName(piece)} has data on the system disk already and stays there. Move it on the app's Storage tab`,
 			);
 			continue;
 		}
+		const other = d.store.notHere({ place, disk });
+		if (other)
+			throw new NeoError(
+				"UNAVAILABLE",
+				`New data of ${stack.name} (${pieceName(piece)}) was to go to a disk that is not there: ${other}. Choose the place of its data on the app's Storage tab`,
+			);
 		const made = await newPlace(d, stack.name, piece.id, place, volumes);
 		const placed: PlacedRow = { ...base, ...made };
 		d.store.put(placed);

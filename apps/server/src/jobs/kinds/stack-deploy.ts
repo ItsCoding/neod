@@ -312,6 +312,7 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 					overrideText: planned.summary.overrideText,
 					riskKeys: planned.summary.riskKeys,
 				});
+				const data = new StackDataStore(deps.db);
 				const result = await applyStack(planned.input, {
 					...sink,
 					docker,
@@ -321,6 +322,7 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 					clock: deps.clock,
 					started,
 					files,
+					dataNotHere: (volume) => data.volumeNotHere(volume),
 					...(deps.filesMaxBytes === undefined
 						? {}
 						: { filesMaxBytes: deps.filesMaxBytes }),
@@ -339,7 +341,7 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 					},
 				});
 				takeOver(
-					new StackDataStore(deps.db),
+					data,
 					row,
 					planned.input.frozen,
 					(id) => store.byId(id) !== null,

@@ -81,6 +81,12 @@ export interface DataRig extends DataServer {
 	waiting: Set<string>;
 	/** The owner makes neod forget a disk: it is away, and no row tells of it. */
 	forget(slot: "disk1" | "disk2"): void;
+	/** The disk breaks, neod forgets it, and a new, empty one is set up at its place. */
+	replace(slot: "disk1" | "disk2"): void;
+	/** The disk that was there first is at its place again. */
+	putBack(slot: "disk1" | "disk2"): void;
+	/** Folders on a data disk that are not on it any more. */
+	gone: Set<string>;
 	/** Whether containers of the app ever ran on the old and on the new copy at one time. */
 	both: () => boolean;
 	again(front?: Front): DataServer;
@@ -140,6 +146,8 @@ export interface DataWorld {
 	waiting: Set<string>;
 	/** The disks the owner made neod forget. */
 	forgotten: Set<string>;
+	/** Folders on a data disk that are not on it any more. */
+	gone: Set<string>;
 	helper: HelperClient;
 	moved?: ConstructorParameters<typeof DataMoves>[0]["moved"];
 }
@@ -173,9 +181,22 @@ export function dataWorld(): DataWorld {
 		mounted: [],
 		waiting: new Set(),
 		forgotten: new Set(),
+		gone: new Set(),
 		helper,
 	};
 }
+
+const rigDisk = (slot: "disk1" | "disk2") => ({
+	slot,
+	name: slot === "disk1" ? "Films" : "Games",
+	diskId: slot.slice(-1).repeat(32),
+	fsType: "ext4" as const,
+	fsUuid: `0f0f0f0f-0000-4000-8000-00000000000${slot.slice(-1)}`,
+	driveId: `ata-SPARE-${slot.slice(-1)}`,
+	removable: false,
+	origin: "kept" as const,
+	createdAt: 1,
+});
 
 /** The moves of the apps of a harness. The caller registers their job. */
 export function movesOf(
@@ -186,22 +207,9 @@ export function movesOf(
 	const { helper, disks, said, errors, space } = world;
 	h.host.helper = helper;
 	const known = new DataDiskStore(h.db);
-	for (const [slot, name] of [
-		["disk1", "Films"],
-		["disk2", "Games"],
-	] as const)
+	for (const slot of ["disk1", "disk2"] as const)
 		if (!known.get(slot) && !world.forgotten.has(slot))
-			known.add({
-				slot,
-				name,
-				diskId: slot.slice(-1).repeat(32),
-				fsType: "ext4",
-				fsUuid: `0f0f0f0f-0000-4000-8000-00000000000${slot.slice(-1)}`,
-				driveId: `ata-SPARE-${slot.slice(-1)}`,
-				removable: false,
-				origin: "kept",
-				createdAt: 1,
-			});
+			known.add(rigDisk(slot));
 	const real = h.host.docker as MockDocker;
 	const docker = (front ? through(real, front) : real) as DockerDriver;
 	const moves = new DataMoves({
@@ -221,6 +229,7 @@ export function movesOf(
 			reservePercent: () => 10,
 		},
 		dockerRoot: DOCKER_ROOT,
+		onDisk: async (path) => (world.gone.has(path) ? false : null),
 		moved: (id, items) => world.moved?.(id, items),
 		waits: (row) => world.waiting.add(row.name),
 		mountinfo: async () =>
@@ -343,6 +352,20 @@ export async function dataRig(
 			world.forgotten.add(slot);
 			new DataDiskStore(h.db).remove(slot);
 		},
+		replace(slot) {
+			new DataDiskStore(h.db).remove(slot);
+			world.forgotten.add(slot);
+			new DataDiskStore(h.db).add({
+				...rigDisk(slot),
+				name: "New disk",
+				diskId: "9".repeat(32),
+			});
+		},
+		putBack(slot) {
+			new DataDiskStore(h.db).remove(slot);
+			new DataDiskStore(h.db).add(rigDisk(slot));
+		},
+		gone: world.gone,
 		both: () => twoCopies,
 		again(front) {
 			const next = make(front, h);

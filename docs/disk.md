@@ -305,11 +305,13 @@ to do. neod looks every half a minute and connects the disk when it is back; **L
 Copy what can still be read, then replace the drive. neod keeps the disk on the list, so what used it goes on waiting. To go on without it:
 
 1. Docker's images: **Use the system disk again**, on the same page.
-2. `sudo neo disks forget disk1` names what still has its things there. With `--yes` it takes the disk off the list all the same. Only the
-   command line can do that.
-3. Restore machines and apps from their backups. Drop then asks for another place.
+2. Apps with data on it: follow [Data of an app: a disk that is broken for good](stack-data.md) before you forget the disk. An app's old copy
+   on the system disk may be the last one.
+3. Restore machines from their backups.
+4. Last, `sudo neo disks forget disk1` names what still has its things there. With `--yes` it takes the disk off the list all the same. Only
+   the command line can do that. Drop then asks for another place.
 
-The card of a disk that is missing or cannot be connected shows the command of step 2 as well.
+The card of a disk that is missing or cannot be connected shows the command of step 4 as well.
 
 A disk that you set up afterwards may get the same place (`/srv/disks/disk1`). It is another disk for neod: Drop does not go to it until you
 choose it, with the tick when it is not encrypted, and a stack that waited for the old one is not started on it by itself. Start the stack

@@ -1384,7 +1384,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		);
 		stackStorageGate = async (row) => {
 			const wanted = await mounts.depsOf(row, gates);
-			return (await gates.firstNotReady(wanted))?.message ?? null;
+			return (
+				(await gates.firstNotReady(wanted))?.message ??
+				// a disk is ready there, and it is not the one with the app's data
+				data?.otherDisk(row) ??
+				null
+			);
 		};
 		// 2c's Disk > NAS shares refuses unmount and remove while a running stack uses the share
 		nasStorage.registerUser((share) => mounts.usersOf(share));

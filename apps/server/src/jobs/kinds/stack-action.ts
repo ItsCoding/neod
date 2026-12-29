@@ -10,6 +10,7 @@ import { z } from "zod";
 import { applyStack } from "../../stacks/apply.js";
 import { recoverApplyState } from "../../stacks/apply-journal.js";
 import { boxOf } from "../../stacks/boxes.js";
+import { StackDataStore } from "../../stacks/data/store.js";
 import { StackEnv } from "../../stacks/env.js";
 import { HandOverOpen, handOver } from "../../stacks/hand-over.js";
 import { envJobDeps, type StackJobDeps } from "../../stacks/job-deps.js";
@@ -126,6 +127,8 @@ export function createStackActionJob(getDeps: () => StackJobDeps) {
 				{
 					docker: ctx.host.docker,
 					layout,
+					dataNotHere: (volume) =>
+						new StackDataStore(deps.db).volumeNotHere(volume),
 					log: ctx.log,
 					signal: ctx.signal,
 					clock: deps.clock,

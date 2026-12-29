@@ -19,6 +19,7 @@ const row = {
 	kind: "volume",
 	key: "data",
 	place: "disk1",
+	disk: "1".repeat(32),
 	volume: "demo_data.00000001.disk1.1",
 	path: "/srv/disks/disk1/neod/apps/demo/vol-data-00000001.1",
 	at: 1,
@@ -47,7 +48,7 @@ describe("migration stack_data", () => {
 		db.insert(stackData).values(row).run();
 		db.insert(stackDataOld).values(old).run();
 		db.insert(stackDataPlace)
-			.values({ stackId: row.stackId, place: "disk1" })
+			.values({ stackId: row.stackId, place: "disk1", disk: row.disk })
 			.run();
 		const sql = readFileSync(
 			join(drizzleDir, `${entries[at]?.tag}.sql`),
