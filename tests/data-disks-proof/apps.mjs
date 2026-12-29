@@ -77,6 +77,20 @@ function move(vm, to, name = "pg") {
 	});
 	return vm.neod("job", r.jobId);
 }
+/** What Docker has of the app's data: every volume with its device and labels, what is mounted, what lies in each folder. */
+const facts = (vm) =>
+	vm.sh(`docker volume ls -q | grep -v '^[0-9a-f]\\{64\\}$' | while read -r v; do docker volume inspect "$v" --format '{{.Name}} at {{.CreatedAt}} options {{json .Options}} labels {{json .Labels}}'; done
+docker ps -a --format '{{.Names}} {{.Status}}'
+docker inspect pg-db-1 --format 'mounts {{json .Mounts}}'
+docker exec pg-db-1 grep postgresql /proc/self/mountinfo || true
+du -sm ${APPS}/pg/* /var/lib/docker/volumes/*/_data 2>/dev/null || true`);
+const watch = (vm) =>
+	vm.sh(
+		'systemctl is-active -q proof-events || systemd-run -q --unit proof-events sh -c "exec docker events --filter type=volume --filter type=container --format \'{{.Time}} {{.Type}} {{.Action}} {{.Actor.ID}} {{index .Actor.Attributes \\"name\\"}} {{index .Actor.Attributes \\"container\\"}}\' >/root/proof/events"',
+	);
+const watched = (vm) =>
+	vm.try("grep -v -e exec_ -e health_status /root/proof/events | tail -n 120")
+		.out;
 const pgOnDisk = (vm) => /neod\/apps\/pg\//.test(placeOf(vm));
 
 function startWith(group, name, image) {
@@ -97,6 +111,7 @@ function everyday(group, image) {
 	group.case(id("A2"), "PostgreSQL moved to the disk and back", () => {
 		({ vm, data } = startWith(group, `apps-${image}`, image));
 		stack(vm, "pg", PG);
+		watch(vm);
 		vm.sh(
 			'docker exec pg-db-1 psql -h localhost -U postgres -c "insert into t (pad) select repeat(md5(g::text), 40) from generate_series(1, 60000) g"',
 			{ timeoutS: 300 },
@@ -105,8 +120,14 @@ function everyday(group, image) {
 		for (const to of ["disk1", "system", "disk1"]) {
 			const job = move(vm, to);
 			group.note(`to ${to}: ${job.state}\n${job.log.join("\n")}`);
+			group.note(facts(vm));
 			assert.equal(job.state, "succeeded", JSON.stringify(job));
-			count = grows(vm, count);
+			try {
+				count = grows(vm, count, 60);
+			} catch (error) {
+				group.note(`Docker's events:\n${watched(vm)}`);
+				throw error;
+			}
 			group.note(placeOf(vm));
 			assert.equal(pgOnDisk(vm), to === "disk1");
 			const old = view(vm).old;

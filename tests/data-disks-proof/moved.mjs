@@ -29,7 +29,7 @@ function unlocker(vm) {
 }
 
 export function moved(group) {
-	const target = { id: "new", file: disk("moved-new", { gib: 28 }) };
+	const target = { id: "new", file: disk("moved-new", { gib: 80 }) };
 	const data = { id: "one", file: disk("moved-one", { gib: 8 }) };
 	const old = {
 		id: "sys",
@@ -83,9 +83,28 @@ update-grub 2>&1 | tail -n 1; systemctl daemon-reload`,
 				"bash /root/proof/fake-cert.sh neo.example.com; neo-preboot prepare --tailscale off",
 				{ timeoutS: 400 },
 			);
+			// the move wants a backup repository on a network share: one this machine exports to itself
+			vm.sh(`mkdir -p /srv/proof-export; chmod 0777 /srv/proof-export
+echo '/srv/proof-export 10.0.2.15(rw,sync,no_root_squash,no_subtree_check)' >/etc/exports
+systemctl enable --now nfs-server; exportfs -ra`);
+			vm.neod("mutate", "storage.mounts.add", {
+				spec: {
+					name: "proofshare",
+					server: "10.0.2.15",
+					export: "/srv/proof-export",
+					version: "4.2",
+					readOnly: false,
+				},
+				purposes: ["backups"],
+			});
+			vm.sh("ls /mnt/neo/proofshare; findmnt -t nfs4 /mnt/neo/proofshare");
+			vm.neod("mutate", "backups.docker.update", {
+				target: { mount: "proofshare", folder: "neo-backups/docker" },
+			});
+			vm.neod("mutate", "backups.docker.initRepository", {});
 			const from = `/dev/${vm.dev("sys")}`;
 			const to = `/dev/${vm.dev("new")}`;
-			tool(`check --from ${from} --to ${to} --encrypted --self-test`);
+			tool(`check --from ${from} --to ${to} --encrypted`);
 			tool(`prepare --from ${from} --to ${to} --encrypted`, [
 				"NEOPROOFNEW",
 				"encrypt the new disk",

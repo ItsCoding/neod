@@ -35,11 +35,11 @@ const liveOf = (vm, name = NAME) =>
 	);
 const state = (vm, name = NAME) =>
 	vm.sh(`virsh domstate --reason ${name} | head -n 1`);
-/** How often the machine was started, as its own disk says. */
+/** How often the machine was started, as its own disk says. (Debian 13's `qemu-img dd` counts what it skips into `count`; later ones do not.) */
 const starts = (vm, file) =>
 	Number(
 		vm.sh(
-			`qemu-img dd -U -f qcow2 -O raw bs=512 skip=2048 count=1 if=${file} of=/run/proof-n >/dev/null; tr -d '\\0' </run/proof-n; rm /run/proof-n`,
+			`qemu-img dd -U -f qcow2 -O raw bs=512 skip=2048 count=2049 if=${file} of=/run/proof-n >/dev/null; head -c 512 /run/proof-n | tr -d '\\0'; rm /run/proof-n`,
 		) || 0,
 	);
 const runsWith = (vm, n, name = NAME, limitS = 150) => {

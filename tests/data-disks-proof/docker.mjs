@@ -39,7 +39,7 @@ const IMAGE = `FROM debian:trixie-slim AS tools
 RUN apt-get update -qq && apt-get install -y -qq libcap2-bin attr >/dev/null
 RUN cp /usr/bin/id /usr/local/bin/suid-id && chmod 4755 /usr/local/bin/suid-id
 RUN cp /usr/bin/cat /usr/local/bin/cap-cat && setcap cap_dac_override+ep /usr/local/bin/cap-cat
-RUN mkdir -p /w/dir && touch /w/gone /w/stays /w/dir/a /w/dir/b && ln /w/stays /w/hard && mknod /w/null c 1 3 && setfattr -n user.proof -v yes /w/stays
+RUN mkdir -p /w/dir && touch /w/gone /w/stays /w/dir/a /w/dir/b && ln /w/stays /w/hard && mknod /w/null c 1 3
 RUN rm /w/gone && rm -r /w/dir && mkdir /w/dir && touch /w/dir/c
 FROM scratch AS one
 COPY --from=tools /usr/local/bin/ /
@@ -49,13 +49,13 @@ const CHECK_CONTAINER = `docker run --rm --user 65534 proof/image sh -c '
 [ "$(suid-id -u)" = 0 ] && echo setuid works
 cap-cat /etc/shadow >/dev/null && echo file capability works
 [ ! -e /w/gone ] && [ "$(ls /w/dir)" = c ] && echo whiteouts hold
-[ "$(stat -c %h /w/hard)" = 2 ] && [ "$(stat -c %t:%T /w/null)" = 1:3 ] && [ "$(getfattr --only-values -n user.proof /w/stays)" = yes ] && echo links, devices and attributes are there
+[ "$(stat -c %h /w/hard)" = 2 ] && [ "$(stat -c %t:%T /w/null)" = 1:3 ] && echo links and devices are there
 '`;
 const FOUR = [
 	"setuid works",
 	"file capability works",
 	"whiteouts hold",
-	"links, devices and attributes are there",
+	"links and devices are there",
 ].join("\n");
 const buildOn = (tag) =>
 	`mkdir -p /root/proof/${tag}; cat >/root/proof/${tag}/Dockerfile <<'PROOF'
@@ -88,6 +88,9 @@ export function fixtures(vm, group) {
 docker exec byhand sh -c 'echo byhand >/unnamed/file; echo layer >/layer'
 docker run -d --name shaky --restart always busybox:1.37 sh -c 'sleep 2; exit 1' >/dev/null`);
 	group?.note(vm.sh(buildOn("image"), { timeoutS: 600 }));
+	// an image keeps no attribute of a user's own; the layer of a container does
+	vm.sh(`docker run -d --name attrs --restart unless-stopped proof/image sleep 86400 >/dev/null
+docker exec attrs setfattr -n user.proof -v yes /w/stays`);
 }
 
 function everyday(group, image) {
@@ -124,6 +127,12 @@ function everyday(group, image) {
 			);
 			assert.equal(unnamed(vm, "web-web-1"), "web");
 			assert.equal(vm.sh("docker exec byhand cat /layer"), "layer");
+			assert.equal(
+				vm.sh(
+					"docker exec attrs getfattr --only-values -n user.proof /w/stays",
+				),
+				"yes",
+			);
 		},
 	);
 
