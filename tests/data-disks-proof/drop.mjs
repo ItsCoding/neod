@@ -144,6 +144,18 @@ export function swap(group) {
 		});
 		return r.answer?.jobId ? vm.neod("job", r.answer.jobId) : r;
 	};
+	/** The first disk with its files, the way the page asks for it: once plainly, and with taking it over when neod wants to hear that. */
+	const connectAgain = () => {
+		const part = `/dev/${vm.dev("one")}1`;
+		let job = vm.neod("keep", vm.dev("one"), part, "Data one");
+		if (job.state !== "succeeded") {
+			group.note(`without taking over: ${job.message}`);
+			job = vm.neod("keep", vm.dev("one"), part, "Data one", "takeOver");
+		}
+		assert.equal(job.state, "succeeded", JSON.stringify(job));
+		assert.equal(job.slot, "disk1");
+		waitState(vm, "ready");
+	};
 	const all = () => vm.sh(`cd ${PLACE}; find . -xdev -type f | sort`);
 
 	group.case(
@@ -212,46 +224,60 @@ volumes: { data: {} }
 	);
 	group.case(
 		"P5",
-		"the first disk is back at its place: the app and, once it is chosen, Drop go on with their data",
+		"the first disk is back at its place: the app and Drop go on with their data",
 		() => {
 			vm.neod("mutate", "disk.data.stop", { slot: "disk1" });
 			waitState(vm, "stopped");
 			vm.ssh("sudo neo disks forget disk1 --yes", { ok: true });
 			vm.unplug("two");
 			vm.plug(data);
-			const part = `/dev/${vm.dev("one")}1`;
-			let job = vm.neod("keep", vm.dev("one"), part, "Data one");
-			if (job.state !== "succeeded") {
-				group.note(`without taking over: ${job.message}`);
-				job = vm.neod("keep", vm.dev("one"), part, "Data one", "takeOver");
-			}
-			assert.equal(job.state, "succeeded", JSON.stringify(job));
-			assert.equal(job.slot, "disk1");
-			waitState(vm, "ready");
+			connectAgain();
 			pause(60_000);
 			group.note(`the app: ${runs()}`);
 			if (runs() !== "true") group.note(`Start: ${JSON.stringify(start())}`);
 			group.note(all());
 			assert.equal(vm.sh("docker exec own-own-1 cat /data/mine"), "mine");
-			// forgotten and connected again it is a new disk for neod, with an id of its own: Drop takes it when it is chosen
+			// it kept its id: Drop needs no new choice either
 			const get = vm.neodTry("drop-get", "first.bin");
-			group.note(
-				`Drop: ${JSON.stringify(get).slice(0, 400)}\n${JSON.stringify(vm.neodTry("query", "drop.settings.get")).slice(0, 1500)}`,
-			);
-			if (get.answer !== first) {
-				vm.neod("mutate", "drop.settings.set", {
-					target: {
-						kind: "disk",
-						disk: "disk1",
-						diskId: waitState(vm, "ready").diskId,
-					},
-					quotaBytes: 1024 * MIB,
-					acceptPlain: true,
-				});
-				assert.equal(vm.neod("drop-get", "first.bin"), first);
-			}
+			group.note(`Drop: ${JSON.stringify(get).slice(0, 400)}`);
+			assert.equal(get.answer, first);
 		},
 		{ needs: ["P4"] },
+	);
+	group.case(
+		"P8",
+		"the same disk is forgotten and connected again, nothing in between: start, deploy and a move back",
+		() => {
+			const done = (path, input) => {
+				const { jobId } = vm.neod("mutate", path, { opId: "auto", ...input });
+				const job = vm.neod("job", jobId);
+				assert.equal(job.state, "succeeded", `${path}: ${JSON.stringify(job)}`);
+			};
+			const mine = () => vm.sh("docker exec own-own-1 cat /data/mine");
+			const { diskId } = waitState(vm, "ready");
+			done("stacks.action", { name: "own", action: "stop" });
+			vm.neod("mutate", "disk.data.stop", { slot: "disk1" });
+			waitState(vm, "stopped");
+			const gone = forget(vm);
+			group.note(gone.out);
+			assert.equal(gone.code, 0);
+			connectAgain();
+			assert.equal(waitState(vm, "ready").diskId, diskId, "it kept its id");
+			done("stacks.action", { name: "own", action: "up" });
+			assert.equal(mine(), "mine");
+			done("stacks.deploy", { name: "own", acknowledge: [] });
+			assert.equal(mine(), "mine");
+			assert.equal(vm.neod("drop-get", "first.bin"), first);
+			vm.sh("docker exec own-own-1 sh -c 'echo later >/data/later; sync'");
+			done("stacks.data.move", { name: "own", to: "system", stop: true });
+			assert.equal(mine(), "mine");
+			assert.equal(vm.sh("docker exec own-own-1 cat /data/later"), "later");
+			assert.doesNotMatch(
+				vm.sh("docker inspect own-own-1 --format '{{json .Mounts}}'"),
+				/disk1\.\d+"/,
+			);
+		},
+		{ needs: ["P5"] },
 	);
 }
 
