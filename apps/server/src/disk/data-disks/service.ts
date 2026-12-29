@@ -944,6 +944,12 @@ export class DataDisks {
 		if (!drive) throw new NeoError("NOT_FOUND", "That partition is not there");
 		const row = this.deps.store.get(slot);
 		if (row && !row.finished) throw new NeoError("CONFLICT", UNFINISHED);
+		// also what a use again leaves that was cut after the disk was connected: the disk is ready then, and nothing has to be done to it
+		if (!row && (await this.status()).slots.some((s) => s.slot === slot))
+			throw new NeoError(
+				"CONFLICT",
+				"A disk is connected there already that neod has no record of. sudo neo disks list says what to do about it",
+			);
 		const known = this.deps.store.list().flatMap((r) => r.fsUuid ?? []);
 		const fits: DataDiskFits = row?.fsUuid
 			? { only: row.fsUuid }

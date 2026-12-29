@@ -615,6 +615,22 @@ describe("an encrypted disk", () => {
 		expect(s.calls.filter((c) => c === "datadisk.attach")).toHaveLength(1);
 	});
 
+	test("cut after it was connected, before neod wrote it down: the same command says so, and repair takes it back", async () => {
+		const s = encrypted();
+		await done(s, await erase(s, SPARE, "Archive"));
+		const part = (await driveOf(s, SPARE)).partitions[0]?.path ?? "";
+		db.delete(dataDisk).run();
+		for (const again of [s.disks.mayUseAgain, s.disks.useAgain])
+			await expect(again.call(s.disks, "disk1", part)).rejects.toThrow(
+				"neod has no record of. sudo neo disks list says",
+			);
+		expect((await s.disks.list()).leftovers).toEqual([
+			{ slot: "disk1", takeBack: true },
+		]);
+		expect(await s.disks.repair()).toMatchObject([{ takenBack: true }]);
+		expect(await one(s)).toMatchObject({ encrypted: true, state: "ready" });
+	});
+
 	test("says before a key is changed which file system may go to a place", async () => {
 		const s = encrypted();
 		await done(s, await erase(s, SPARE, "Archive"));
@@ -623,7 +639,11 @@ describe("an encrypted disk", () => {
 		s.calls.length = 0;
 		expect(await s.disks.mayUseAgain("disk1", part)).toEqual({ only: uuid });
 		expect(await s.disks.mayUseAgain("disk2", part)).toEqual({ not: [uuid] });
-		expect(s.calls.filter((c) => c.startsWith("datadisk."))).toEqual([]);
+		expect(
+			s.calls.filter(
+				(c) => c.startsWith("datadisk.") && c !== "datadisk.status",
+			),
+		).toEqual([]);
 		db.update(dataDisk).set({ finished: false }).run();
 		await expect(s.disks.mayUseAgain("disk1", part)).rejects.toThrow(
 			"has not finished",
