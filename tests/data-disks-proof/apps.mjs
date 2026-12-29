@@ -50,6 +50,7 @@ const PG_STOPPED = PG_IDLE.replace(
 	`  halt:
     image: busybox:1.37
     restart: unless-stopped
+    depends_on: { task: { condition: service_completed_successfully } }
     command: sleep 86400
     stop_grace_period: 1s
   task:
