@@ -94,6 +94,13 @@ export function RenameDialog({
 	);
 }
 
+const TAKE_DOWN = (
+	<>
+		Shut down a machine on its page, and press <b>Take down</b> on the Settings
+		tab of an app, also of one that only waits for the disk.
+	</>
+);
+
 /** Taking a disk out of use, or ejecting a removable one. While something uses it, the dialog names that instead. */
 export function StopDialog({
 	disk,
@@ -112,10 +119,7 @@ export function StopDialog({
 	const toast = useToast();
 	const now = users.filter((u) => u.now);
 	const later = users.filter((u) => !u.now);
-	/** Nothing can be moved off it now. */
-	const unread = disk.state === "errors" || disk.state === "failed";
-	/** What cannot be switched off for a while: it would need another place first. */
-	const fixed = now.some((u) => u.kind === "docker" || u.kind === "drop");
+	const uses = (kind: DataDiskUser["kind"]) => now.some((u) => u.kind === kind);
 	if (now.length > 0)
 		return (
 			<Dialog
@@ -133,20 +137,34 @@ export function StopDialog({
 							nothing of this has to be stopped for it.
 						</p>
 					) : null}
-					{unread ? (
-						disk.state === "errors" && fixed ? null : (
+					{disk.state === "failed" ? (
+						<>
+							<p>All of these have to let go of it first.</p>
+							{uses("machine") || uses("app") ? (
+								<p>
+									{TAKE_DOWN} Start it yourself once the disk is in use again.
+								</p>
+							) : null}
+							{uses("docker") ? (
+								<p>
+									Docker's images: press <b>Use the system disk again</b> on
+									this page.
+								</p>
+							) : null}
+							{uses("drop") ? (
+								<p>
+									Drop: while it has items on the disk, the disk cannot be put
+									aside. Connect it again, or take it off the list with the
+									command on its card; Drop then needs another place. Without
+									items, choose another place in Drop's settings.
+								</p>
+							) : null}
+						</>
+					) : disk.state === "errors" ? (
+						uses("docker") || uses("drop") ? null : (
 							<p>
-								{disk.state === "errors" ? "Without a restart, all" : "All"} of
-								these have to let go of it first.{" "}
-								{fixed ? (
-									"Docker's images and Drop's files cannot be switched off. Give them another place first."
-								) : (
-									<>
-										Shut down a machine on its page, and press <b>Take down</b>{" "}
-										on the Settings tab of an app, also of one that only waits
-										for the disk. Start it yourself afterwards.
-									</>
-								)}
+								Without a restart, all of these have to let go of it first.{" "}
+								{TAKE_DOWN} Start it yourself afterwards.
 							</p>
 						)
 					) : (
