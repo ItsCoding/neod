@@ -1786,6 +1786,14 @@ export interface DockerDriver {
 	networks(): Promise<NetworkRecord[]>;
 	createNetwork(spec: NetworkSpec): Promise<void>;
 	removeNetwork(name: string): Promise<void>;
+	/**
+	 * What Docker still knows of what happened to the containers of a Compose project since then (UTC epoch ms), those that are gone
+	 * included. It keeps the last few hundred events, and none from before its own start.
+	 */
+	containerEvents?(
+		project: string,
+		since: number,
+	): Promise<{ action: string; id: string }[]>;
 	/** A hint stream (D10): every view re-reads after an event. Returns the unsubscribe function. */
 	watch(listener: (e: DockerEvent) => void): () => void;
 	logs(
