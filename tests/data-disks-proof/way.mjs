@@ -182,7 +182,7 @@ export function movedSsd(group) {
 
 export function movedTrap(group) {
 	const { vm, old, ssd, tool, both } = host(group, "moved-trap");
-	const LET = "/root/old-tools";
+	const LET = "/root/old-neo/install/tools";
 
 	group.case(
 		"W5",
@@ -192,7 +192,7 @@ export function movedTrap(group) {
 			inUse(vm);
 			vm.sh(
 				`umount /mnt/ssd; d=/dev/${vm.dev("ssd")}; wipefs -q --all "\${d}1"; wipefs -q --all "$d"
-cp -a ${TOOLS} ${LET}; sed -i 's/^\\tchk_fstab_references "$from" "$to"$/\\t:/' ${LET}/system-move/checks.sh; ! grep -q '^.chk_fstab_references "' ${LET}/system-move/checks.sh`,
+cp -al /root/release/neo /root/old-neo; sed -i 's/^\\tchk_fstab_references "$from" "$to"$/\\t:/' ${LET}/system-move/checks.sh; ! grep -q '^.chk_fstab_references "' ${LET}/system-move/checks.sh`,
 			);
 			for (const [what, answers] of [
 				[`check ${both()}`, []],
