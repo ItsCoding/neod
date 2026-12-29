@@ -1,0 +1,488 @@
+// The data of apps on a data disk, with the real Docker, Compose and PostgreSQL (m6 cases A1 to A10, A13, S4).
+
+import assert from "node:assert/strict";
+import {
+	action,
+	boot,
+	listed,
+	machine,
+	setUp,
+	stack,
+	waitDocker,
+	waitState,
+} from "./apps-kit.mjs";
+import { pause } from "./vm.mjs";
+
+const APPS = "/srv/disks/disk1/neod/apps";
+// a row five times a second, so that a database that came back older than it was shows
+const PG = `services:
+  db:
+    image: postgres:17-alpine
+    restart: always
+    environment: { POSTGRES_HOST_AUTH_METHOD: trust }
+    volumes: ["db:/var/lib/postgresql/data"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U postgres"], interval: 2s, retries: 30 }
+  writer:
+    image: postgres:17-alpine
+    restart: always
+    depends_on: { db: { condition: service_healthy } }
+    stop_grace_period: 1s
+    command: >-
+      sh -c "psql -h db -U postgres -c 'create table if not exists t (id bigserial primary key, at timestamptz default now(), pad text)';
+      while :; do psql -q -h db -U postgres -c 'insert into t (pad) values (repeat(md5(random()::text), 20))' || sleep 1; sleep 0.2; done"
+volumes: { db: {} }
+`;
+const FILES = `services:
+  files:
+    image: busybox:1.37
+    restart: always
+    user: "1000:1000"
+    command: sleep 86400
+    stop_grace_period: 1s
+    volumes: ["./files:/files", "many:/many"]
+volumes: { many: {} }
+`;
+
+const rows = (vm) =>
+	Number(
+		vm.sh("docker exec pg-db-1 psql -U postgres -Atc 'select count(*) from t'"),
+	);
+const grows = (vm, from, limitS = 180) => {
+	const end = Date.now() + limitS * 1000;
+	let now = -1;
+	while (Date.now() < end) {
+		const r = vm.try(
+			"docker exec pg-db-1 psql -U postgres -Atc 'select count(*) from t'",
+		);
+		now = r.code === 0 ? Number(r.out) : -1;
+		if (now > from) return now;
+		pause(2000);
+	}
+	throw new Error(
+		`the database does not go on: ${now} rows, ${from} were there`,
+	);
+};
+/** The volumes of the app's container, each with the folder it is bound to. */
+const placeOf = (vm, name = "pg") =>
+	vm.sh(
+		`for v in $(docker inspect ${name}-${name === "pg" ? "db" : "files"}-1 --format '{{range .Mounts}}{{.Name}} {{end}}'); do docker volume inspect "$v" --format '{{.Name}} {{index .Options "device"}}'; done`,
+	);
+const view = (vm, name = "pg") => vm.neod("query", "stacks.data.get", { name });
+function move(vm, to, name = "pg") {
+	const r = vm.neod("mutate", "stacks.data.move", {
+		opId: "auto",
+		name,
+		to,
+		stop: true,
+	});
+	return vm.neod("job", r.jobId);
+}
+const pgOnDisk = (vm) => /neod\/apps\/pg\//.test(placeOf(vm));
+
+function startWith(group, name, image) {
+	const { vm, data } = machine(group, name, image, { gib: 4 });
+	boot(vm);
+	waitDocker(vm);
+	setUp(vm, "one", "Data one");
+	waitState(vm, "ready");
+	return { vm, data };
+}
+
+function everyday(group, image) {
+	const id = (n) => (image === "plain" ? n : `S4.${n}`);
+	let vm;
+	let data;
+	let count = 0;
+
+	group.case(id("A2"), "PostgreSQL moved to the disk and back", () => {
+		({ vm, data } = startWith(group, `apps-${image}`, image));
+		stack(vm, "pg", PG);
+		vm.sh(
+			'docker exec pg-db-1 psql -h localhost -U postgres -c "insert into t (pad) select repeat(md5(g::text), 40) from generate_series(1, 60000) g"',
+			{ timeoutS: 300 },
+		);
+		count = grows(vm, 60_000);
+		for (const to of ["disk1", "system", "disk1"]) {
+			const job = move(vm, to);
+			group.note(`to ${to}: ${job.state}\n${job.log.join("\n")}`);
+			assert.equal(job.state, "succeeded", JSON.stringify(job));
+			count = grows(vm, count);
+			group.note(placeOf(vm));
+			assert.equal(pgOnDisk(vm), to === "disk1");
+			const old = view(vm).old;
+			group.note(`old copies: ${JSON.stringify(old)}`);
+			for (const one of old) {
+				const r = vm.neod("mutate", "stacks.data.deleteCopy", { id: one.id });
+				if (r?.jobId) assert.equal(vm.neod("job", r.jobId).state, "succeeded");
+			}
+		}
+		assert.equal(
+			vm.sh("docker exec pg-db-1 stat -c '%U %a' /var/lib/postgresql/data"),
+			"postgres 700",
+		);
+		group.note(vm.sh(`ls -lan ${APPS}/pg`));
+	});
+
+	group.case(
+		id("A1"),
+		"a start without the disk: the app does not start, no folder is made",
+		() => {
+			vm.off();
+			vm.disks = vm.disks.filter((d) => d !== data);
+			boot(vm);
+			waitDocker(vm);
+			waitState(vm, "missing");
+			pause(40_000);
+			group.note(vm.sh("docker ps -a --format '{{.Names}} {{.Status}}'"));
+			const r = vm.try("docker start pg-db-1");
+			group.note(`docker start by hand: exit ${r.code} ${r.err.trim()}`);
+			assert.notEqual(r.code, 0);
+			assert.equal(vm.sh("ls -A /srv/disks/disk1"), "");
+			assert.equal(
+				vm.sh("docker inspect -f '{{.State.Running}}' pg-db-1"),
+				"false",
+			);
+			const up = vm.neodTry("mutate", "stacks.action", {
+				name: "pg",
+				action: "up",
+				opId: "auto",
+			});
+			const upJob = up.answer?.jobId ? vm.neod("job", up.answer.jobId) : up;
+			group.note(`up in the panel: ${JSON.stringify(upJob).slice(0, 500)}`);
+			assert.notEqual(upJob.state, "succeeded");
+			assert.equal(vm.sh("ls -A /srv/disks/disk1"), "");
+		},
+		{ needs: [id("A2")] },
+	);
+
+	group.case(
+		id("A6"),
+		"the disk comes late: the app is started once, with all its data",
+		() => {
+			vm.plug(data);
+			vm.dev("one");
+			pause(15_000);
+			if (listed(vm).state !== "ready") {
+				vm.neod("mutate", "disk.data.retry", { slot: "disk1" });
+				group.note("connected by 'Try again'");
+			}
+			waitState(vm, "ready");
+			count = grows(vm, count, 240);
+			const started = vm.sh("docker inspect -f '{{.State.StartedAt}}' pg-db-1");
+			pause(60_000);
+			assert.equal(
+				vm.sh(
+					"docker inspect -f '{{.State.StartedAt}} {{.RestartCount}}' pg-db-1",
+				),
+				`${started} 0`,
+				"started once",
+			);
+			// a restart with the disk there: Docker's own restart policy
+			vm.reboot();
+			vm.waitNeod();
+			waitDocker(vm);
+			count = grows(vm, count, 240);
+			assert(pgOnDisk(vm));
+		},
+		{ needs: [id("A1")] },
+	);
+
+	group.case(
+		id("A7"),
+		"pulled while the app runs, and back: the app has the new mount",
+		() => {
+			vm.unplug("one");
+			waitState(vm, "missing");
+			pause(40_000);
+			group.note(
+				vm.sh(
+					"docker ps -a --format '{{.Names}} {{.Status}}'; findmnt -l | grep -e disk1 -e pg_ -e volumes || echo 'no mount is left'",
+				),
+			);
+			vm.plug(data);
+			vm.dev("one");
+			pause(15_000);
+			if (listed(vm).state !== "ready")
+				group.note(
+					JSON.stringify(
+						vm.neodTry("mutate", "disk.data.retry", { slot: "disk1" }),
+					),
+				);
+			waitState(vm, "ready");
+			// what was not flushed when it was pulled may be gone, no more than that
+			const now = grows(vm, count, 240);
+			group.note(`${count} rows before, ${now} now`);
+			const same = vm
+				.sh(
+					"stat -c %d /srv/disks/disk1; docker exec pg-db-1 stat -c %d /var/lib/postgresql/data | tr -d '\\r'",
+				)
+				.split("\n");
+			assert.equal(
+				same[0],
+				same[1],
+				"the container sees the disk that is mounted now",
+			);
+			count = now;
+		},
+		{ needs: [id("A6")] },
+	);
+
+	if (image !== "plain") return;
+
+	group.case(
+		"A9",
+		"links, access lists, attributes, holes and odd names survive a move",
+		() => {
+			stack(vm, "files", FILES);
+			vm.sh(`d=/srv/stacks/files/files; m="$(docker volume inspect files_many -f '{{.Mountpoint}}')"
+for t in "$d" "$m"; do
+cd "$t"; mkdir -p a/b; echo one >a/one; ln a/one a/b/hard; ln -s ../nowhere a/link; truncate -s 200M sparse; printf x | dd of=sparse bs=1 seek=100M conv=notrunc status=none
+setfacl -m u:1234:rwx a/one; setfattr -n user.k -v v a/one; mkfifo pipe; touch "$(printf 'odd\\nname')" 'b\\\\ack' -d @1.123456789; chown -R 1000:1000 .; chown 70:70 a/b; chmod 4711 a/b; chmod 0 sparse
+done
+cd "$m"; mkdir small; cd small; seq 1 20000 | xargs touch; chown -R 1000:1000 .`);
+			const shape = (root) =>
+				vm.sh(
+					`cd ${root}; find . -printf '%P|%y|%m|%U:%G|%s|%n|%l|%T@\\0' | sort -z | sha256sum; getfacl -R -n -p . | sha256sum; getfattr -R -h -d -m user . 2>/dev/null | sha256sum; du -s --block-size=1M sparse | cut -f1; [ a/one -ef a/b/hard ] && echo hard`,
+				);
+			const from = [
+				shape("/srv/stacks/files/files"),
+				shape("$(docker volume inspect files_many -f '{{.Mountpoint}}')"),
+			];
+			const job = move(vm, "disk1", "files");
+			group.note(`${job.state}\n${job.log.join("\n")}`);
+			assert.equal(job.state, "succeeded", JSON.stringify(job));
+			group.note(vm.sh(`ls ${APPS}/files`));
+			const now = vm.sh(`ls -d ${APPS}/files/*`).split("\n").map(shape);
+			assert.deepEqual(now.sort(), from.sort());
+			vm.sh(
+				"docker exec files-files-1 sh -c 'echo w >/files/w && echo w >/many/w'",
+			);
+		},
+		{ needs: ["A7"] },
+	);
+
+	group.case(
+		"A8",
+		"a mount below the app's folder is refused",
+		() => {
+			stack(
+				vm,
+				"below",
+				FILES.replaceAll("files:", "below:").replace(
+					"./below:/files",
+					"./files:/files",
+				),
+			);
+			vm.sh(
+				"mkdir -p /srv/stacks/below/files/media; mount -t tmpfs none /srv/stacks/below/files/media; echo film >/srv/stacks/below/files/media/film",
+			);
+			const r = vm.neodTry("mutate", "stacks.data.move", {
+				opId: "auto",
+				name: "below",
+				to: "disk1",
+				stop: true,
+			});
+			const job = r.answer?.jobId ? vm.neod("job", r.answer.jobId) : r;
+			group.note(JSON.stringify(job).slice(0, 1200));
+			vm.try("umount /srv/stacks/below/files/media");
+			assert.notEqual(
+				job.state,
+				"succeeded",
+				"the files below the mount are not in the copy, and nobody is told",
+			);
+		},
+		{ needs: ["A7"] },
+	);
+
+	group.case(
+		"A10",
+		"docker volume prune with the app down leaves its data",
+		() => {
+			count = rows(vm);
+			action(vm, "pg", "down");
+			group.note(vm.sh("docker volume prune --all --force"));
+			assert.equal(vm.sh(`ls ${APPS}/pg | wc -l`), "1");
+			action(vm, "pg", "up");
+			count = grows(vm, count - 1, 240);
+		},
+		{ needs: ["A7"] },
+	);
+
+	group.case(
+		"A5",
+		"the target is full in the middle of the copy: the app goes on where it was",
+		() => {
+			let job = move(vm, "system");
+			assert.equal(job.state, "succeeded", JSON.stringify(job));
+			for (const one of view(vm).old)
+				vm.neod(
+					"job",
+					vm.neod("mutate", "stacks.data.deleteCopy", { id: one.id }).jobId,
+				);
+			count = grows(vm, rows(vm));
+			vm.sh(
+				`systemd-run --quiet --unit=proof-fill bash -c 'until ls -d ${APPS}/pg/* >/dev/null 2>&1; do sleep 0.01; done; fallocate -l $(( $(df -B1 --output=avail /srv/disks/disk1 | tail -n 1) - 20000000 )) /srv/disks/disk1/fill || dd if=/dev/zero of=/srv/disks/disk1/fill bs=1M'`,
+			);
+			job = move(vm, "disk1");
+			group.note(`${job.state}: ${job.message}\n${job.log.join("\n")}`);
+			vm.sh(
+				"systemctl stop proof-fill 2>/dev/null; rm -f /srv/disks/disk1/fill",
+			);
+			assert.equal(job.state, "failed");
+			count = grows(vm, count);
+			assert(!pgOnDisk(vm));
+			assert.equal(
+				vm.sh(`ls -A ${APPS}/pg 2>/dev/null || true`),
+				"",
+				"nothing of the copy is left",
+			);
+			job = move(vm, "disk1");
+			assert.equal(job.state, "succeeded", JSON.stringify(job));
+			count = grows(vm, count);
+		},
+		{ needs: ["A10"] },
+	);
+
+	group.case(
+		"A13",
+		"Docker's images and app data on one disk: everything starts once when it is back",
+		() => {
+			const { jobId } = vm.neod("mutate", "disk.docker.move", {
+				to: "disk1",
+				stop: true,
+			});
+			const job = vm.neod("job", jobId);
+			assert.equal(job.state, "succeeded", JSON.stringify(job));
+			count = grows(vm, count);
+			vm.off();
+			vm.disks = vm.disks.filter((d) => d !== data);
+			boot(vm);
+			waitState(vm, "missing");
+			pause(10_000);
+			vm.plug(data);
+			vm.dev("one");
+			pause(15_000);
+			if (listed(vm).state !== "ready")
+				vm.neod("mutate", "disk.data.retry", { slot: "disk1" });
+			waitState(vm, "ready");
+			waitDocker(vm);
+			count = grows(vm, count, 300);
+			const started = vm.sh("docker inspect -f '{{.State.StartedAt}}' pg-db-1");
+			pause(90_000);
+			assert.equal(
+				vm.sh(
+					"docker inspect -f '{{.State.StartedAt}} {{.RestartCount}}' pg-db-1",
+				),
+				`${started} 0`,
+				"started once",
+			);
+		},
+		{ needs: ["A5"] },
+	);
+}
+export const apps = (group) => everyday(group, "plain");
+export const appsEnc = (group) => everyday(group, "encrypted");
+
+/** A3 and A4: the power, or neod, goes at each step of the move, both ways. */
+function cuts(group, kill) {
+	const letter = kill ? "A4" : "A3";
+	const { vm } = machine(group, `apps-${kill ? "kill" : "cut"}`, "plain", {
+		gib: 4,
+		memory: 5120,
+	});
+	let override = "";
+	group.case(`${letter}.0`, "PostgreSQL on the system disk", () => {
+		boot(vm);
+		waitDocker(vm);
+		setUp(vm, "one", "Data one");
+		stack(vm, "pg", PG);
+		vm.sh(
+			'docker exec pg-db-1 psql -h localhost -U postgres -c "insert into t (pad) select repeat(md5(g::text), 40) from generate_series(1, 150000) g"',
+			{ timeoutS: 300 },
+		);
+		grows(vm, 150_000);
+		override = vm.sh(
+			"find / -xdev -name override.yaml -path '*neo*' 2>/dev/null | head -n 1",
+		);
+		assert.notEqual(override, "");
+		vm.snap("system");
+		const job = move(vm, "disk1");
+		assert.equal(job.state, "succeeded", JSON.stringify(job));
+		for (const one of view(vm).old)
+			vm.neod(
+				"job",
+				vm.neod("mutate", "stacks.data.deleteCopy", { id: one.id }).jobId,
+			);
+		grows(vm, 150_000);
+		vm.snap("disk1");
+	});
+	const switched = (to) =>
+		to === "disk1"
+			? `says('${override}', 'neod/apps')`
+			: `there('${override}') and not says('${override}', 'neod/apps')`;
+	const points = (to) => [
+		["in the copy", "runs('data_copy.py copy')", 0.3, "old"],
+		["in the comparison", "runs('data_copy.py compare')", 0.1, "old"],
+		["the override is written", switched(to), 0, null],
+		["the containers are made anew", switched(to), 0.7, null],
+		["just before the start", switched(to), 1.5, null],
+		["the app starts there", `${switched(to)} and runs('postgres')`, 0, null],
+		[
+			"the app has run there for 5 s",
+			`${switched(to)} and runs('postgres')`,
+			5,
+			"new",
+		],
+	];
+	let n = 0;
+	for (const to of ["disk1", "system"])
+		for (const i of [0, 1, 2, 3, 4, 5, 6]) {
+			n++;
+			const what = points(to)[i][0];
+			group.case(
+				`${letter}.${n}`,
+				`${kill ? "neod killed" : "power cut"} on the way to ${to}: ${what}`,
+				() => {
+					const [, condition, delayS, side] = points(to)[i];
+					vm.back(to === "disk1" ? "system" : "disk1");
+					vm.waitNeod();
+					waitDocker(vm);
+					const before = grows(vm, 150_000);
+					const begin = () =>
+						vm.neod("mutate", "stacks.data.move", {
+							opId: "auto",
+							name: "pg",
+							to,
+							stop: true,
+						});
+					assert(
+						vm.cutWhen(condition, begin, { delayS, kill }),
+						"the moment did not come",
+					);
+					vm.waitNeod();
+					waitDocker(vm);
+					const now = grows(vm, before, 240);
+					const end = Date.now() + 180_000;
+					let v = view(vm);
+					while ((v.jobId || v.blocked) && Date.now() < end) {
+						pause(3000);
+						v = view(vm);
+					}
+					const at = pgOnDisk(vm) ? "disk1" : "system";
+					group.note(
+						`${before} rows, now ${now}; at ${at}; blocked ${v.blocked}; old copies ${JSON.stringify(v.old)}`,
+					);
+					assert.equal(v.blocked, null);
+					assert.equal(v.place, at);
+					if (side) assert.equal(at === to, side === "new");
+					// it goes on, and can be moved again
+					const job = move(vm, at === "disk1" ? "system" : "disk1");
+					assert.equal(job.state, "succeeded", JSON.stringify(job));
+					grows(vm, now);
+				},
+				{ needs: [`${letter}.0`] },
+			);
+		}
+}
+export const appsCut = (group) => cuts(group, false);
+export const appsKill = (group) => cuts(group, true);

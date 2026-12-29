@@ -355,6 +355,34 @@ s="$(systemctl show proof-op -p SubState --value)"; [ "$s" = exited ] || [ "$s" 
 		this.waitSsh(400);
 		return true;
 	}
+	/**
+	 * Runs `begin` and resets the guest the moment `condition` (guest/cut-when.py) is true, `delayS` later. False when that did not come.
+	 */
+	cutWhen(condition, begin, { delayS = 0, limitS = 300, kill = false } = {}) {
+		const old = this.bootId();
+		this.put(join(HERE, "guest/cut-when.py"), "/root/proof/cut-when.py");
+		this.sh(
+			`systemctl reset-failed proof-cut 2>/dev/null || true
+systemd-run --quiet --unit=proof-cut -p StandardOutput=file:/run/proof-cut.log python3 -I /root/proof/cut-when.py "$(cat <<'PROOF'
+${condition}
+PROOF
+)" ${delayS} ${kill ? "kill" : ""}
+until grep -q watching /run/proof-cut.log; do sleep 0.1; done`,
+		);
+		begin();
+		const end = Date.now() + limitS * 1000;
+		for (;;) {
+			const id = this.bootId();
+			if (id !== null && id !== old) return true;
+			if (kill && this.try("grep -q killed /run/proof-cut.log").code === 0)
+				return true;
+			if (Date.now() > end) {
+				if (id !== null) this.sh("systemctl stop proof-cut");
+				return false;
+			}
+			pause(1000);
+		}
+	}
 	/** What the programs behind guest/cut.sh were called with. */
 	calls() {
 		return this.sh("cat /run/neo-proof/calls 2>/dev/null || true")

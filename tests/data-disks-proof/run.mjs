@@ -10,6 +10,17 @@ const GROUPS = {
 	enc: ["./enc.mjs", "enc"],
 	"enc-again": ["./enc.mjs", "encAgain"],
 	"enc-setup": ["./enc.mjs", "encSetup"],
+	docker: ["./docker.mjs", "docker"],
+	"docker-enc": ["./docker.mjs", "dockerEnc"],
+	"docker-cut-away": ["./docker.mjs", "dockerCutAway"],
+	"docker-cut-home": ["./docker.mjs", "dockerCutHome"],
+	apps: ["./apps.mjs", "apps"],
+	"apps-enc": ["./apps.mjs", "appsEnc"],
+	"apps-cut": ["./apps.mjs", "appsCut"],
+	"apps-kill": ["./apps.mjs", "appsKill"],
+	machines: ["./machines.mjs", "machines"],
+	"machines-enc": ["./machines.mjs", "machinesEnc"],
+	"machines-cut": ["./machines.mjs", "machinesCut"],
 };
 const name = process.argv[2];
 const found = GROUPS[name];
