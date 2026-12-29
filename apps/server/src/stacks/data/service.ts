@@ -1,4 +1,5 @@
 import { dirname, isAbsolute, join } from "node:path";
+import type { ContainerRecord, VolumeRecord } from "@neo/host";
 import {
 	type DataSlot,
 	type DockerVolume,
@@ -15,10 +16,11 @@ import type { DataDisks } from "../../disk/data-disks/service.js";
 import { diskPlaces, SYSTEM_PLACE } from "../../machines/places.js";
 import { isElsewhere } from "../boxes.js";
 import type { StackRow } from "../store.js";
-import { pieceName } from "./items.js";
-import { type DataMoves, SETTLING, type Situation } from "./move.js";
+import { lookAtFolder, pieceName } from "./items.js";
+import { type DataMoves, hasMounted, type Situation } from "./move.js";
 import { reaches } from "./placing.js";
 import { newOldId, type OldRow, type StackDataStore } from "./store.js";
+import { isRight, readyVolumes, volumeKey } from "./volumes.js";
 
 // Where the data of each app lies, for the pages, the tools and the other parts of the server. Moving it is in `move.ts`.
 
@@ -71,7 +73,76 @@ export class StackData {
 		];
 	}
 
-	private shown(old: OldRow): StackDataOld {
+	/** The pieces of an app whose data in use lies on a disk that is not at hand: an old copy may be all that can be reached. */
+	private async awayItems(stackId: string): Promise<Set<string>> {
+		const away = new Set<string>();
+		for (const { item, place, volume } of this.store.rows(stackId)) {
+			if (volume === null || place === "system") continue;
+			// not known counts as away: then more is kept
+			const why = this.moves.knows(place)
+				? await this.moves.awayText([place]).catch(() => "not looked at yet")
+				: "forgotten";
+			if (why !== null) away.add(item);
+		}
+		return away;
+	}
+
+	/** Why the project folder of this app must not go with it, or null: it holds the last copy of a folder neod can reach. */
+	async folderHolds(row: StackRow): Promise<string | null> {
+		const away = await this.awayItems(row.id);
+		const held = this.store
+			.olds()
+			.find(
+				(o) => o.stackId === row.id && o.volume === null && away.has(o.item),
+			);
+		return held
+			? `The project folder holds the old copy of ${pieceName(held)}, and the disk with the data ${row.name} uses now is away. Delete ${row.name} without its project folder`
+			: null;
+	}
+
+	/** The owner ends a move that is not over. Nothing is deleted. */
+	async endMove(
+		name: string,
+	): Promise<{ uses: StackDataPlace[]; listed: StackDataPlace[] }> {
+		return this.moves.endOpen(this.row(name));
+	}
+
+	/** For each old copy of an app: whether it may be the last one that can be reached, and why neod does not delete it now. */
+	private async standing(
+		row: StackRow,
+	): Promise<(old: OldRow) => Pick<StackDataOld, "last" | "held">> {
+		const at = isElsewhere(row) ? null : this.moves.situation(row);
+		const away = await this.awayItems(row.id);
+		const [containers, volumes] = await Promise.all([
+			this.moves.containers(row.name).catch(() => null),
+			this.moves.deps.docker.volumes().catch(() => null),
+		]);
+		return (old) => {
+			const last = away.has(old.item);
+			if (old.why === "unfinished" || !this.moves.knows(old.place))
+				return { last, held: null };
+			const piece = at?.pieces.find((p) => p.piece.id === old.item);
+			const why = !piece
+				? null
+				: last
+					? "its disk is away"
+					: !containers || !volumes
+						? "Docker does not answer"
+						: notShown(piece, row.name, containers, volumes);
+			return {
+				last,
+				held:
+					why === null
+						? null
+						: `neod cannot show that ${row.name} has its data in the place it uses now: ${why}. So this copy stays`,
+			};
+		};
+	}
+
+	private shown(
+		old: OldRow,
+		now: Pick<StackDataOld, "last" | "held"> = { last: false, held: null },
+	): StackDataOld {
 		return {
 			id: old.id,
 			name: pieceName(old),
@@ -81,6 +152,7 @@ export class StackData {
 			at: old.at,
 			why: old.why,
 			gone: !this.moves.knows(old.place),
+			...now,
 		};
 	}
 
@@ -93,6 +165,8 @@ export class StackData {
 		]);
 		const at = isElsewhere(row) ? null : this.moves.situation(row);
 		const busy = this.stacks.busyByName().get(row.name);
+		const open = this.moves.unsettled(row.id);
+		const standing = await this.standing(row);
 		return {
 			place: this.store.place(row.id),
 			places: isElsewhere(row) ? [] : places,
@@ -110,7 +184,7 @@ export class StackData {
 			old: this.store
 				.olds()
 				.filter((o) => o.stackId === row.id)
-				.map((o) => this.shown(o)),
+				.map((o) => this.shown(o, standing(o))),
 			running: containers.some(
 				(c) => c.state === "running" || c.state === "restarting",
 			),
@@ -121,9 +195,10 @@ export class StackData {
 					?.id ?? null,
 			blocked: isElsewhere(row)
 				? "This app is on another computer. neod moves the data of apps on this server only."
-				: this.moves.unsettled(row.id) && !busy?.jobId
-					? `${SETTLING}.`
+				: open && !busy?.jobId
+					? `${open}.`
 					: null,
+			openMove: open !== null && !busy?.jobId,
 		};
 	}
 
@@ -139,11 +214,20 @@ export class StackData {
 	// ---- old copies ----
 
 	/** Every copy no app uses, those of deleted apps too. */
-	copies(): StackOldData[] {
-		return this.store.olds().map((old) => ({
-			...this.shown(old),
+	async copies(): Promise<StackOldData[]> {
+		const olds = this.store.olds();
+		const standing = new Map<
+			string,
+			Awaited<ReturnType<StackData["standing"]>>
+		>();
+		for (const id of new Set(olds.map((o) => o.stackId))) {
+			const row = this.stacks.store.byId(id);
+			if (row) standing.set(id, await this.standing(row));
+		}
+		return olds.map((old) => ({
+			...this.shown(old, standing.get(old.stackId)?.(old)),
 			stack: old.stackName,
-			stackThere: this.stacks.store.byId(old.stackId) !== null,
+			stackThere: standing.has(old.stackId),
 		}));
 	}
 
@@ -155,6 +239,8 @@ export class StackData {
 		const old = this.store.old(id);
 		if (!old)
 			throw new NeoError("NOT_FOUND", "This old copy is not there any more");
+		this.refuseOpen(old);
+		await this.refuseHeld(old);
 		if (this.moves.knows(old.place)) {
 			await this.moves.ready([old.place]);
 			return { jobId: await this.startDelete([old]), old };
@@ -162,6 +248,45 @@ export class StackData {
 		await this.forgetVolume(old);
 		this.store.dropOld(id);
 		return { jobId: null, old };
+	}
+
+	/** While a move is not over nobody can say which copy is the newer one. */
+	private refuseOpen(old: OldRow): void {
+		const open = this.moves.unsettled(old.stackId);
+		if (open) throw new NeoError("CONFLICT", open);
+	}
+
+	/** Apps whose end this process has seen to: their rows go a moment later, and nothing of theirs is in use any more. */
+	private readonly ended = new Set<string>();
+
+	/** Before a copy goes, the place in use is shown to be the one with the data, not only named so. */
+	private async refuseHeld(old: OldRow): Promise<void> {
+		const row = this.stacks.store.byId(old.stackId);
+		if (!row || this.ended.has(row.id)) return;
+		const { held } = (await this.standing(row))(old);
+		if (held) throw new NeoError("CONFLICT", held);
+	}
+
+	/**
+	 * For a restore in place: the volume of a placed piece is there. One that Docker has lost is made again, an empty one when it kept the
+	 * files itself.
+	 */
+	async readyFor(row: StackRow, name: string): Promise<void> {
+		const placed = this.store.rows(row.id).find((r) => r.volume === name);
+		if (!placed || placed.volume === null) return;
+		await this.moves.ready([placed.place]);
+		await readyVolumes(
+			this.moves.deps.docker,
+			[
+				{
+					name: placed.volume,
+					path: placed.path,
+					project: row.name,
+					key: volumeKey({ ...placed, id: placed.item }),
+				},
+			],
+			{ empty: true },
+		);
 	}
 
 	/** Docker's name for a folder on a disk that is gone. Without it the name would stay on the list of volumes for ever. */
@@ -203,6 +328,8 @@ export class StackData {
 	): Promise<OldRow | null> {
 		const old = this.store.old(id);
 		if (!old) return null;
+		this.refuseOpen(old);
+		await this.refuseHeld(old);
 		const user = await this.usedStill(old);
 		if (user)
 			throw new NeoError(
@@ -272,8 +399,8 @@ export class StackData {
 
 	/**
 	 * Before the rows of a deleted app go: what neod had placed for it is on the list of kept data, and so is what a move of it had copied
-	 * and not finished. With `removeData` that is deleted at once, and the app's old copies with it. What cannot be deleted (its disk is
-	 * away, or something else uses it) stays on the list.
+	 * and not finished. With `removeData` that is deleted at once, and the app's old copies with it. What cannot be deleted stays on the
+	 * list, and so does every copy of a piece whose data in use is on a disk that is away: it may be the last one that can be reached.
 	 */
 	async appDeleted(
 		row: StackRow,
@@ -281,17 +408,26 @@ export class StackData {
 	): Promise<void> {
 		const at = this.moves.deps.clock();
 		const kept: OldRow[] = [];
+		const away = await this.awayItems(row.id);
 		this.store.together(() => {
 			const copied = this.moves
 				.letGo(row.id)
-				.flatMap((i) =>
-					i.to ? [{ item: i.id, kind: i.kind, key: i.key, ...i.to }] : [],
-				);
-			for (const r of [...this.store.rows(row.id), ...copied]) {
+				.map(({ id, kind, key, end, bytes, why }) => ({
+					item: id,
+					kind,
+					key,
+					place: end.place,
+					volume: end.volume,
+					path: end.path,
+					bytes,
+					why,
+				}));
+			const rows = this.store
+				.rows(row.id)
+				.map((r) => ({ ...r, bytes: null, why: "kept" as const }));
+			for (const r of [...rows, ...copied]) {
 				if (r.volume === null) continue;
-				const known = this.store
-					.olds()
-					.find((x) => x.why === "kept" && x.volume === r.volume);
+				const known = this.store.olds().find((x) => x.volume === r.volume);
 				const old = known ?? {
 					id: newOldId(),
 					stackId: row.id,
@@ -302,9 +438,9 @@ export class StackData {
 					place: r.place,
 					volume: r.volume,
 					path: r.path,
-					bytes: null,
+					bytes: r.bytes,
 					at,
-					why: "kept" as const,
+					why: r.why,
 				};
 				if (!known) this.store.putOld(old);
 				kept.push(old);
@@ -319,10 +455,12 @@ export class StackData {
 					if (old.stackId === row.id && !kept.some((k) => k.id === old.id))
 						kept.push(old);
 			this.store.forget(row.id);
+			this.ended.add(row.id);
 		});
-		if (!o.removeData || kept.length === 0) return;
+		const asked = kept.filter((old) => !away.has(old.item));
+		if (!o.removeData || asked.length === 0) return;
 		try {
-			await this.startDelete(kept);
+			await this.startDelete(asked);
 		} catch (error) {
 			this.moves.deps.onError(
 				`the data of the deleted app ${row.name} is still there`,
@@ -412,6 +550,28 @@ export class StackData {
 			...(old ? { copy: old.id } : {}),
 		};
 	}
+}
+
+/** Why this place is not shown to be the one the app has this piece in, or null. */
+function notShown(
+	{ piece, at, row }: Situation["pieces"][number],
+	project: string,
+	containers: readonly ContainerRecord[],
+	volumes: readonly VolumeRecord[],
+): string | null {
+	const { volume, path } = at;
+	if (volume !== null) {
+		const there = volumes.find((v) => v.name === volume);
+		if (!there) return `Docker has no volume ${volume}`;
+		if (row?.volume != null && !isRight(there, { path, project }))
+			return `the volume ${volume} is not the one neod made for it`;
+	} else if (path === null || lookAtFolder(path) !== "folder")
+		return `the folder ${pieceName(piece)} is not there`;
+	const services = new Set(piece.uses.map((u) => u.service));
+	const wrong = containers.find(
+		(c) => services.has(c.service ?? "") && !hasMounted(c, at),
+	);
+	return wrong ? `the container ${wrong.name} has something else there` : null;
 }
 
 /** Whether the app's own file leads to this copy, other than by the name of a piece neod has put elsewhere. */

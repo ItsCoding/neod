@@ -18,6 +18,7 @@ import {
 	type Situation,
 } from "../../stacks/data/move.js";
 import { newPlace } from "../../stacks/data/placing.js";
+import { makeVolume, volumeKey } from "../../stacks/data/volumes.js";
 import { defineJob, type JobContext } from "../service.js";
 
 // `stack.data-move`: the data of an app to another place of this server. The app is stopped; its data is copied and compared; only then
@@ -130,6 +131,8 @@ async function moveData(
 				to: null,
 				bytes: sizes.get(x.piece.id)?.bytes ?? 0,
 				there: sizes.has(x.piece.id),
+				whole: false,
+				born: null,
 				services: [...new Set(x.piece.uses.map((u) => u.service))],
 			}),
 		);
@@ -149,6 +152,8 @@ async function moveData(
 			start: ran.length > 0,
 			ran: false,
 			fresh: [],
+			switched: false,
+			seen: [],
 			before: ran.map((c) => ({
 				service: c.service ?? "",
 				well:
@@ -193,18 +198,15 @@ async function moveData(
 				// a volume's name was free just now; whether a folder there is this move's own is known only when the helper has made it
 				(chosen) => put({ ...chosen, made: chosen.path === null }),
 			);
-			if (to.path === null)
-				await deps.docker.createVolume({
-					name: to.volume,
-					driver: "local",
-					options: {},
-					labels: {
-						"com.docker.compose.project": p.stack,
-						"com.docker.compose.volume": piece.key.slice(0, 200),
-					},
-				});
 			volumes.add(to.volume);
 			put({ ...to, made: true });
+			// Compose does not make it in every case, and Docker would make an empty one
+			await makeVolume(deps.docker, {
+				name: to.volume,
+				path: to.path,
+				project: p.stack,
+				key: volumeKey(piece),
+			});
 			if (!present.some((x) => x.piece.id === piece.id)) {
 				ctx.log(`${pieceName(piece)}: nothing there yet`);
 				continue;
@@ -233,6 +235,17 @@ async function moveData(
 				onProgress: (c) => check(done + c.bytes),
 			});
 			checked += sizes.get(piece.id)?.bytes ?? 0;
+			// whole from here on: neod does not delete it by itself any more
+			const born =
+				to.path === null
+					? ((await deps.docker.volumes()).find((v) => v.name === to.volume)
+							?.createdAt ?? null)
+					: null;
+			keep({
+				items: note.items.map((i) =>
+					i.id === piece.id ? { ...i, whole: true, born } : i,
+				),
+			});
 		}
 		const last = lookAgain(moves, p);
 		if ((await assertOff(moves, p.stack)) !== off)
@@ -251,7 +264,7 @@ async function moveData(
 		ctx.progress(null, "Switching over");
 		const next = moves.newOverride(last, note);
 		moves.keepOverride(last.layout);
-		keep({ phase: "switch", override: next.sha256 });
+		keep({ phase: "switch", switched: true, override: next.sha256 });
 		moves.writeOverride(last.layout, next);
 		if (before.length > 0) {
 			await moves.remake(row, log);
@@ -272,13 +285,20 @@ async function moveData(
 				);
 			}
 		}
+		await moves.assertNew(note);
 		moves.finish(row, note);
 		ctx.step(current, "done");
 	} catch (error) {
 		ctx.step(current, "failed");
 		ctx.progress(null, "Undoing what was done");
 		const end = await undo(ctx, moves, ctx.id, startFailed);
-		if (end !== "moved") throw error;
+		if (end !== "moved") {
+			const left = note ? moves.leftText(note) : "";
+			if (left === "" || ctx.signal.aborted) throw error;
+			throw error instanceof NeoError
+				? new NeoError(error.code, `${error.message}${left}`)
+				: new Error(`${messageOf(error)}${left}`, { cause: error });
+		}
 		ctx.step(current, "done");
 		if (startFailed) {
 			deps.stacks.touch(p.stack);

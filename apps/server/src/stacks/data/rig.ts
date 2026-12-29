@@ -5,6 +5,7 @@ import type {
 	DockerDriver,
 	HelperClient,
 	MockDocker,
+	RunOnceSpec,
 } from "@neo/host";
 import {
 	DATA_FOLDER_THERE,
@@ -60,6 +61,7 @@ volumes:
 export type Front = (
 	name: string,
 	next: () => Promise<unknown>,
+	args: unknown[],
 ) => Promise<unknown>;
 
 export interface DataServer {
@@ -121,7 +123,7 @@ const through = <T extends object>(target: T, front: Front, of = ""): T =>
 			if (typeof value !== "function") return value;
 			if (!CALLS.includes(`${of}${String(key)}`)) return value.bind(on);
 			return (...args: unknown[]) =>
-				front(`${of}${String(key)}`, async () => value.apply(on, args));
+				front(`${of}${String(key)}`, async () => value.apply(on, args), args);
 		},
 	});
 
@@ -418,4 +420,48 @@ export async function startOther(rig: DataRig, text: string): Promise<void> {
 			onLine: () => {},
 		},
 	);
+}
+
+/**
+ * Watches from outside which copies were whole at some time: both sides of each comparison that ended well. `lost` tells which of them
+ * are gone, or lie there with no app on them and on no list.
+ */
+export function wholeCopies(rig: DataRig) {
+	const whole = new Set<string>();
+	const watch: Front = async (name, next, args) => {
+		const answer = await next();
+		const spec = args[0] as RunOnceSpec | undefined;
+		if (name === "runOnce" && spec?.args?.includes("compare"))
+			for (const m of spec.mounts ?? [])
+				whole.add(m.type === "volume" ? `volume:${m.source}` : m.source);
+		return answer;
+	};
+	const lost = async (): Promise<string[]> => {
+		const there = rig.docker.dataTrees.places();
+		const { store } = rig.moves;
+		const listed = store.olds().map((o) => o.path ?? `volume:${o.volume}`);
+		// what an open move has made is known by its note until the move is over
+		for (const note of rig.moves.notes.list())
+			for (const { to } of note.items)
+				if (to) listed.push(to.path ?? `volume:${to.volume}`);
+		const used: string[] = [];
+		for (const c of await rig.containers())
+			for (const m of c.mounts ?? []) {
+				const volume = (await rig.docker.volumes()).find(
+					(v) => v.name === m.volume,
+				);
+				used.push(
+					m.volume === null
+						? m.source
+						: (volume?.options.device ?? `volume:${m.volume}`),
+				);
+			}
+		for (const r of store.allRows())
+			if (r.volume !== null) used.push(r.path ?? `volume:${r.volume}`);
+		return [...whole].filter(
+			(at) =>
+				!there.includes(at) || !(listed.includes(at) || used.includes(at)),
+		);
+	};
+	return { whole, watch, lost };
 }

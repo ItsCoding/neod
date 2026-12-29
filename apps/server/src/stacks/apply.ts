@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -23,6 +23,7 @@ import { type Asking, silentForBuild } from "./answers.js";
 import { commitSet, type KillPoint } from "./apply-journal.js";
 import { buildReads, namedPaths, refusedBuildText } from "./build-reads.js";
 import { writeFileAtomic } from "./compose-file.js";
+import { dataVolumesOf, readyVolumes } from "./data/volumes.js";
 import { writeEnvFile } from "./envfile.js";
 import type { StackFiles } from "./files-snapshot.js";
 import { runHook } from "./hooks.js";
@@ -241,6 +242,17 @@ export async function applyStack(
 	return applyAction(input, env, redactor, log);
 }
 
+/** The volumes of the data neod has placed for this app are there and right, before Compose or Docker see their names. */
+async function dataReady(
+	docker: DockerDriver,
+	/** The override that is started: a deploy's own one, which is not in place yet. */
+	override: string,
+	stack: string,
+	log: (line: string) => void,
+): Promise<void> {
+	await readyVolumes(docker, dataVolumesOf(override, stack), { log });
+}
+
 const emptyResult = (env: ApplyEnv, step: string): StackApplyResult => ({
 	images: [],
 	filesCommit: null,
@@ -383,6 +395,15 @@ async function applyAction(
 	}
 	log(compose.commandLine(project, action));
 	try {
+		if (action === "up" || action === "start" || action === "restart")
+			await dataReady(
+				env.docker,
+				existsSync(layout.override)
+					? readFileSync(layout.override, "utf8")
+					: "",
+				input.name,
+				log,
+			);
 		// a stack that sleeps paused: Compose starts nothing that is frozen, and a frozen process cannot stop cleanly
 		if (action !== "pause" && action !== "unpause")
 			await unpausePaused(compose, project, log);
@@ -749,6 +770,7 @@ async function applyDeploy(
 	const recent: string[] = [];
 	const before = git ? await containerIds(docker, input.name) : null;
 	try {
+		await dataReady(docker, input.override, input.name, log);
 		await unpausePaused(compose, project, log);
 		markStarting(l);
 		await compose.up(project, {

@@ -166,6 +166,14 @@ describe("a compose file that leads back to where the data was", () => {
 		expect(await rig.mountOf("web", "/srv/files")).toBe(before);
 	});
 
+	test("the sentence says the way on: another folder name", async () => {
+		await moved();
+		await refused(
+			web("      - ./files/2024:/srv/files\n"),
+			/or use a folder of another name/,
+		);
+	});
+
 	test("an environment file in it is refused", async () => {
 		await moved();
 		await refused(

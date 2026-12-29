@@ -151,7 +151,7 @@ export function placeProblem(
 		const own = found.pieces.find((p) => p.source === path);
 		const by = reaches(found, path, own && isPlaced(own.id) ? path : null);
 		if (by)
-			return `The compose file uses ${by === dir ? "the app's whole folder" : by.startsWith(`${dir}/`) ? `./${by.slice(dir.length + 1)}` : by}, and the data of ./${key} was moved away from there: what is there now is the old copy. Name ./${key} itself in the file, as before`;
+			return `The compose file uses ${by === dir ? "the app's whole folder" : by.startsWith(`${dir}/`) ? `./${by.slice(dir.length + 1)}` : by}, and the data of ./${key} was moved away from there: what is there now is the old copy. Name ./${key} itself in the file, as before, or use a folder of another name`;
 	}
 	for (const { key, volume } of found.volumes) {
 		if (isPlaced(stackDataId("volume", key))) continue;

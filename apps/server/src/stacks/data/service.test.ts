@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { stackDataId } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
+import { setting } from "../../db/schema.js";
 import { DataDiskStore } from "../../disk/data-disks/store.js";
 import { createStackDataDeleteJob } from "../../jobs/kinds/stack-data-delete.js";
 import type { JobImpl } from "../../jobs/service.js";
@@ -40,6 +41,7 @@ async function app(opts: Parameters<typeof dataRig>[0] = {}) {
 	});
 	rig.h.jobs.register(createStackDataDeleteJob(() => data) as JobImpl<unknown>);
 	rig.h.service.dataOfDeleted = (row, o) => data.appDeleted(row, o);
+	rig.h.service.folderHolds = (row) => data.folderHolds(row);
 }
 async function moved() {
 	await app();
@@ -282,7 +284,7 @@ describe("the app is deleted", () => {
 		fill(rig, { [at(DATA)]: "rows" });
 		await remove(false);
 		expect(rig.docker.dataTrees.get(at(DATA))?.content).toBe("rows");
-		expect(data.copies()).toMatchObject([
+		expect(await data.copies()).toMatchObject([
 			{ name: "data", stack: APP, stackThere: false, why: "kept" },
 			{ name: "./files", stack: APP, stackThere: false, why: "kept" },
 		]);
@@ -302,7 +304,7 @@ describe("the app is deleted", () => {
 		fill(rig, { [at(DATA)]: "rows" });
 		rig.disks.disk1.state = "missing";
 		await remove(true);
-		expect(data.copies().map((c) => [c.name, c.gone])).toEqual([
+		expect((await data.copies()).map((c) => [c.name, c.gone])).toEqual([
 			["data", false],
 			["./files", false],
 		]);
@@ -319,7 +321,7 @@ describe("the app is deleted, with old copies of its data", () => {
 			`services: {x: {image: "busybox:1.36", volumes: ["d:/d"]}}\nvolumes: {d: {name: ${APP}_data}}\n`,
 		);
 		await remove(true, false);
-		expect(data.copies().map((c) => [c.name, c.placeName])).toEqual([
+		expect((await data.copies()).map((c) => [c.name, c.placeName])).toEqual([
 			["data", "System disk"],
 		]);
 		expect(rig.docker.dataTrees.places()).toEqual([`volume:${APP}_data`]);
@@ -384,4 +386,138 @@ test("a disk is held by the apps with data there, also those that are off", asyn
 	expect(await data.keptOn("disk1")).toEqual([`stack ${APP}`]);
 	expect(await data.keptOn("disk2")).toEqual([]);
 	expect(data.usedBy("disk1")).toEqual([]);
+});
+
+describe("the app is deleted while the disk with its data is away", () => {
+	test("its old copies are the last neod can reach: they stay, also with its data", async () => {
+		await moved();
+		rig.disks.disk1.state = "missing";
+		expect((await data.view(APP)).old.map((o) => [o.name, o.last])).toEqual([
+			["data", true],
+			["./files", true],
+		]);
+		await remove(true, false);
+		expect(rig.docker.dataTrees.get(`${APP}_data`)?.content).toBe("rows");
+		expect(rig.docker.dataTrees.places()).toContain(`volume:${APP}_data`);
+		expect(
+			(await data.copies()).map((c) => [c.name, c.place, c.why]).sort(),
+		).toEqual([
+			["./files", "disk1", "kept"],
+			["./files", "system", "moved"],
+			["data", "disk1", "kept"],
+			["data", "system", "moved"],
+		]);
+	});
+
+	test("also when neod has forgotten that disk", async () => {
+		await moved();
+		rig.forget("disk1");
+		await remove(true, false);
+		expect(rig.docker.dataTrees.get(`${APP}_data`)?.content).toBe("rows");
+	});
+
+	test("the project folder with such an old folder in it is not deleted: that is refused before anything is done", async () => {
+		await moved();
+		rig.disks.disk1.state = "missing";
+		await expect(remove(false, true)).rejects.toThrow(
+			/old copy of \.\/files.*without its project folder/,
+		);
+		expect(rig.h.service.store.byName(APP)).not.toBeNull();
+		expect((await rig.containers()).length).toBeGreaterThan(0);
+		// with the disk back it goes, as before
+		rig.disks.disk1.state = "ready";
+		expect((await data.view(APP)).old.map((o) => o.last)).toEqual([
+			false,
+			false,
+		]);
+		await remove(true, true);
+		expect(rig.docker.dataTrees.get(`${APP}_data`)).toBeNull();
+	});
+});
+
+describe("the app is deleted through a move that is not over", () => {
+	const note = (over: object) => ({
+		jobId: "01HZZZZZZZZZZZZZZZZZZZZZZZ",
+		stackId: rig.row().id,
+		stack: APP,
+		to: "disk1",
+		all: true,
+		start: false,
+		ran: false,
+		fresh: [],
+		seen: [],
+		before: [],
+		phase: "copy",
+		switched: false,
+		items: [DATA, FILES].map((id, i) => ({
+			id,
+			kind: i === 0 ? "volume" : "folder",
+			key: i === 0 ? "data" : "files",
+			from: {
+				place: "system",
+				volume: i === 0 ? `${APP}_data` : null,
+				path: i === 0 ? null : folder(),
+			},
+			to: {
+				place: "disk1",
+				volume: `neod.${APP}.${id}.disk1.1`,
+				path: at(id),
+				made: true,
+			},
+			bytes: 4000,
+			there: true,
+			whole: i === 0,
+			born: null,
+			services: ["db"],
+		})),
+		override: null,
+		since: 1,
+		...over,
+	});
+
+	test("a copy that was not finished is called that, and the owner can delete it; a whole one is an unused copy", async () => {
+		await app();
+		fill(rig, { [at(DATA)]: "rows", [at(FILES)]: "half" });
+		rig.moves.notes.put(note({}) as never);
+		await remove(false, false);
+		expect((await data.copies()).map((c) => [c.name, c.why]).sort()).toEqual([
+			["./files", "unfinished"],
+			["data", "unused"],
+		]);
+		expect(rig.docker.dataTrees.get(at(FILES))?.content).toBe("half");
+		expect((await drop(oldOf(FILES)))?.state).toBe("succeeded");
+		expect(rig.docker.dataTrees.get(at(FILES))).toBeNull();
+	});
+});
+
+test("while a move of another version of neod is open, no copy of that app is deleted", async () => {
+	await moved();
+	rig.h.db
+		.insert(setting)
+		.values({
+			key: "stacks.data_moves",
+			value: [
+				{ jobId: "x", stackId: rig.row().id, stack: APP, phase: "later" },
+			],
+			updatedAt: 1,
+		})
+		.onConflictDoUpdate({
+			target: setting.key,
+			set: {
+				value: [
+					{ jobId: "x", stackId: rig.row().id, stack: APP, phase: "later" },
+				],
+			},
+		})
+		.run();
+	expect(await data.view(APP)).toMatchObject({
+		openMove: true,
+		blocked: expect.stringContaining("End the open move"),
+	});
+	await expect(data.deleteCopy(oldOf(DATA))).rejects.toThrow(
+		"End the open move",
+	);
+	expect(await data.endMove(APP)).toMatchObject({ listed: [] });
+	expect((await data.view(APP)).openMove).toBe(false);
+	expect((await drop(oldOf(DATA)))?.state).toBe("succeeded");
 });
