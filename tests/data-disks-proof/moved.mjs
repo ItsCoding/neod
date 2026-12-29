@@ -198,7 +198,8 @@ systemctl enable --now nfs-server; exportfs -ra`);
 			assert.equal(
 				vm
 					.sh("systemctl is-active docker containerd | sort -u || true")
-					.includes("active\n"),
+					.split("\n")
+					.includes("active"),
 				false,
 			);
 			assert.equal(
