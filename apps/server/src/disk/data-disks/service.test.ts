@@ -31,6 +31,7 @@ import {
 import { JobService } from "../../jobs/service.js";
 import { readDropSettings, writeDropSettings } from "../../settings/drop.js";
 import { listDrives } from "../drives.js";
+import { dataDiskAttention } from "./attention.js";
 import { dropDisk, dropOnDisks } from "./drop.js";
 import { createDataDisks } from "./wiring.js";
 
@@ -1206,6 +1207,122 @@ describe("what a disk is now", () => {
 		expect(await stateOf(s)).toBe("stopped");
 		await s.disks.retry("disk1");
 		expect(await stateOf(s)).toBe("ready");
+	});
+
+	describe("a stopped disk that is to be used again and does not mount", () => {
+		/** What the helper does with a start that fails; `enables`: as it does for a disk that is there. */
+		const stopped = async (
+			at: Partial<DataDiskStatus["slots"][number]>,
+			enables: boolean,
+		) => {
+			let failing = false;
+			let comesBack = false;
+			const order: string[] = [];
+			const s = setup({
+				call: (op) => {
+					if (!failing || op !== "datadisk.start") return undefined;
+					order.push(
+						`start, ejected ${db.select().from(dataDisk).get()?.ejected}`,
+					);
+					comesBack = enables;
+					return Promise.reject(
+						new NeoError("UNAVAILABLE", "The disk did not mount"),
+					);
+				},
+				status: (a) =>
+					failing
+						? {
+								...a,
+								slots: a.slots.map((x) => ({
+									...x,
+									mounted: false,
+									ours: false,
+									...at,
+									comesBack,
+								})),
+							}
+						: a,
+			});
+			await done(s, await keep(s, SPARE, "Archive"));
+			await s.disks.stop("disk1");
+			failing = true;
+			const again = () => s.disks.retry("disk1");
+			return { s, again, order, works: () => (failing = false) };
+		};
+
+		test("is wanted again: not connected, in Home, and tried once more", async () => {
+			const { s, again, order, works } = await stopped({}, true);
+			expect(await stateOf(s)).toBe("stopped");
+			await expect(again()).rejects.toThrow("did not mount");
+			// what is seen last says so at once, not only at the next look
+			expect(s.disks.seenNow()).toMatchObject([{ state: "failed" }]);
+			expect(dataDiskAttention(s.disks.seenNow(), new Map())).toMatchObject([
+				{ id: "data-disk-failed:disk1" },
+			]);
+			expect((await one(s))?.state).toBe("failed");
+			// neod's own row first: a cut before the unit is on again leaves a stopped disk, never one that only looks stopped
+			expect(order).toEqual(["start, ejected false"]);
+			// and the loop does not ask for it over and over
+			await s.disks.refresh();
+			await s.disks.refresh();
+			expect(order).toHaveLength(1);
+			works();
+			await again();
+			expect(await stateOf(s)).toBe("ready");
+		});
+
+		test("encrypted and not opened: it is locked", async () => {
+			const { s, again } = await stopped({ locked: true }, true);
+			await expect(again()).rejects.toThrow();
+			expect(await one(s)).toMatchObject({ state: "failed", locked: true });
+		});
+
+		test("that is not there stays stopped, and is used when it is plugged in and asked for", async () => {
+			const { s, again, works } = await stopped(
+				{ present: false, driveId: null },
+				false,
+			);
+			await expect(again()).rejects.toThrow();
+			expect(await one(s)).toMatchObject({
+				state: "stopped",
+				driveId: null,
+				comesBack: false,
+			});
+			expect(dataDiskAttention(s.disks.seenNow(), new Map())).toEqual([]);
+			works();
+			await again();
+			expect(await stateOf(s)).toBe("ready");
+		});
+
+		test("cut before the system wants it again: it is stopped, and can be used again", async () => {
+			const { s, again, works } = await stopped({}, false);
+			await expect(again()).rejects.toThrow();
+			expect(await stateOf(s)).toBe("stopped");
+			works();
+			await again();
+			expect(await stateOf(s)).toBe("ready");
+		});
+	});
+
+	test("an ejected disk that is not there is not called missing by a try to use it", async () => {
+		const change = withSlot({
+			present: false,
+			driveId: null,
+			mounted: false,
+			ours: false,
+		});
+		const s = setup({
+			status: (a) => change.status(a),
+			call: (op) =>
+				change.on && op === "datadisk.start"
+					? Promise.reject(new NeoError("UNAVAILABLE", "not there"))
+					: undefined,
+		});
+		await done(s, await keep(s, SPARE, "Archive"));
+		db.update(dataDisk).set({ ejected: true }).run();
+		change.on = true;
+		await expect(s.disks.retry("disk1")).rejects.toThrow("not there");
+		expect(await stateOf(s)).toBe("stopped");
 	});
 
 	// The unit at the place of a disk can name another file system than neod remembers: it is not this disk's.

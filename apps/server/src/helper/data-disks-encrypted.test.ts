@@ -506,7 +506,8 @@ describe("an encrypted disk in use", () => {
 			"UNAVAILABLE",
 			/still being checked/,
 		);
-		expect(steps(r)).toEqual(["systemctl start"]);
+		// the mount goes on; the next start of the host connects the disk too
+		expect(steps(r)).toEqual(["systemctl start", "systemctl enable"]);
 		expect(r.world.mapper("neo-disk1")).toBeDefined();
 		// one that did fail is closed, as before
 		r.world.unitStates.set(MOUNT, "failed");
@@ -515,6 +516,26 @@ describe("an encrypted disk in use", () => {
 			"UNAVAILABLE",
 			/did not mount/,
 		);
+		expect(r.world.mapper("neo-disk1")).toBeUndefined();
+	});
+
+	it("stopped and then not opened with its key: it is locked, not left alone, and the next start of the host tries it", async () => {
+		const r = await connected();
+		await r.call("datadisk.stop", { slot: "disk1" });
+		expect(await slot(r)).toMatchObject({ comesBack: false });
+		r.world.systemctlExit.set("start", 1);
+		r.world.unitStates.set(MOUNT, "inactive");
+		await refused(
+			r.call("datadisk.start", { slot: "disk1" }),
+			"UNAVAILABLE",
+			/did not mount/,
+		);
+		expect(await slot(r)).toMatchObject({
+			comesBack: true,
+			present: true,
+			locked: true,
+			mounted: false,
+		});
 		expect(r.world.mapper("neo-disk1")).toBeUndefined();
 	});
 

@@ -457,11 +457,19 @@ export function createMockDataDisks(
 
 		start({ slot }) {
 			const state = slotAt(slot);
-			if (!whereIs(state) || troubleAt(slot) !== null)
+			const trouble = troubleAt(slot);
+			if (!whereIs(state) || trouble === "missing")
 				throw new NeoError(
 					"UNAVAILABLE",
 					"The disk did not mount. Check that it is connected.",
 				);
+			if (trouble !== null) {
+				state.stopped = false;
+				throw new NeoError(
+					"UNAVAILABLE",
+					"The disk did not mount, although it is there. It may have errors. The next start of the server tries it again.",
+				);
+			}
 			state.mounted = true;
 			state.stopped = false;
 			apply(slot, state);
