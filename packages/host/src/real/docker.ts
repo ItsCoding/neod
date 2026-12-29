@@ -16,6 +16,7 @@ import {
 	type DockerEvents,
 	parseDockerEvent,
 } from "../docker/events.js";
+import { followDocker } from "../docker/follow.js";
 import { dockerExec } from "../docker/exec.js";
 import { dockerExecStream } from "../docker/exec-stream.js";
 import {
@@ -642,6 +643,12 @@ export function createRealDocker(
 				return e && e.type !== "resync" ? [{ action: e.action, id: e.id }] : [];
 			});
 		},
+
+		follow: () =>
+			followDocker({
+				run: (args) => cli.run(args),
+				open: (args) => cli.open(args),
+			}),
 
 		watch(listener) {
 			listeners.add(listener);
