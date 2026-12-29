@@ -86,8 +86,15 @@ function whole(vm, part, { recovery = RECOVERY, file } = {}) {
 		vm.sh(`findmnt -no SOURCE,FSTYPE ${PLACE}`).replace(/ +/, " "),
 		"/dev/mapper/neo-disk1 ext4",
 	);
-	if (file) assert.equal(vm.sh(`cat ${PLACE}/proof.txt`), file);
+	if (!file) return;
+	assert.equal(vm.sh(`cat ${PLACE}/proof.txt`), file);
+	// a file of some size too, read from the disk itself
+	vm.sh(
+		`sync; echo 3 >/proc/sys/vm/drop_caches; cd ${PLACE} && sha256sum -c --quiet big.sum`,
+	);
 }
+/** What the owner has on the disk. */
+const OWNERS = `echo 'of the owner' >${PLACE}/proof.txt; (cd ${PLACE}; head -c 64M /dev/urandom >big; sha256sum big >big.sum); sync`;
 
 const bootTimes = (vm) =>
 	vm.sh(
@@ -128,7 +135,7 @@ export function enc(group) {
 		const view = waitState(vm, "ready");
 		assert.equal(view.encrypted, true);
 		assert.deepEqual(view.headerCopies, { here: true, share: false });
-		vm.sh(`echo 'of the owner' >${PLACE}/proof.txt; sync`);
+		vm.sh(OWNERS);
 		whole(vm, part, { file: "of the owner" });
 		assert(!opens(vm, part, 1, NEW_KEY) && !opens(vm, part, 0, RECOVERY));
 		assert.equal(
@@ -477,7 +484,7 @@ export function encAgain(group) {
 		() => {
 			boot(maker);
 			setUp(maker, "one", "Data one");
-			maker.sh(`echo 'of the owner' >${PLACE}/proof.txt; sync`);
+			maker.sh(OWNERS);
 			recovery = maker.sh(`cat ${KEYS}/recovery/disk1`);
 			maker.off();
 			boot(vm);
@@ -706,7 +713,7 @@ echo '/export 10.0.2.15(rw,sync,root_squash,no_subtree_check)' >/etc/exports; sy
 			const made = vm.ssh("sudo neo disks header-backup disk1", { ok: true });
 			group.note(`${made.code} ${made.out}${made.err}`);
 			assert.equal(made.code, 0);
-			vm.sh(`echo 'of the owner' >${PLACE}/proof.txt; sync`);
+			vm.sh(OWNERS);
 			const recovery = vm.sh(`cat ${KEYS}/recovery/disk1`);
 			const copy = vm.sh(
 				"sudo -u neo find /mnt/neo/nas -path '*neo-disk-headers/*' -type f",

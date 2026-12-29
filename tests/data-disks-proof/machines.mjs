@@ -42,6 +42,12 @@ const starts = (vm, file) =>
 			`qemu-img dd -U -f qcow2 -O raw bs=512 skip=2048 count=2049 if=${file} of=/run/proof-n >/dev/null; head -c 512 /run/proof-n | tr -d '\\0'; rm /run/proof-n`,
 		) || 0,
 	);
+/** The 300 MB the machine was made with (from 16 MB on; it writes its counter and the time before that). */
+const content = (vm, file) =>
+	vm.sh(
+		`qemu-img convert -U -f qcow2 -O raw ${file} /var/tmp/proof.raw; dd if=/var/tmp/proof.raw bs=1M skip=16 count=300 status=none | sha256sum; rm /var/tmp/proof.raw`,
+		{ timeoutS: 300 },
+	);
 const runsWith = (vm, n, name = NAME, limitS = 150) => {
 	const end = Date.now() + limitS * 1000;
 	let seen = -1;
@@ -88,6 +94,7 @@ function everyday(group, image) {
 		memory: 7168,
 	});
 	let n = 0;
+	let has = "";
 
 	group.case(id("M1"), "moved to the data disk and back while it runs", () => {
 		boot(vm);
@@ -98,6 +105,7 @@ function everyday(group, image) {
 		n = 1;
 		runsWith(vm, n);
 		const before = facts(vm, fileOf(vm));
+		has = content(vm, fileOf(vm));
 		for (const [to, folder] of [
 			["disk1", ON_DISK],
 			["system", HOME],
@@ -112,6 +120,7 @@ function everyday(group, image) {
 			const file = fileOf(vm);
 			assert(file.startsWith(`${folder}/`), file);
 			group.note(`${file}\n${facts(vm, file)}`);
+			assert.equal(content(vm, file), has, "what the machine has");
 			assert.equal(
 				facts(vm, file).split("\n").slice(1).join(),
 				before.split("\n").slice(1).join(),
@@ -165,6 +174,7 @@ function everyday(group, image) {
 				vm.neod("mutate", "disk.data.retry", { slot: "disk1" });
 			waitState(vm, "ready");
 			runsWith(vm, ++n, NAME, 240);
+			assert.equal(content(vm, fileOf(vm)), has, "what the machine has");
 		},
 		{ needs: [id("M1")] },
 	);
@@ -198,6 +208,7 @@ function everyday(group, image) {
 					opId: "auto",
 				});
 			runsWith(vm, ++n, NAME, 240);
+			assert.equal(content(vm, fileOf(vm)), has, "what the machine has");
 		},
 		{ needs: [id("M4")] },
 	);
@@ -283,6 +294,7 @@ export const machinesEnc = (group) => everyday(group, "encrypted");
 /** M2: the power goes at each step, both ways, and from a folder outside neod. */
 export function machinesCut(group) {
 	const { vm } = machine(group, "machines-cut", "plain", { memory: 5120 });
+	let has = "";
 	group.case("M2.0", "a machine on the system disk that runs", () => {
 		boot(vm);
 		setUp(vm, "one", "Data one");
@@ -290,6 +302,7 @@ export function machinesCut(group) {
 		make(vm, NAME, `${HOME}/proof.qcow2`);
 		vm.sh(`virsh -q start ${NAME}`);
 		runsWith(vm, 1);
+		has = content(vm, fileOf(vm));
 		vm.snap("system");
 		assert.equal(move(vm, "disk1").state, "succeeded");
 		runsWith(vm, 2);
@@ -368,6 +381,7 @@ sed "s#<source file='[^']*'/>#<source file='$f'/>#" /root/proof/machine.xml >/ro
 					assert(starts(vm, file) > n, "the disk goes on from where it was");
 					stop(vm);
 					vm.sh(`qemu-img check -q ${file}`);
+					assert.equal(content(vm, file), has, "what the machine has");
 					if (file === old) {
 						const job = move(vm, to);
 						assert.equal(job.state, "succeeded", JSON.stringify(job));
