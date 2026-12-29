@@ -151,6 +151,7 @@ jobs:
       - run: >
           pnpm exec vitest run --project unit apps/server/src/helper apps/server/src/disk
           apps/server/src/machines apps/server/src/stacks/data apps/server/src/jobs/kinds
+          apps/server/src/cli/disks.test.ts apps/server/src/cli/disk-keys.test.ts tests/unit-scripts/state-lock-manifest.test.ts
 
   dev-target:
     name: Dev target

@@ -205,6 +205,7 @@ export function rest(group) {
 			vm.neod("mutate", "backups.docker.update", {
 				target: { mount: "nas", folder: "neo-backups/docker" },
 			});
+			vm.neod("mutate", "backups.docker.initRepository", {});
 			stack(
 				vm,
 				"box",

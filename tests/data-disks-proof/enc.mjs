@@ -540,12 +540,13 @@ export function encAgain(group) {
 					const said = vm.ended();
 					// connected, and the power went before neod wrote it down: that is what it says, and its way out has to work
 					const unrecorded = said.includes("neod has no record of");
+					const connected = said.includes("is connected there already");
 					if (unrecorded) vm.sh("neo disks repair");
-					else assert.match(said, /^exit 0/, said);
+					else if (!connected) assert.match(said, /^exit 0/, said);
 					waitState(vm, "ready");
 					whole(vm, part, { file: "of the owner" });
 					group.note(
-						`ok   ${what} (keyslots after the cut: ${left}${unrecorded ? "; taken back with repair" : ""})`,
+						`ok   ${what} (keyslots after the cut: ${left}${unrecorded ? "; taken back with repair" : connected ? "; it was all done" : ""})`,
 					);
 				} catch (error) {
 					bad.push(`${what}: ${error.message.slice(0, 700)}`);
