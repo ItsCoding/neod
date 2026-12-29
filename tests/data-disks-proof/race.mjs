@@ -332,7 +332,7 @@ PROOF`);
 export function readOnly(group) {
 	group.case(
 		"A18",
-		"an error of the file system: nothing can be written any more, and neod says so",
+		"an error of the file system: the disk can be neither read nor written, neod says so, and it works again after Stop using and Use again, or a restart",
 		() => {
 			const { vm } = startWith(group, "read-only", "plain");
 			vm.sh(
@@ -364,17 +364,33 @@ dmesg | grep -iE '${dev}|ext4' | tail -n 8`),
 			look("right after the error");
 			pause(90_000);
 			const state = look("90 s later");
-			group.note(
-				`what the owner is told: ${JSON.stringify(vm.neodTry("query", "attention.list")).slice(0, 1500)}`,
-			);
+			const told = JSON.stringify(vm.neodTry("query", "attention.list"));
+			group.note(`what the owner is told: ${told.slice(0, 1500)}`);
 			const refused =
 				vm.try(`touch ${PLACE}/new-2`).code !== 0 ? "refused" : "taken";
+			const works = (when) => {
+				waitState(vm, "ready");
+				look(when);
+				assert.equal(vm.sh(`cat ${PLACE}/old`), "of the owner", when);
+				vm.sh(`touch ${PLACE}/new-3; rm ${PLACE}/new-3`);
+			};
+			const stop = vm.neodTry("mutate", "disk.data.stop", { slot: "disk1" });
+			group.note(`Stop using: ${JSON.stringify(stop)}`);
+			assert(!stop.error);
+			waitState(vm, "stopped");
+			vm.neod("mutate", "disk.data.retry", { slot: "disk1" });
+			works("after Stop using and Use again");
+			vm.sh(
+				`echo 1 >/sys/fs/ext4/$(basename "$(readlink -f "$(findmnt -no SOURCE ${PLACE})")")/trigger_fs_error`,
+			);
+			assert.notEqual(vm.try(`touch ${PLACE}/new-4`).code, 0);
 			vm.reboot();
 			vm.waitNeod();
-			waitState(vm, "ready");
-			look("after a restart");
+			works("after a restart");
 			assert.equal(refused, "refused", "the error stopped the writes");
-			assert.equal(state, "read-only", "neod says that it can only be read");
+			assert.equal(state, "errors", "neod says that the disk had errors");
+			assert.match(told, /The disk Data one had errors and cannot be used now/);
+			assert.doesNotMatch(told, /Something else is at the place/);
 		},
 	);
 }
