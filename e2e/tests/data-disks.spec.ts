@@ -144,7 +144,7 @@ test.describe("a server that is not encrypted", () => {
 			timeout: 20_000,
 		});
 		await expect(
-			disk.getByText(/it can neither be read nor written now/),
+			disk.getByText(/The disk had errors, and neod cannot read it now/),
 		).toBeVisible();
 		await expect(disk.getByText(/Another disk/)).toHaveCount(0);
 		await expect(disk.getByRole("button", { name: "Look again" })).toHaveCount(
@@ -153,9 +153,18 @@ test.describe("a server that is not encrypted", () => {
 		await homeSays(page, "data-disk-errors:disk1", true);
 		await disk.getByRole("button", { name: "Stop using…" }).click();
 		const stop = page.getByRole("dialog", { name: "Stop using Archive?" });
-		noTrouble();
 		await stop.getByRole("button", { name: "Stop using it" }).click();
+		await expect(disk.getByText("Stopped", { exact: true })).toBeVisible();
+		await expect(disk.getByText(/Every file/)).toHaveCount(0);
+		// it is broken: not connected, and no disk that the owner put aside
 		await disk.getByRole("button", { name: "Use again" }).click();
+		await expect(
+			disk.getByText("Not connected", { exact: true }),
+		).toBeVisible();
+		await expect(disk.getByText(/although it is there/)).toBeVisible();
+		await homeSays(page, "data-disk-failed:disk1", true);
+		noTrouble();
+		await disk.getByRole("button", { name: "Look again" }).click();
 		await expect(disk.getByText("Connected", { exact: true })).toBeVisible();
 	});
 

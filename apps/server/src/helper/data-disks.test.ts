@@ -13,6 +13,7 @@ import { dirname, join } from "node:path";
 import {
 	DATA_SLOTS,
 	DataDiskFolderArgs,
+	type DataDiskStatus,
 	DOCKER_STORE_UNIT,
 	NeoError,
 } from "@neo/shared";
@@ -1498,6 +1499,66 @@ describe("datadisk.start, stop and eject", () => {
 		);
 	});
 
+	describe("a stopped disk that does not mount", () => {
+		const unit = async (r: ReturnType<typeof rig>) =>
+			((await r.call("datadisk.status", {})) as DataDiskStatus).slots[0];
+		const stopped = async () => {
+			const r = await attached();
+			await r.call("datadisk.stop", { slot: "disk1" });
+			expect(await unit(r)).toMatchObject({ comesBack: false });
+			r.world.systemctlExit.set("start", 1);
+			return r;
+		};
+		const start = (r: ReturnType<typeof rig>) =>
+			r.call("datadisk.start", { slot: "disk1" });
+
+		it("is connected by the next start of the host when it is there", async () => {
+			const r = await stopped();
+			r.world.unitStates.set("srv-disks-disk1.mount", "failed");
+			await refused(
+				start(r),
+				"UNAVAILABLE",
+				/did not mount, although it is there/,
+			);
+			expect(await unit(r)).toMatchObject({ comesBack: true, mounted: false });
+			r.world.systemctlExit.clear();
+			await r.world.restart();
+			expect(await unit(r)).toMatchObject({ mounted: true, ours: true });
+		});
+
+		it("also when its first part cannot be read any more and only its name is left", async () => {
+			const r = await stopped();
+			r.world.byUuid = [];
+			await refused(start(r), "UNAVAILABLE");
+			expect(await unit(r)).toMatchObject({ comesBack: true });
+		});
+
+		it("also when its mount only takes longer than neod waits", async () => {
+			const r = await stopped();
+			r.world.unitStates.set("srv-disks-disk1.mount", "activating");
+			await refused(start(r), "UNAVAILABLE", /still being checked/);
+			expect(await unit(r)).toMatchObject({ comesBack: true });
+		});
+
+		it("stays stopped when it is not there", async () => {
+			const r = await stopped();
+			r.world.lsblk = [system()];
+			await refused(
+				start(r),
+				"UNAVAILABLE",
+				/did not mount. Check that it is connected/,
+			);
+			expect(await unit(r)).toMatchObject({ comesBack: false, present: false });
+		});
+
+		it("stays stopped while two disks have its id: a start of the host could take either", async () => {
+			const r = await stopped();
+			r.world.byUuid = ["/dev/sdb1", "/dev/sdd1"];
+			await refused(start(r), "CONFLICT");
+			expect(await unit(r)).toMatchObject({ comesBack: false });
+		});
+	});
+
 	it("leaves the folder alone while the disk is mounted there", async () => {
 		const r = await attached();
 		await r.call("datadisk.start", { slot: "disk1" });
@@ -2040,6 +2101,19 @@ describe("datadisk.status", () => {
 				slots: [{ markerFits: false }],
 			});
 		}
+	});
+
+	it("says that the mount on top at its place is not the disk's", async () => {
+		const r = rig();
+		await r.attach();
+		const ours = async () =>
+			((await r.call("datadisk.status", {})) as DataDiskStatus).slots[0]?.ours;
+		expect(await ours()).toBe(true);
+		// something inside the disk takes nothing of it away
+		r.world.over.push([`${join(root, "disk1")}/in`, "0:44"]);
+		expect(await ours()).toBe(true);
+		r.world.over.push([join(root, "disk1"), "8:32"]);
+		expect(await ours()).toBe(false);
 	});
 
 	it("says when the marker could not be read for an error of the disk, and only then", async () => {

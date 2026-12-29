@@ -97,7 +97,7 @@ describe("the gate of data disks", () => {
 		["wrong", "Something else is at the place of the disk Films"],
 		[
 			"errors",
-			"The disk Films had errors and can neither be read nor written now. Restart the server. When nothing uses the disk, you can stop using it and use it again instead. If that happens again, look at its Health details: the drive may be broken",
+			"The disk Films had errors and neod cannot read it now. Restart the server. When nothing uses the disk, you can stop using it and use it again instead. If that does not help, copy what can still be read off it in the terminal and look at its Health details: the drive may be broken",
 		],
 	] as const)(
 		"a disk that is %s stops what runs on it: %s",

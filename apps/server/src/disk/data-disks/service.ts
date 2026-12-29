@@ -110,7 +110,7 @@ export interface DiskNow {
  * finds it connected and changes nothing.
  */
 export const ERRORS_TODO =
-	"Restart the server. When nothing uses the disk, you can stop using it and use it again instead. If that happens again, look at its Health details: the drive may be broken";
+	"Restart the server. When nothing uses the disk, you can stop using it and use it again instead. If that does not help, copy what can still be read off it in the terminal and look at its Health details: the drive may be broken";
 
 /** What somebody is told who wants to use a disk that is not ready. */
 export function unusable(
@@ -122,7 +122,7 @@ export function unusable(
 	const why: Partial<Record<DataDiskState, string>> = {
 		"read-only": `The disk ${name} can only be read now`,
 		wrong: `Something else is at the place of the disk ${name}`,
-		errors: `The disk ${name} had errors and can neither be read nor written now. ${ERRORS_TODO}`,
+		errors: `The disk ${name} had errors and neod cannot read it now. ${ERRORS_TODO}`,
 		preparing: `The disk ${name} is being set up`,
 		"not-finished": `The disk ${name} was not set up to the end`,
 		"not-set-up": `The disk ${name} is not set up in this system (sudo neo disks repair)`,
@@ -915,7 +915,9 @@ export class DataDisks {
 	 * Refused when the unit at the place of a disk cannot be read or names another file system: nothing of neod acts on that
 	 * one.
 	 */
-	private async requireOwnUnit(row: DataDiskRow): Promise<void> {
+	private async requireOwnUnit(
+		row: DataDiskRow,
+	): Promise<DataDiskSlotStatus | undefined> {
 		const { slots, unreadable } = await this.status();
 		if (unreadable.includes(row.slot))
 			throw new NeoError("CONFLICT", dataDiskByHand(row.slot));
@@ -925,13 +927,24 @@ export class DataDisks {
 				"CONFLICT",
 				`Something else is set up at the place of the disk ${row.name}`,
 			);
+		return at;
 	}
 
 	async retry(slot: DataSlot): Promise<void> {
-		await this.requireOwnUnit(this.finishedRow(slot));
+		const at = await this.requireOwnUnit(this.finishedRow(slot));
 		const now = await this.lookAt(slot);
 		if (now?.state !== "ready") await this.closedBy(slot);
-		await this.connect(slot);
+		// Wanted again, also when it does not mount now. Written first: a disk the system does not connect stays stopped until the helper has
+		// it connected again, which it does for one that is there. One that was ejected and is not there goes on being that.
+		if (at && (at.present || !at.comesBack))
+			this.deps.store.updateDurably(slot, { ejected: false });
+		try {
+			await this.connect(slot);
+		} catch (error) {
+			// said at once, in Home too
+			await this.lookAt(slot).catch(() => null);
+			throw error;
+		}
 		this.deps.store.update(slot, { ejected: false });
 		await this.lookAt(slot);
 	}
