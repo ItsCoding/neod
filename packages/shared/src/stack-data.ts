@@ -92,7 +92,7 @@ export const StackDataItem = z.strictObject({
 	/** The volume's name in the compose file, or `./folder`. */
 	name: z.string(),
 	place: StackDataPlace,
-	/** Where the app has it: the service, and the path in its container. */
+	/** Where the app has it: the service, and the path in its container. Empty: the compose file does not use it now. */
 	uses: z.array(z.strictObject({ service: z.string(), target: z.string() })),
 	/** It lies where the compose file has it; else neod has given it another place, once or more often. */
 	home: z.boolean(),
@@ -124,6 +124,8 @@ export const StackDataOld = z.strictObject({
 	 * started on this copy, so what it wrote there meanwhile is nowhere else.
 	 */
 	why: z.enum(["moved", "kept", "tried"]),
+	/** neod does not know its disk any more: it can only be taken off the list. */
+	gone: z.boolean(),
 });
 export type StackDataOld = z.infer<typeof StackDataOld>;
 

@@ -46,7 +46,7 @@ export function createStackDataDeleteJob(getData: () => StackData) {
 			if (kept.length > 0)
 				throw new NeoError(
 					"CONFLICT",
-					`${kept[0]}. What is left stays on the list of old copies`,
+					`${kept.slice(0, 5).join(". ")}${kept.length > 5 ? `, and ${kept.length - 5} more` : ""}. What is left stays on the list of old copies`,
 				);
 			ctx.step(0, "done");
 			return { stack: ctx.params.stack, deleted: gone };
