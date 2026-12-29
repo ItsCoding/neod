@@ -175,6 +175,8 @@ export function enc(group) {
 			group.note(`ssh after ${vm.reboot()} s`);
 			vm.waitNeod();
 			waitState(vm, "ready");
+			// the names of the disks can change places at a start
+			part = `/dev/${vm.dev("one")}1`;
 			whole(vm, part, { file: "of the owner" });
 			group.note(bootTimes(vm));
 			group.note(
