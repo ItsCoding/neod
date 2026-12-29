@@ -114,7 +114,8 @@ If the disk is **broken for good**, the app goes on waiting: neod does not start
 3. Make the app again **under the same name**, with the system disk or another disk for its data, and deploy it. On the system disk it starts
    from the old volume when that is still there. Restore its **volumes in place** from its last backup when that is newer. A folder of the
    app's own is restored as a copy, and you put the files into the folder; in place only when the new app has that folder on a data disk.
-4. Forget the disk (`sudo neo disks forget <disk> --yes`), then take what was on it off the list of volumes.
+4. Last, forget the disk (`sudo neo disks forget <disk> --yes`), then take what was on it off the list of volumes. Set up no new disk at
+   its place before that.
 
 ## Backups
 
