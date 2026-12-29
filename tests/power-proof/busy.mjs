@@ -5,7 +5,7 @@ import { Panel } from "./panel.mjs";
 import { machineEnds, machineIsUp, makeMachine, plainVm } from "./restart.mjs";
 
 const APP = "proofapp";
-const PACKAGE = "/root/proof/slow.deb";
+const PACKAGE = "/usr/local/lib/neo-proof/slow.deb";
 
 /** A backup repository on a network share: one this machine exports to itself. */
 export function backupShare(vm) {
@@ -118,7 +118,10 @@ volumes:
 printf 'Package: proof-slow\\nVersion: 1\\nArchitecture: all\\nMaintainer: proof <proof@example.com>\\nDescription: takes its time\\n' >"$d/DEBIAN/control"
 printf '#!/bin/sh\\nsleep 200\\n' >"$d/DEBIAN/postinst"; chmod 0755 "$d/DEBIAN/postinst"
 dpkg-deb --root-owner-group -b "$d" ${PACKAGE} >/dev/null
-systemd-run --quiet --unit=neo-apt-restart-services apt-get install -y ${PACKAGE}`,
+# neod's own unit for its updates, with this package for its list
+mkdir -p /run/systemd/system/neo-apt-upgrade-list.service.d
+printf '[Unit]\\nConditionPathExists=\\n[Service]\\nExecStart=\\nExecStart=/usr/bin/apt-get install -y %s\\n' ${PACKAGE} >/run/systemd/system/neo-apt-upgrade-list.service.d/proof.conf
+systemctl daemon-reload; systemctl start --no-block neo-apt-upgrade-list`,
 			);
 			slowPackageIsOn(vm);
 			const boot = vm.bootId();

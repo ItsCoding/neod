@@ -139,7 +139,6 @@ export async function restart(group) {
 			vm.waitSsh(400, boot);
 			// nobody loads the page again: the cover goes by itself
 			await panel.here(300);
-			assert.equal(await panel.page.locator(".pw-cover").count(), 0);
 			group.note(
 				`cover after ${Math.round((told - from) / 1000)} s, page back after ${Math.round((Date.now() - from) / 1000)} s`,
 			);

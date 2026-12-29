@@ -85,11 +85,14 @@ export class Panel {
 		await this.page.goto(`${this.at}/settings/power`);
 		await this.here();
 	}
-	/** Power & services is on the screen and has its facts: neod answers this browser. */
+	/** Power & services is on the screen, with nothing over it, and has its facts: neod answers this browser. */
 	async here(limitS = 60) {
-		await this.settings
-			.getByText("Running for")
-			.waitFor({ timeout: limitS * 1000 });
+		const timeout = limitS * 1000;
+		// the page itself is still there under the cover
+		await this.page
+			.locator(".pw-cover")
+			.waitFor({ state: "detached", timeout });
+		await this.settings.getByText("Running for").waitFor({ timeout });
 	}
 
 	/** Opens "Restart X?" or "Shut down X?" and waits until it knows what that would stop. */
