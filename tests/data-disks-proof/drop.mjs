@@ -14,6 +14,14 @@ import {
 import { disk, pause } from "./vm.mjs";
 
 const PLACE = "/srv/disks/disk1";
+/** As the owner does it: when neod says that something else is on at that drive, once more a little later. */
+const forget = (vm) => {
+	for (let tries = 0; ; tries++) {
+		const r = vm.ssh("sudo neo disks forget disk1 --yes 2>&1", { ok: true });
+		if (tries === 12 || !/Another change to this drive/.test(r.out)) return r;
+		pause(5000);
+	}
+};
 const MIB = 1024 * 1024;
 
 function cases(group, image) {
@@ -172,14 +180,12 @@ volumes: { data: {} }
 			vm.sh("docker exec own-own-1 sh -c 'echo mine >/data/mine; sync'");
 			vm.unplug("one");
 			waitState(vm, "missing");
-			const forget = () =>
-				vm.ssh("sudo neo disks forget disk1 --yes 2>&1", { ok: true });
-			const refused = forget();
+			const refused = forget(vm);
 			group.note(`forget while the app is there: ${refused.out}`);
 			assert.notEqual(refused.code, 0);
 			// not by neod: for neod it is an app that shall run and waits for its disk
 			vm.sh("docker stop own-own-1");
-			const gone = forget();
+			const gone = forget(vm);
 			group.note(`forget: ${gone.out}`);
 			assert.equal(gone.code, 0);
 			const job = setUp(vm, "two", "Data two");
@@ -326,9 +332,7 @@ volumes: { data: {} }
 			waitState(vm, "missing");
 			kept();
 			vm.sh("docker stop own-own-1");
-			const gone = vm.ssh("sudo neo disks forget disk1 --yes 2>&1", {
-				ok: true,
-			});
+			const gone = forget(vm);
 			group.note(gone.out);
 			assert.equal(gone.code, 0);
 			kept();
