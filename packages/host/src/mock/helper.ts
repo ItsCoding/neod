@@ -10,6 +10,7 @@ import {
 	type DockerStoreCopyProgress,
 	HELPER_OPS,
 	isHelperSafeRoute,
+	type JournalReadArgs,
 	type MachineDiskFetchArgs,
 	NeoError,
 	type NfsMountSpec,
@@ -28,7 +29,7 @@ import {
 	mockAptCheckLog,
 } from "./apt.js";
 import { type MockDataDiskTroubles, readMockDataDisks } from "./data-disks.js";
-import { type MockDiskMount, mockDiskScan } from "./disk.js";
+import { type MockDiskMount, mockDiskScan, SECOND_BOX_MOUNTS } from "./disk.js";
 import {
 	type MockDriveScenario,
 	mockDriveReading,
@@ -45,6 +46,8 @@ import {
 	mockSystemMoveMode,
 } from "./drives.js";
 import { createMockHwcheck, type MockHwcheckOptions } from "./hwcheck.js";
+import { createMockJournal } from "./journal.js";
+import type { MockOpsEvent } from "./ops-facts.js";
 import {
 	createMockPreboot,
 	type MockEncryptionMode,
@@ -71,6 +74,8 @@ export interface MockHelperOptions {
 	volumes?: Record<string, QemuImgInfo>;
 	/** `false` makes `available()` false and every call UNAVAILABLE (a host without the helper). */
 	running?: boolean;
+	/** Told of a restart of a service or of the host, so that the mock facts (`createMockServices`) show a new start. */
+	onOps?: (event: MockOpsEvent) => void;
 	/** The clock of `since` in mount status (tests). */
 	now?: () => number;
 	/** The script of the process overview; the mock host gives the one its NFS tables come from. */
@@ -517,6 +522,7 @@ export function createMockHelperHandle(
 		now,
 	);
 	const hwcheck = createMockHwcheck(opts.hwcheck ?? {}, now);
+	const journal = createMockJournal(now);
 	const firmware = new Map<string, MockFirmware>();
 	const staged = new Map<string, MockFirmware>();
 	const firmwareLog: {
@@ -640,6 +646,15 @@ export function createMockHelperHandle(
 				op === "box.terminal.set"
 			)
 				return { ok: true } as never;
+			if (op === "journal.boots") return journal.boots() as never;
+			if (op === "journal.read")
+				return journal.read(checked.data as JournalReadArgs) as never;
+			if (op === "service.restart") {
+				opts.onOps?.({
+					service: (checked.data as { service: string }).service,
+				});
+				return { ok: true, at: Date.now() } as never;
+			}
 			if (op === "tailscale.routes.set") {
 				const { routes } = checked.data as { routes: string[] };
 				// The real helper checks again whatever the server sent.
@@ -804,7 +819,7 @@ export function createMockHelperHandle(
 						: {}),
 				})) as never;
 			if (op === "disk.scan") {
-				const mounts: MockDiskMount[] = [
+				const here: MockDiskMount[] = [
 					{
 						mountPoint: "/",
 						fstype: "ext4",
@@ -826,10 +841,19 @@ export function createMockHelperHandle(
 							sizeBytes: 4 * 1000 * GIB,
 						})),
 				];
+				const mounts = opts.secondBox
+					? SECOND_BOX_MOUNTS.map((m) => ({
+							mountPoint: m.mount,
+							fstype: m.fstype,
+							source: m.source,
+							sizeBytes: m.totalBytes,
+						}))
+					: here;
 				const answer = mockDiskScan(
 					checked.data as { root: string; allowedNas: string[] },
 					mounts,
 					false,
+					opts.secondBox,
 				);
 				const ms =
 					opts.diskScanMs ?? Number(process.env.NEO_MOCK_DISK_SCAN_MS ?? 0);
@@ -864,6 +888,7 @@ export function createMockHelperHandle(
 				return { ok: true } as never;
 			}
 			if (op === "memory.bind.stop") return { ok: true } as never;
+			if (op === "system.reboot") opts.onOps?.({ host: "reboot" });
 			if (
 				op.startsWith("apt.") ||
 				op.startsWith("autoupdate.") ||

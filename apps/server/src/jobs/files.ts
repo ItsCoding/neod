@@ -254,7 +254,21 @@ const KEY_FOLDER = "neo-box-";
 const RESTIC_ENV_FOLDER = "restic-";
 
 /**
- * Removes whatever a job may have left of a secret in its folder: a credentials file nobody read (the server died before the
+ * What the server hands to a job as a 0600 file of its folder (`jobs/hand-over.ts`): the job reads it once and deletes it. A cut in
+ * between leaves it, so the sweep below knows every one of these names.
+ */
+export const RESTIC_PASSWORD_FILE = "restic.password";
+export const FIRMWARE_KEY_FILE = "firmware.key";
+/** The user of a new system, with the hash of a password (`machine.create`); a job's parameters say only that there is one. */
+export const FIRST_USER_FILE = "first-user.json";
+const HANDED_OVER = [
+	RESTIC_PASSWORD_FILE,
+	FIRMWARE_KEY_FILE,
+	FIRST_USER_FILE,
+].flatMap((name) => [name, `${name}.new`]);
+
+/**
+ * Removes whatever a job may have left of a secret in its folder: a file it was handed that nobody read (the server died before the
  * runner started), and the key folders and restic's env files of a process that was killed. Only for a job whose process is over.
  */
 export function sweepJobSecrets(root: string, id: string): void {
@@ -267,7 +281,11 @@ export function sweepJobSecrets(root: string, id: string): void {
 		return;
 	}
 	for (const name of names)
-		if (name.startsWith(KEY_FOLDER) || name.startsWith(RESTIC_ENV_FOLDER))
+		if (
+			name.startsWith(KEY_FOLDER) ||
+			name.startsWith(RESTIC_ENV_FOLDER) ||
+			HANDED_OVER.includes(name)
+		)
 			rmSync(join(dir, name), { recursive: true, force: true });
 }
 

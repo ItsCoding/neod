@@ -16,7 +16,6 @@ import {
 	isAway,
 } from "@/features/docker/format";
 import { SOURCE_ICON, StackIcon } from "@/features/docker/StackIcon";
-import { downloadText } from "@/features/docker/StackMenu";
 import { SOURCE_SHORT } from "@/features/docker/StacksTable";
 import { DeleteStackDialog } from "@/features/docker/stack/DeleteStackDialog";
 import { DeployDialog } from "@/features/docker/stack/DeployDialog";
@@ -34,6 +33,7 @@ import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { useNow } from "@/features/machines/useMachines";
 import { HeroCard, type HeroFact } from "@/features/native/HeroCard";
 import { useServicesOf } from "@/features/services/queries";
+import { downloadText } from "@/lib/download";
 import { useHostInfo } from "@/lib/host";
 import { useOpenService } from "@/lib/open-service";
 import { trpcClient } from "@/lib/trpc";

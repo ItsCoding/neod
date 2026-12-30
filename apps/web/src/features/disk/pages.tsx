@@ -3,19 +3,27 @@ import type { ReactNode } from "react";
 import { type AnyPageDef, definePage } from "@/page-def";
 import { DrivesPage } from "./drives/DrivesPage";
 import { OverviewPage } from "./OverviewPage";
-import { SpaceView } from "./space/SpaceView";
+import { SpacePage } from "./space/SpaceView";
 import { NasSharesPage, VmReservePage } from "./storage/pages";
 import { WherePage } from "./where/WherePage";
 
+const boxSearch = (raw: Record<string, unknown>): { box?: string } =>
+	raw.box === undefined ? {} : { box: String(raw.box) };
+
 const row = (
 	path: string,
-	render: (args: { params: Record<string, string> }) => ReactNode,
+	render: (args: {
+		params: Record<string, string>;
+		/** The computer the address names; only the Overview and the Space view are about one. */
+		search: { box?: string };
+	}) => ReactNode,
 	title = "Disk",
 	parent?: string,
 ) =>
 	definePage({
 		path,
 		app: "disk",
+		validateSearch: boxSearch,
 		windowKey: () => "disk",
 		title: () => title,
 		...(parent ? { parent: () => parent } : {}),
@@ -23,20 +31,26 @@ const row = (
 	});
 
 // Disk: one window; the section is the second segment (`/disk/space`). The Space view takes the scanned root and the folder as
-// one percent-encoded segment each (`/disk/space/%2F/%2Fvar%2Flib`, see `diskHref`), because Home's links cannot carry a query.
+// one percent-encoded segment each (`/disk/space/%2F/%2Fvar%2Flib`, see `diskHref`), because the one query of
+// Home's links is `?box=<id>`: the computer the Overview and the Space view are about.
 export const diskPages: AnyPageDef[] = [
-	row("/disk", () => <OverviewPage />),
-	row("/disk/space", () => <SpaceView />, "Disk", "/disk"),
+	row("/disk", ({ search }) => <OverviewPage box={search.box} />),
+	row(
+		"/disk/space",
+		({ search }) => <SpacePage box={search.box} />,
+		"Disk",
+		"/disk",
+	),
 	row(
 		"/disk/space/$root",
-		({ params }) => <SpaceView key={params.root} root={params.root} />,
+		({ params, search }) => <SpacePage root={params.root} box={search.box} />,
 		"Disk",
 		"/disk/space",
 	),
 	row(
 		"/disk/space/$root/$path",
-		({ params }) => (
-			<SpaceView key={params.root} root={params.root} path={params.path} />
+		({ params, search }) => (
+			<SpacePage root={params.root} path={params.path} box={search.box} />
 		),
 		"Disk",
 		"/disk/space",

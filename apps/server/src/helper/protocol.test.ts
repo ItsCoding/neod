@@ -30,7 +30,7 @@ async function rig(
 	over: {
 		limits?: Partial<Limits>;
 		handler?: (op: string, args: unknown) => Promise<unknown>;
-		policy?: Pick<ProtocolDeps, "timeoutFor" | "redactArgs">;
+		policy?: Pick<ProtocolDeps, "timeoutFor" | "redactArgs" | "clock">;
 	} = {},
 ): Promise<Rig> {
 	const audit: string[] = [];
@@ -211,6 +211,8 @@ describe("helper protocol", () => {
 			"hwcheck.cancel",
 			"hwcheck.start",
 			"hwcheck.status",
+			"journal.boots",
+			"journal.read",
 			"machine.disk.fetch",
 			"machine.disk.look",
 			"memory.bind.start",
@@ -238,6 +240,7 @@ describe("helper protocol", () => {
 			"proc.top",
 			"qemu-img.info",
 			"qemu.log.tail",
+			"service.restart",
 			"smart.read",
 			"statelock.lockout.check",
 			"statelock.tls.sync",
@@ -776,5 +779,67 @@ describe("the journal of a periodic read", () => {
 		await ask(r.socket, req("qemu.log.tail", { domain: "a", lines: 1 }));
 		expect(r.audit).toHaveLength(2);
 		expect(r.audit[0]).toMatch(/op=helper\.ping .*ok=true/);
+	});
+});
+
+describe("the reader of the log writes nothing it would read next", () => {
+	const PAGE = {
+		entries: [],
+		more: false,
+		stopped: null,
+		lookedTo: null,
+		older: null,
+		newer: null,
+		own: 0,
+	};
+	const asking = (more: object = {}) =>
+		`${JSON.stringify({
+			v: 1,
+			id: "r1",
+			op: "journal.read",
+			args: {
+				source: "all",
+				priority: 7,
+				limit: 1,
+				boot: 0,
+				grep: "what-I-look-for",
+				...more,
+			},
+		})}\n`;
+
+	test("not when it answers, nor when it refuses", async () => {
+		const ok = await rig({ handler: async () => PAGE });
+		expect(answer(await ask(ok.socket, asking()))).toMatchObject({ ok: true });
+		expect(ok.audit).toEqual([]);
+
+		const busy = await rig({
+			handler: async () => {
+				throw new NeoError("UNAVAILABLE", "Too many log reads at once");
+			},
+		});
+		expect(answer(await ask(busy.socket, asking()))).toMatchObject({
+			error: { message: "Too many log reads at once" },
+		});
+		expect(
+			answer(await ask(busy.socket, asking({ unit: "ssh.service" }))),
+		).toMatchObject({ error: { code: "INVALID" } });
+		expect(busy.audit).toEqual([]);
+	});
+
+	test("a bug in it is one line a minute, without what was looked for", async () => {
+		let now = 1_000_000;
+		const broken = await rig({
+			handler: async () => {
+				throw new Error("x");
+			},
+			policy: { clock: () => now },
+		});
+		for (let i = 0; i < 8; i++) {
+			await ask(broken.socket, asking());
+			now += 10_000;
+		}
+		expect(broken.audit).toHaveLength(2);
+		expect(broken.audit[0]).toContain('args={"source":"all"}');
+		expect(broken.audit.join()).not.toContain("what-I-look-for");
 	});
 });

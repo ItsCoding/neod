@@ -1,4 +1,5 @@
 import {
+	BOX_AWAY_WORDS,
 	DISK_USE_SMALL_BYTES,
 	DiskUseRange,
 	type DiskUseView,
@@ -184,10 +185,7 @@ function Page({
 	return (
 		<>
 			{away && !noticed ? (
-				<Banner
-					kind="warn"
-					title={`${name} is ${away.why === "updating" ? "being updated" : "offline"}`}
-				>
+				<Banner kind="warn" title={`${name} is ${BOX_AWAY_WORDS[away.why]}`}>
 					{away.lastAt === null
 						? "neod has not heard from it yet."
 						: `These are the numbers up to ${momentText(away.lastAt, timeZone)}. They go on when it answers again.`}

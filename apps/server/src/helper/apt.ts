@@ -12,16 +12,17 @@ import {
 	AptUpgradeListArgs,
 	NeoError,
 } from "@neo/shared";
-import { redact } from "../jobs/redact.js";
 import { parseCheckLog } from "../updates/apt/parse.js";
 import { FIXED, LIMITS, type RunChild, runChild } from "./limits.js";
+import { hideSecrets, plainText } from "./log-redact.js";
 import type { Handlers, OpsModule } from "./ops.js";
+import { createRunGuard, type RunGuard } from "./run-guard.js";
 
-// Apt updates and the reboot (Settings > Updates). `apt-get` cannot run inside the helper's sandbox (no network, a read-only
+// Apt updates (Settings > Updates). `apt-get` cannot run inside the helper's sandbox (no network, a read-only
 // file system, no setuid), so the helper does not run it: it starts one of eight FIXED systemd units that the installer put
 // in /etc/systemd/system (install/units/neo-apt-*.service, stage 69), reads their state with `systemctl show` and hands out
 // the end of their log. The caller names a unit out of an enum; no command, argument, path or environment of the caller
-// reaches the units. One run at a time: while any of the eight is running every start (and the reboot) is refused.
+// reaches the units. One run at a time: while any of the eight is running every start is refused (run-guard.ts).
 // The one value that does reach a unit is the package list of `apt.upgrade.list`: it is checked against the last check, written
 // by the helper to a file of its own directory, and read again (and checked again) by the unit's fixed script.
 
@@ -43,8 +44,6 @@ const CHECK_LOG_FILE = "neo-apt-check.log";
 /** A check log is a few hundred KB at most (2000 packages); a longer file is not read. */
 const CHECK_LOG_MAX_BYTES = 8 * 1024 * 1024;
 const UNITS = Object.keys(APT_UNIT_FILES) as AptUnit[];
-/** The transient unit neo's self-update runs its installer in (helper/neo-update.ts). */
-const NEO_UPDATE_UNIT = "neo-update.service";
 
 export interface AptDeps {
 	run?: RunChild;
@@ -55,10 +54,9 @@ export interface AptDeps {
 	sleep?: (ms: number) => Promise<void>;
 	/** Starts closer together than this are refused (default `LIMITS.aptStartMinGapMs`). */
 	startMinGapMs?: number;
-	/** Reboots closer together than this are refused (default `LIMITS.rebootMinGapMs`). */
-	rebootMinGapMs?: number;
 	/** How long a start waits for systemd to show the new run (default 5 s). */
 	settleMs?: number;
+	guard?: RunGuard;
 }
 
 export const defaultAptDeps = (): AptDeps => ({
@@ -141,10 +139,6 @@ export function parseShow(
 	return out;
 }
 
-// Control characters other than tab and newline are taken out of a log (and the ESC of colour codes with them).
-// biome-ignore lint/suspicious/noControlCharactersInRegex: that is the point
-const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/g;
-
 /** The end of a log as text for a monospace view: redacted, no control characters, cut at a line start. */
 export function tailText(raw: Buffer, cut: boolean): string {
 	let text = raw.toString("utf8");
@@ -152,7 +146,8 @@ export function tailText(raw: Buffer, cut: boolean): string {
 		const nl = text.indexOf("\n");
 		text = nl === -1 ? "" : text.slice(nl + 1);
 	}
-	return redact(text.replace(CONTROL, " "));
+	// a carriage return is the progress line of apt drawn over itself: it does not begin a new line
+	return hideSecrets(plainText(text.replaceAll("\r", " "))).text;
 }
 
 export function createAptModule(deps: AptDeps): OpsModule & {
@@ -166,7 +161,6 @@ export function createAptModule(deps: AptDeps): OpsModule & {
 		| "apt.needrestart.restart"
 		| "apt.status"
 		| "apt.log"
-		| "system.reboot"
 	>;
 } {
 	const run = deps.run ?? runChild;
@@ -176,8 +170,9 @@ export function createAptModule(deps: AptDeps): OpsModule & {
 	const sleep =
 		deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 	const startGap = deps.startMinGapMs ?? LIMITS.aptStartMinGapMs;
-	const rebootGap = deps.rebootMinGapMs ?? LIMITS.rebootMinGapMs;
 	const settleMs = deps.settleMs ?? 5000;
+	const guard =
+		deps.guard ?? createRunGuard({ run, systemctl: systemctlBin, sleep });
 
 	const systemctl = (args: string[]) =>
 		run({
@@ -205,7 +200,7 @@ export function createAptModule(deps: AptDeps): OpsModule & {
 		return units;
 	}
 
-	/** One start or reboot at a time inside the helper (a request is served on its own connection). */
+	/** One start at a time inside the helper (a request is served on its own connection). */
 	let chain: Promise<unknown> = Promise.resolve();
 	const exclusive = <T>(fn: () => Promise<T>): Promise<T> => {
 		const next = chain.then(fn, fn);
@@ -213,49 +208,6 @@ export function createAptModule(deps: AptDeps): OpsModule & {
 		return next;
 	};
 	let lastStart = Number.NEGATIVE_INFINITY;
-	let lastReboot = Number.NEGATIVE_INFINITY;
-
-	/**
-	 * neo's own update (Settings > Updates > neo) runs its installer in the transient unit `neo-update`. While it does, no apt
-	 * run may start (the installer calls apt-get itself and would meet the dpkg lock) and the host must not reboot (the
-	 * installer would be cut off half way). The other direction is checked in neo-update.ts.
-	 */
-	const refuseWhileRunning = async (
-		units: AptStatusResult["units"],
-	): Promise<void> => {
-		// `show` answers for a unit that does not exist (not-found, inactive): an answer that is not an answer (a systemctl
-		// error, a missing field) is not "nothing is running". Not knowing is a reason not to start, as in neo-update.ts.
-		const update = await systemctl([
-			"show",
-			"-p",
-			"Id",
-			"-p",
-			"LoadState",
-			"-p",
-			"ActiveState",
-			"--",
-			NEO_UPDATE_UNIT,
-		]);
-		const fields = parseShow(update.stdout)[NEO_UPDATE_UNIT] ?? {};
-		const activeState = fields.ActiveState;
-		if (update.code !== 0 || activeState === undefined)
-			throw new NeoError(
-				"UNAVAILABLE",
-				"systemd did not say whether neod is being updated; try again in a moment",
-			);
-		if (
-			fields.LoadState === "loaded" &&
-			["active", "activating", "reloading", "deactivating"].includes(
-				activeState,
-			)
-		)
-			throw new NeoError(
-				"CONFLICT",
-				"neod is being updated; wait until that is finished",
-			);
-		if (UNITS.some((u) => units[u].state === "running"))
-			throw new NeoError("CONFLICT", "An update run is already in progress");
-	};
 
 	/**
 	 * The names the last check listed, read from its log. The log is the helper's own evidence (the unit wrote it as root), so
@@ -336,8 +288,9 @@ export function createAptModule(deps: AptDeps): OpsModule & {
 		prepare?: () => Promise<void>,
 	): Promise<AptStarted> {
 		return exclusive(async () => {
+			// any of the eight, an update or a restore of neod: the installer calls apt-get itself and would meet the dpkg lock
+			await guard.refuse("host");
 			const before = await statusAll();
-			await refuseWhileRunning(before);
 			if (now() - lastStart < startGap)
 				throw new NeoError(
 					"UNAVAILABLE",
@@ -438,24 +391,6 @@ export function createAptModule(deps: AptDeps): OpsModule & {
 					await handle?.close().catch(() => {});
 				}
 			},
-
-			"system.reboot": () =>
-				exclusive(async () => {
-					await refuseWhileRunning(await statusAll());
-					if (now() - lastReboot < rebootGap)
-						throw new NeoError(
-							"UNAVAILABLE",
-							"A reboot was asked for a moment ago",
-						);
-					lastReboot = now();
-					const out = await systemctl(["--no-block", "reboot"]);
-					if (out.code !== 0)
-						throw new NeoError(
-							"UNAVAILABLE",
-							"systemd did not accept the reboot",
-						);
-					return { ok: true as const };
-				}),
 		},
 	};
 }

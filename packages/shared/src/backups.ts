@@ -345,6 +345,11 @@ export const RestoreInput = z.discriminatedUnion("mode", [
 		box: BoxId.optional(),
 		startAfter: z.boolean(),
 		firmware: z.enum(["restore", "fresh"]).default("restore"),
+		/**
+		 * The new machine is a copy that runs beside the first one: it gets a name, a machine ID and SSH host keys of its own at its first
+		 * start. Left out, it is the machine of the backup again, for one that is gone.
+		 */
+		ownIdentity: z.boolean().optional(),
 		diskPool: DiskPools.optional(),
 		opId: OpId,
 	}),

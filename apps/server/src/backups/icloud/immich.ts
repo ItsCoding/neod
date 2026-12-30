@@ -49,13 +49,36 @@ export interface ImmichEndpoint {
 	importPath: string;
 }
 
+const isOf = (
+	c: ContainerRecord,
+	chosen: Pick<ICloudImmich, "project" | "service">,
+): boolean =>
+	(c.project ?? null) === (chosen.project ?? null) &&
+	(c.service ?? null) === (chosen.service ?? null);
+
+/**
+ * The container of the chosen Immich: the one of that name, and when its name does not fit (a power cut while Compose replaced it leaves
+ * `<12 characters>_<name>`) the one container of the noted project and service. Two of them, or nothing noted: only the name counts. Who
+ * gives it a key asks `immichEndpoint`, which looks at what it is.
+ */
+export function chosenImmich(
+	containers: readonly ContainerRecord[],
+	chosen: Pick<ICloudImmich, "container" | "project" | "service">,
+): ContainerRecord | undefined {
+	const named = containers.find((c) => c.name === chosen.container);
+	if ((named && isOf(named, chosen)) || !chosen.project || !chosen.service)
+		return named;
+	const [one, ...more] = containers.filter((c) => isOf(c, chosen));
+	return one && more.length === 0 ? one : named;
+}
+
 /** How the worker reaches the chosen Immich and what it calls the archive's photos. */
 export function immichEndpoint(
 	containers: readonly ContainerRecord[],
 	chosen: ICloudImmich,
 	photos: string,
 ): ImmichEndpoint {
-	const container = containers.find((c) => c.name === chosen.container);
+	const container = chosenImmich(containers, chosen);
 	if (container?.state !== "running")
 		throw new ICloudError(
 			"immich_unreachable",
@@ -63,11 +86,7 @@ export function immichEndpoint(
 		);
 	// The key goes to this container: a name is not what was chosen. Another stack may have made a container of the same name
 	// since (a container ID changes with every redeploy; the stack and service it belongs to do not).
-	if (
-		!isImmich(container) ||
-		(container.project ?? null) !== (chosen.project ?? null) ||
-		(container.service ?? null) !== (chosen.service ?? null)
-	)
+	if (!isImmich(container) || !isOf(container, chosen))
 		throw new ICloudError(
 			"immich_unreachable",
 			`The container ${chosen.container} is not the Immich server that was chosen. Choose it again in the iCloud settings.`,

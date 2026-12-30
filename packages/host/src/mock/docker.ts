@@ -100,6 +100,11 @@ export type MockDocker = DockerDriver & {
 	dataTrees: MockDataTrees;
 	/** How many `readVolume` processes were killed before they ended. */
 	volumeReadKills: { count: number };
+	/**
+	 * Docker's daemon starts anew, after a power cut or by hand. As the real one it starts by itself what has run before and has
+	 * `restart: always`, also when it was stopped, and `unless-stopped` or `on-failure` where they say so. One that never ran stays off.
+	 */
+	restartDaemon(): void;
 	/** Told after each step by which `up` replaces a container: a test that never answers cuts Compose off there. */
 	replacing: {
 		at:
@@ -135,6 +140,9 @@ interface Ctr {
 	cpuPercent: number | null;
 	memoryBytes: number | null;
 	configHash: string;
+	/** The `restart` of the compose file, and whether it was stopped by a call. */
+	restart?: string;
+	stopped?: boolean;
 	lines: { at: number; stream: "stdout" | "stderr"; text: string }[];
 	/** The text a followed container prints once a second. */
 	loop: string;
@@ -290,7 +298,13 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 	});
 	let counter = 0;
 
+	/** Who listens with `follow`. The daemon's own start ends what they are told live. */
+	const liveFollowers = new Set<{
+		onEvent(e: DockerEvent): void;
+		end(): void;
+	}>();
 	const emit = (event: DockerEvent) => {
+		for (const f of liveFollowers) f.onEvent(event);
 		for (const listener of [...listeners])
 			queueMicrotask(() => listener(event));
 	};
@@ -833,6 +847,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 
 	function startContainer(c: Ctr) {
 		c.state = "running";
+		c.stopped = false;
 		c.exitCode = null;
 		c.startedAt = Math.max(clock(), (c.startedAt ?? 0) + 1);
 		c.cpuPercent = c.cpuPercent ?? 0.1;
@@ -1106,6 +1121,12 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 				for (const c of more) removeContainer(c);
 				const skipped = more.length > 0;
 				if (found && upToDate(found)) {
+					// Compose asks Docker to start such a one, also with `--no-start`, and Docker refuses: the `up` ends there
+					if (found.state === "paused")
+						throw new NeoError(
+							"CONFLICT",
+							"cannot start a paused container, try unpause instead",
+						);
 					if (found.state !== "running" && !skipped && !opts.createOnly)
 						startContainer(found);
 					opts.onLine(` Container ${found.name}  Running`);
@@ -1138,6 +1159,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 					cpuPercent: 0.1,
 					memoryBytes: 8 * 1024 * 1024,
 					configHash: hash,
+					restart: String(svc.restart ?? "no"),
 					lines: [],
 					loop: out.loop ?? "still running",
 				};
@@ -1222,6 +1244,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 				if (verb === "stop") {
 					if (c.state === "running" || c.state === "paused") {
 						c.state = "exited";
+						c.stopped = true;
 						c.exitCode = 0;
 						emitContainer("die", c);
 					}
@@ -1339,6 +1362,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 			} else if (action === "stop" || action === "kill") {
 				if (c.state === "running" || c.state === "restarting") {
 					c.state = "exited";
+					c.stopped = true;
 					c.exitCode = action === "kill" ? 137 : 0;
 					emitContainer("die", c);
 				}
@@ -1806,6 +1830,51 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 		readVolumeCalls,
 		dataTrees,
 		volumeReadKills: killed,
+		async follow() {
+			const starts = new Set<string>();
+			const removed = new Set<string>();
+			let over = false;
+			const f = {
+				onEvent(e: DockerEvent) {
+					if (e.type !== "container") return;
+					if (e.action === "start") starts.add(e.id);
+					if (e.action === "destroy") removed.add(e.id);
+				},
+				// it still hears of starts: the real one asks for those again
+				end() {
+					over = true;
+				},
+			};
+			liveFollowers.add(f);
+			return {
+				started: (id: string) => starts.has(id),
+				toldRemoved: async (ids: string[]) =>
+					!over && ids.every((id) => removed.has(id)),
+				stop() {
+					over = true;
+					liveFollowers.delete(f);
+				},
+			};
+		},
+		restartDaemon() {
+			for (const f of liveFollowers) f.end();
+			for (const c of containers.values())
+				if (["running", "paused", "restarting"].includes(c.state)) {
+					c.state = "exited";
+					c.exitCode = 137;
+					emitContainer("die", c);
+				}
+			for (const c of containers.values()) {
+				if (c.state !== "exited" || c.startedAt === null) continue;
+				const [policy] = (c.restart ?? "no").split(":");
+				if (
+					policy === "always" ||
+					(policy === "unless-stopped" && !c.stopped) ||
+					(policy === "on-failure" && c.exitCode !== 0)
+				)
+					startContainer(c);
+			}
+		},
 		replacing,
 		setNasDown(path, down) {
 			if (down) nasDown.add(path);

@@ -663,20 +663,24 @@ describe("the settings", () => {
 		);
 	});
 
-	it("says that Drop is off while its disk is away", async () => {
-		settings = {
-			...settings,
-			target: { kind: "disk", disk: "disk1", diskId: PHOTOS },
-		};
-		withDisks(dataDisk({ state: "missing", freeBytes: null }));
-		renderNative("/drop/settings", { device: "desktop", features: FEATURES });
-		expect(
-			await screen.findByText("Drop is off: Photos is not connected"),
-		).toBeTruthy();
-		expect(
-			screen.getByRole("link", { name: "Open Drives" }).getAttribute("href"),
-		).toBe("/disk/drives");
-	});
+	it.each([
+		["missing", "Drop is off: Photos is not connected"],
+		["errors", "Drop is off: Photos had errors"],
+	] as const)(
+		"says that Drop is off while its disk is %s",
+		async (state, title) => {
+			settings = {
+				...settings,
+				target: { kind: "disk", disk: "disk1", diskId: PHOTOS },
+			};
+			withDisks(dataDisk({ state, freeBytes: null }));
+			renderNative("/drop/settings", { device: "desktop", features: FEATURES });
+			expect(await screen.findByText(title)).toBeTruthy();
+			expect(
+				screen.getByRole("link", { name: "Open Drives" }).getAttribute("href"),
+			).toBe("/disk/drives");
+		},
+	);
 
 	it("another disk at the same place is not Drop's: the page says so and asks again, with the tick", async () => {
 		settings = {

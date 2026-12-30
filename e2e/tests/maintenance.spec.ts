@@ -66,12 +66,12 @@ test("Check all finds the host's packages; install them with the acknowledgement
 	await expect(detail.getByText("A reboot is waiting")).toBeVisible({
 		timeout: 30_000,
 	});
-	await detail.getByRole("button", { name: "Reboot…" }).click();
-	const reboot = page.getByRole("dialog", { name: "Reboot the host?" });
-	const go = reboot.getByRole("button", { name: "Reboot now" });
-	await expect(go).toBeDisabled();
-	await reboot.getByLabel("Type reboot to confirm").fill("reboot");
-	await expect(go).toBeEnabled();
+	await detail.getByRole("button", { name: "Restart…" }).click();
+	const reboot = page.getByRole("dialog", { name: /^Restart .+\?$/ });
+	await expect(reboot.getByText("What stops")).toBeVisible();
+	await expect(
+		reboot.getByRole("button", { name: "Restart", exact: true }),
+	).toHaveAttribute("aria-disabled", "true");
 	await reboot.getByRole("button", { name: "Cancel" }).click();
 	await expect(reboot).toHaveCount(0);
 

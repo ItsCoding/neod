@@ -141,7 +141,7 @@ export function whereVerdict(o: {
 		return {
 			state: "image",
 			title: "No image.",
-			text: `${o.missingImage} cannot be used from any box right now. See the ISO library.`,
+			text: `${o.missingImage} cannot be used from any box right now. See the disk image library.`,
 			reason: `${o.missingImage} cannot be used from any box right now.`,
 		};
 	if (o.broken)
@@ -155,7 +155,7 @@ export function whereVerdict(o: {
 			: {
 					state: "image",
 					title: "Copy not finished.",
-					text: `The copy of ${o.broken.name} on ${box.name} did not finish. Delete it in the ISO library first, or ${pick}.`,
+					text: `The copy of ${o.broken.name} on ${box.name} did not finish. Delete it in the disk image library first, or ${pick}.`,
 					reason: `The copy of ${o.broken.name} on ${box.name} did not finish.`,
 				};
 	if (o.imageRead)

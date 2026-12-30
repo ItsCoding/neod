@@ -123,7 +123,7 @@ beforeEach(() => {
 	mocks.boxesList.mockReset().mockResolvedValue([LOCAL, SECOND]);
 });
 
-describe("the ISO library with a second box", () => {
+describe("the disk image library with a second box", () => {
 	it("asks for every box and says where each image is", async () => {
 		show(<IsoLibraryPage />);
 
@@ -267,6 +267,50 @@ describe("the ISO library with a second box", () => {
 				"Eject (empty drive)",
 				"there.iso",
 			]),
+		);
+	});
+
+	it("a disk image that is in the drive stays the choice, and is ejected only when the owner picks that", async () => {
+		mocks.isoList.mockResolvedValue([
+			image({ name: "debian.iso", kind: "installer" }),
+			image({ name: "memstick.img", kind: "disk-image" }),
+			image({ name: "other.img", kind: "disk-image" }),
+		]);
+		const onClose = vi.fn();
+		show(
+			<CdromDialog
+				machine={{ name: WIN11.name, box: "local" } as MachineDetail}
+				cdrom={
+					{
+						target: "sda",
+						image: { pool: "neo-iso", volume: "memstick.img" },
+					} as MachineDetail["cdroms"][number]
+				}
+				onClose={onClose}
+			/>,
+		);
+		await waitFor(() =>
+			expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+				"Eject (empty drive)",
+				"memstick.img",
+				"debian.iso",
+			]),
+		);
+		const user = userEvent.setup();
+		const select = screen.getByRole<HTMLSelectElement>("combobox", {
+			name: "Image",
+		});
+		expect(select.selectedOptions[0]?.textContent).toBe("memstick.img");
+		await user.click(screen.getByRole("button", { name: "Insert" }));
+		expect(mocks.cdromSet).not.toHaveBeenCalled();
+		expect(onClose).toHaveBeenCalledTimes(1);
+
+		await user.selectOptions(select, "Eject (empty drive)");
+		await user.click(screen.getByRole("button", { name: "Eject" }));
+		await waitFor(() =>
+			expect(mocks.cdromSet).toHaveBeenCalledWith(
+				expect.objectContaining({ target: "sda", image: null }),
+			),
 		);
 	});
 });

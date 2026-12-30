@@ -105,6 +105,13 @@ export interface DiskNow {
 	readyAt: number | null;
 }
 
+/**
+ * What helps with a disk that had errors: it is still mounted, so only a new mount does, and asking the system to connect it (`retry`)
+ * finds it connected and changes nothing.
+ */
+export const ERRORS_TODO =
+	"Restart the server. When nothing uses the disk, you can stop using it and use it again instead. If that does not help, copy what can still be read off it in the terminal and look at its Health details: the drive may be broken";
+
 /** What somebody is told who wants to use a disk that is not ready. */
 export function unusable(
 	name: string,
@@ -115,6 +122,7 @@ export function unusable(
 	const why: Partial<Record<DataDiskState, string>> = {
 		"read-only": `The disk ${name} can only be read now`,
 		wrong: `Something else is at the place of the disk ${name}`,
+		errors: `The disk ${name} had errors and neod cannot read it now. ${ERRORS_TODO}`,
 		preparing: `The disk ${name} is being set up`,
 		"not-finished": `The disk ${name} was not set up to the end`,
 		"not-set-up": `The disk ${name} is not set up in this system (sudo neo disks repair)`,
@@ -129,6 +137,8 @@ const NO_DISK = "There is no disk there";
 const UNFINISHED = "neod has not finished setting up this disk";
 /** How often the state of the disks is read. */
 const LOOK_MS = 30_000;
+/** How long what has a disk open may take to close it. */
+const CLOSE_MS = 30_000;
 
 export interface DataDisksDeps {
 	store: DataDiskStore;
@@ -141,6 +151,8 @@ export interface DataDisksDeps {
 	blocked?: () => string | null;
 	/** The share that gets a copy of the header of an encrypted disk, or null. */
 	headerShare: () => MountName | null;
+	/** Default `CLOSE_MS`. */
+	closeMs?: number;
 }
 
 export class DataDisks {
@@ -285,14 +297,35 @@ export class DataDisks {
 		}
 	}
 
-	/** Has everything of neod close what it has open on the disk of a place. One that cannot does not stop the others. */
-	private async closedBy(slot: DataSlot): Promise<void> {
-		for (const user of this.users)
-			await user
-				.letGo?.(slot)
-				.catch((error) =>
-					this.deps.onError(`the disk at ${slot} is still open`, error),
-				);
+	/**
+	 * Has everything of neod close what it has open on the disk of a place, and waits for that only so long. One that cannot does not
+	 * stop the others. False: one of them may still have the disk open.
+	 */
+	private async closedBy(slot: DataSlot): Promise<boolean> {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const late = new Promise<never>((_, reject) => {
+			timer = setTimeout(
+				() => reject(new Error("it did not close in time")),
+				this.deps.closeMs ?? CLOSE_MS,
+			);
+		});
+		late.catch(() => {});
+		try {
+			const closed = await Promise.all(
+				[...this.users].map((user) =>
+					Promise.race([user.letGo?.(slot), late]).then(
+						() => true,
+						(error) => {
+							this.deps.onError(`the disk at ${slot} is still open`, error);
+							return false;
+						},
+					),
+				),
+			);
+			return closed.every(Boolean);
+		} finally {
+			clearTimeout(timer);
+		}
 	}
 
 	private async noteUsed(slot: DataSlot): Promise<void> {
@@ -483,7 +516,9 @@ export class DataDisks {
 		if (!at) return "not-set-up";
 		if (at.uuid !== row.fsUuid) return "wrong";
 		if (at.mounted && at.present) {
-			if (!at.ours || at.markerDiskId !== row.diskId) return "wrong";
+			if (!at.ours) return "wrong";
+			if (at.markerDiskId !== row.diskId)
+				return at.markerDiskId === null && at.markerUnread ? "errors" : "wrong";
 			return at.readOnly ? "read-only" : "ready";
 		}
 		// also when neod's own note of it is lost: the system does not connect a disk that was stopped
@@ -669,6 +704,29 @@ export class DataDisks {
 		];
 	}
 
+	/**
+	 * Whether this is a disk that neod does not have on its list and that apps or Drop still wait for: then it keeps its id. Only by a marker
+	 * that was written for the file system it is on, for one that came with copied files names the disk they are from. `but`: the place
+	 * of an earlier try to set up this very disk. Refused while a copy of it has its id: the marker is all that tells it from others.
+	 */
+	private knownBy(
+		marker: { diskId: string; fsUuid: string } | null,
+		uuid: string | null,
+		but?: DataSlot,
+	): { diskId: string; former: DataSlot[] } | null {
+		if (!marker || marker.fsUuid !== uuid) return null;
+		const { diskId } = marker;
+		const former = this.placesOf(diskId);
+		if (former.length === 0) return null;
+		const twin = this.withId(diskId, but);
+		if (twin)
+			throw new NeoError(
+				"CONFLICT",
+				`This disk and ${twin.name} have the same mark of neod: one is a copy of the other. To use this one, take ${twin.name} off the list first (sudo neo disks forget ${twin.slot}). To have both, connect the right one first, then delete the file .neod-disk on the other and set that up too.`,
+			);
+		return { diskId, former };
+	}
+
 	/** The places that cannot be given to a disk now; `but`: the one it has already. */
 	private takenPlaces(at: DataDiskStatus, but?: DataSlot): Set<DataSlot> {
 		return new Set(
@@ -763,8 +821,8 @@ export class DataDisks {
 				? earlier
 				: null;
 		this.freeName(input.name, reused ? [reused] : []);
-		// What is on the disk is read now, not taken from the page. Where an earlier try left its unit, the disk is held by that, and its
-		// marker is the one of the row.
+		// What is on the disk is read now, not taken from the page. Where an earlier try left its unit, the disk is held by that: the job
+		// looks at it once the unit is gone.
 		const look =
 			input.mode === "keep" && !(reused && unit)
 				? DataDiskPeekResult.parse(
@@ -786,15 +844,26 @@ export class DataDisks {
 			);
 		// A disk that was forgotten and that apps or Drop still wait for is the same one when it is back: it keeps its id, and gets its
 		// place when that is free. The place on its marker is not asked: anybody can have written that.
-		const marked = look?.marker?.diskId ?? null;
-		const former =
-			marked === null || this.withId(marked, reused?.slot)
-				? []
-				: this.placesOf(marked);
-		const known = former.length > 0 ? marked : null;
+		const marker = look?.marker ?? null;
+		const ofRow = reused?.fsUuid && {
+			diskId: reused.diskId,
+			fsUuid: reused.fsUuid,
+		};
+		const known = this.knownBy(
+			// no marker: the earlier try may have been cut off while it was written
+			marker ?? (look && !look.cannotKeep && ofRow ? ofRow : null),
+			uuid,
+			reused?.slot,
+		);
+		const ofThatTry =
+			input.mode === "keep" &&
+			(look === null ||
+				look.cannotKeep !== null ||
+				(marker?.diskId === reused?.diskId && marker?.fsUuid === uuid));
 		const taken = this.takenPlaces(status, reused?.slot);
 		const slot =
-			reused?.slot ?? [...former, ...DATA_SLOTS].find((s) => !taken.has(s));
+			reused?.slot ??
+			[...(known?.former ?? []), ...DATA_SLOTS].find((s) => !taken.has(s));
 		if (!slot) throw new NeoError("CONFLICT", "All places for disks are taken");
 		const params: DiskAttachParams = {
 			mode: input.mode,
@@ -804,10 +873,10 @@ export class DataDisks {
 			uuid,
 			holdsFiles,
 			slot,
-			// the marker an earlier try to keep it wrote carries the id of the row: it is then this disk's own, with nothing to take over
+			// where the marker is the one an earlier try to keep it wrote, the id is this disk's own, with nothing to take over
 			diskId:
-				known ??
-				(input.mode === "keep" ? reused?.diskId : undefined) ??
+				known?.diskId ??
+				(ofThatTry ? reused?.diskId : undefined) ??
 				randomBytes(16).toString("hex"),
 			name: input.name,
 			// not for a disk that is known, or one that could not be looked into: the helper then refuses any other marker it finds
@@ -871,7 +940,9 @@ export class DataDisks {
 	 * Refused when the unit at the place of a disk cannot be read or names another file system: nothing of neod acts on that
 	 * one.
 	 */
-	private async requireOwnUnit(row: DataDiskRow): Promise<void> {
+	private async requireOwnUnit(
+		row: DataDiskRow,
+	): Promise<DataDiskSlotStatus | undefined> {
 		const { slots, unreadable } = await this.status();
 		if (unreadable.includes(row.slot))
 			throw new NeoError("CONFLICT", dataDiskByHand(row.slot));
@@ -881,14 +952,48 @@ export class DataDisks {
 				"CONFLICT",
 				`Something else is set up at the place of the disk ${row.name}`,
 			);
+		return at;
+	}
+
+	/** Whether a stop or an eject of this disk runs, or has ended since `before` (a count of `stops`). */
+	private stoppedSince(slot: DataSlot, before: number): boolean {
+		return this.stopping.has(slot) || (this.stoppedAt.get(slot) ?? 0) > before;
+	}
+
+	/** Refused then: the stop has the last word on whether the disk is wanted. */
+	private requireNotStopping(
+		{ slot, name }: DataDiskRow,
+		before: number,
+	): void {
+		if (this.stoppedSince(slot, before))
+			throw new NeoError(
+				"CONFLICT",
+				`The disk ${name} is being taken out of use. Wait until that is done, then try again`,
+			);
 	}
 
 	async retry(slot: DataSlot): Promise<void> {
-		await this.requireOwnUnit(this.finishedRow(slot));
+		const row = this.finishedRow(slot);
+		const before = this.stops;
+		const at = await this.requireOwnUnit(row);
 		const now = await this.lookAt(slot);
 		if (now?.state !== "ready") await this.closedBy(slot);
-		await this.connect(slot);
-		this.deps.store.update(slot, { ejected: false });
+		// Nothing is awaited from here until the helper is asked: a stop or an eject that began meanwhile is seen, one that begins later comes
+		// after this.
+		this.requireNotStopping(row, before);
+		// Wanted again, also when it does not mount now. Written first: a disk the system does not connect stays stopped until the helper has
+		// it connected again, which it does for one that is there. One that was ejected and is not there goes on being that.
+		if (at && (at.present || !at.comesBack))
+			this.deps.store.updateDurably(slot, { ejected: false });
+		try {
+			await this.connect(slot);
+		} catch (error) {
+			// said at once, in Home too
+			await this.lookAt(slot).catch(() => null);
+			throw error;
+		}
+		if (!this.stoppedSince(slot, before))
+			this.deps.store.update(slot, { ejected: false });
 		await this.lookAt(slot);
 	}
 
@@ -906,7 +1011,7 @@ export class DataDisks {
 	/**
 	 * Marks the disk as taken out of use before the helper is asked, so that nothing connects it again while it is being
 	 * unmounted; when the helper refuses and the disk is still connected, the mark goes back. A disk that was disconnected
-	 * before something else failed stays out of use.
+	 * before something else failed stays out of use; one that was not connected at all stays as it was.
 	 */
 	private async takingOut<T>(
 		slot: DataSlot,
@@ -914,17 +1019,24 @@ export class DataDisks {
 	): Promise<T> {
 		const row = this.finishedRow(slot);
 		await this.requireUnused(row);
+		this.requireNotStopping(row, this.stops);
 		this.stopping.add(slot);
 		this.deps.store.update(slot, { ejected: true });
-		let asked = false;
+		let wasMounted = false;
 		try {
-			await this.requireOwnUnit(row);
-			await this.closedBy(slot);
-			asked = true;
+			const at = await this.requireOwnUnit(row);
+			// The helper sees that an encrypted disk is still open: its volume does not close then. It does not see it of any other: Drop's
+			// file process has a view of its own of the folder, so the unmount works and the drive would be switched off under it.
+			if (!(await this.closedBy(slot)) && !row.encrypted)
+				throw new NeoError(
+					"CONFLICT",
+					`neod may still have something open on the disk ${row.name}, so nothing was changed. Try again in a few minutes`,
+				);
+			wasMounted = at?.mounted === true;
 			return await work();
 		} catch (error) {
 			const gone =
-				asked &&
+				wasMounted &&
 				(await this.status().then(
 					(s) => !s.slots.find((x) => x.slot === slot)?.mounted,
 					() => false,
@@ -1068,13 +1180,19 @@ export class DataDisks {
 			const found = DataDiskUnlockResult.parse(
 				await this.deps.helper.call("datadisk.unlock", { ...at, fits }),
 			);
-			// a copy of a disk on the list gets an id of its own
-			const copy = !row && this.withId(found.diskId) !== undefined;
-			if (!row && !copy && found.diskId) {
-				const former = this.placesOf(found.diskId);
+			const { marker } = found;
+			const known = row ? null : this.knownBy(marker, found.uuid);
+			// a copy gets an id of its own: of the files of a data disk, or of a disk on the list
+			const copy =
+				!row &&
+				!known &&
+				marker !== null &&
+				(marker.fsUuid !== found.uuid ||
+					this.withId(marker.diskId) !== undefined);
+			if (known) {
 				const taken = this.takenPlaces(await this.status());
-				const own = former.find((s) => !taken.has(s));
-				if (own && !former.includes(slot))
+				const own = known.former.find((s) => !taken.has(s));
+				if (own && !known.former.includes(slot))
 					throw new NeoError(
 						"CONFLICT",
 						`This disk was at ${own} before, and what is on it is looked for there. Run: sudo neo disks use-again ${own} ${partition}`,
@@ -1082,7 +1200,7 @@ export class DataDisks {
 			}
 			const diskId =
 				row?.diskId ??
-				(copy ? null : found.diskId) ??
+				(copy ? null : marker?.diskId) ??
 				randomBytes(16).toString("hex");
 			const result = DataDiskAttachResult.parse(
 				await this.deps.helper.call("datadisk.attach", {

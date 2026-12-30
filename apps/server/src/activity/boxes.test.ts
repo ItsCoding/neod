@@ -880,6 +880,31 @@ describe("a full file system of a second box", () => {
 		h.activity.stop();
 	});
 
+	test("the file systems it told are there for the Disk app, with their age while it is away", async () => {
+		const h = harness();
+		full(h, 90);
+		h.activity.start();
+		expect(h.activity.list()).toEqual([{ id: BOX, name: "second-box" }]);
+		await h.fire();
+		const told = h.activity.filesystems(BOX);
+		expect(told.state).toBe("live");
+		expect(told.mounts).toMatchObject([{ mount: "/srv", fstype: "ext4" }]);
+		const at = told.asOf;
+		expect(at).toEqual(expect.any(Number));
+		h.link({ link: "offline", since: h.state.now });
+		expect(h.activity.filesystems(BOX)).toMatchObject({
+			state: "away",
+			asOf: at,
+			mounts: [{ mount: "/srv" }],
+		});
+		h.link({ link: "mismatch", since: h.state.now });
+		expect(h.activity.filesystems(BOX).state).toBe("old");
+		h.link(null);
+		expect(h.activity.list()).toEqual([]);
+		expect(() => h.activity.filesystems(BOX)).toThrow("There is no such box");
+		h.activity.stop();
+	});
+
 	test("goes when it was made room", async () => {
 		const h = harness();
 		full(h, 97);

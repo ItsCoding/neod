@@ -49,6 +49,8 @@ const DATE_EXEMPT: Record<string, string> = {
 	// web
 	"./format.ts": "the one place",
 	"../features/machines/detail/SnapshotDialogs.tsx": "a name: a snapshot",
+	"../features/machines/detail/MakeImageDialog.tsx": "a name: an image",
+	"../features/settings/logs/times.ts": "a date field, and names of files",
 	"../features/assistant/transcript.ts": "a file: a chat's export",
 	"../features/drop/paste-stamp.ts": "a name: a dropped screenshot",
 	"../features/notes/editor/date-chip.ts":
@@ -75,6 +77,7 @@ const DATE_EXEMPT: Record<string, string> = {
 	"../../../server/src/memory/pages/curator.ts": "a zone's name",
 	"../../../server/src/memory/activity/attention.ts": "a weekday alone",
 	"../../../server/src/notes/version-copies.ts": "names of copied files",
+	"../../../server/src/hostops/audit-reader.ts": "the name of a file",
 	"../../../server/src/backups/time.ts": "reckons with a zone",
 	"../../../server/src/backups/icloud/wiring.ts": "reckons with a day",
 	"../../../server/src/activity/procs/mock-seed.ts": "made-up data",
@@ -84,6 +87,9 @@ const DATE_EXEMPT: Record<string, string> = {
 	// server: logs, stored data and what a model reads
 	"../../../server/src/jobs/kinds/vuln-db-update.ts": "a job's log",
 	"../../../server/src/jobs/kinds/vuln-scan.ts": "a job's log",
+	"../../../server/src/jobs/kinds/iso-download.ts": "stored with the image",
+	"../../../server/src/routers/iso.ts":
+		"a day the panel writes in its own words, and a name: an image",
 	"../../../server/src/netflows/seen.ts": "stored with the destination",
 	"../../../server/src/assistant/prompt.ts": "read by the model",
 	"../../../server/src/assistant/tools/disk.ts": "read by the model",

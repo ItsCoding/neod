@@ -21,12 +21,15 @@ import {
 	type BoxView,
 	type Color,
 	DEFAULT_DESKTOP_PREFS,
+	type HelperOp,
+	helperOpTimeoutMs,
 	LOCAL_DEFAULT_COLOR,
 	NeoError,
 	type Regional,
 	utcDay,
 	utcTime,
 } from "@neo/shared";
+import type { BoxExpectations } from "../hostops/expect.js";
 import type { SecretStore } from "../secrets/store.js";
 import {
 	type AdoptionDeps,
@@ -34,6 +37,7 @@ import {
 	type Candidate,
 } from "./adoption.js";
 import { deleteBoxKeys, loadControlKey } from "./keys.js";
+import { mismatchRefusal } from "./mismatch.js";
 import type { BoxStore, StoredBox } from "./store.js";
 import {
 	BoxUpdater,
@@ -108,6 +112,8 @@ export interface BoxServiceDeps {
 		box: { id: string; name: string },
 		connection: BoxConnection,
 	): () => void;
+	/** What the owner told a box to do and it has not answered since (hostops/expect.ts): its absence is no fault. */
+	expected?: Pick<BoxExpectations, "get" | "clear">;
 	/** Wake-on-LAN for a MAC address (the LAN service: it adds the device when it is not listed). */
 	wake?(mac: string, name: string): Promise<unknown>;
 	/** What the adoption needs of its surroundings (the rest it gets from here). */
@@ -271,7 +277,15 @@ export class BoxService {
 			terminalEnabled: box.terminalEnabled,
 			canWake: box.mac !== null,
 			...this.updateView(box.id),
+			...this.expectedView(box.id, state.link === "online"),
 		};
+	}
+
+	private expectedView(id: string, online: boolean): Pick<BoxView, "expected"> {
+		const expected = online ? null : this.d.expected?.get(id);
+		return expected
+			? { expected: { action: expected.action, at: expected.at } }
+			: {};
 	}
 
 	/** The update of a box, only while there is something to say (an update on its way, or one that failed). */
@@ -282,10 +296,7 @@ export class BoxService {
 
 	/** What an action is told while a box runs another release: it is being updated, or it could not be. */
 	private mismatchText(id: string, name: string): string {
-		const state = this.updater?.state(id);
-		return state?.step === "failed"
-			? `${name} runs another release of neod and could not be updated. Open Settings > Boxes and choose Try again`
-			: `${name} is being updated`;
+		return mismatchRefusal({ name, ...this.updateView(id) });
 	}
 
 	/** "Try again" after an update that did not finish. */
@@ -657,7 +668,8 @@ export class BoxService {
 				`An app on ${box.name} is being deployed or changed. Wait for it to finish, or cancel it, then remove ${box.name}`,
 			);
 		const work = this.d.machineWork?.(id);
-		if (work)
+		// a scan of its disks does not hold a removal back: it ends with the box
+		if (work && work !== "scan")
 			throw new NeoError(
 				"CONFLICT",
 				`A machine on ${box.name} ${{ backup: "is being backed up", restore: "is being restored", move: "is being moved" }[work]}. Wait for it to finish, or cancel it, then remove ${box.name}`,
@@ -705,14 +717,19 @@ export class BoxService {
 
 	private async helper(
 		id: string,
-		op: string,
+		op: HelperOp,
 		args: Record<string, unknown> = {},
 	): Promise<void> {
 		const conn = this.connection(id);
 		await conn.call(
 			"helper.call",
 			{ op, args },
-			{ signal: AbortSignal.timeout(HELPER_CALL_MS) },
+			{
+				// longer than the helper of the box takes itself: an error here must mean that nothing follows
+				signal: AbortSignal.timeout(
+					Math.max(HELPER_CALL_MS, (helperOpTimeoutMs(op) ?? 0) + 5000),
+				),
+			},
 		);
 	}
 
@@ -727,6 +744,7 @@ export class BoxService {
 		hostKey: string;
 		enabled: boolean;
 		link: BoxView["link"];
+		update?: BoxView["update"];
 	}> {
 		return this.d.store.list().map((box) => ({
 			id: box.id,
@@ -736,6 +754,7 @@ export class BoxService {
 			hostKey: box.hostKey,
 			enabled: box.terminalEnabled,
 			link: this.live.get(box.id)?.conn.state.link ?? "refused",
+			...this.updateView(box.id),
 		}));
 	}
 
@@ -895,6 +914,8 @@ export class BoxService {
 		if (this.live.get(id)?.conn.state.link === "online")
 			throw new NeoError("CONFLICT", `${box.name} is on already`);
 		await this.d.wake(box.mac, box.name);
+		// from now on it is wanted back
+		this.d.expected?.clear(id);
 		this.expectOffline(id);
 		this.emit();
 	}
@@ -929,6 +950,25 @@ export class BoxService {
 				continue;
 			}
 			if (state.link === "online" || state.link === "mismatch") continue;
+			const expected = this.d.expected?.get(box.id) ?? null;
+			if (expected?.action === "poweroff") continue;
+			if (expected) {
+				if (now - expected.at < PLANNED_OFFLINE_MS) continue;
+				items.push({
+					id: `box-offline:${box.id}`,
+					level: "warn",
+					title: `${box.name} has not come back`,
+					detail: `You restarted it on ${utcDay(expected.at, regional)} at ${utcTime(expected.at, regional)} UTC, and it has not answered since.${
+						expected.asksPassword === false
+							? ""
+							: expected.asksPassword
+								? " Its system disk is encrypted: it may be waiting for the password at its own screen."
+								: " If its system disk is encrypted, it may be waiting for the password at its own screen."
+					}`,
+					href: "/settings/boxes",
+				});
+				continue;
+			}
 			if ((this.planned.get(box.id) ?? 0) > now) continue;
 			const since = this.away.get(box.id) ?? state.since;
 			if (now - since < OFFLINE_ATTENTION_MS) continue;

@@ -1,5 +1,6 @@
 import type { HostDrivers } from "@neo/host";
 import { type BoxId, type JobKind, NEO_UPDATE_PATHS } from "@neo/shared";
+import { mismatchRefusal } from "../boxes/mismatch.js";
 import { ownUpdateRunning } from "../boxes/release.js";
 import type { BoxService } from "../boxes/service.js";
 import type { Db } from "../db/open.js";
@@ -48,6 +49,7 @@ const BUSY_KINDS: ReadonlyArray<readonly [JobKind, string]> = [
 	["takeout.apply", "A move"],
 	["disk.scan", "A disk job"],
 	["disk.export", "A disk job"],
+	["image.from-disk", "A disk job"],
 	["disk.attach", "A disk job"],
 	["media.tidy", "A disk job"],
 	["autoupdate.run", "An update"],
@@ -121,7 +123,7 @@ export function busyReason(
 		if (box !== "local") {
 			const view = d.boxes?.list().find((b) => b.id === box);
 			if (view?.update && view.update.step !== "current")
-				return `${view.name} is being updated`;
+				return mismatchRefusal(view);
 			const onBox = d.jobs?.activeOn?.(box) ?? [];
 			for (const [kind, text] of BUSY_KINDS) {
 				if (onBox.some((job) => job.kind === kind))

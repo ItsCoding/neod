@@ -335,7 +335,7 @@ ${clipboard}    <graphics type='vnc' keymap='${spec.keymap}'>
     <video>
       <model type='${spec.video}'/>
     </video>
-    <memballoon model='virtio'>
+    <memballoon model='virtio' freePageReporting='on'>
       <stats period='2'/>
     </memballoon>
     <rng model='virtio'>

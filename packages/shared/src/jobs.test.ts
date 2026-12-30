@@ -30,6 +30,7 @@ describe("job enums", () => {
 			"iso.upload",
 			"iso.download",
 			"disk.export",
+			"image.from-disk",
 			"vm.backup",
 			"vm.backup.verify",
 			"vm.restore",

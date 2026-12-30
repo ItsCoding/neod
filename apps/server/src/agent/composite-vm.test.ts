@@ -20,13 +20,16 @@ const MIB = 2 ** 20;
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 /** A box with one stopped machine of its own and none of the click dummy's. */
-async function emptyBox(names: string[] = []): Promise<TestBox> {
+async function emptyBox(
+	names: string[] = [],
+	agentOps?: NonNullable<Parameters<typeof startTestBox>[0]>["agentOps"],
+): Promise<TestBox> {
 	const vm = createMockVm();
 	for (const m of await vm.list()) {
 		await vm.power(m.name, "forceOff").catch(() => undefined);
 		await vm.deleteMachine(m.name, { deleteDisks: true });
 	}
-	const box = await startTestBox({ vm });
+	const box = await startTestBox({ vm, ...(agentOps ? { agentOps } : {}) });
 	for (const name of names) await scratch(box.vm, name);
 	return box;
 }
@@ -361,5 +364,48 @@ describe("the console of a machine on a box", () => {
 			code: "NOT_FOUND",
 		});
 		await composite.power("box-vm-1", "forceOff");
+	});
+});
+
+describe("memory a guest frees, on the other box", () => {
+	const attached = async (box: TestBox) => {
+		boxes.push(box);
+		const composite = createCompositeVm({ local: createMockVm() });
+		composite.attach(
+			box.id,
+			box.driver,
+			connectionLink(box.connection, "box-2"),
+		);
+		return composite;
+	};
+
+	test("the box changes its own definition and says so in the machine's detail", async () => {
+		const box = await emptyBox(["box-vm-1"]);
+		const composite = await attached(box);
+		box.vm.setFreedMemory("box-vm-1", "unset");
+		expect((await composite.get("box-vm-1"))?.freedMemory?.next).toBe(false);
+		expect(await composite.returnFreedMemory("box-vm-1")).toEqual({
+			outcome: "added",
+			reason: null,
+		});
+		expect((await composite.get("box-vm-1"))?.freedMemory?.next).toBe(true);
+		box.vm.setFreedMemory("box-vm-1", "fixed");
+		expect(await composite.returnFreedMemory("box-vm-1")).toMatchObject({
+			outcome: "left",
+		});
+	});
+
+	test("a box of an older release is left alone, and its connection stays", async () => {
+		const box = await emptyBox(["box-vm-1"], (real) => {
+			const { "vm.freedmemory": _def, ...defs } = real.defs;
+			const { "vm.freedmemory": _handler, ...handlers } = real.handlers;
+			return { ...real, defs, handlers } as typeof real;
+		});
+		const composite = await attached(box);
+		box.vm.setFreedMemory("box-vm-1", "unset");
+		expect(await composite.returnFreedMemory("box-vm-1")).toMatchObject({
+			outcome: "left",
+		});
+		expect(await composite.get("box-vm-1")).not.toBeNull();
 	});
 });

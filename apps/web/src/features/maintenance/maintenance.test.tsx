@@ -29,6 +29,7 @@ const api = vi.hoisted(() => ({
 	auth: { confirm: { mutate: vi.fn() } },
 	features: { list: { query: vi.fn() } },
 	host: { info: { query: vi.fn() } },
+	ops: { power: { impact: { query: vi.fn() } } },
 	machines: { power: { mutate: vi.fn() } },
 	docker: { images: { list: { query: vi.fn() }, update: { mutate: vi.fn() } } },
 	jobs: { watch: { subscribe: vi.fn() }, logTail: { subscribe: vi.fn() } },
@@ -51,8 +52,6 @@ const api = vi.hoisted(() => ({
 			upgrade: { mutate: vi.fn() },
 			runs: { query: vi.fn() },
 			run: { query: vi.fn() },
-			rebootImpact: { query: vi.fn() },
-			reboot: { mutate: vi.fn() },
 		},
 	},
 }));
@@ -291,10 +290,6 @@ beforeEach(() => {
 	api.maintenance.runs.query.mockResolvedValue([]);
 	api.updates.apt.status.query.mockResolvedValue(status());
 	api.updates.apt.runs.query.mockResolvedValue([run()]);
-	api.updates.apt.rebootImpact.query.mockResolvedValue({
-		machines: ["web-vm"],
-		containers: 4,
-	});
 	api.docker.images.list.query.mockResolvedValue([image()]);
 });
 
@@ -523,7 +518,7 @@ describe("Maintenance: host packages", () => {
 		["incomplete", "Do not reboot: kernel 6.12.48 has no initramfs"],
 		["unreadable", "Automatic reboots are off: /boot cannot be read"],
 	] as const)(
-		"a kernel hold (%s): no 'reboot is waiting', the reason, and Reboot by hand with the danger in its question",
+		"a kernel hold (%s): no 'reboot is waiting', the reason, and Restart by hand with the danger in its question",
 		async (why, title) => {
 			api.updates.apt.status.query.mockResolvedValue(
 				status({
@@ -539,28 +534,16 @@ describe("Maintenance: host packages", () => {
 			const { row, user } = await openRow("host:host");
 			expect(await row.findByText(title)).toBeTruthy();
 			expect(row.queryByText("A reboot is waiting")).toBeNull();
-			await user.click(row.getByRole("button", { name: "Reboot…" }));
-			const dialog = within(
+			await user.click(row.getByRole("button", { name: "Restart…" }));
+			// what is said of the kernel there comes from the server, with everything else (PowerDialog.test.tsx)
+			expect(
 				await screen.findByRole("dialog", {
 					name:
 						why === "incomplete"
-							? "Reboot although kernel 6.12.48 would not start?"
-							: "Reboot the host?",
+							? "Restart although kernel 6.12.48 would not start?"
+							: "Restart neo-host?",
 				}),
-			);
-			expect(dialog.getByText(title)).toBeTruthy();
-			// the owner may still decide to
-			await user.type(
-				dialog.getByLabelText("Type reboot to confirm"),
-				"reboot",
-			);
-			expect(
-				(
-					dialog.getByRole("button", {
-						name: "Reboot now",
-					}) as HTMLButtonElement
-				).disabled,
-			).toBe(false);
+			).toBeTruthy();
 		},
 	);
 
@@ -704,47 +687,19 @@ describe("Maintenance: host reboot", () => {
 			reboot: { required: true, packages: ["linux-image-6.12.43-amd64"] },
 		});
 
-	it("a waiting reboot is a banner; the dialog says what stops and needs the typed word", async () => {
+	it("a waiting reboot is a banner, and its button opens the dialog of Power & services", async () => {
 		api.updates.apt.status.query.mockResolvedValue(waiting());
-		api.updates.apt.reboot.mutate.mockResolvedValue({ ok: true });
 		wrap();
 		const { user, row } = await openRow("host:host");
 		expect(await row.findByText("A reboot is waiting")).toBeTruthy();
-		await user.click(row.getByRole("button", { name: "Reboot…" }));
-		const dialog = within(await screen.findByRole("dialog"));
+		await user.click(row.getByRole("button", { name: "Restart…" }));
 		expect(
-			await dialog.findByText(/Running machines are shut down: web-vm/),
+			await screen.findByRole("dialog", { name: "Restart neo-host?" }),
 		).toBeTruthy();
-		expect(dialog.getByText(/4 running containers stop/)).toBeTruthy();
-		const go = dialog.getByRole("button", {
-			name: "Reboot now",
-		}) as HTMLButtonElement;
-		expect(go.disabled).toBe(true);
-		await user.type(dialog.getByLabelText("Type reboot to confirm"), "reboo");
-		expect(go.disabled).toBe(true);
-		await user.type(dialog.getByLabelText("Type reboot to confirm"), "t");
-		expect(go.disabled).toBe(false);
-		await user.click(go);
-		await waitFor(() =>
-			expect(api.updates.apt.reboot.mutate).toHaveBeenCalledWith({
-				confirm: "reboot",
-			}),
-		);
-	});
-
-	it("a refused reboot keeps the dialog open with the reason", async () => {
-		api.updates.apt.status.query.mockResolvedValue(waiting());
-		api.updates.apt.reboot.mutate.mockRejectedValue(
-			new Error("An update run is in progress; wait for it to end"),
-		);
-		wrap();
-		const { user, row } = await openRow("host:host");
-		await user.click(await row.findByRole("button", { name: "Reboot…" }));
-		const dialog = within(await screen.findByRole("dialog"));
-		await user.type(dialog.getByLabelText("Type reboot to confirm"), "reboot");
-		await user.click(dialog.getByRole("button", { name: "Reboot now" }));
-		expect(await screen.findByText(/wait for it to end/)).toBeTruthy();
-		expect(screen.getByRole("dialog")).toBeTruthy();
+		expect(api.ops.power.impact.query).toHaveBeenCalledWith({
+			box: "local",
+			action: "reboot",
+		});
 	});
 
 	it("no banner when no reboot is waiting", async () => {

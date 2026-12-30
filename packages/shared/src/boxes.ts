@@ -16,12 +16,15 @@ import {
 	type AgentOpTable,
 } from "./agent-wire.js";
 import { ACTIVITY_OPS } from "./box-activity.js";
+import { BOX_DISK_OPS } from "./box-disk.js";
 import { DOCKER_OPS } from "./box-docker.js";
 import { STACK_OPS } from "./box-stacks.js";
 import { VM_OPS } from "./box-vm.js";
 import { BoxColor } from "./colors.js";
 import { DiskCounters } from "./disk-use.js";
 import { BoxId } from "./ids.js";
+import { OpsFacts } from "./ops.js";
+import { EpochMs } from "./terminal.js";
 
 export * from "./agent-wire.js";
 export { BoxId };
@@ -63,13 +66,18 @@ export const BoxInfo = z.strictObject({
 export type BoxInfo = z.infer<typeof BoxInfo>;
 
 /**
- * The helper operations the agent passes on to `neo-helper` for box 1: reboot, switch off, let go of this box, the terminal
+ * The helper operations the agent passes on to `neo-helper` for box 1: reboot, switch off, restart a service of neod (by its id,
+ * and only one that a box has), let go of this box, the terminal
  * switch (which can only move the key line the installer wrote, see helper/box.ts), and what a machine on the box needs from root:
  * its UEFI variables and TPM state (read and write), the tail of its QEMU log and the header of a disk image.
  */
 export const AGENT_HELPER_OPS: readonly string[] = [
+	"helper.ping",
 	"system.reboot",
 	"system.poweroff",
+	"service.restart",
+	"journal.read",
+	"journal.boots",
 	"box.release",
 	"box.terminal.set",
 	"vm.firmware.read",
@@ -81,6 +89,7 @@ export const AGENT_HELPER_OPS: readonly string[] = [
 	"hwcheck.status",
 	"hwcheck.cancel",
 	"smart.read",
+	// `disk.scan` is not here: a box is scanned through the agent's stream of that name (box-disk.ts), with arguments of its own
 	// drive health of the box: both only read; no `drive.*` operation that changes a drive is ever on this list
 	"disk.drives",
 	"drive.health",
@@ -212,6 +221,13 @@ export const AGENT_OPS = {
 		result: DiskCounters,
 		timeoutMs: 10_000,
 	},
+	// What Settings > Power & services shows of the box: states of units, the start of the host, what of root runs (no root, no
+	// change). Not core: both boxes run one release for this.
+	"ops.facts": {
+		args: z.strictObject({}),
+		result: OpsFacts,
+		timeoutMs: 15_000,
+	},
 	"net.sink": {
 		args: NetTestArgs,
 		result: NetTestReady,
@@ -261,6 +277,8 @@ export const AGENT_OPS = {
 	},
 	// The live values of the Activity app (box-activity.ts): read only, not core.
 	...ACTIVITY_OPS,
+	// The scan of a file system of the box (box-disk.ts); not core.
+	...BOX_DISK_OPS,
 	// The virtual machine operations of phase 2 (box-vm.ts); none is core: an older box must not be asked to run machines.
 	...VM_OPS,
 	// Docker of the box (box-docker.ts, phase 3); not core either.
@@ -339,6 +357,10 @@ export const BoxView = z.strictObject({
 	docker: BoxDocker.nullable().optional(),
 	/** The update to box 1's release; absent for a box that is up to date and for box 1 itself. */
 	update: BoxUpdateView.optional(),
+	/** The owner restarted it or switched it off, and it has not answered since. */
+	expected: z
+		.strictObject({ action: z.enum(["reboot", "poweroff"]), at: EpochMs })
+		.optional(),
 	/** On `local` only, and only once the owner picked a colour for this server (without one it is blue). */
 	colorPicked: z.literal(true).optional(),
 });

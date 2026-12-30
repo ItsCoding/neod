@@ -1245,14 +1245,16 @@ describe("the disk the data comes from dies during the switch", () => {
 				await next.h.jobs.startup();
 				await next.moves.recover();
 			} else expect((await moving)?.state).toBe("succeeded");
+			// after a cut nobody can tell whether the app ran on its old place while the containers were replaced, and that disk is gone
+			const why = how === "the server is cut" ? "tried" : "moved";
 			expect(places()).toEqual(["disk2", "disk2"]);
 			expect(await states()).toEqual(RUNNING);
 			expect(await rig.contentOf("db", DB)).toBe("rows");
 			expect(await rig.contentOf("web", "/srv/files")).toBe("pictures");
 			expect(listed()).toEqual(
 				[
-					[DATA, "disk1", "moved"],
-					[FILES, "disk1", "moved"],
+					[DATA, "disk1", why],
+					[FILES, "disk1", why],
 				].sort(),
 			);
 			expect(rig.moves.notes.list()).toEqual([]);

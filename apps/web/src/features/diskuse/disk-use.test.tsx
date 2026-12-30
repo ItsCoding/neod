@@ -514,6 +514,7 @@ describe("Activity > Disk use", () => {
 	it.each([
 		["offline", "box-2 is offline"],
 		["updating", "box-2 is being updated"],
+		["old", "box-2 is on another release"],
 	] as const)(
 		"says when a box that is %s was last read",
 		async (why, title) => {

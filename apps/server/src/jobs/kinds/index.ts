@@ -38,6 +38,7 @@ import { diskExportJob } from "./disk-export.js";
 import { diskScanJob } from "./disk-scan.js";
 import { geoipUpdateJob } from "./geoip-update.js";
 import { imageBuildJob } from "./image-build.js";
+import { imageFromDiskJob } from "./image-from-disk.js";
 import { imagePullJob, imageUpdateJob } from "./image-pull.js";
 import { isoDownloadJob } from "./iso-download.js";
 import { isoUploadJob } from "./iso-upload.js";
@@ -72,6 +73,7 @@ export const JOB_KINDS: JobImpl<unknown>[] = [
 	backupMaintainJob as JobImpl<unknown>,
 	changelogRunJob as JobImpl<unknown>,
 	diskExportJob as JobImpl<unknown>,
+	imageFromDiskJob as JobImpl<unknown>,
 	diskScanJob as JobImpl<unknown>,
 	dumpRestoreJob as JobImpl<unknown>,
 	folderBackupJob as JobImpl<unknown>,

@@ -3,6 +3,7 @@ import {
 	type IsoImage,
 	type IsoKind,
 	isNasPool,
+	isSeedName,
 	type Machine,
 	type NasPoolName,
 } from "@neo/shared";
@@ -50,7 +51,10 @@ export async function listIsos(
 	machines: Pick<Machine, "name">[],
 	opts: ListOptions = {},
 ): Promise<IsoImage[]> {
-	const volumes = await driver.volumes("neo-iso");
+	// the CDs neod makes for a machine's first start lie here too, and are nobody's to use
+	const volumes = (await driver.volumes("neo-iso")).filter(
+		(volume) => !isSeedName(volume.name),
+	);
 	// The NAS folder (`neo-nas`) and, with subfolders, one pool per subfolder (`neo-nas-<hex>`) once the owner set one.
 	// These lists are what the pools saw when they were last read: listing never re-reads the share (2c.8).
 	let nasVolumes: NasVolume[];

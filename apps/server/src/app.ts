@@ -20,6 +20,7 @@ import {
 	linkGuest,
 	type MockRemote,
 	parseDomainXml,
+	scanOnBox,
 	vmOn,
 } from "@neo/host";
 import {
@@ -36,6 +37,7 @@ import {
 	type MountName,
 	NEO_UPDATE_PATHS,
 	NeoError,
+	type OpsServiceId,
 	OTHER_NETWORK,
 	panelHost,
 	panelOrigin,
@@ -190,6 +192,7 @@ import {
 	type JobsConfig,
 } from "./context.js";
 import { createCsrf, isAllowedOrigin } from "./csrf.js";
+import { owner } from "./db/schema.js";
 import { AppTargets, disabledAppAttention } from "./desktop/app-target.js";
 import { DesktopApps } from "./desktop/apps.js";
 import { ServiceGrants } from "./desktop/grants.js";
@@ -261,10 +264,14 @@ import { GitSource } from "./git/source.js";
 import { headerLimit, PANEL_COOKIES } from "./header-limit.js";
 import {
 	cutSources,
-	HOLDING_TEXT,
 	holdJobs,
 	RestartGate,
+	workSources,
 } from "./host-settings/gate.js";
+import { BoxExpectations } from "./hostops/expect.js";
+import { quietHostLogReads } from "./hostops/request-log.js";
+import { wantedHere } from "./hostops/wanted.js";
+import { createHostOps } from "./hostops/wire.js";
 import type { HwcheckService } from "./hwcheck/service.js";
 import {
 	createHwcheck,
@@ -273,6 +280,7 @@ import {
 	hwcheckJobGuard,
 	scheduleGate,
 } from "./hwcheck/wire.js";
+import { recordAfterJob } from "./images/records.js";
 import { createIngressApp } from "./ingress/app.js";
 import { ingressOf } from "./ingress/mark.js";
 import { NasService } from "./iso/nas.js";
@@ -289,6 +297,8 @@ import { DiskMoves } from "./machines/disk-move.js";
 import { MachineEventLog } from "./machines/event-log.js";
 import { registerExportDownload } from "./machines/exports.js";
 import { keepFirmware } from "./machines/firmware-kept.js";
+import { FirstStarts } from "./machines/first-start.js";
+import { FreedMemory, heldElsewhere } from "./machines/freed-memory.js";
 import { createDiskGuard, permissiveGuard } from "./machines/guard.js";
 import { imagesAfterJob } from "./machines/image-copies.js";
 import { createMoves, type Moves } from "./machines/move-wiring.js";
@@ -524,6 +534,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					...(deps.logger === true ? {} : deps.logger),
 				}
 			: false,
+		logController: quietHostLogReads(),
 		forceCloseConnections: true,
 		// A foreign domain may have a name of 200 non-ASCII characters; encoded in a path it is far over the default 100.
 		routerOptions: { maxParamLength: 4096 },
@@ -687,7 +698,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		dataDisks?.busy() ?? dockerStore?.work() ?? null;
 	const restartGate = deps.services?.restart ?? new RestartGate();
 	const restartHolds = (): string | null =>
-		restartGate.holding() ? HOLDING_TEXT : null;
+		restartGate.holding() ? restartGate.reason() : null;
 	holdJobs(restartGate, jobs);
 	// Machines: the cache and the op queue exist only when the owner switched them on; they talk to libvirt once ready.
 	const machinesOn = config.features.includes("machines");
@@ -756,6 +767,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					vmMetrics,
 					reservePercent,
 					startBlocked: hwcheckBlocks,
+					goingDown: (box) => services.ops?.power.goingDown(box) ?? null,
 					helper: deps.host.helper,
 					onError: failed("machine refresh failed"),
 				})
@@ -769,6 +781,33 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			);
 	});
 	app.addHook("onClose", async () => machines?.stop());
+	// The first starts neod set up: the CD with the hash of a password goes as soon as it can, a copy gets an identity of its own.
+	const firstStarts = machines
+		? new FirstStarts({
+				db: deps.db,
+				clock: deps.clock,
+				machines,
+				boxes: () => boxStore.list().map((box) => box.id),
+				working: () =>
+					["machine.create", "vm.restore", "machine.move"].some(
+						(kind) => jobs.activeParams(kind as never).length > 0,
+					),
+				onError: (what, error) => failed(what)(error),
+			})
+		: undefined;
+	if (machines && firstStarts) {
+		machines.assertSettled = (name, what) =>
+			firstStarts.assertSettled(name, what);
+		jobs.onSettled((view, params) => {
+			try {
+				firstStarts.afterJob(view, params);
+			} catch (error) {
+				app.log.warn({ error }, "the first start of a machine was not noted");
+			}
+		});
+		app.addHook("onReady", async () => firstStarts.start());
+		app.addHook("onClose", async () => firstStarts.stop());
+	}
 	// ISO uploads: staged under the uploads directory; stale ones are swept every hour.
 	const uploads =
 		deps.services?.uploads ??
@@ -885,6 +924,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					onError: (what, error) => failed(what)(error),
 				})
 			: undefined);
+	// A machine that starts does not wait for a share that is known to be silent, and its discs are looked at as far as they can be.
+	deps.host.vm.onDiscLook?.({
+		shareSilent: () => nas?.unavailable() ?? false,
+		log: (text) => app.log.warn(text),
+	});
 	// The ISO folder on a share keeps the share mounted while it is in use and keeps the NAS pools in step with it.
 	app.addHook("onReady", async () => nas?.start());
 	app.addHook("onClose", async () => nas?.stop());
@@ -1060,6 +1104,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						address: b.address,
 						link: b.link,
 						since: b.since,
+						update: b.update,
 					}
 				: null;
 		},
@@ -3157,6 +3202,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			await stopBackup(notesFiles.backup);
 		});
 	}
+	/** Why the next start might end at an unlock environment that does not come up. */
+	const unlockProblem = async (): Promise<string | null> => {
+		if (deps.services?.preboot)
+			// with the status service (mock host, and the real one too) the helper's facts decide; else the files
+			return rebootBlockerFromStatus(deps.services.preboot);
+		return deps.services?.statelock?.configured ? rebootBlocker() : null;
+	};
 	// Settings > Updates: apt through the root helper's fixed units. What updates by itself is auto-update (below).
 	const updates =
 		deps.services?.updates ??
@@ -3172,16 +3224,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					// host reboots while the split of /boot is half done. Wired on every host that has the status service: the answer of a plain
 					// host is "no block" (and a status that cannot be read does not block it). No host reboots while a drive is being
 					// set up or formatted.
-					rebootGuard: async () => {
-						const disks = diskWork();
-						if (disks) return disks;
-						if (deps.services?.preboot)
-							// with the status service (mock host, and the real one too) the helper's facts decide; else the files
-							return rebootBlockerFromStatus(deps.services.preboot);
-						return deps.services?.statelock?.configured
-							? rebootBlocker()
-							: null;
-					},
+					rebootGuard: async () => diskWork() ?? (await unlockProblem()),
 					...(deps.services?.preboot || deps.services?.statelock?.configured
 						? {
 								rebootNotes: async () =>
@@ -3375,6 +3418,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 							}
 						: {}),
 					helper: deps.host.helper,
+					packageRun: async () => {
+						const facts = await deps.host.opsFacts?.();
+						return (
+							facts?.runs?.find((run) => run.unit.startsWith("apt-daily"))
+								?.text ?? null
+						);
+					},
 					// Auto-update never reboots by itself on an encrypted host (it waits for the password), nor while an encryption of the
 					// system disk is armed or the split of /boot is half done. Asked every time, so neither needs a restart of neod.
 					...(deps.services?.statelock || deps.services?.preboot
@@ -3573,6 +3623,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	}
 	// Boxes: the second servers this panel runs (one ssh connection each, kept while the box is stored) and the adding of one.
 	// With none adopted it holds a timer and no connection. Built with the feature `settings`; `deps.services.boxes` replaces it (tests).
+	const expectations = new BoxExpectations(deps.db, deps.clock);
 	const boxesParts = deps.services?.boxes
 		? undefined
 		: config.features.includes("settings")
@@ -3602,11 +3653,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 										.filter((r) => r.fromBox === id || r.toBox === id)
 										.map((r) => ({ name: r.name, kept: r.state === "kept" }))
 							: undefined,
+						expected: expectations,
 						machineWork: (id) => {
 							const kinds = jobs.activeOn(id as BoxId).map((job) => job.kind);
 							if (kinds.includes("vm.backup")) return "backup";
 							if (kinds.includes("vm.restore")) return "restore";
-							return kinds.includes("machine.move") ? "move" : null;
+							if (kinds.includes("machine.move")) return "move";
+							return kinds.includes("disk.scan") ? "scan" : null;
 						},
 					},
 					deps.boxes,
@@ -3779,8 +3832,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		log: (message) => app.log.warn({}, message),
 	});
 	jobs.onSettled((view) => leftovers.collect(view.id));
-	// what is known about half-written library images is settled when a job ends
+	// what is known about half-written library images is settled when a job ends, and what a job found in an image is kept
 	jobs.onSettled((view, params) => {
+		try {
+			recordAfterJob(deps.db, view, params, deps.clock());
+		} catch (error) {
+			app.log.warn({ error }, "what was found in an image was not kept");
+		}
 		void imagesAfterJob(
 			deps.db,
 			jobs,
@@ -3796,6 +3854,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		);
 	});
 	attentionSources.push(() => leftovers.attention());
+	if (firstStarts) attentionSources.push(() => firstStarts.attention());
 	// Moving a machine to the other box: the two job kinds, what the router needs, and the recovery of a move whose job is gone (a
 	// restart of the panel, a box that was away). Looked at after the jobs have settled their rows.
 	const moves: Moves | undefined =
@@ -3809,6 +3868,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					jobs,
 					boxes,
 					backups,
+					firstStarts,
 					log: (message) => app.log.warn({}, message),
 				}))
 			: undefined;
@@ -3843,6 +3903,24 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onReady", async () => diskMoves.start());
 		app.addHook("onClose", async () => diskMoves.stop());
 	}
+	// Memory a guest frees goes back to the host: the machines that were there before get it in their saved definition.
+	const freedMemory = machines
+		? new FreedMemory({
+				driver: deps.host.vm,
+				machines,
+				holds: heldElsewhere({
+					originals: machines.originals,
+					jobs,
+					backups,
+					diskMoves,
+				}),
+				clock: deps.clock,
+				log: (line) => app.log.info({}, line),
+				onError: (what, error) => failed(what)(error),
+			})
+		: undefined;
+	app.addHook("onReady", async () => freedMemory?.start());
+	app.addHook("onClose", async () => freedMemory?.stop());
 	// The folder walks of the start (not a hook: no request can reach them); `main.ts` calls this once the app listens.
 	app.decorate("runStartup", () =>
 		runStartup({
@@ -3881,18 +3959,37 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		if (neoUpdate?.underWay())
 			return "neod is being updated. Wait until that is done.";
 		// a drive operation is not begun once neod is about to restart: its answer would be lost
-		if (restartGate.holding()) return HOLDING_TEXT;
+		if (restartGate.holding()) return restartGate.reason();
 		return hwcheckBlocks()?.replace(/^busy: a/, "A") ?? null;
 	};
 	// The Disk app: the stored scans, the `disk.scan` job (registered here with its dependencies, replacing the placeholder of
 	// `JOB_KINDS`) and the nightly schedule at 04:00. Always on: it needs only the helper, and a host without one answers
 	// UNAVAILABLE on the first scan.
+	const activityOfBoxes = () => deps.services?.boxActivity ?? boxActivity;
 	const disk = createDisk({
 		gate: scheduleGate(() => deps.catchUp?.ready("disk") ?? true, hwcheckHolds),
 		db: deps.db,
 		host: deps.host,
 		jobs,
 		storage,
+		// what a second box says of its file systems comes with its Activity; without that feature the Disk app is about this server
+		boxes: {
+			list: () => activityOfBoxes()?.list() ?? [],
+			filesystems: (box) => {
+				const activity = activityOfBoxes();
+				if (!activity) throw new NeoError("NOT_FOUND", "There is no such box");
+				return activity.filesystems(box);
+			},
+			measured: (box) => hwcheck?.isRunning(box) ?? false,
+		},
+		scanOnBox: async (box, root, opts) => {
+			const source = boxesParts?.service;
+			const name = source?.list().find((b) => b.id === box)?.name;
+			if (!source || name === undefined)
+				throw new NeoError("NOT_FOUND", "There is no such box");
+			return await scanOnBox(source.connection(box), root, { ...opts, name });
+		},
+		listed: boxesParts?.service,
 		clock: deps.clock,
 		roots: {
 			stacks: "/srv/stacks",
@@ -3939,7 +4036,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					names: () => stacks.deployedHere(),
 					makeAgain: (name, how) => stacks.makeAgain(name, how),
 				},
-			filesystems: () => disk.parts.service.filesystems(),
+			filesystems: () => disk.parts.service.filesystems("local"),
 			reservePercent,
 			rooms,
 			blocked: diskBlocked,
@@ -3956,7 +4053,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	}
 	if (stackDiskUse) dataDisks.registerUser(stackDiskUse);
 	if (machinePlaces) dataDisks.registerUser(machinePlaces);
-	attentionSources.push(() => disk.parts.attention.attention());
+	attentionSources.push((reader) => disk.parts.attention.attention(reader));
 	// A move of the system to another disk: "finish the move", "the old disk can be erased", a record that cannot be read.
 	const systemMove = new SystemMoveWatch({
 		helper: deps.host.helper,
@@ -3967,9 +4064,6 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	attentionSources.push(() => systemMove.attention());
 	app.addHook("onReady", async () => systemMove.start());
 	app.addHook("onClose", async () => systemMove.stop());
-	// Scans a stopped neo left running are over before the job service settles its own rows.
-	app.addHook("onReady", async () => disk.start());
-	app.addHook("onClose", async () => disk.stop());
 	// Who reads and writes how much (Disk > Drives, Activity > Disk use): one look a minute at this server and each box.
 	const diskUse = createDiskUse({
 		db: deps.db,
@@ -3999,6 +4093,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			: undefined;
 	app.addHook("onReady", async () => boxActivity?.start());
 	app.addHook("onClose", async () => boxActivity?.stop());
+	// After the Activity of the boxes: until that has started the Disk app knows of no box, and what grew on one would be missing on
+	// Home until its next scan.
+	app.addHook("onReady", async () => disk.start());
+	app.addHook("onClose", async () => disk.stop());
 	if (boxActivity)
 		attentionSources.push((reader) => boxActivity.attention(reader));
 	// Without the feature nothing else would remove what was saved about a box that is removed.
@@ -4423,6 +4521,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		machines,
 		moves,
 		diskMoves,
+		firstStarts,
 		stackData,
 		uploads,
 		nas,
@@ -4544,19 +4643,115 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onReady", async () => assistant.start());
 		app.addHook("onClose", async () => assistant.stop());
 	}
-	for (const source of cutSources({
-		jobs,
+	const cut = {
 		boxes,
 		machines,
 		workers: [stacks, catalog, dockerServices?.images],
-		assistant: {
-			answering: () => (services.assistant?.activeChat() ?? null) !== null,
-		},
 		drop: drop.uploads,
 		disks: disk.parts.data,
 		hwcheck: hwcheckBlocks,
+	};
+	const assistantAnswers = () =>
+		(services.assistant?.activeChat() ?? null) !== null;
+	for (const source of cutSources({
+		...cut,
+		jobs,
+		assistant: { answering: assistantAnswers },
 	}))
 		restartGate.add(source);
+	// Settings > Power & services: the restart and the switch-off of this server and of the boxes, and their services.
+	const hostOps =
+		deps.services?.ops ??
+		createHostOps({
+			db: deps.db,
+			clock: deps.clock,
+			host: deps.host,
+			name: () => new LookStore(deps.db).local().name ?? hostname(),
+			boxes,
+			updating: (box) => boxes?.updater?.busy(box) ?? false,
+			expect: expectations,
+			jobs,
+			gate: restartGate,
+			// a check of the hardware is asked for per computer
+			// a machine that is worked on, too
+			work: workSources({
+				...cut,
+				hwcheck: undefined,
+				machines: undefined,
+				disks: { busy: diskWork },
+			}),
+			assistantAnswers,
+			aptBusy: () => updates?.apt.busy() ?? false,
+			neoUpdating: () => neoUpdate?.underWay() ?? false,
+			hwcheck: (box) => hwcheck?.isRunning(box) ?? false,
+			machines: machines && {
+				list: () => machines.list(),
+				power: (name, action) =>
+					machines.power(name, action, randomUUID(), { byRestart: true }),
+				originals: machines.originals,
+				busyWith: (box) => machines.busyWith(box === "local" ? undefined : box),
+			},
+			docker: config.features.includes("docker"),
+			encryption: async () => {
+				const preboot = deps.services?.preboot;
+				if (!preboot) return null;
+				try {
+					return await preboot.status();
+				} catch (error) {
+					// a plain host whose helper is busy says nothing either
+					if (preboot.enabled) throw error;
+					return null;
+				}
+			},
+			stateLocked: () =>
+				!deps.services?.preboot &&
+				deps.services?.statelock?.configured === true,
+			page: () => gateway?.panelOrigin() ?? null,
+			unlockProblem,
+			rebootNotes: async () =>
+				deps.services?.preboot
+					? rebootNotesFromStatus(deps.services.preboot).filter(
+							// said in full by the dialog itself
+							(note) => note !== REBOOT_NOTE,
+						)
+					: [],
+			kernelHold: () => updates?.apt.kernelHold() ?? null,
+			dataDisks: () => dataDisks?.seenNow().length ?? 0,
+			hidden: new Set<OpsServiceId>([
+				...(gateway ? [] : (["caddy"] as const)),
+				...(dns ? [] : (["dns-lan", "dns-ts"] as const)),
+				...(cloudflare ? [] : (["cloudflared"] as const)),
+				...(config.features.includes("app-login")
+					? []
+					: (["signin-public"] as const)),
+				...(memory ? [] : (["memory"] as const)),
+				...(machines ? [] : (["libvirt"] as const)),
+				...(config.features.includes("docker")
+					? []
+					: (["docker", "docker-firewall"] as const)),
+			]),
+			wanted: wantedHere({
+				dns,
+				cloudflare,
+				dockerHeld: () => dockerStore?.held() ?? null,
+			}),
+			restartTunnel: cloudflare ? () => cloudflare.restartTunnel() : null,
+			notify,
+			owners: () =>
+				deps.db
+					.select({ id: owner.id })
+					.from(owner)
+					.all()
+					.map((row) => row.id),
+			networkOf: (ip) => accessService.classify(ip, "main"),
+			onError: (what, error) => failed(what)(error),
+			// the mock host stays on whatever it is told: nobody waits ten minutes to read that
+			...(process.env.NEO_HOST === "mock" && { timing: { goneMs: 10_000 } }),
+		});
+	services.ops = hostOps;
+	attentionSources.push(() => hostOps.attention());
+	app.addHook("onReady", async () => hostOps.start());
+	app.addHook("onClose", async () => hostOps.stop());
 
 	app.addHook("onSend", async (request, reply) => {
 		const names = gateway?.names() ?? null;
@@ -4654,7 +4849,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		const path = request.url.split("?")[0] ?? "";
 		if (path.startsWith("/trpc/")) return;
 		if (restartGate.holding())
-			return reply.code(503).send({ error: HOLDING_TEXT });
+			return reply.code(503).send({ error: restartGate.reason() });
 		if (path !== FILES.UPLOAD_PATH) return;
 		const done = restartGate.track(
 			"A file is being uploaded. Wait until that is done.",
@@ -4826,7 +5021,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		return reply.code(500).send({ error: "Internal error" });
 	});
 
-	app.get("/healthz", async () => healthStatus(config.version));
+	// which neod answers: a page that waits for a restart sees by it that a new one is there
+	const instance = randomUUID();
+	app.get("/healthz", async () => ({
+		...healthStatus(config.version),
+		instance,
+	}));
 
 	await app.register(fastifyWebsocket, {
 		options: {

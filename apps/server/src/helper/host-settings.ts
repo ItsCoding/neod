@@ -8,10 +8,11 @@ import {
 	plainLine,
 	TIME_ZONE_PATTERN,
 } from "@neo/shared";
-import { APT_UNIT_FILES } from "./apt.js";
 import { didNotFinish } from "./child.js";
 import { FIXED, type RunChild, runChild } from "./limits.js";
+import { createOpGate, type OpGate } from "./op-gate.js";
 import type { Handlers, OpsModule } from "./ops.js";
+import { createRunGuard, type RunGuard } from "./run-guard.js";
 
 /**
  * `host.timezone.set`, `host.ntp.set` and `host.name.set` (Settings > Date, time & name). Fixed programs with fixed argvs,
@@ -26,8 +27,8 @@ import type { Handlers, OpsModule } from "./ops.js";
  * neod takes a new zone or name with a restart, which the server asks for on its own (`host.neod.restart`) once it has
  * looked again that nothing would be cut off; a timer asks systemd two seconds later, so that the answer gets out first.
  *
- * All three are refused while an update or a restore of neod or an apt run is under way, and when systemd does not say
- * whether one is.
+ * All are refused while an update or a restore of neod or an apt run is under way, and when systemd does not say whether one
+ * is. The restart is also refused during work on a disk and while this helper is in the middle of a change for neod.
  */
 
 const RUN_TIMEOUT_MS = 30_000;
@@ -38,62 +39,12 @@ const REFUSALS: Readonly<Record<number, string>> = {
 	5: `${CLOUD_INIT_TEXT} Nothing was changed.`,
 };
 
-/** The units a restart of neod, or a change under its feet, must not meet. */
-const BUSY_UNITS = [
-	"neo-update.service",
-	"neo-self-restore.service",
-	...Object.values(APT_UNIT_FILES),
-];
-
 /**
  * Refuses (CONFLICT) while an update, a restore or a package run is running on the host: what would restart neod or meet the
  * package locks must not start beside them.
  */
-export async function refuseWhileHostBusy(run: RunChild): Promise<void> {
-	const out = await run({
-		file: FIXED.systemctl,
-		args: [
-			"--no-pager",
-			"--no-ask-password",
-			"show",
-			"-p",
-			"Id",
-			"-p",
-			"LoadState",
-			"-p",
-			"ActiveState",
-			"-p",
-			"SubState",
-			"--",
-			...BUSY_UNITS,
-		],
-		timeoutMs: RUN_TIMEOUT_MS,
-		maxOutputBytes: 64 * 1024,
-		stderrBytes: 2048,
-		label: "systemctl",
-	});
-	if (out.code !== 0)
-		throw new NeoError("UNAVAILABLE", "systemd did not answer");
-	for (const block of out.stdout.split(/\n\s*\n/)) {
-		const fields = new Map<string, string>();
-		for (const line of block.split("\n")) {
-			const at = line.indexOf("=");
-			if (at > 0) fields.set(line.slice(0, at), line.slice(at + 1));
-		}
-		if (fields.get("LoadState") !== "loaded") continue;
-		const active = fields.get("ActiveState");
-		if (
-			active === "activating" ||
-			active === "deactivating" ||
-			active === "reloading" ||
-			(active === "active" && fields.get("SubState") === "running")
-		)
-			throw new NeoError(
-				"CONFLICT",
-				"An update or a restore is running on the host; wait until it is done",
-			);
-	}
-}
+export const refuseWhileHostBusy = (run: RunChild): Promise<void> =>
+	createRunGuard({ run }).refuse("host");
 
 export interface HostSettingsDeps {
 	run?: RunChild;
@@ -101,12 +52,16 @@ export interface HostSettingsDeps {
 	newId?: () => string;
 	/** Whether the rename script is there (stage 67 installs it). */
 	isFile?: (path: string) => Promise<boolean>;
+	guard?: RunGuard;
+	gate?: OpGate;
 }
 
 export function createHostSettingsModule(
 	deps: HostSettingsDeps = {},
 ): OpsModule {
 	const run = deps.run ?? runChild;
+	const guard = deps.guard ?? createRunGuard({ run });
+	const gate = deps.gate ?? createOpGate();
 	const newId = deps.newId ?? (() => randomBytes(3).toString("hex"));
 	const isFile =
 		deps.isFile ??
@@ -146,8 +101,11 @@ export function createHostSettingsModule(
 		return new NeoError("UNAVAILABLE", why ? `${what}: ${why}` : what);
 	};
 
-	async function restartNeod(): Promise<{ ok: true }> {
-		await refuseWhileHostBusy(run);
+	async function restartNeod(
+		coming: (ms: number) => void,
+	): Promise<{ ok: true }> {
+		await guard.refuse("all");
+		coming(4000);
 		let out: Awaited<ReturnType<typeof exec>>;
 		try {
 			out = await exec(
@@ -173,17 +131,20 @@ export function createHostSettingsModule(
 				error.message === didNotFinish("systemd-run")
 			)
 				return { ok: true };
+			coming(0);
 			throw error;
 		}
-		if (out.code !== 0)
+		if (out.code !== 0) {
+			coming(0);
 			throw failed("systemd did not take the restart of neod", out.stderr);
+		}
 		return { ok: true };
 	}
 
 	async function setZone(zone: string): Promise<{ ok: true }> {
 		if (!TIME_ZONE_PATTERN.test(zone) || zone.length > 64)
 			throw new NeoError("INVALID", "This is not a time zone name");
-		await refuseWhileHostBusy(run);
+		await guard.refuse("host");
 		const list = await timedatectl(["list-timezones"]);
 		if (list.code !== 0)
 			throw failed("The host did not list its time zones", list.stderr);
@@ -201,7 +162,7 @@ export function createHostSettingsModule(
 	async function setName(name: string): Promise<{ ok: true }> {
 		if (hostNameProblem(name) !== null)
 			throw new NeoError("INVALID", "This is not a host name");
-		await refuseWhileHostBusy(run);
+		await guard.refuse("host");
 		if (!(await isFile(FIXED.setName)))
 			throw new NeoError(
 				"UNAVAILABLE",
@@ -253,7 +214,10 @@ export function createHostSettingsModule(
 			"host.timezone.set": (args) => exclusive(() => setZone(args.zone)),
 			"host.ntp.set": (args) => exclusive(() => setNtp(args.enabled)),
 			"host.name.set": (args) => exclusive(() => setName(args.name)),
-			"host.neod.restart": () => exclusive(() => restartNeod()),
+			"host.neod.restart": () =>
+				gate.alone("neod is about to restart", (coming) =>
+					exclusive(() => restartNeod(coming)),
+				),
 		} satisfies Partial<Handlers>,
 	};
 }

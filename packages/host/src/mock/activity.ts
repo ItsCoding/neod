@@ -7,6 +7,7 @@ import type {
 	ScopeSnapshot,
 	VmDriver,
 } from "../ports.js";
+import { SECOND_BOX_MOUNTS } from "./disk.js";
 import type { ProcessScenario } from "./process-scenario.js";
 
 // A synthetic cgroup tree for the mock host: one scope per running container and machine of the mock drivers, plus a few units.
@@ -78,6 +79,8 @@ export interface MockActivityOptions {
 	clock?: () => number;
 	/** The script behind the NFS tables and the sockets, the same one the mock helper answers from; without it there is neither. */
 	processes?: Pick<ProcessScenario, "tables" | "tcp">;
+	/** The file systems of the mock's second box instead of this server's. */
+	secondBox?: boolean;
 }
 
 /** When the mock host started, for the counters of disk use: twelve days before `START`, as its uptime says. */
@@ -212,21 +215,30 @@ export function createMockActivity(
 				swap: { totalBytes: 4 * GIB, usedBytes: 0.2 * GIB },
 				pressure: { cpu: 1.5, memory: 0.1, io: 2.2 },
 				uptimeSeconds: 86_400 * 12 + seconds,
-				mounts: [
-					{
-						mount: "/",
-						fstype: "ext4",
-						totalBytes: 931 * 1e9,
-						// grows 1 GB a day, so the forecast has something to say
-						usedBytes: Math.round(412e9 + (seconds / 86_400) * 1e9),
-					},
-					{
-						mount: "/var/lib/libvirt",
-						fstype: "xfs",
-						totalBytes: 1.8e12,
-						usedBytes: 6e11,
-					},
-				],
+				mounts: options.secondBox
+					? SECOND_BOX_MOUNTS.map(
+							({ mount, fstype, totalBytes, usedBytes }) => ({
+								mount,
+								fstype,
+								totalBytes,
+								usedBytes,
+							}),
+						)
+					: [
+							{
+								mount: "/",
+								fstype: "ext4",
+								totalBytes: 931 * 1e9,
+								// grows 1 GB a day, so the forecast has something to say
+								usedBytes: Math.round(412e9 + (seconds / 86_400) * 1e9),
+							},
+							{
+								mount: "/var/lib/libvirt",
+								fstype: "xfs",
+								totalBytes: 1.8e12,
+								usedBytes: 6e11,
+							},
+						],
 				sensors: [
 					{
 						chip: "coretemp",

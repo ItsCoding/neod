@@ -21,6 +21,7 @@ import {
 } from "../db/schema.js";
 import { DockerStoreNotes } from "../disk/docker-store/notes.js";
 import { listDrives } from "../disk/drives.js";
+import { readDropSettings, writeDropSettings } from "../settings/drop.js";
 import { type CliIo, runNeo } from "./neo.js";
 
 // `neo disks list|repair|forget`: the data disks from the server's own shell.
@@ -184,6 +185,24 @@ describe("neo disks", () => {
 		expect(f.db.select().from(dataDisk).all()).toEqual([]);
 		expect(f.actions()).toEqual([["disk.data.forget", "disk1"]]);
 		expect((await f.mock.call("datadisk.status", {})).slots).toEqual([]);
+	});
+
+	test("a disk that is not connected is taken off with Drop's items on it", async () => {
+		const f = await fixture();
+		await f.setUp("disk1", "Archive");
+		writeDropSettings(
+			f.db,
+			{
+				...readDropSettings(f.db),
+				target: { kind: "disk", disk: "disk1", diskId: "a".repeat(32) },
+			},
+			1,
+		);
+		await f.mock.call("datadisk.stop", { slot: "disk1" });
+		expect(await f.run("disks", "forget", "disk1")).toBe(1);
+		expect(f.err.join()).toMatch(/holds data of Drop.* disk1 --yes/);
+		expect(await f.run("disks", "forget", "disk1", "--yes")).toBe(0);
+		expect(f.db.select().from(dataDisk).all()).toEqual([]);
 	});
 
 	describe("with a machine that has a disk there", () => {

@@ -109,6 +109,7 @@ describe("NOTIFICATION_GROUPS", () => {
 			"claude.finished",
 			"claude.failed",
 		]);
+		expect(NOTIFICATION_GROUPS.system).toEqual(["service.down"]);
 		expect(Object.values(NOTIFICATION_GROUPS).flat().sort()).toEqual(
 			[...NotificationEvent.options].sort(),
 		);

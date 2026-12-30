@@ -4,6 +4,7 @@ import {
 	DataDiskEraseResult,
 	DataDiskId,
 	DataDiskName,
+	DataDiskPeekResult,
 	DataDiskStatus,
 	DataFsUuid,
 	DataSlot,
@@ -136,6 +137,26 @@ export function createDiskAttachJob(
 						onProgress,
 					}),
 				);
+			/** Refuses to write over the marker of another disk that something of neod still names; the next try finds it by that. */
+			const requireNotAnother = async (p: DiskAttachParams) => {
+				const { uuid, marker } = DataDiskPeekResult.parse(
+					await deps.helper.call("datadisk.peek", {
+						driveId: p.driveId,
+						expect: p.expect,
+						partition: p.partition,
+					}),
+				);
+				if (
+					marker &&
+					marker.fsUuid === uuid &&
+					marker.diskId !== p.diskId &&
+					deps.store.placesOf(marker.diskId).length > 0
+				)
+					throw new NeoError(
+						"CONFLICT",
+						"This is another disk that neod knows. Nothing on it was changed. Set it up once more.",
+					);
+			};
 			ctx.step(0, "running");
 			ctx.progress(null, CHECK);
 			let erased = false;
@@ -155,8 +176,11 @@ export function createDiskAttachJob(
 						await deps.helper.call("datadisk.status", {}),
 					);
 					const unit = slots.find((s) => s.slot === p.slot);
-					if (unit && unit.uuid === p.earlier.fsUuid)
+					if (unit && unit.uuid === p.earlier.fsUuid) {
 						await deps.helper.call("datadisk.detach", { slot: p.slot });
+						// It held the disk, so nobody has looked at its marker yet (`DataDisks.attach`).
+						if (p.mode === "keep") await requireNotAnother(p);
+					}
 				}
 				if (p.mode === "erase") {
 					const made = await call(

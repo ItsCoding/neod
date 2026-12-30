@@ -1,4 +1,4 @@
-import type { JobView } from "@neo/shared";
+import type { BoxId, JobView } from "@neo/shared";
 import {
 	keepPreviousData,
 	useMutation,
@@ -10,52 +10,61 @@ import { trpcClient } from "@/lib/trpc";
 import { useWatchJob } from "@/lib/use-watch-job";
 import { useInFrontInterval, useRefetchOnFront } from "@/lib/visible-interval";
 
-export const FILESYSTEMS_KEY = ["disk", "filesystems"] as const;
+// Every key about a root holds the computer: `/` is a root of each, and two of them must not share an answer.
+const filesystemsKey = (box: BoxId) => ["disk", "filesystems", box] as const;
 export const DISK_KEY = ["disk"] as const;
-export const STATUS_KEY = ["disk", "scan", "status"] as const;
+const statusKey = (box: BoxId) => ["disk", "scan", "status", box] as const;
+
+/** This server is not named to the server: it is what is meant without a name. */
+const of = (box: BoxId): { box?: BoxId } => (box === "local" ? {} : { box });
 
 /** The file systems are looked at again every half minute; a running scan is watched closer. */
 const FILESYSTEMS_MS = 30_000;
 const RUNNING_MS = 3_000;
 const IDLE_MS = 20_000;
 
-export function useFilesystems() {
+export function useFilesystems(box: BoxId = "local") {
+	const key = filesystemsKey(box);
 	return useQuery({
-		queryKey: FILESYSTEMS_KEY,
-		queryFn: () => trpcClient.disk.filesystems.query(),
-		refetchInterval: useInFrontInterval(FILESYSTEMS_MS, FILESYSTEMS_KEY),
+		queryKey: key,
+		queryFn: () => trpcClient.disk.filesystems.query(of(box)),
+		refetchInterval: useInFrontInterval(FILESYSTEMS_MS, key),
 	});
 }
 
-/** The running scan (or null) and the last run of every root; faster while a scan runs. */
-export function useScanStatus() {
-	const front = useRefetchOnFront(STATUS_KEY);
+/** The running scan of a computer (or null) and the last run of every root; faster while a scan runs. */
+export function useScanStatus(box: BoxId) {
+	const key = statusKey(box);
+	const front = useRefetchOnFront(key);
 	return useQuery({
-		queryKey: STATUS_KEY,
-		queryFn: () => trpcClient.disk.scan.status.query(),
+		queryKey: key,
+		queryFn: () => trpcClient.disk.scan.status.query(of(box)),
 		refetchInterval: (query) =>
 			front ? (query.state.data?.running ? RUNNING_MS : IDLE_MS) : false,
 	});
 }
 
-export function useLatestScan(root: string | undefined) {
+export function useLatestScan(box: BoxId, root: string | undefined) {
+	const key = ["disk", "latest", box, root];
 	return useQuery({
-		queryKey: ["disk", "latest", root],
-		queryFn: () => trpcClient.disk.latest.query({ root: root as string }),
+		queryKey: key,
+		queryFn: () =>
+			trpcClient.disk.latest.query({ ...of(box), root: root as string }),
 		enabled: root !== undefined,
-		refetchInterval: useInFrontInterval(IDLE_MS, ["disk", "latest", root]),
+		refetchInterval: useInFrontInterval(IDLE_MS, key),
 	});
 }
 
-export function useScanHistory(root: string | undefined) {
+export function useScanHistory(box: BoxId, root: string | undefined) {
 	return useQuery({
-		queryKey: ["disk", "history", root],
-		queryFn: () => trpcClient.disk.history.query({ root: root as string }),
+		queryKey: ["disk", "history", box, root],
+		queryFn: () =>
+			trpcClient.disk.history.query({ ...of(box), root: root as string }),
 		enabled: root !== undefined,
 	});
 }
 
-/** One folder of a scan with `depth` levels below it. A scan never changes, so the answer is kept. */
+/** One folder of a scan with `depth` levels below it. A scan is of one computer and never changes, so the answer is kept. */
 export function useDiskNode(
 	scanId: number | undefined,
 	path: string | undefined,
@@ -78,15 +87,17 @@ export function useDiskNode(
 
 /** What changed under `path` between two scans of a root. */
 export function useCompare(
+	box: BoxId,
 	root: string | undefined,
 	fromScanId: number | undefined,
 	toScanId: number | undefined,
 	path: string | undefined,
 ) {
 	return useQuery({
-		queryKey: ["disk", "compare", root, fromScanId, toScanId, path],
+		queryKey: ["disk", "compare", box, root, fromScanId, toScanId, path],
 		queryFn: () =>
 			trpcClient.disk.compare.query({
+				...of(box),
 				root: root as string,
 				fromScanId: fromScanId as number,
 				toScanId: toScanId as number,
@@ -104,30 +115,33 @@ export function useCompare(
 }
 
 /** Who uses each of these folders, computed by the server now. */
-export function useOwners(paths: readonly string[]) {
+export function useOwners(box: BoxId, paths: readonly string[]) {
 	const key = [...paths].sort();
 	return useQuery({
 		placeholderData: keepPreviousData,
-		queryKey: ["disk", "owners", key],
-		queryFn: () => trpcClient.disk.owners.query({ paths: key }),
+		queryKey: ["disk", "owners", box, key],
+		queryFn: () => trpcClient.disk.owners.query({ ...of(box), paths: key }),
 		enabled: key.length > 0,
 		staleTime: 60_000,
 	});
 }
 
-/** Starts a scan of every local file system, or of one root, and refreshes the status; Stop ends the running one. */
-export function useScanActions() {
+/** Starts a scan of every local file system of a computer, or of one root, and refreshes the status; Stop ends the running one. */
+export function useScanActions(box: BoxId) {
 	const queryClient = useQueryClient();
 	const refresh = () => {
 		void queryClient.invalidateQueries({ queryKey: ["disk"] });
 	};
 	const start = useMutation({
 		mutationFn: (root?: string) =>
-			trpcClient.disk.scan.start.mutate(root === undefined ? {} : { root }),
+			trpcClient.disk.scan.start.mutate({
+				...of(box),
+				...(root === undefined ? {} : { root }),
+			}),
 		onSettled: refresh,
 	});
 	const stop = useMutation({
-		mutationFn: () => trpcClient.disk.scan.stop.mutate(),
+		mutationFn: () => trpcClient.disk.scan.stop.mutate(of(box)),
 		onSettled: refresh,
 	});
 	return { start, stop };

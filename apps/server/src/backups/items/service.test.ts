@@ -385,8 +385,17 @@ describe("machines as items", () => {
 		// a new machine
 		const { jobId } = await items.restore({
 			...req,
-			where: { vm: "new", name: "restored-win", start: false },
+			where: {
+				vm: "new",
+				name: "restored-win",
+				start: false,
+				ownIdentity: true,
+			},
 		});
+		// what the page says of the first machine reaches the job
+		expect(
+			rig.jobs.activeParams("vm.restore").map((j) => j.params),
+		).toContainEqual(expect.objectContaining({ ownIdentity: true }));
 		await finished(rig.jobs, jobId);
 		expect(rig.jobs.get(jobId)?.state).toBe("succeeded");
 	});

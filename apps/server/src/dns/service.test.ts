@@ -141,6 +141,26 @@ describe("Dns service", () => {
 		});
 	});
 
+	test("whether an instance should run: never set up, on, switched off, and on without its file", async () => {
+		const dns = make();
+		expect([dns.wanted("lan"), dns.wanted("tailscale")]).toEqual([
+			false,
+			false,
+		]);
+		await dns.setEnabled("tailscale", true);
+		expect(dns.wanted("tailscale")).toBe(true);
+		expect(dns.wanted("lan")).toBe(false);
+		rmSync(join(dir, "ts.conf"));
+		expect(dns.wanted("tailscale")).toBeNull();
+		await dns.setEnabled("tailscale", false);
+		expect(dns.wanted("tailscale")).toBe(false);
+		// the public wildcard stands in for the home network's instance
+		await dns.setEnabled("lan", true);
+		expect(dns.wanted("lan")).toBe(true);
+		await dns.setPublicWildcard(true);
+		expect(dns.wanted("lan")).toBe(false);
+	});
+
 	test("enable without a Tailscale address is CONFLICT and writes nothing", async () => {
 		tsIp = null;
 		await expect(make().setEnabled("tailscale", true)).rejects.toSatisfy(

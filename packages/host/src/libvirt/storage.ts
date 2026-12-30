@@ -1,3 +1,5 @@
+import { realpath } from "node:fs/promises";
+import { join } from "node:path";
 import { PassThrough, Readable, Transform, type Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
@@ -19,6 +21,7 @@ import { keptOnLayer, onBackupLayer } from "./backup-layer.js";
 import { type Domains, domainRef } from "./domains.js";
 import { virshError } from "./errors.js";
 import { parseDomainXml, poolDir, poolOf as poolOfPath } from "./parse.js";
+import { copyOut, type ImagePlaces, imageFiles } from "./plain-image.js";
 import { VIRSH_URI, type Virsh } from "./virsh.js";
 import { escapeXml } from "./xml/escape.js";
 
@@ -46,6 +49,20 @@ type StorageMethods = Pick<
 	| "writeVolume"
 	| "deleteMachine"
 >;
+
+export interface ImageLook {
+	/**
+	 * Refuses (INVALID) an image that is a link or lies below one, before libvirt or QEMU opens it as root or for a machine. Answers which
+	 * file it is, or null for one that is not there or cannot be looked at in the library, whose folder only root can write to: libvirt says
+	 * what is wrong with that.
+	 */
+	lookAtImage(image: {
+		pool: PoolName;
+		volume: string;
+	}): Promise<string | null>;
+	/** The same look, which also throws whatever kept it from telling. */
+	seeImage(image: { pool: PoolName; volume: string }): Promise<string | null>;
+}
 
 function invalid(message: string): never {
 	throw new NeoError("INVALID", message);
@@ -162,7 +179,47 @@ export function createStorage(
 	virsh: Virsh,
 	domains: Domains,
 	spawn: SpawnStream = spawnStream,
-): StorageMethods {
+	{ files = imageFiles, libraryDir = poolDir("neo-iso") }: ImagePlaces = {},
+): StorageMethods & ImageLook {
+	/** The folder of a pool of images, or null for a pool of machine disks (libvirt and neod write those, nobody else). */
+	async function imageFolder(pool: PoolName): Promise<string | null> {
+		if (pool === "neo-iso") {
+			// Only root can make the library's folder, or one above it, a link (to a larger disk, say): that is where the library is then.
+			return realpath(libraryDir).catch(() => libraryDir);
+		}
+		if (!isNasPool(pool)) return null;
+		const dump = xml.parse(
+			await virsh.run(["pool-dumpxml", "--pool", pool]),
+		) as { pool?: { target?: { path?: string } } };
+		const path = dump.pool?.target?.path;
+		if (!path) throw new NeoError("INTERNAL", `The pool ${pool} has no folder`);
+		return path;
+	}
+
+	const nasFolder = async (pool: PoolName): Promise<string> =>
+		(await imageFolder(pool)) as string;
+
+	async function seeImage(
+		pool: PoolName,
+		name: string,
+	): Promise<string | null> {
+		const dir = await imageFolder(pool);
+		return dir === null ? null : files.look(dir, name);
+	}
+
+	async function lookAt(pool: PoolName, name: string): Promise<string | null> {
+		const dir = await imageFolder(pool);
+		if (dir === null) return null;
+		try {
+			return await files.look(dir, name);
+		} catch (error) {
+			if (error instanceof NeoError && error.code !== "INVALID") {
+				if (error.code === "NOT_FOUND" || !isNasPool(pool)) return null;
+			}
+			throw error;
+		}
+	}
+
 	async function volumeNames(
 		pool: PoolName,
 		refresh = true,
@@ -418,7 +475,7 @@ export function createStorage(
 		return { vms, iso };
 	}
 
-	const self: StorageMethods = {
+	const self: StorageMethods & ImageLook = {
 		async pools(opts) {
 			const rows = (await virsh.run(["pool-list", "--all"]))
 				.split("\n")
@@ -460,6 +517,9 @@ export function createStorage(
 			}
 			return infos;
 		},
+
+		lookAtImage: ({ pool, volume }) => lookAt(poolOf(pool), volumeOf(volume)),
+		seeImage: ({ pool, volume }) => seeImage(poolOf(pool), volumeOf(volume)),
 
 		async setNasPools(dirs) {
 			// Everything is checked before anything changes.
@@ -564,7 +624,18 @@ export function createStorage(
 				p,
 				!isNasPool(p) || opts?.refresh === true,
 			);
+			const dir = names.length > 0 ? await imageFolder(p) : null;
 			const found = await mapLimited(names, LIST_CONCURRENCY, async (name) => {
+				// A link stays in the list, so its owner learns why it is not used; what it points to is not opened.
+				if (dir !== null && (await files.isLink(dir, name)))
+					return {
+						name,
+						path: join(dir, name),
+						format: "raw",
+						capacityBytes: 0,
+						allocationBytes: 0,
+						mtime: null,
+					};
 				try {
 					return parseVolumeXml(
 						await virsh.run(["vol-dumpxml", "--pool", p, "--vol", name]),
@@ -635,6 +706,7 @@ export function createStorage(
 			const p = poolOf(pool);
 			const source = volumeOf(from);
 			const target = volumeOf(to);
+			await lookAt(p, source);
 			if ((await routeOf(p, source, format)).route === "bytes")
 				return await copyBytes(p, source, p, target);
 			await virsh.run(
@@ -650,6 +722,7 @@ export function createStorage(
 			const dstVolume = volumeOf(to.volume);
 			if (to.format !== "qcow2" && to.format !== "raw")
 				invalid("Unknown disk format");
+			await lookAt(src, srcVolume);
 			if ((await routeOf(src, srcVolume, from.format)).route === "bytes") {
 				if (to.format !== "raw")
 					invalid(
@@ -697,6 +770,16 @@ export function createStorage(
 			const p = poolOf(pool);
 			const volume = volumeOf(name);
 			const path = hostFile(file);
+			if (isNasPool(p)) {
+				const { handle } = await files.open(await nasFolder(p), volume);
+				try {
+					await copyOut(handle, path);
+				} finally {
+					await handle.close();
+				}
+				return;
+			}
+			await lookAt(p, volume);
 			await virsh.run(
 				[
 					"vol-download",
@@ -716,6 +799,21 @@ export function createStorage(
 			const p = poolOf(pool);
 			const volume = volumeOf(name);
 			opts?.signal?.throwIfAborted();
+			if (isNasPool(p)) {
+				const { handle, bytes } = await files.open(await nasFolder(p), volume);
+				// exactly as many bytes as said, also when the file grows meanwhile
+				const stream =
+					bytes === 0
+						? Readable.from([])
+						: handle.createReadStream({
+								start: 0,
+								end: bytes - 1,
+								signal: opts?.signal,
+							});
+				if (bytes === 0) await handle.close();
+				return { bytes, stream };
+			}
+			await lookAt(p, volume);
 			const bytes = await volumeFileBytes(p, volume);
 			opts?.signal?.throwIfAborted();
 			// `/dev/stdout` of a child is a socket for Node, and virsh cannot open that: a real pipe (`cat`) stands between them. virsh also

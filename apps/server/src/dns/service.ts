@@ -53,6 +53,8 @@ const FILE: Record<DnsMode, string> = { tailscale: "ts.conf", lan: "lan.conf" };
 const MODES: DnsMode[] = ["tailscale", "lan"];
 
 export interface DnsService {
+	/** Whether the instance should run now; null when it is switched on and could not be set up, which its page explains. */
+	wanted(mode: DnsMode): boolean | null;
 	status(): Promise<DnsStatus>;
 	setEnabled(mode: DnsMode, enabled: boolean): Promise<DnsStatus>;
 	verify(mode: DnsMode): Promise<VerifyResult>;
@@ -196,6 +198,11 @@ export class Dns implements DnsService {
 		return mode === "tailscale"
 			? settings.tailscale.enabled
 			: settings.lan.enabled && !settings.lan.publicWildcard;
+	}
+
+	wanted(mode: DnsMode): boolean | null {
+		if (!this.shouldRun(mode, this.settings())) return false;
+		return this.current(mode) === null ? null : true;
 	}
 
 	/** Switches an instance off: the file goes (so the unit does not come back at boot) and the unit stops. */

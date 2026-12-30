@@ -1,5 +1,6 @@
 import { type BoxId, DiskUseRange, diskUseHref } from "@neo/shared";
 import { useRouter } from "@tanstack/react-router";
+import { BoxSwitch } from "@/components/BoxSwitch";
 import { Banner } from "@/components/ui/banner";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { PageHeader } from "@/components/ui/page-header";
@@ -8,10 +9,10 @@ import { useScreen } from "@/features/native/ScreenChrome";
 import { useFeatures } from "@/lib/features";
 import { AwayNotice } from "./AwayNotice";
 import { activityNav } from "./app-nav";
-import { BoxSwitch } from "./BoxSwitch";
 import { useAddressBox, useBoxInAddress } from "./box-address";
 import { chooseBox, useHoldBoxChoice } from "./box-choice";
 import { activityHref, BoxContext } from "./box-context";
+import { choicesOf } from "./box-state";
 import { useActivityChrome } from "./chrome";
 import { type ActivityAddress, resolveActivityTab, savedHistory } from "./tabs";
 import { useActivityLive } from "./useActivity";
@@ -93,7 +94,11 @@ export function ActivityPage({
 				<RootTabs nav={activityNav} current={current.id} />
 			) : null}
 			{shown.boxes.length > 0 ? (
-				<BoxSwitch boxes={shown.boxes} box={shown.box} onChoose={choose} />
+				<BoxSwitch
+					boxes={choicesOf(shown.boxes)}
+					box={shown.box}
+					onChoose={choose}
+				/>
 			) : null}
 			<div role="tabpanel" aria-label={current.label}>
 				{shown.pending ? (

@@ -19,6 +19,7 @@ export class RestartGate {
 	/** The number of the hold in force, 0 when none is. */
 	private held = 0;
 	private holds = 0;
+	private why = HOLDING_TEXT;
 	private timer: ReturnType<typeof setTimeout> | undefined;
 
 	add(source: RestartSource): void {
@@ -32,8 +33,15 @@ export class RestartGate {
 		return () => void this.tracked.delete(key);
 	}
 
-	running(sees: Sees = () => true): string | null {
+	/** One piece of what `track` counts, or null. */
+	work(): string | null {
 		for (const what of this.tracked.values()) return what;
+		return null;
+	}
+
+	running(sees: Sees = () => true): string | null {
+		const work = this.work();
+		if (work) return work;
 		for (const source of this.sources) {
 			const what = source(sees);
 			if (what) return what;
@@ -45,9 +53,15 @@ export class RestartGate {
 		return this.held !== 0;
 	}
 
+	/** What a call is told that would start something now. */
+	reason(): string {
+		return this.why;
+	}
+
 	/** Holds new work back until the answer is called. One change at a time. */
-	hold(): () => void {
-		if (this.holding()) throw new NeoError("CONFLICT", HOLDING_TEXT);
+	hold(why: string = HOLDING_TEXT): () => void {
+		if (this.holding()) throw new NeoError("CONFLICT", this.why);
+		this.why = why;
 		this.holds += 1;
 		const mine = this.holds;
 		this.held = mine;
@@ -73,7 +87,7 @@ export function holdJobs(
 	gate: RestartGate,
 	jobs: { addStartGuard(guard: () => string | null): () => void },
 ): void {
-	jobs.addStartGuard(() => (gate.holding() ? `busy: ${HOLDING_TEXT}` : null));
+	jobs.addStartGuard(() => (gate.holding() ? `busy: ${gate.reason()}` : null));
 }
 
 /** Something that knows whether it is working on a thing: a queue of machines, stacks or images. */
@@ -108,6 +122,22 @@ export function cutSources(deps: CutDeps): RestartSource[] {
 				: "";
 			return `A job would be cut off${what}. Wait until it is done, or cancel it where you started it.`;
 		},
+		...workSources(deps),
+		() =>
+			deps.assistant?.answering()
+				? "The Assistant is answering. Wait for the answer, or stop it, first."
+				: null,
+	];
+}
+
+export const machineWorkText = (machine: string, sees: Sees): string =>
+	`A machine is being worked on${sees("machines") ? ` (${machine})` : ""}. Wait until that is done.`;
+
+/** Of these, what neither is a job nor may be cut by a restart of the whole server. */
+export function workSources(
+	deps: Omit<CutDeps, "jobs" | "assistant">,
+): RestartSource[] {
+	return [
 		() => {
 			const box = deps.boxes?.underWay();
 			if (box === "setup")
@@ -118,17 +148,11 @@ export function cutSources(deps: CutDeps): RestartSource[] {
 		},
 		(sees) => {
 			const machine = deps.machines?.busyWith();
-			if (!machine) return null;
-			const which = sees("machines") ? ` (${machine})` : "";
-			return `A machine is being worked on${which}. Wait until that is done.`;
+			return machine ? machineWorkText(machine, sees) : null;
 		},
 		() =>
 			deps.workers?.some((worker) => worker?.busyWith())
 				? "A stack or an image is being worked on. Wait until that is done."
-				: null,
-		() =>
-			deps.assistant?.answering()
-				? "The Assistant is answering. Wait for the answer, or stop it, first."
 				: null,
 		() =>
 			deps.drop?.underWay()

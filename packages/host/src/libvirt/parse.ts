@@ -66,6 +66,13 @@ export interface ParsedNic {
 	bootOrder: number | null;
 }
 
+/**
+ * What a definition says about memory the guest frees (`freePageReporting` of the memory balloon). `unset`: nothing, so QEMU keeps it.
+ * `none`: there is no virtio balloon. `fixed`: the memory cannot go back whatever the balloon says, because it is locked, made of huge
+ * pages or shared with a device of the host.
+ */
+export type FreedMemoryState = "on" | "off" | "unset" | "none" | "fixed";
+
 export interface ParsedDomain {
 	uuid: string;
 	name: string;
@@ -92,6 +99,7 @@ export interface ParsedDomain {
 	/** Folders of the host the machine sees (`<filesystem type='mount'>`, virtiofs or 9p): the host path and the guest's name. */
 	filesystems: { source: string; target: string; readonly: boolean }[];
 	nics: ParsedNic[];
+	freedMemory: FreedMemoryState;
 	/** The `keymap` of the VNC `<graphics>` when neo knows it; null when it is absent or not one of the `Keymap` list. */
 	keymap: Keymap | null;
 	/** The raw `keymap` attribute: null when there is none (QEMU then uses en-us), set when `keymap` is null means "unrecognised". */
@@ -230,6 +238,26 @@ function parseNetworkSource(nic: Node): NetworkSource {
 		return { kind: "other", description: `libvirt network ${network ?? "?"}` };
 	}
 	return { kind: "other", description: `${type || "unknown"} interface` };
+}
+
+/** The kinds of adapter that hand the guest a device of the host. */
+const HOST_ADAPTERS = ["hostdev", "vdpa"];
+
+function freedMemoryOf(root: Node, devices: Node): FreedMemoryState {
+	const backing = asNode(root.memoryBacking);
+	if (
+		has(backing, "locked") ||
+		has(backing, "hugepages") ||
+		has(devices, "hostdev") ||
+		asArray(devices.interface).some((nic) =>
+			HOST_ADAPTERS.includes(attr(nic, "type") ?? ""),
+		)
+	)
+		return "fixed";
+	const balloon = devices.memballoon;
+	if (!attr(balloon, "model")?.startsWith("virtio")) return "none";
+	const said = attr(balloon, "freePageReporting");
+	return said === null ? "unset" : said === "on" ? "on" : "off";
 }
 
 function firmwareOf(os: Node): {
@@ -405,6 +433,7 @@ export function parseDomainXml(xml: string): ParsedDomain {
 				: [];
 		}),
 		nics,
+		freedMemory: freedMemoryOf(root, devices),
 		keymap: keymap.success ? keymap.data : null,
 		keymapAttr: attr(graphics, "keymap") ?? null,
 		video: attr(asNode(asNode(devices.video).model), "type") ?? "",

@@ -27,6 +27,7 @@ import type {
 	Machine,
 	MachineDetail,
 	NasPoolName,
+	OpsFacts,
 	PoolName,
 	PowerAction,
 	Preset,
@@ -48,6 +49,8 @@ import type {
 	WallState,
 } from "./docker/wall.js";
 import type { LanDriver } from "./lan.js";
+import type { DiscLookHooks } from "./libvirt/disc-look.js";
+import type { ImagePlaces } from "./libvirt/plain-image.js";
 import type { PasteStored, PasteStoreOptions } from "./paste.js";
 import type { NeoUnit } from "./real/units.js";
 import type {
@@ -680,6 +683,8 @@ export interface RealVmOptions {
 	connectConsole?: (socketPath: string) => Duplex;
 	/** Milliseconds between two input messages sent to a screen (default 5). */
 	inputDelayMs?: number;
+	/** Where the images of the drives are looked at, and by what (tests). */
+	images?: ImagePlaces;
 }
 
 export interface VmCapabilities {
@@ -923,6 +928,10 @@ export interface BoxLayerKeeper {
 	}>;
 }
 
+export type FreedMemoryResult =
+	| { outcome: "added" | "unchanged"; reason: null }
+	| { outcome: "left"; reason: string };
+
 export interface VmDriver {
 	/** Only the driver of another box (see `BoxLayerKeeper`). */
 	layers?: BoxLayerKeeper;
@@ -930,6 +939,11 @@ export interface VmDriver {
 	list(): Promise<Machine[]>;
 	get(name: string): Promise<MachineDetail | null>;
 	power(name: string, action: PowerAction): Promise<void>;
+	/**
+	 * What the look at the discs of a machine that starts asks and tells (this server only). A start is refused for a disc that is a link,
+	 * never for one that cannot be looked at: that goes to `log`.
+	 */
+	onDiscLook?(hooks: DiscLookHooks): void;
 	watch(listener: (e: VmEvent) => void): () => void;
 	define(spec: DomainSpec): Promise<void>;
 	/** A machine that runs is forced off first; with `onlyOff` it is refused instead (CONFLICT) and nothing is changed. */
@@ -954,6 +968,13 @@ export interface VmDriver {
 	 * machine stays stopped. A BIOS machine is left alone.
 	 */
 	materializeNvram(name: string): Promise<void>;
+	/**
+	 * Writes `freePageReporting='on'` into the saved definition of a machine that says nothing about it, so that memory its guest frees
+	 * goes back to the host after its next full stop and start. Nothing is restarted, and the running machine is not changed. A
+	 * definition neod cannot safely change is `left` with the reason (see `libvirt/freed-memory.ts`). CONFLICT while a backup or an
+	 * update has the machine on a working layer.
+	 */
+	returnFreedMemory(name: string): Promise<FreedMemoryResult>;
 	setTitle(name: string, title: string | null): Promise<void>;
 	/** `refresh` re-reads the directory first (`pool-refresh`): the cached numbers lag behind finished work. */
 	pools(opts?: { refresh?: boolean }): Promise<PoolInfo[]>;
@@ -1553,6 +1574,8 @@ export interface ComposeRunner {
 			 * running or not, and one that is too many goes. It waits for nothing.
 			 */
 			createOnly?: boolean;
+			/** With `services`: those alone, not also the ones they depend on (`--no-deps`). */
+			noDeps?: boolean;
 			/** Every container is made anew, also one that is as the model says (its layers are gone). Anonymous volumes go over. */
 			recreate?: boolean;
 			onLine(line: string): void;
@@ -1703,6 +1726,19 @@ export type ShellPty = Pick<
 	"onData" | "onExit" | "write" | "resize" | "pause" | "resume" | "kill"
 >;
 
+/** See `DockerDriver.follow`. */
+export interface DockerFollow {
+	/** Whether a start of this container was told since. */
+	started(id: string): boolean;
+	/**
+	 * Waits until the removal of each of these was told. Docker tells things in their order, so every start of them was told by then as well.
+	 * false: it was not told in time, or Docker stopped telling or never began (its own restart does that). `started` then also knows the
+	 * starts that Docker still remembers, but that it knows none does not say that there was none.
+	 */
+	toldRemoved(ids: string[]): Promise<boolean>;
+	stop(): void;
+}
+
 /** The only way neo talks to Docker (D1):the `docker` and `docker compose` CLIs, never the Engine socket. */
 export interface DockerDriver {
 	info(): Promise<DockerInfo>;
@@ -1763,6 +1799,11 @@ export interface DockerDriver {
 	networks(): Promise<NetworkRecord[]>;
 	createNetwork(spec: NetworkSpec): Promise<void>;
 	removeNetwork(name: string): Promise<void>;
+	/**
+	 * Listens to what Docker does with containers from now on. Docker's own list of the past is not enough for that: it holds 256 events of
+	 * any kind, and a few health checks fill it in seconds.
+	 */
+	follow?(): Promise<DockerFollow>;
 	/** A hint stream (D10): every view re-reads after an event. Returns the unsubscribe function. */
 	watch(listener: (e: DockerEvent) => void): () => void;
 	logs(
@@ -2051,6 +2092,8 @@ export interface HostDrivers {
 	addresses: HostAddresses;
 	/** The clock, the zone and the name. Both hosts have it. */
 	time?: HostTime;
+	/** Answers the `qemu-img` calls of a job. Only the mock host has it: on the real one the job starts the program, with its limits. */
+	qemuImg?: (args: readonly string[]) => Promise<string>;
 	/** The Network tab's capture source. */
 	netflows: NetflowsDriver;
 	/** The Network app's LAN devices: ARP and route tables, interfaces, UDP (sweep, Wake-on-LAN, name queries). */
@@ -2061,4 +2104,6 @@ export interface HostDrivers {
 	remote?: RemoteServerDriver;
 	/** The saved ssh servers: the host's ssh, or the pretend computers of the mock host. */
 	sshServers?: SshServerDriver;
+	/** What this computer says about itself for Settings > Power & services: its start, its units, what root is doing. No root. */
+	opsFacts?: () => Promise<OpsFacts>;
 }

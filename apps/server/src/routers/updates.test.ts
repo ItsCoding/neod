@@ -227,31 +227,35 @@ describe("updates.apt", () => {
 		expect(c.helper.apt.starts()).toEqual(["check"]);
 	});
 
-	test("reboot: the typed word is required, no fresh login is asked for, the audit row comes first and the helper is asked once", async () => {
+	test("reboot: the typed word and the password are required each time, the audit row comes first and the helper is asked once", async () => {
 		const c = await setup();
 		expect((await mutate(c, "updates.apt.reboot", {})).statusCode).toBe(400);
 		expect(
 			(await mutate(c, "updates.apt.reboot", { confirm: "yes" })).statusCode,
 		).toBe(400);
+		expect(
+			(await mutate(c, "updates.apt.reboot", { confirm: "reboot" })).statusCode,
+		).toBe(403);
 		expect(c.helper.apt.rebootCalls()).toBe(0);
+		await mutate(c, "auth.confirm", { password: PASSWORD });
 		const ok = await mutate(c, "updates.apt.reboot", { confirm: "reboot" });
 		expect(ok.statusCode, ok.body).toBe(200);
 		expect(c.helper.apt.rebootCalls()).toBe(1);
 		expect(audits(c)).toContain("updates.apt.reboot");
-		// No fresh login is asked for a day later.
-		c.clock.t += DAY_MS;
-		const late = await mutate(c, "updates.apt.reboot", { confirm: "reboot" });
-		expect(late.statusCode, late.body).toBe(200);
-		expect(c.helper.apt.rebootCalls()).toBe(2);
+		// a confirmation is good for one restart
+		const again = await mutate(c, "updates.apt.reboot", { confirm: "reboot" });
+		expect(again.statusCode, again.body).toBe(403);
+		expect(c.helper.apt.rebootCalls()).toBe(1);
 	});
 
-	test("a reboot while apt runs is refused, audited as a failure", async () => {
+	test("a reboot while apt runs is refused before the password is asked for", async () => {
 		const c = await setup();
 		await mutate(c, "updates.apt.check", {});
 		const r = await mutate(c, "updates.apt.reboot", { confirm: "reboot" });
 		expect(r.statusCode).toBe(409);
+		expect(r.body).toContain("Packages of this server are being installed");
 		expect(c.helper.apt.rebootCalls()).toBe(0);
-		expect(audits(c)).toContain("updates.apt.reboot.failed");
+		expect(audits(c)).not.toContain("updates.apt.reboot");
 	});
 
 	test("the security switch and the image policy are gone: auto-update owns them now", async () => {

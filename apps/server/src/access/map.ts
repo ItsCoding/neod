@@ -137,6 +137,8 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 	["signInProvider", "settings"],
 	["updates", "settings"],
 	["autoUpdate", "settings"],
+	// Settings > Power & services and Logs & audit
+	["ops", "settings"],
 	["neoUpdate", "settings"],
 	["maintenance", "settings"],
 	["backups", "settings"],

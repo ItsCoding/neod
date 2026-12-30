@@ -61,24 +61,3 @@ export function compare(a: DiskNode, b: DiskNode, path: string): DiskDelta[] {
 	}
 	return out.sort(bySize);
 }
-
-/** Every node that differs, at every depth, with its full path (the whole tree: Home's growth warning reads it). */
-export function compareDeep(a: DiskNode, b: DiskNode): DiskDelta[] {
-	if (a.name !== b.name) return [];
-	const out: DiskDelta[] = [];
-	const visit = (
-		path: string,
-		name: string,
-		before: DiskNode | undefined,
-		after: DiskNode | undefined,
-	) => {
-		const d = delta(path, name, before, after);
-		if (d) out.push(d);
-		const left = new Map(real(before).map((c) => [c.name, c]));
-		const right = new Map(real(after).map((c) => [c.name, c]));
-		for (const child of new Set([...left.keys(), ...right.keys()]))
-			visit(joinPath(path, child), child, left.get(child), right.get(child));
-	};
-	visit(a.name, a.name, a, b);
-	return out.sort(bySize);
-}

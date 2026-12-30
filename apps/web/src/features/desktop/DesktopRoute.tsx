@@ -33,6 +33,7 @@ import {
 	useServices,
 } from "@/features/services/queries";
 import { useRefreshIcon } from "@/features/services/RefreshIcon";
+import { HostPowerWatch } from "@/features/settings/power/HostPowerWatch";
 import { searchablePages } from "@/features/settings/sections";
 import { TakeoverToast } from "@/features/terminal/TakeoverToast";
 import { TerminalWindowsKeeper } from "@/features/terminal/TerminalWindowsKeeper";
@@ -415,6 +416,7 @@ export function DesktopRoute() {
 				<ConfirmProvider>
 					<AccessProvider>
 						<DesktopEntry features={features} locked={locked} />
+						<HostPowerWatch />
 					</AccessProvider>
 				</ConfirmProvider>
 			)}

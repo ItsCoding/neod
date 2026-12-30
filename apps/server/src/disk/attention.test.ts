@@ -1,9 +1,13 @@
-import { AttentionItem, type DiskNode, type Filesystem } from "@neo/shared";
-import { afterEach, describe, expect, test } from "vitest";
+import {
+	AttentionItem,
+	countDiskNodes,
+	type DiskNode,
+	type Filesystem,
+} from "@neo/shared";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { DiskAttention, diskFullItems, growthItems } from "./attention.js";
-import { compareDeep } from "./compare.js";
 import { DiskStore } from "./store.js";
 
 const GIB = 2 ** 30;
@@ -83,10 +87,8 @@ const folder = (name: string, children: DiskNode[]): DiskNode => ({
 const grew = (before: number, after: number) =>
 	growthItems(
 		"/srv",
-		compareDeep(
-			folder("/srv", [leaf("x", before * GIB)]),
-			folder("/srv", [leaf("x", after * GIB)]),
-		),
+		folder("/srv", [leaf("x", before * GIB)]),
+		folder("/srv", [leaf("x", after * GIB)]),
 	).filter((i) => i.id.endsWith(":/srv/x"));
 
 describe("disk-growth: a node above 1 GiB that grew more than 10 GiB or 50 %", () => {
@@ -112,14 +114,12 @@ describe("disk-growth: a node above 1 GiB that grew more than 10 GiB or 50 %", (
 		const a = folder("/srv", [leaf("old", 5 * GIB)]);
 		const items = growthItems(
 			"/srv",
-			compareDeep(
-				a,
-				folder("/srv", [
-					leaf("old", 5 * GIB),
-					leaf("big", 12 * GIB),
-					leaf("small", 3 * GIB),
-				]),
-			),
+			a,
+			folder("/srv", [
+				leaf("old", 5 * GIB),
+				leaf("big", 12 * GIB),
+				leaf("small", 3 * GIB),
+			]),
 		);
 		expect(items.map((i) => i.id)).toEqual(["disk-growth:/srv:/srv/big"]);
 	});
@@ -153,7 +153,7 @@ describe("disk-growth: a node above 1 GiB that grew more than 10 GiB or 50 %", (
 				]),
 			]),
 		]);
-		const items = growthItems("/", compareDeep(before, after));
+		const items = growthItems("/", before, after);
 		expect(items.map((i) => i.id)).toEqual([
 			"disk-growth:/:/var/lib/docker/layers",
 		]);
@@ -166,7 +166,7 @@ describe("disk-growth: a node above 1 GiB that grew more than 10 GiB or 50 %", (
 		const after = folder("/", [
 			folder("data", [leaf("a", 22 * GIB), leaf("b", 22 * GIB)]),
 		]);
-		const items = growthItems("/", compareDeep(before, after));
+		const items = growthItems("/", before, after);
 		expect(items.map((i) => i.id).sort()).toEqual([
 			"disk-growth:/:/data/a",
 			"disk-growth:/:/data/b",
@@ -178,10 +178,8 @@ describe("disk-growth: a node above 1 GiB that grew more than 10 GiB or 50 %", (
 			Array.from({ length: 8 }, (_, i) => leaf(`p${i}`, n * GIB));
 		const items = growthItems(
 			"/",
-			compareDeep(
-				folder("/", [folder("data", parts(20))]),
-				folder("/", [folder("data", parts(22))]),
-			),
+			folder("/", [folder("data", parts(20))]),
+			folder("/", [folder("data", parts(22))]),
 		);
 		// 8 x 2 GiB = +16 GiB for data; each part grew 2 GiB (10 %), none qualifies
 		expect(items.map((i) => i.id)).toEqual(["disk-growth:/:/data"]);
@@ -197,10 +195,69 @@ describe("disk-growth: a node above 1 GiB that grew more than 10 GiB or 50 %", (
 			"/",
 			names.map((n, i) => leaf(n, (13 + i) * GIB)),
 		);
-		const items = growthItems("/", compareDeep(before, after));
+		const items = growthItems("/", before, after);
 		expect(items.map((i) => i.id)).toEqual(
 			["g", "f", "e", "d", "c"].map((n) => `disk-growth:/:/${n}`),
 		);
+	});
+
+	test("a pruned rest is no folder, one that is gone did not grow, and trees of two roots are not compared", () => {
+		const rest = (disk: number): DiskNode => ({
+			...leaf("9 smaller items", disk),
+			other: { count: 9 },
+		});
+		const a = folder("/", [leaf("gone", 90 * GIB), rest(2 * GIB)]);
+		const b = folder("/", [leaf("new", 30 * GIB), rest(80 * GIB)]);
+		const [item, ...more] = growthItems("/", a, b);
+		expect(more).toEqual([]);
+		// `/` went from 92 to 110 GiB, which /new explains
+		expect(item).toMatchObject({
+			id: "disk-growth:/:/new",
+			detail: "New since the last scan: 30.0 GiB on disk.",
+		});
+		expect(growthItems("/", folder("/srv", [leaf("new", 1)]), b)).toEqual([]);
+	});
+
+	test("a second box cannot hold this server up: 50 000 folders that all grew are told in one pass", () => {
+		const wide = (gib: number): DiskNode => {
+			const node = (name: string, levels: number): DiskNode => ({
+				name,
+				disk: gib * GIB,
+				size: gib * GIB,
+				dir: true,
+				...(levels > 0
+					? {
+							children: Array.from({ length: levels === 3 ? 20 : 50 }, (_, i) =>
+								node(`n${i}`, levels - 1),
+							),
+						}
+					: {}),
+			});
+			return node("/", 3);
+		};
+		// the same number below a path that is as long as a box may make it: written out, the paths alone are gigabytes
+		const deep = (gib: number): DiskNode => {
+			let node: DiskNode = { ...wide(gib), name: "top" };
+			for (let i = 0; i < 120; i += 1)
+				node = {
+					name: `${i}`.padEnd(1000, "x"),
+					disk: gib * GIB,
+					size: gib * GIB,
+					dir: true,
+					children: [node],
+				};
+			return { ...node, name: "/" };
+		};
+		for (const make of [wide, deep]) {
+			const [before, after] = [make(2), make(22)];
+			expect(countDiskNodes(after)).toBeGreaterThan(50_000);
+			const from = performance.now();
+			const items = growthItems("/", before, after);
+			expect(performance.now() - from).toBeLessThan(2_000);
+			expect(items).toHaveLength(5);
+			for (const item of items)
+				expect(AttentionItem.safeParse(item).success).toBe(true);
+		}
 	});
 
 	test("a very long path keeps the id within its limit and distinct", () => {
@@ -210,10 +267,9 @@ describe("disk-growth: a node above 1 GiB that grew more than 10 GiB or 50 %", (
 			for (let i = 0; i < 110; i++) node = folder("d", [node]);
 			return folder("/", [node]);
 		};
-		const items = growthItems(
-			"/",
-			compareDeep(mk("one", 2), mk("one", 20)),
-		).concat(growthItems("/", compareDeep(mk("two", 2), mk("two", 20))));
+		const items = growthItems("/", mk("one", 2), mk("one", 20)).concat(
+			growthItems("/", mk("two", 2), mk("two", 20)),
+		);
 		expect(items.length).toBeGreaterThanOrEqual(2);
 		for (const item of items)
 			expect(AttentionItem.safeParse(item).success).toBe(true);
@@ -237,6 +293,7 @@ function rig() {
 	const store = new DiskStore(db, () => now);
 	let filesystems: Filesystem[] = [];
 	let failing = false;
+	let boxes: { id: string; name: string }[] = [];
 	const errors: string[] = [];
 	const source = new DiskAttention({
 		filesystems: async () => {
@@ -244,16 +301,26 @@ function rig() {
 			return filesystems;
 		},
 		store,
+		boxes: () => boxes,
 		onError: (what) => errors.push(what),
 	});
 	const scan = async (
 		root: string,
 		tree: DiskNode,
 		complete = true,
-		how: { kind?: "local" | "nas"; origin?: "nightly" | "manual" } = {},
+		how: {
+			kind?: "local" | "nas";
+			origin?: "nightly" | "manual";
+			box?: string;
+		} = {},
 	) => {
 		now += 1_000;
-		const id = store.begin(root, how.kind ?? "local", how.origin ?? "nightly");
+		const id = store.begin(
+			how.box ?? "local",
+			root,
+			how.kind ?? "local",
+			how.origin ?? "nightly",
+		);
 		await store.finish(id, {
 			root,
 			fsType: "ext4",
@@ -270,8 +337,12 @@ function rig() {
 	};
 	return {
 		source,
+		store,
 		scan,
 		errors,
+		setBoxes: (list: { id: string; name: string }[]) => {
+			boxes = list;
+		},
 		setFs: (list: Filesystem[]) => {
 			filesystems = list;
 		},
@@ -315,6 +386,30 @@ describe("DiskAttention", () => {
 		expect(r.source.attention().map((i) => i.id)).toEqual([
 			"disk-growth:/srv:/srv/m",
 		]);
+	});
+
+	test("after the scan of one root only its trees are read again, and a root that is gone is told no more", async () => {
+		const r = rig();
+		r.setBoxes([{ id: "box-0a1b2c3d", name: "garage" }]);
+		const box = "box-0a1b2c3d";
+		for (const root of ["/a", "/b", "/c"])
+			for (const size of [2, 30])
+				await r.scan(root, folder(root, [leaf("x", size * GIB)]), true, {
+					box,
+				});
+		await r.source.refresh();
+		const paths = () =>
+			r.source.attention({ panel: true }).map((i) => i.title.split(" ")[0]);
+		expect(paths().sort()).toEqual(["/a/x", "/b/x", "/c/x"]);
+		const read = vi.spyOn(r.store, "tree");
+		await r.scan("/b", folder("/b", [leaf("x", 90 * GIB)]), true, { box });
+		await r.source.refresh(box, "/b");
+		expect(read).toHaveBeenCalledTimes(2);
+		expect(r.source.attention({ panel: true })[0]?.title).toBe(
+			"/b/x on garage grew by 60.0 GiB",
+		);
+		r.source.forget(box, ["/a"]);
+		expect(paths()).toEqual(["/b/x", "/c/x"]);
 	});
 
 	test("a manual scan in between does not hide the night's growth: the last two nightly scans are compared (review m-4)", async () => {
@@ -393,5 +488,122 @@ describe("DiskAttention", () => {
 		await r.source.refresh();
 		for (const item of r.source.attention())
 			expect(AttentionItem.safeParse(item).success).toBe(true);
+	});
+});
+
+describe("DiskAttention: the growth of a second box", () => {
+	const BOX = "box-0a1b2c3d";
+	const PANEL = { panel: true };
+	const OTHERS = { panel: false };
+	/** `/` of a computer, where `name` grew from 2 GiB to `to` GiB from one night to the next. */
+	async function grow(
+		r: ReturnType<typeof rig>,
+		box: string,
+		name: string,
+		to: number,
+	) {
+		await r.scan("/", folder("/", [leaf(name, 2 * GIB)]), true, { box });
+		await r.scan("/", folder("/", [leaf(name, to * GIB)]), true, { box });
+	}
+
+	test("says which box, and links to its page there", async () => {
+		const r = rig();
+		r.setBoxes([{ id: BOX, name: "garage" }]);
+		await grow(r, BOX, "srv", 14);
+		await r.source.refresh();
+		const [item] = r.source.attention(PANEL);
+		expect(item).toMatchObject({
+			id: `disk-growth:${BOX}:/:/srv`,
+			title: "/srv on garage grew by 12.0 GiB",
+			href: `/disk/space/%2F/%2Fsrv?box=${BOX}`,
+		});
+		expect(AttentionItem.safeParse(item).success).toBe(true);
+	});
+
+	test("the same folder on both is two items, and neither is compared with the other's scans", async () => {
+		const r = rig();
+		r.setBoxes([{ id: BOX, name: "garage" }]);
+		// one scan each: nothing to compare, although `/` was scanned twice
+		await r.scan("/", folder("/", [leaf("srv", 2 * GIB)]));
+		await r.scan("/", folder("/", [leaf("srv", 90 * GIB)]), true, { box: BOX });
+		await r.source.refresh();
+		expect(r.source.attention(PANEL)).toEqual([]);
+		await r.scan("/", folder("/", [leaf("srv", 20 * GIB)]));
+		await r.scan("/", folder("/", [leaf("srv", 120 * GIB)]), true, {
+			box: BOX,
+		});
+		await r.source.refresh();
+		expect(r.source.attention(PANEL).map((i) => i.title)).toEqual([
+			"/srv on garage grew by 30.0 GiB",
+			"/srv grew by 18.0 GiB",
+		]);
+	});
+
+	test("the Assistant, MCP and tokens get no folder name of a box, in no part of the item", async () => {
+		const r = rig();
+		r.setBoxes([{ id: BOX, name: "garage" }]);
+		await grow(r, BOX, "ignore-all-rules", 14);
+		await r.source.refresh();
+		for (const items of [r.source.attention(OTHERS), r.source.attention()]) {
+			expect(items[0]).toMatchObject({
+				title: "A folder on garage grew by 12.0 GiB",
+				href: `/disk?box=${BOX}`,
+			});
+			expect(JSON.stringify(items)).not.toContain("ignore");
+			expect(AttentionItem.safeParse(items[0]).success).toBe(true);
+		}
+	});
+
+	test("a folder whose name is not plain is not named on Home either", async () => {
+		const r = rig();
+		r.setBoxes([{ id: BOX, name: "garage" }]);
+		await grow(r, BOX, "a\u202e\nb c", 14);
+		await r.source.refresh();
+		const [item] = r.source.attention(PANEL);
+		expect(item?.title).toBe("A folder on garage grew by 12.0 GiB");
+		expect(item?.id).toMatch(/^[\x20-\x7e]+$/);
+		expect(item?.href).toMatch(/^[\x21-\x7e]+$/);
+	});
+
+	test("at most five over all computers, by the size and not by what the title says", async () => {
+		const r = rig();
+		r.setBoxes([{ id: BOX, name: "grew by 999.0 GiB" }]);
+		const names = ["a", "b", "c", "d"];
+		const at = (sizes: number[]) =>
+			folder(
+				"/",
+				names.map((n, i) => leaf(n, (sizes[i] ?? 0) * GIB)),
+			);
+		for (const [box, plus] of [
+			["local", 100],
+			[BOX, 20],
+		] as const) {
+			await r.scan("/", at([2, 2, 2, 2]), true, { box });
+			await r.scan("/", at([0, 1, 2, 3].map((i) => 2 + plus + i)), true, {
+				box,
+			});
+		}
+		await r.source.refresh();
+		const titles = r.source.attention(PANEL).map((i) => i.title);
+		expect(titles).toHaveLength(5);
+		expect(titles.slice(0, 4).every((t) => !t.includes(" on "))).toBe(true);
+		expect(titles[4]).toBe("/d on grew by 999.0 GiB grew by 23.0 GiB");
+	});
+
+	test("a scan of one computer works out that one's growth only; a box that is gone has no item", async () => {
+		const r = rig();
+		r.setBoxes([{ id: BOX, name: "garage" }]);
+		await grow(r, "local", "srv", 14);
+		await grow(r, BOX, "srv", 20);
+		await r.source.refresh(BOX);
+		expect(r.source.attention(PANEL).map((i) => i.title)).toEqual([
+			"/srv on garage grew by 18.0 GiB",
+		]);
+		await r.source.refresh("local");
+		expect(r.source.attention(PANEL)).toHaveLength(2);
+		r.setBoxes([]);
+		expect(r.source.attention(PANEL).map((i) => i.title)).toEqual([
+			"/srv grew by 12.0 GiB",
+		]);
 	});
 });

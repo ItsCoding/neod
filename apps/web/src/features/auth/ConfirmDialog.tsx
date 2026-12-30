@@ -54,16 +54,20 @@ export type ConfirmOptions = {
 	summary?: readonly string[];
 	/** The call takes a passkey: no password is offered. */
 	passkeyOnly?: boolean;
+	/** Ends when whoever asked is gone: then the prompt goes too, and nothing is sent. */
+	signal?: AbortSignal;
 };
 
 type ConfirmApi = {
 	requestConfirm: (options?: ConfirmOptions) => Promise<void>;
 };
 type Waiter = {
-	promise: Promise<void>;
+	options: ConfirmOptions;
 	resolve: () => void;
 	reject: (cause: Error) => void;
 };
+/** One dialog and all who wait for it. */
+type Prompt = { id: symbol; waiters: readonly Waiter[] };
 
 const ConfirmContext = createContext<ConfirmApi | null>(null);
 
@@ -78,55 +82,75 @@ function mergeLines(
 /**
  * App-level confirmation of a critical call (set up 2FA, save the access policy, create an API token). `requestConfirm()`
  * opens the dialog and resolves once `auth.confirm` accepts the password (and code, when TOTP is on); it rejects with
- * `ConfirmCancelledError` when the user cancels. A call made while the dialog is open shares its promise, and its changes are
- * added to the list the dialog shows (each line once).
+ * `ConfirmCancelledError` when the user cancels. A call made while the dialog is open is let through with the first, and its changes
+ * are added to the list the dialog shows (each line once). One whose `signal` ends leaves, with its lines; the last one takes the
+ * dialog with it.
  */
 export function ConfirmProvider({ children }: { children: ReactNode }) {
-	const waiter = useRef<Waiter | null>(null);
-	const [open, setOpen] = useState(false);
-	const [summary, setSummary] = useState<readonly string[]>([]);
-	const [passkeyOnly, setPasskeyOnly] = useState(false);
-
-	const requestConfirm = useCallback((options?: ConfirmOptions) => {
-		if (!waiter.current) {
-			setSummary(mergeLines([], options?.summary));
-			setPasskeyOnly(options?.passkeyOnly === true);
-			let resolve!: () => void;
-			let reject!: (cause: Error) => void;
-			const promise = new Promise<void>((res, rej) => {
-				resolve = res;
-				reject = rej;
-			});
-			waiter.current = { promise, resolve, reject };
-			setOpen(true);
-			return promise;
-		}
-		// One confirmation lets every waiting caller through: the dialog lists what each of them asked for.
-		if (options?.passkeyOnly) setPasskeyOnly(true);
-		const more = options?.summary;
-		if (more?.length) setSummary((have) => mergeLines(have, more));
-		return waiter.current.promise;
+	const asking = useRef<Prompt | null>(null);
+	const [prompt, setPrompt] = useState<Prompt | null>(null);
+	const show = useCallback((next: Prompt | null) => {
+		asking.current = next;
+		setPrompt(next);
 	}, []);
 
-	const settle = (cause?: Error) => {
-		const pending = waiter.current;
-		waiter.current = null;
-		setOpen(false);
-		if (!pending) return;
-		if (cause) pending.reject(cause);
-		else pending.resolve();
+	const requestConfirm = useCallback(
+		(options: ConfirmOptions = {}) =>
+			new Promise<void>((resolve, reject) => {
+				const { signal } = options;
+				if (signal?.aborted) return reject(new ConfirmCancelledError());
+				const leave = () => {
+					const now = asking.current;
+					if (!now?.waiters.includes(waiter)) return;
+					const waiters = now.waiters.filter((other) => other !== waiter);
+					show(waiters.length > 0 ? { ...now, waiters } : null);
+					reject(new ConfirmCancelledError());
+				};
+				const done = () => signal?.removeEventListener("abort", leave);
+				const waiter: Waiter = {
+					options,
+					resolve: () => {
+						done();
+						resolve();
+					},
+					reject: (cause) => {
+						done();
+						reject(cause);
+					},
+				};
+				signal?.addEventListener("abort", leave, { once: true });
+				const now = asking.current;
+				show({
+					id: now?.id ?? Symbol("confirm"),
+					waiters: [...(now?.waiters ?? []), waiter],
+				});
+			}),
+		[show],
+	);
+
+	/** `of`: the prompt that was answered. A password that comes back after its prompt has gone answers no other one. */
+	const settle = (of: Prompt, cause?: Error) => {
+		const now = asking.current;
+		if (now?.id !== of.id) return;
+		show(null);
+		for (const waiter of now.waiters)
+			if (cause) waiter.reject(cause);
+			else waiter.resolve();
 	};
 
 	const api = useMemo(() => ({ requestConfirm }), [requestConfirm]);
 	return (
 		<ConfirmContext.Provider value={api}>
 			{children}
-			{open ? (
+			{prompt ? (
 				<ConfirmForm
-					summary={summary}
-					passkeyOnly={passkeyOnly}
-					onDone={() => settle()}
-					onCancel={() => settle(new ConfirmCancelledError())}
+					summary={prompt.waiters.reduce<readonly string[]>(
+						(lines, { options }) => mergeLines(lines, options.summary),
+						[],
+					)}
+					passkeyOnly={prompt.waiters.some((w) => w.options.passkeyOnly)}
+					onDone={() => settle(prompt)}
+					onCancel={() => settle(prompt, new ConfirmCancelledError())}
 				/>
 			) : null}
 		</ConfirmContext.Provider>
@@ -370,6 +394,7 @@ export function useRetryAfterConfirm() {
 			} catch (cause) {
 				if (!isConfirmRequired(cause)) throw cause;
 				await requestConfirm(options);
+				if (options?.signal?.aborted) throw new ConfirmCancelledError();
 				return run();
 			}
 		},

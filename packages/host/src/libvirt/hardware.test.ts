@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
+import { NeoError } from "@neo/shared";
 import { describe, expect, test } from "vitest";
-import type { HostExec, VmCapabilities, VmDriver } from "../ports.js";
+import type { HostExec, VmCapabilities } from "../ports.js";
 import { createDomains } from "./domains.js";
-import { createHardware } from "./hardware.js";
+import { createHardware, type HardwareDeps } from "./hardware.js";
 import { createVirsh } from "./virsh.js";
 
 const fixture = (name: string) =>
@@ -57,6 +58,8 @@ function rig(
 		failAttach?: boolean;
 		/** The storage's resize changes nothing. */
 		noGrowth?: boolean;
+		/** What the look at an image says: which file it is, or a refusal. */
+		look?: () => string | null;
 	} = {},
 ): Rig {
 	const name = opts.name ?? "fx-linux";
@@ -128,10 +131,10 @@ function rig(
 	};
 	const virsh = createVirsh(exec);
 	const domains = createDomains(virsh);
-	const storage: Pick<
-		VmDriver,
-		"createVolume" | "deleteVolume" | "volumes" | "resizeVolume"
-	> = {
+	const storage: HardwareDeps["storage"] = {
+		async lookAtImage() {
+			return opts.look?.() ?? null;
+		},
 		async resizeVolume(pool, volume, bytes, format) {
 			storageCalls.push(`resize ${pool} ${volume} ${bytes} ${format}`);
 			// what the real one does: libvirt or the bytes grow the file (a test that wants no growth says so)
@@ -884,6 +887,31 @@ describe("setCdrom", () => {
 		expect(update?.input).toContain("<target dev='sda' bus='scsi'/>");
 	});
 
+	test("an image that is a link is refused before libvirt is asked anything", async () => {
+		const r = rig({
+			look: () => {
+				throw new NeoError("INVALID", "win.iso is a link");
+			},
+		});
+		for (const pool of ["neo-nas", "neo-iso"] as const)
+			await expect(
+				r.hw.setCdrom("fx-linux", "sda", { pool, volume: "win.iso" }),
+			).rejects.toMatchObject({ code: "INVALID" });
+		expect(r.changes()).toEqual([]);
+	});
+
+	test("an image of a share that is swapped while it is inserted is taken out again", async () => {
+		const ids = ["1:1", "1:2"];
+		const r = rig({ look: () => ids.shift() ?? null });
+		await expect(
+			r.hw.setCdrom("fx-linux", "sda", { pool: "neo-nas", volume: "win.iso" }),
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringContaining("the drive is empty"),
+		});
+		expect(r.changes().at(-1)).toContain("--eject");
+	});
+
 	test.each(["-x", "sda --force", "../x", "a\nb", "x".repeat(40)])(
 		"a hostile drive %j is INVALID without any command",
 		async (target) => {
@@ -923,6 +951,19 @@ describe("runtimeDiff", () => {
 			pendingRestart: ["vcpus"],
 			memoryMiB: 512,
 			clipboard: false,
+			freedMemory: { now: false, next: false },
+		});
+	});
+
+	test("freed memory that goes back from the next start on is said, and is no change that waits for a restart", async () => {
+		const r = rig({ domstate: RUNNING });
+		r.state.saved = LINUX.replace(
+			"<memballoon model='virtio'",
+			"$& freePageReporting='on'",
+		);
+		expect(await r.hw.runtimeDiff("fx-linux")).toMatchObject({
+			pendingRestart: [],
+			freedMemory: { now: false, next: true },
 		});
 	});
 });

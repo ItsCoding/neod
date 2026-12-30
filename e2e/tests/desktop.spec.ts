@@ -968,14 +968,14 @@ test("the New stack wizard is a screen of the one Docker window; the stack opens
 	await expect(page.locator("section.wm-win")).toHaveCount(2);
 });
 
-test("the ISO library opens in its own window from the Machines app menu", async ({
+test("the disk image library opens in its own window from the Machines app menu", async ({
 	page,
 	server,
 }) => {
 	await openDesktop(page, server);
 	await dockItem(page, "Machines").click({ button: "right" });
-	await page.getByRole("menuitem", { name: "ISO library" }).click();
-	await expect(win(page, "ISO library")).toBeVisible();
+	await page.getByRole("menuitem", { name: "Disk image library" }).click();
+	await expect(win(page, "Disk image library")).toBeVisible();
 });
 
 test("a terminal window types into its session, and the window manager's chords do not reach the shell", async ({

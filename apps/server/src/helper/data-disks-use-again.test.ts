@@ -73,6 +73,7 @@ function host() {
 		empty: true,
 		marker: { diskId: DISK_ID, slot: "disk3", fsUuid: U_NEW },
 		neodTaken: false,
+		neod: null,
 		totalBytes: 3000,
 		freeBytes: 1000,
 	});

@@ -101,7 +101,7 @@ describe("data disks of the mock host", () => {
 				...forgotten.pin,
 				partition: null,
 			}),
-		).toMatchObject({ marker: { diskId: DISK_ID, slot: "disk1" } });
+		).toMatchObject({ marker: { diskId: DISK_ID, slot: "disk1" }, neod: null });
 		await expect(
 			attach("/dev/sdb", { diskId: "d".repeat(32) }),
 		).rejects.toMatchObject({ code: "CONFLICT" });
@@ -239,7 +239,11 @@ describe("data disks of the mock host", () => {
 		});
 		const unlock = (slot: "disk1" | "disk2", fits: DataDiskFits) =>
 			helper.call("datadisk.unlock", { ...again, slot, fits });
-		const found = { uuid: made.uuid, fsType: "ext4", diskId: DISK_ID };
+		const found = {
+			uuid: made.uuid,
+			fsType: "ext4",
+			marker: { diskId: DISK_ID, slot: "disk1", fsUuid: made.uuid },
+		};
 		expect(await unlock("disk1", { not: [] })).toEqual(found);
 		expect(await unlock("disk2", { only: made.uuid })).toEqual(found);
 		for (const fits of [{ not: [made.uuid] }, { only: OTHER_FS }])

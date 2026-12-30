@@ -6,7 +6,7 @@ import {
 	parseDomainXml,
 	type VmDriver,
 } from "@neo/host";
-import { DATA_SLOTS, type Stack, stackDataRoot } from "@neo/shared";
+import { type BoxId, DATA_SLOTS, type Stack, stackDataRoot } from "@neo/shared";
 import { looseDocuments, MAX_YAML } from "../stacks/compose-yaml.js";
 
 // Who uses a folder (docs/superpowers/specs/2026-11-26-disk-app-design.md, 4): Docker containers (their binds and named volumes,
@@ -58,6 +58,7 @@ export const OWNER_LINKS = {
 	maintenance: "/maintenance",
 	notes: "/notes",
 	nas: "/disk/nas",
+	boxes: "/settings/boxes",
 } as const;
 
 /** At most this many owners are listed for one path. */
@@ -139,6 +140,36 @@ export class DiskOwners {
 	}
 }
 
+/**
+ * The owners of the folders of every computer: a lookup of its own for each, made when it is asked for. `/srv/stacks/x` here says
+ * nothing about `/srv/stacks/x` there. A computer that cannot be asked now has no owners: the page says so instead.
+ */
+export class OwnersByBox {
+	private readonly made = new Map<BoxId, DiskOwners>();
+
+	constructor(
+		private readonly make: (box: BoxId) => DiskOwners,
+		/** Whether a second box answers now. */
+		private readonly live: (box: BoxId) => boolean,
+	) {}
+
+	async of(box: BoxId, paths: string[]): Promise<Record<string, Owner[]>> {
+		if (box !== "local" && !this.live(box))
+			return Object.fromEntries(paths.map((path) => [path, []]));
+		let owners = this.made.get(box);
+		if (!owners) {
+			owners = this.make(box);
+			this.made.set(box, owners);
+		}
+		return await owners.of(paths);
+	}
+
+	/** The box was taken off the list. */
+	forget(box: BoxId): void {
+		this.made.delete(box);
+	}
+}
+
 /** An owner without the keys that have no value. */
 function owner(fields: Owner): Owner {
 	return Object.fromEntries(
@@ -217,6 +248,8 @@ export function plannedBinds(
 // ---- gathering ----
 
 export interface OwnerDeps {
+	/** The computer whose folders these are (default: this server). The drivers below are that computer's. */
+	box?: BoxId;
 	/** Containers with their mounts (`containers({ all: true })`). */
 	docker?: Pick<DockerDriver, "containers">;
 	/** `/var/lib/docker`. */
@@ -224,7 +257,8 @@ export interface OwnerDeps {
 	/** The folders with Docker's images and layers: where they are, and what a move left behind. */
 	dockerStores?: () => readonly string[];
 	stacks?: {
-		list(): Promise<Pick<Stack, "name" | "lastDeploy">[]>;
+		/** All of them: the ones of other computers (`box`) are left out here. */
+		list(): Promise<Pick<Stack, "name" | "lastDeploy" | "box">[]>;
 		/** `composeDir`: where the relative paths of the compose file start (a git stack's compose file folder); `projectDir` when absent. */
 		get(
 			name: string,
@@ -234,7 +268,7 @@ export interface OwnerDeps {
 	/** `/srv/stacks`: where neo keeps the folders of its own stacks. */
 	stacksRoot: string;
 	vm?: Pick<VmDriver, "list" | "dumpXml" | "pools">;
-	/** The kept originals of moved machines on this server: the disk files they hold (pool, volume), by machine name. */
+	/** The kept originals of moved machines on this computer: the disk files they hold (pool, volume), by machine name. */
 	originals?: () => {
 		name: string;
 		volumes: { pool: string; volume: string }[];
@@ -317,12 +351,15 @@ export async function collectOwnerSources(
 	deps: OwnerDeps,
 ): Promise<OwnerSources> {
 	const entries: OwnerEntry[] = [];
+	const own = deps.box ?? "local";
 
 	let stackList: Pick<Stack, "name" | "lastDeploy">[] = [];
 	let stackNames: Set<string> | null = null;
 	if (deps.stacks) {
 		try {
-			stackList = await deps.stacks.list();
+			stackList = (await deps.stacks.list()).filter(
+				(s) => (s.box ?? "local") === own,
+			);
 			stackNames = new Set(stackList.map((s) => s.name));
 		} catch {
 			deps.onError("the stacks");
@@ -379,9 +416,9 @@ export async function collectOwnerSources(
 	if (deps.vm) {
 		let names: string[] = [];
 		try {
-			// The disks of this server: a machine on another box has its files there.
+			// The disks of this computer: a machine on another one has its files there.
 			names = (await deps.vm.list())
-				.filter((m) => (m.box ?? "local") === "local")
+				.filter((m) => (m.box ?? own) === own)
 				.map((m) => m.name);
 		} catch {
 			deps.onError("the machines");
@@ -430,6 +467,8 @@ export async function collectOwnerSources(
 			path,
 			owner: owner({ kind: "neo", stack, area, link }),
 		});
+	// Maintenance is about this server; a second box has its row in the settings
+	const system = own === "local" ? OWNER_LINKS.maintenance : OWNER_LINKS.boxes;
 	neo(deps.dockerRoot, DOCKER_AREA, OWNER_LINKS.docker);
 	for (const folder of deps.dockerStores?.() ?? [])
 		neo(folder, "Docker images and build cache", OWNER_LINKS.docker);
@@ -440,6 +479,8 @@ export async function collectOwnerSources(
 			OWNER_LINKS.stack(stack.name),
 			stack.name,
 		);
+		// a second box has no data disks: the same path there is something else
+		if (own !== "local") continue;
 		for (const slot of DATA_SLOTS)
 			neo(
 				posix.join(stackDataRoot(slot), stack.name),
@@ -448,7 +489,7 @@ export async function collectOwnerSources(
 				stack.name,
 			);
 	}
-	neo(deps.neo.dataDir, "neod's own data", OWNER_LINKS.maintenance);
+	neo(deps.neo.dataDir, "neod's own data", system);
 	if (deps.neo.backupCache)
 		neo(deps.neo.backupCache, "Backup cache", OWNER_LINKS.backups);
 	if (deps.neo.notesDir) neo(deps.neo.notesDir, "Notes", OWNER_LINKS.notes);
@@ -458,8 +499,8 @@ export async function collectOwnerSources(
 	} catch {
 		deps.onError("the NAS shares");
 	}
-	neo("/var/log", "System logs and journal", OWNER_LINKS.maintenance);
-	neo("/var/cache/apt", "Package cache", OWNER_LINKS.maintenance);
+	neo("/var/log", "System logs and journal", system);
+	neo("/var/cache/apt", "Package cache", system);
 
 	return { entries };
 }

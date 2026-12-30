@@ -124,6 +124,14 @@ function MachineWhere({ item, draft, update, ctx }: StepProps) {
 							checked={draft.start}
 							onChange={(event) => update({ start: event.target.checked })}
 						/>
+						<Checkbox
+							label={`${item.name} is still there`}
+							desc="The new machine then gets a name, a machine ID and SSH host keys of its own at its first start. Leave it off when the first machine is gone: the new one goes on in its place."
+							checked={draft.ownIdentity}
+							onChange={(event) =>
+								update({ ownIdentity: event.target.checked })
+							}
+						/>
 					</>
 				) : ctx.overBlock ? (
 					<Banner

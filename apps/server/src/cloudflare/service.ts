@@ -89,6 +89,8 @@ export const DEFAULT_PANEL_LABEL = "dev-host";
 export interface TunnelProcess {
 	writeToken(token: string): void | Promise<void>;
 	removeToken(): void | Promise<void>;
+	/** Whether the token file is there: without it the unit does not start. */
+	hasToken(): boolean;
 	restart(): Promise<void>;
 	stop(): Promise<void>;
 	/** The tail of cloudflared's log file. */
@@ -499,6 +501,12 @@ export class CloudflareService {
 		if (!this.settings().tunnel || !this.o.process) return null;
 		const { active, ready } = await this.o.process.status();
 		return { active, ready };
+	}
+
+	/** Whether cloudflared should run now; null when there is a tunnel and its token is missing here. */
+	tunnelWanted(): boolean | null {
+		if (!this.settings().tunnel) return false;
+		return this.o.process?.hasToken() ? true : null;
 	}
 
 	/** The tail of cloudflared's log ("View logs"). */

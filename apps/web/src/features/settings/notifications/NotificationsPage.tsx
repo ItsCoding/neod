@@ -11,6 +11,7 @@ import { EmailCard } from "./EmailCard";
 import { LogCard } from "./LogCard";
 import { PushCard } from "./PushCard";
 import { useNotifications } from "./queries";
+import { SystemNotifyCard } from "./SystemNotifyCard";
 
 /**
  * Settings › Notifications: where neo tells you things. E-mail through your own mail server and push to the devices where you turned
@@ -46,6 +47,7 @@ export function NotificationsPage() {
 					events={view.data.events}
 					pushDevices={view.data.push.devices.length}
 				/>
+				<SystemNotifyCard events={view.data.events} />
 				<section aria-label="Delivery log">
 					<SectionHead
 						title="Delivery log"

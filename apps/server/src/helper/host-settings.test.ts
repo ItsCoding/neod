@@ -7,6 +7,7 @@ import {
 } from "./host-settings.js";
 import type { ChildCall, RunChild } from "./limits.js";
 import { createOps, defaultOpsDeps, runOp } from "./ops.js";
+import { NOTHING_RUNS } from "./systemd-standin.js";
 
 const ZONES = "Africa/Cairo\nEurope/Berlin\nUTC\n";
 
@@ -41,7 +42,7 @@ function rig(
 		if (answer.throws) throw answer.throws;
 		return {
 			code: answer.code ?? 0,
-			stdout: answer.stdout ?? "",
+			stdout: `${verb === "show" ? `${NOTHING_RUNS}\n` : ""}${answer.stdout ?? ""}`,
 			stderr: answer.stderr ?? "",
 		};
 	};

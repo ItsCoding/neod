@@ -165,6 +165,54 @@ function rootTree(): DiskNode {
 	);
 }
 
+/**
+ * What a second box keeps on its `/`: other folders than this server's, so that a page or a test that mixes the two up shows it. Its
+ * machines are on the same path as here, as on two real servers, and `uptime` is the app its mock Docker runs.
+ */
+function secondRootTree(): DiskNode {
+	return d(
+		"/",
+		[
+			d("var", [
+				d(
+					"lib",
+					[
+						d("docker", [d("overlay2", [], 11 * GIB, 23)], 1 * GIB, 5),
+						d("libvirt", [
+							d("images", [
+								d("neo-vms", [
+									f("media-server-disk0.qcow2", 38 * GIB, 96 * GIB),
+									f("test-lab-disk0.qcow2", 9 * GIB, 32 * GIB),
+								]),
+							]),
+						]),
+						d("neo", [], 180 * MIB, 12),
+					],
+					1 * GIB,
+				),
+			]),
+			d("srv", [d("stacks", [d("uptime", [f("kuma.db", 400 * MIB)])])]),
+			d("usr", [], 3 * GIB, 4000),
+			d("opt", [d("box-only", [f("dataset.tar", 21 * GIB)])]),
+		],
+		1 * GIB,
+		17,
+	);
+}
+
+/** The second file system of the mock box, a path this server has none at. */
+function secondDataTree(): DiskNode {
+	return d(
+		"/srv/archive",
+		[
+			d("photos", [], 210 * GIB, 900),
+			d("old-server", [f("image-2024.img", 120 * GIB)]),
+		],
+		4 * GIB,
+		31,
+	);
+}
+
 function shareTree(name: string): DiskNode {
 	return d(
 		`/mnt/neo/${name}`,
@@ -193,11 +241,30 @@ export interface MockDiskMount {
 	sizeBytes: number;
 }
 
+/** The file systems of the mock's second box: its helper scans them and its Activity lists them. It has no network share. */
+export const SECOND_BOX_MOUNTS = [
+	{
+		mount: "/",
+		fstype: "ext4",
+		source: "/dev/nvme0n1p2",
+		totalBytes: 233 * GIB,
+		usedBytes: 89 * GIB,
+	},
+	{
+		mount: "/srv/archive",
+		fstype: "xfs",
+		source: "/dev/sda1",
+		totalBytes: 916 * GIB,
+		usedBytes: 341 * GIB,
+	},
+] as const;
+
 /** `disk.scan` on the mock: `mounts` is the mock's mount table ("/" and the shares that are mounted). */
 export function mockDiskScan(
 	args: { root: string; allowedNas: string[] },
 	mounts: MockDiskMount[],
 	aborted: boolean,
+	secondBox = false,
 ): DiskScanResult {
 	const never = ["/proc", "/sys", "/dev", "/run"];
 	if (never.includes(args.root))
@@ -210,8 +277,11 @@ export function mockDiskScan(
 		args.allowedNas.includes(args.root);
 	if (!local && !nas)
 		throw new NeoError("FORBIDDEN", "That mount point cannot be scanned");
-	const tree =
-		args.root === "/"
+	const tree = secondBox
+		? args.root === "/"
+			? secondRootTree()
+			: secondDataTree()
+		: args.root === "/"
 			? rootTree()
 			: args.root === "/var/lib/libvirt"
 				? libvirtTree()

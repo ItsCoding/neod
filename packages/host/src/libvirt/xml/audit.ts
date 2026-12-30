@@ -5,6 +5,7 @@ import {
 	isNasPool,
 	MacAddress,
 	NeoError,
+	vmFileAt,
 } from "@neo/shared";
 import { NEO_XMLNS, POOL_DIRS } from "../parse.js";
 import { type El, parseXml } from "./edit.js";
@@ -628,6 +629,8 @@ export function auditAgentDomain(
 	xml: string,
 	/** The LAN bridges of this box (its capabilities): an adapter may be on one of these and on no other. */
 	bridges: readonly string[] = [OWN_BRIDGE],
+	/** The pools the hard disks may lie in: the system disk's, or (a box's own machine, looked at by itself) any of neod's. */
+	pools: "system" | "any" = "system",
 ): string[] {
 	const raw = rawXmlProblem(xml);
 	if (raw) return [raw];
@@ -640,7 +643,6 @@ export function auditAgentDomain(
 	}
 	const name = kidsOf(root, "name").map(textOf)[0] ?? "";
 	const uuid = kidsOf(root, "uuid").map(textOf)[0] ?? "";
-	const dir = `${POOL_DIRS["neo-vms"]}/`;
 	const disks: Record<string, string> = {};
 	for (const devices of kidsOf(root, "devices"))
 		for (const disk of kidsOf(devices, "disk")) {
@@ -648,9 +650,11 @@ export function auditAgentDomain(
 			const target = kidsOf(disk, "target")[0]?.attrs.dev ?? "";
 			const file = kidsOf(disk, "source")[0]?.attrs.file ?? "";
 			// What is not a volume of the pool is left out of the expectation, so the audit reports the disk.
+			const at = vmFileAt(file);
 			if (
-				file.startsWith(dir) &&
-				IsoName.safeParse(file.slice(dir.length)).success
+				at &&
+				(pools === "any" || at.pool === "neo-vms") &&
+				IsoName.safeParse(at.volume).success
 			)
 				disks[target] = file;
 		}

@@ -185,6 +185,7 @@ describe("appOfProcedure", () => {
 			["boxes.list", "settings"],
 			["boxes.addStart", "settings"],
 			["boxes.remove", "settings"],
+			["ops.services.list", "settings"],
 			["boxes.reboot", "settings"],
 			["hwcheck.prepare", "settings"],
 			["hwcheck.start", "settings"],

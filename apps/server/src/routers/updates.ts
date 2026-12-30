@@ -11,8 +11,9 @@ import {
 import { z } from "zod";
 import { actorName, auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
-import { authedProcedure, router } from "../trpc.js";
+import { authedProcedure, criticalStep, router } from "../trpc.js";
 import { featureOn } from "./machines.js";
+import { orderPower, powerFree } from "./ops/common.js";
 import { Ok } from "./stub.js";
 
 function aptOf(ctx: Context) {
@@ -76,12 +77,17 @@ export const updatesRouter = router({
 		/** Reboots the host. The audit row is written first: neo does not survive the call. */
 		reboot: authedProcedure
 			.input(AptRebootInput)
+			.use(async ({ ctx, next }) => {
+				await powerFree(ctx, "local", "reboot");
+				return next();
+			})
+			.use(criticalStep)
 			.output(Ok)
 			.mutation(async ({ ctx }) => {
 				const apt = aptOf(ctx);
 				audit(ctx, "updates.apt.reboot", "host");
 				try {
-					await apt.reboot();
+					await orderPower(ctx, "local", "reboot", () => apt.reboot());
 				} catch (error) {
 					audit(ctx, "updates.apt.reboot.failed", "host");
 					throw error;

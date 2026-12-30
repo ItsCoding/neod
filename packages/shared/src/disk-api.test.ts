@@ -89,6 +89,13 @@ describe("addresses of the Disk app", () => {
 
 	test("the Overview is /disk, and a folder of a root is a path made of percent-encoded segments", () => {
 		expect(diskHref()).toBe("/disk");
+		expect(diskHref(undefined, undefined, "local")).toBe("/disk");
+		expect(diskHref(undefined, undefined, "box-0a1b2c3d")).toBe(
+			"/disk?box=box-0a1b2c3d",
+		);
+		expect(diskHref("/", undefined, "box-0a1b2c3d")).toBe(
+			"/disk/space/%2F?box=box-0a1b2c3d",
+		);
 		expect(diskHref("/", "/var/lib/docker")).toBe(
 			"/disk/space/%2F/%2Fvar%2Flib%2Fdocker",
 		);

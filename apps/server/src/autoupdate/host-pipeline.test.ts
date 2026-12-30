@@ -14,6 +14,7 @@ import {
 	workloadReason,
 } from "@neo/shared";
 import { describe, expect, test, vi } from "vitest";
+import { startRig } from "../../test/start-rig.js";
 import { underKernelHold } from "./attention.js";
 import {
 	createHostPipeline,
@@ -75,6 +76,8 @@ interface Opts {
 	abortDuringStop?: boolean;
 	/** Powering these off fails. */
 	forceOffFails?: string[];
+	/** So many looks find Debian's own package run at work. */
+	packageRuns?: number;
 	/** The answers of `rebootBlocker`, one per call (the last one repeats); default: never blocked. */
 	rebootBlockers?: (string | null)[];
 	/** The run is cancelled while `rebootBlocker` answers the n-th time (1-based). */
@@ -137,6 +140,7 @@ function rig(o: Opts = {}) {
 	};
 	const live = new Set(o.running ?? []);
 	let blockerCalls = 0;
+	let packageLooks = 0;
 	const packages = o.packages ?? [pkg("curl"), pkg("tzdata", false)];
 	const check: AptCheckResult = {
 		checkedAt: 1,
@@ -253,6 +257,12 @@ function rig(o: Opts = {}) {
 					live.delete(name);
 				} else if (!(o.stubborn ?? []).includes(name)) live.delete(name);
 			},
+		},
+		packageRun: async () => {
+			packageLooks += 1;
+			return packageLooks <= (o.packageRuns ?? 0)
+				? "Debian is installing its daily updates"
+				: null;
 		},
 		rebootBlocker: async () => {
 			calls.push("reboot-blocker");
@@ -1152,6 +1162,35 @@ describe("the host pipeline", () => {
 				detail: expect.stringContaining("vm.backup"),
 			}),
 		]);
+	});
+
+	test("Debian's own package run is waited for before any machine is stopped", async () => {
+		const t = rig({
+			rebootRequired: true,
+			overrides: { allowReboot: true },
+			running: ["haos"],
+			packageRuns: 3,
+		});
+		await t.go();
+		const stopped = t.calls.indexOf("power shutdown haos");
+		expect(t.calls.slice(0, stopped).filter((c) => c === "sleep")).toHaveLength(
+			3,
+		);
+		expect(t.calls).toContain("reboot");
+	});
+
+	test("one that does not end leaves the reboot waiting, with every machine on", async () => {
+		const t = rig({
+			rebootRequired: true,
+			overrides: { allowReboot: true },
+			running: ["haos"],
+			packageRuns: 1_000_000,
+		});
+		const out = await t.go();
+		expect(out).toMatchObject({ outcome: "updated", rebootWaiting: true });
+		expect(out.summary).toContain("Debian is installing its daily updates");
+		expect(t.calls).not.toContain("power shutdown haos");
+		expect(t.calls).not.toContain("reboot");
 	});
 
 	test("M-N7: when stopping the machines fails part-way, only the machines that are off are started, and the one still running is not reported as failed", async () => {
@@ -2181,5 +2220,44 @@ describe("security kernels", () => {
 			summary: `The host restarted, but it still runs kernel ${OLD}, not the new ${NEW}`,
 			level: "warn",
 		});
+	});
+});
+
+describe("a machine with a disc from a share is started again after the updates", () => {
+	const again = async (disc: "closed" | "link") => {
+		const host = await startRig("dev-debian-01", disc);
+		const t = rig({
+			rebootRequired: true,
+			overrides: { allowReboot: true },
+			running: ["dev-debian-01"],
+			abortDuringStop: true,
+		});
+		const { power } = t.deps.machines;
+		t.deps.machines.power = async (name, action) => {
+			if (action === "start") await host.vm.power(name, action);
+			await power(name, action);
+		};
+		try {
+			return { out: await t.go(), host };
+		} finally {
+			await host.done();
+		}
+	};
+
+	test.skipIf(process.getuid?.() === 0)(
+		"a disc that cannot be looked at does not leave it off",
+		async () => {
+			const { out, host } = await again("closed");
+			expect(host.starts()).toBe(1);
+			expect(host.log).toHaveLength(1);
+			expect(out.summary).toMatch(/started again: dev-debian-01/);
+		},
+	);
+
+	test("a disc that is a link does, and the run says so", async () => {
+		const { out, host } = await again("link");
+		expect(host.starts()).toBe(0);
+		expect(out.summary).not.toMatch(/started again: dev-debian-01/);
+		expect(out.summary).toContain("dev-debian-01");
 	});
 });

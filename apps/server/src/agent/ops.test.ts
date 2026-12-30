@@ -1,4 +1,5 @@
 import type { NetworkInterfaceInfo } from "node:os";
+import { createMockOpsFacts } from "@neo/host";
 import { AGENT_OPS, BoxInfo, NeoError } from "@neo/shared";
 import { describe, expect, test } from "vitest";
 import {
@@ -199,6 +200,17 @@ describe("the operations", () => {
 		await expect(
 			make().handlers["disk.counters"]({}, ctx()),
 		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+	});
+
+	test("ops.facts answers for this box, and says it cannot where there is no reader", async () => {
+		const read = createMockOpsFacts({ role: "worker" });
+		const ops = make({ opsFacts: read });
+		expect(await ops.handlers["ops.facts"]({}, ctx())).toMatchObject({
+			bootId: "00000000-0000-4000-8000-000000000002",
+		});
+		await expect(make().handlers["ops.facts"]({}, ctx())).rejects.toMatchObject(
+			{ code: "UNAVAILABLE" },
+		);
 	});
 
 	test("helper.call refuses an operation that is not on the allow-list", async () => {

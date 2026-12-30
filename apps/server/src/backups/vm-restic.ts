@@ -1,10 +1,11 @@
-import { chmod, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { DockerDriver } from "@neo/host";
 import { NeoError, NormalisedAbsolutePath } from "@neo/shared";
 import { z } from "zod";
+import { RESTIC_PASSWORD_FILE } from "../jobs/files.js";
+import { handOver, takeHandedOver } from "../jobs/hand-over.js";
 import type { JobService } from "../jobs/service.js";
-import { isFinal } from "../jobs/store.js";
 import {
 	parseSummary,
 	type ResticSetup,
@@ -77,7 +78,7 @@ export interface VmResticPort {
  * repository password over in a 0600 file of the job's folder (`restic.password`), the job reads it once and deletes it. It
  * is in no parameter, no argument list, no environment of the unit and no log.
  */
-export const RESTIC_PASSWORD_FILE = "restic.password";
+export { RESTIC_PASSWORD_FILE };
 
 /** What a restic job can be given by a test: where restic keeps its cache. Nothing here is a secret. */
 export interface VmResticJobDeps {
@@ -88,30 +89,20 @@ export interface VmResticJobDeps {
 export async function takeResticPassword(
 	dir: string,
 	waitMs = 60_000,
+	signal?: AbortSignal,
 ): Promise<string> {
-	if (dir === "")
-		throw new NeoError("INTERNAL", "The job has no folder for its password");
-	const path = join(dir, RESTIC_PASSWORD_FILE);
-	const deadline = Date.now() + waitMs;
-	for (;;) {
-		try {
-			const text = await readFile(path, "utf8");
-			await unlink(path).catch(() => {});
-			const password = text.trim();
-			if (password === "")
-				throw new NeoError("INVALID", "The repository password is empty");
-			return password;
-		} catch (error) {
-			if (error instanceof NeoError) throw error;
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-			if (Date.now() > deadline)
-				throw new NeoError(
-					"UNAVAILABLE",
-					"The repository password never arrived",
-				);
-			await new Promise((r) => setTimeout(r, 100));
-		}
-	}
+	const password = (
+		await takeHandedOver(
+			dir,
+			RESTIC_PASSWORD_FILE,
+			"the repository password",
+			waitMs,
+			signal,
+		)
+	).trim();
+	if (password === "")
+		throw new NeoError("INVALID", "The repository password is empty");
+	return password;
 }
 
 /**
@@ -123,21 +114,7 @@ export async function handOverPassword(
 	port: Pick<VmResticPort, "password">,
 	jobId: string,
 ): Promise<void> {
-	const path = join(jobs.dirOf(jobId), RESTIC_PASSWORD_FILE);
-	try {
-		await writeFile(path, await port.password(), { mode: 0o600 });
-		await chmod(path, 0o600);
-	} catch (error) {
-		await jobs.cancel(jobId).catch(() => {});
-		await unlink(path).catch(() => {});
-		throw error;
-	}
-	let unwatch: (() => void) | undefined;
-	unwatch = jobs.watch(jobId, (view) => {
-		if (!isFinal(view.state)) return;
-		void unlink(path).catch(() => {});
-		queueMicrotask(() => unwatch?.());
-	});
+	await handOver(jobs, jobId, RESTIC_PASSWORD_FILE, () => port.password());
 }
 
 /** The restic setup of a job: the password from its folder, the cache folder from `NEO_RESTIC_CACHE` (or the test's). */
@@ -146,6 +123,7 @@ export async function jobSetup(
 	ctx: {
 		id?: string;
 		dir?: string;
+		signal?: AbortSignal;
 		host: { docker: Pick<DockerDriver, "runOnce"> };
 	},
 	deps: VmResticJobDeps = {},
@@ -160,7 +138,7 @@ export async function jobSetup(
 			process.env.NEO_RESTIC_CACHE ??
 			"/var/lib/neo/restic-cache",
 		scratchDir: dir || "/tmp",
-		password: await takeResticPassword(dir),
+		password: await takeResticPassword(dir, undefined, ctx.signal),
 		...(ctx.id ? { jobId: ctx.id } : {}),
 	};
 }

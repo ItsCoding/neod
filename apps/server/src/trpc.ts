@@ -19,7 +19,6 @@ import { auditActor } from "./auth/audit.js";
 import type { Session } from "./auth/sessions.js";
 import type { Context } from "./context.js";
 import { type AllowOpening, openFirst } from "./gateway/routes.js";
-import { HOLDING_TEXT } from "./host-settings/gate.js";
 import { transportAllowed } from "./terminal/transport.js";
 
 const t = initTRPC.context<Context>().create({
@@ -71,12 +70,19 @@ const neoErrors = t.middleware(async ({ next }) => {
 const FILES_RUNNING =
 	"A file is being copied, moved or unpacked. Wait until that is done.";
 
+/** The restart of the host holds everything back until it is over: these steer it, and start nothing. */
+const STEERS_THE_HOLD: ReadonlySet<string> = new Set([
+	"ops.power.cancel",
+	"ops.power.force",
+]);
+
 // While neod is about to restart nothing new starts: reading and signing in go on. A file operation only lives while its
 // call does, so it is counted here for what asks whether a restart would cut something off.
 const restartGate = t.middleware(async ({ ctx, path, type, next }) => {
 	const gate = ctx.services?.restart;
 	if (!gate || type !== "mutation" || path.startsWith("auth.")) return next();
-	if (gate.holding()) throw new NeoError("CONFLICT", HOLDING_TEXT);
+	if (gate.holding() && !STEERS_THE_HOLD.has(path))
+		throw new NeoError("CONFLICT", gate.reason());
 	if (!path.startsWith("files.")) return next();
 	const done = gate.track(FILES_RUNNING);
 	try {

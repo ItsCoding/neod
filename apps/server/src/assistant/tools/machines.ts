@@ -6,6 +6,7 @@ import {
 	CreateMachineInput,
 	DeleteMachineInput,
 	ExpandDiskInput,
+	FirstStartKeyInput,
 	HardwareInput,
 	ImageRef,
 	IsoDownloadInput,
@@ -337,9 +338,21 @@ const CreateInput = CreateMachineInput.omit({
 	source: true,
 	box: true,
 	place: true,
+	firstStart: true,
+	ownIdentity: true,
 }).extend({
 	box: BoxByName,
 	place: PlaceByName.optional(),
+	// a key only: a password that a model writes would be in the chat, and at its provider
+	firstStart: FirstStartKeyInput.optional().describe(
+		"With an import of a Linux cloud image (it has cloud-init): the user the new system gets at its first start, and the public SSH key it signs in with. There is no way to give a password here; the owner can in the wizard.",
+	),
+	ownIdentity: z
+		.boolean()
+		.optional()
+		.describe(
+			"Whether a copy gets a name, a machine ID and SSH host keys of its own at its first start. Left out: yes for a copy of a Linux machine of neod.",
+		),
 	imageBox: z
 		.string()
 		.min(1)
@@ -1452,7 +1465,7 @@ function specsOf(options: MachineToolOptions): ToolDefs {
 			name: "iso_fetch",
 			shows: "job",
 			description:
-				"Download an ISO or disk image from a web address into the ISO library, under a name. Starts a job; look at it with job_get.",
+				"Download an ISO or disk image from a web address into the disk image library, under a name. Starts a job; look at it with job_get.",
 			risk: "safe",
 			input: IsoFetchInput,
 			run: async (input, ctx) => {

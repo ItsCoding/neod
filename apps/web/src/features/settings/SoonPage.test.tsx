@@ -36,7 +36,6 @@ describe("SoonPage", () => {
 		["firewall", "Firewall & ports"],
 		["vms", "Virtual machines"],
 		["sharing", "File sharing"],
-		["logs", "Logs & audit"],
 	] as const)("says of %s only that it is coming", async (id, title) => {
 		renderSoon(id);
 		expect(
@@ -55,15 +54,6 @@ describe("SoonPage", () => {
 		expect(link.getAttribute("href")).toBe("/settings/sign-in#change-password");
 		expect(link.parentElement?.textContent).toBe(
 			"Change your password under Sign-in security.",
-		);
-	});
-
-	it("says where a restart is offered today", async () => {
-		renderSoon("power");
-		const link = await screen.findByRole("link", { name: "Maintenance" });
-		expect(link.getAttribute("href")).toBe("/maintenance");
-		expect(link.parentElement?.textContent).toBe(
-			"When updates need a restart, Maintenance offers it.",
 		);
 	});
 });

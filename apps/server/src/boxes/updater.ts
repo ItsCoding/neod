@@ -49,8 +49,11 @@ export interface UpdateSource {
 	signature: string;
 }
 
-/** What a job does with a machine of a box that must not lose it half way. */
-export type MachineWork = "backup" | "restore" | "move";
+/** What a job does with a machine of a box that must not lose it half way; or it walks the box's disks (`scan`). */
+export type MachineWork = "backup" | "restore" | "move" | "scan";
+
+const workText = (work: MachineWork): string =>
+	work === "scan" ? "scan of its disks" : `machine's ${work}`;
 
 export interface BoxUpdaterDeps {
 	/** The release this server runs. */
@@ -210,8 +213,8 @@ export class BoxUpdater {
 				items.push({
 					id: `box-update-waits:${id}`,
 					level: "warn",
-					title: `Update of ${name} waits for ${work ? `a machine's ${work}` : "a deploy"}`,
-					detail: `${work ? `A machine's ${work}` : "A deploy or another change of an app"} still runs on ${name} after half an hour. The update starts when it is done; to update now, cancel the job.`,
+					title: `Update of ${name} waits for ${work ? `a ${workText(work)}` : "a deploy"}`,
+					detail: `${work ? `A ${workText(work)}` : "A deploy or another change of an app"} still runs on ${name} after half an hour. The update starts when it is done; to update now, cancel the job.`,
 					href: "/settings/boxes",
 				});
 			}
@@ -363,7 +366,7 @@ export class BoxUpdater {
 				entry,
 				"sending",
 				work
-					? `Waiting for a deploy or a machine's ${work} on ${name} to finish`
+					? `Waiting for a deploy or a ${workText(work)} on ${name} to finish`
 					: `Waiting for a deploy on ${name} to finish`,
 			);
 			await sleep(this.pollMs, signal);

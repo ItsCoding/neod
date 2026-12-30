@@ -134,6 +134,7 @@ describe("looking at a disk", () => {
 			empty: false,
 			marker: null,
 			neodTaken: false,
+			neod: null,
 			totalBytes: 1000,
 			freeBytes: 400,
 		});
@@ -208,6 +209,71 @@ describe("looking at a disk", () => {
 			empty: true,
 			marker: { diskId: OTHER.diskId, slot: "disk3", fsUuid: OTHER.fsUuid },
 			neodTaken: false,
+			neod: null,
+		});
+	});
+
+	describe("what neod kept on it", () => {
+		const kept = async () => {
+			const out = await run({
+				action: "peek",
+				device: "/dev/sdb1",
+				fsType: "ext4",
+			});
+			if (!out.ok || !("entries" in out)) throw new Error("no answer");
+			return out;
+		};
+		const folder = (path: string) =>
+			mkdirSync(join(disk, "neod", path), { recursive: true });
+
+		it("is told by kind, with no name of a file or an app, also without the marker", async () => {
+			folder("apps/secret-shop/data.1");
+			folder("machines");
+			writeFileSync(join(disk, "neod/machines/secret-vm.qcow2"), "x");
+			folder("docker/containerd");
+			folder("drop");
+			writeFileSync(join(disk, "neod/drop/secret"), "x");
+			writeFileSync(join(disk, "neod/secret-note"), "x");
+			const out = await kept();
+			expect(out).toMatchObject({
+				entries: [],
+				empty: true,
+				marker: null,
+				neod: ["apps", "machines", "docker", "drop", "other"],
+			});
+			expect(JSON.stringify(out)).not.toContain("secret");
+		});
+
+		it("leaves out the folders with nothing in them, and says that neod's own is there", async () => {
+			folder("apps");
+			folder("drop");
+			expect((await kept()).neod).toEqual([]);
+			folder("machines/x");
+			expect((await kept()).neod).toEqual(["machines"]);
+		});
+
+		it("follows no link, and counts one as something", async () => {
+			writeFileSync(join(outside, "x"), "x");
+			folder("");
+			symlinkSync(outside, join(disk, "neod/apps"));
+			expect((await kept()).neod).toEqual(["apps"]);
+			rmSync(join(disk, "neod"), { recursive: true });
+			mkdirSync(join(outside, "apps/shop"), { recursive: true });
+			symlinkSync(outside, join(disk, "neod"));
+			expect(await kept()).toMatchObject({ neodTaken: true, neod: null });
+		});
+
+		it("counts a folder that cannot be read as one with something in it", async () => {
+			folder("drop");
+			chmodSync(join(disk, "neod/drop"), 0);
+			expect((await kept()).neod).toEqual(UID === 0 ? [] : ["drop"]);
+			chmodSync(join(disk, "neod/drop"), 0o700);
+		});
+
+		it("does not go on for ever in a folder with very many names", async () => {
+			for (let i = 0; i < 150; i += 1) folder(`empty-${i}`);
+			// more names than it looks at: what it did not see may hold something
+			expect((await kept()).neod).toEqual(["other"]);
 		});
 	});
 

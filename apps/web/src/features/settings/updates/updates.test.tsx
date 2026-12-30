@@ -42,8 +42,6 @@ const api = vi.hoisted(() => ({
 			upgrade: { mutate: vi.fn() },
 			runs: { query: vi.fn() },
 			run: { query: vi.fn() },
-			rebootImpact: { query: vi.fn() },
-			reboot: { mutate: vi.fn() },
 		},
 	},
 }));
@@ -180,10 +178,6 @@ beforeEach(() => {
 	api.totp.status.query.mockResolvedValue({ enabled: false });
 	api.updates.apt.status.query.mockResolvedValue(status());
 	api.updates.apt.runs.query.mockResolvedValue([run()]);
-	api.updates.apt.rebootImpact.query.mockResolvedValue({
-		machines: ["web-vm"],
-		containers: 4,
-	});
 	api.docker.images.list.query.mockResolvedValue([image()]);
 });
 

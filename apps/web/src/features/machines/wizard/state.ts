@@ -9,16 +9,32 @@ import {
 	MachineName,
 	type MachinePlace,
 	type Preset,
+	type ReadyArch,
+	ReadySystemId,
 } from "@neo/shared";
 import { boxOfImage, isWhole } from "@/features/machines/library/image-boxes";
+import { newestBuild } from "@/features/machines/library/ready";
+import {
+	firstStartInput,
+	givesUser,
+	type KnownKey,
+	ownIdentityByDefault,
+} from "@/features/machines/wizard/first-start";
 import type { Step } from "@/features/machines/wizard/validate";
 
-export type Source = "iso" | "blank" | "import" | "clone";
+/** `ready`: a system of the library that starts without an installer; the server makes it like an `import`. */
+export type Source = "ready" | "iso" | "blank" | "import" | "clone";
+
+/** A machine whose disk is made from an image of the library. */
+export const fromDiskImage = (source: Source): boolean =>
+	source === "ready" || source === "import";
 
 export type WizardState = {
 	source: Source;
-	/** Library image name (ISO for `iso`, disk image for `import`). */
+	/** Library image name (ISO for `iso`, disk image for `import` and `ready`). */
 	image: string | null;
+	/** The ready system (`ready`); its image is the newest build in the library (`withImage`). */
+	system: ReadySystemId | null;
 	cloneOf: string | null;
 	os: Preset;
 	name: string;
@@ -33,6 +49,16 @@ export type WizardState = {
 	startAfter: boolean;
 	/** The box the machine is made on: `local` is this one. The Where step sets it (only with a second box). */
 	box: BoxId;
+	/** An image: whether its first start makes a user; null while the owner has not said (`givesUser`). */
+	withUser: boolean | null;
+	/** The name to sign in with. The password is not here: the wizard holds it apart. */
+	user: string;
+	/** The key list's choice; null: neod's default key (`keyChoice`). */
+	keyFrom: string | null;
+	pastedKey: string;
+	guestAgent: boolean;
+	/** A copy (a clone, an image): a name, machine ID and keys of its own; null: as is usual for the source (`wantsIdentity`). */
+	ownIdentity: boolean | null;
 };
 
 /** Smart defaults per guest OS, from the click dummy's OS table. */
@@ -154,6 +180,7 @@ export function defaultImage(
 export function initialState(input: {
 	source?: string;
 	image?: string;
+	system?: string;
 	clone?: string;
 	taken: readonly string[];
 	isos: readonly IsoImage[];
@@ -163,6 +190,7 @@ export function initialState(input: {
 	natAvailable: boolean;
 }): WizardState {
 	const source: Source =
+		input.source === "ready" ||
 		input.source === "import" ||
 		input.source === "blank" ||
 		input.source === "clone"
@@ -183,6 +211,7 @@ export function initialState(input: {
 		image:
 			input.image ?? (source === "iso" ? defaultImage(os, input.isos) : null),
 		cloneOf,
+		system: ReadySystemId.safeParse(input.system).data ?? "debian-13",
 		os,
 		name:
 			from &&
@@ -201,19 +230,116 @@ export function initialState(input: {
 		startAfter: true,
 		// a clone is made on the box of its source (the server refuses any other)
 		box: from?.box ?? "local",
+		withUser: null,
+		user: "",
+		keyFrom: null,
+		pastedKey: "",
+		guestAgent: true,
+		ownIdentity: null,
 	};
 }
 
+const GIB = 1024 ** 3;
+/** The step of the disk slider. */
+export const DISK_STEP_GIB = 5;
+
+/** The usable images a state names: the same name may lie on more than one box. */
+const imagesOf = (state: WizardState, isos: readonly IsoImage[]) =>
+	isos.filter((i) => i.name === state.image && isUsable(i));
+
+/** The image of the machine's own box, else the first one of that name. */
+export function imageOf(
+	state: WizardState,
+	isos: readonly IsoImage[],
+): IsoImage | undefined {
+	const named = imagesOf(state, isos);
+	return named.find((i) => boxOfImage(i) === state.box) ?? named[0];
+}
+
+/** The largest disk the server makes. */
+const MAX_DISK_GIB = 4096;
+
+/** The smallest disk of a machine that is made from the image; the image's own disk goes in whole. */
+export function smallestDiskGiB(
+	state: WizardState,
+	isos: readonly IsoImage[],
+): number {
+	if (!fromDiskImage(state.source)) return DISK_STEP_GIB;
+	const bytes = Math.max(
+		0,
+		...imagesOf(state, isos).map((i) => i.virtualBytes ?? 0),
+	);
+	const steps = Math.max(1, Math.ceil(bytes / GIB / DISK_STEP_GIB));
+	return Math.min(steps * DISK_STEP_GIB, MAX_DISK_GIB);
+}
+
 /**
- * Steps shown for a source: a clone keeps the guest OS of its machine, so that step is left out. With a second box the Where step
- * comes after Disk; a clone has none, because the copy never leaves the box of its source.
+ * The state as the steps and the server see it: a ready system stands for its newest build in the library (a download that ends while the
+ * wizard is open is in it at once), and a disk is never smaller than the one in its image.
  */
-export function stepsFor(source: Source, twoBoxes = false): Step[] {
+export function withImage(
+	chosen: WizardState,
+	isos: readonly IsoImage[],
+	arch: ReadyArch,
+): WizardState {
+	const state =
+		chosen.source === "ready"
+			? {
+					...chosen,
+					os: "linux" as const,
+					image: newestBuild(isos, chosen.system, arch)?.name ?? null,
+				}
+			: chosen;
+	return {
+		...state,
+		diskGiB: Math.max(state.diskGiB, smallestDiskGiB(state, isos)),
+	};
+}
+
+/** Whether a copy gets an identity of its own; undefined where that is no question. */
+export function wantsIdentity(
+	state: WizardState,
+	isos: readonly IsoImage[],
+	machines: readonly Machine[],
+): boolean | undefined {
+	if (state.source === "clone")
+		return (
+			state.ownIdentity ??
+			ownIdentityByDefault(
+				machines.find((m) => m.name === state.cloneOf)?.os.family,
+			)
+		);
+	if (state.source === "import" && state.os === "linux")
+		return (
+			state.ownIdentity ?? imageOf(state, isos)?.origin?.kind === "machine"
+		);
+	return undefined;
+}
+
+/**
+ * Steps shown for a source: a clone keeps the guest OS of its machine and a ready system is a Linux one, so that step is left out. With
+ * a second box the Where step comes after Disk; a clone has none, because the copy never leaves the box of its source.
+ */
+export function stepsFor(
+	source: Source,
+	twoBoxes = false,
+	os: Preset = "linux",
+): Step[] {
 	if (source === "clone")
 		return ["source", "hardware", "disk", "network", "review"];
-	return twoBoxes
-		? ["source", "os", "hardware", "disk", "where", "network", "review"]
-		: ["source", "os", "hardware", "disk", "network", "review"];
+	return [
+		"source",
+		...(source === "ready" ? [] : (["os"] as const)),
+		"hardware",
+		// only a Linux system can be given a user this way
+		...(source === "ready" || (source === "import" && os === "linux")
+			? (["start"] as const)
+			: []),
+		"disk",
+		...(twoBoxes ? (["where"] as const) : []),
+		"network",
+		"review",
+	];
 }
 
 /** The `machines.create` input of the wizard state. `opId` is fixed per Create click (see the wizard). */
@@ -222,7 +348,13 @@ export function toCreateInput(
 	opId: string,
 	/** The images of every box, to say where the chosen one lies. */
 	isos: readonly IsoImage[] = [],
+	more: {
+		machines?: readonly Machine[];
+		keys?: readonly KnownKey[];
+		password?: string;
+	} = {},
 ): CreateMachineInput {
+	const ownIdentity = wantsIdentity(state, isos, more.machines ?? []);
 	const base = {
 		opId,
 		name: state.name,
@@ -242,6 +374,16 @@ export function toCreateInput(
 		...(state.box === "local" && state.place !== "system"
 			? { place: state.place }
 			: {}),
+		...(ownIdentity === undefined ? {} : { ownIdentity }),
+		...(givesUser(state, imageOf(state, isos))
+			? {
+					firstStart: firstStartInput(
+						state,
+						more.keys ?? [],
+						more.password ?? "",
+					),
+				}
+			: {}),
 	};
 	if (state.source === "clone") {
 		return { ...base, source: { kind: "clone", from: state.cloneOf ?? "" } };
@@ -250,7 +392,7 @@ export function toCreateInput(
 	return {
 		...base,
 		source: {
-			kind: state.source === "import" ? "import" : "iso",
+			kind: fromDiskImage(state.source) ? "import" : "iso",
 			...imageFor(isos, state.image ?? "", state.box),
 		},
 	};

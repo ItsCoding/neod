@@ -7,6 +7,7 @@ import {
 	NormalisedAbsolutePath,
 } from "@neo/shared";
 import { z } from "zod";
+import { checkStagedImage, seenImage } from "../../images/staged.js";
 import { defineJob } from "../service.js";
 import {
 	boxesOf,
@@ -31,7 +32,8 @@ const Params = z.object({
 });
 
 /**
- * Copies a staged upload into the `neo-iso` pool as a raw volume. No partial volume is ever left listed: when the copy
+ * Copies a staged upload into the `neo-iso` pool as a raw volume. A disk image is looked at first (`images/heads.ts`): one that names
+ * other files never gets there. No partial volume is ever left listed: when the copy
  * fails the volume made here is deleted again. The staging file goes in every case.
  */
 export const isoUploadJob = defineJob({
@@ -43,7 +45,7 @@ export const isoUploadJob = defineJob({
 	// a stopped upload deletes the half-made volume through libvirt
 	stopAfter: (p) => undoNeeds(p),
 	async run(ctx) {
-		const { name, file, uploadId } = ctx.params;
+		const { name, file, uploadId, sha256 } = ctx.params;
 		if (basename(file) !== `${uploadId}.part`)
 			throw new Error("the staging file does not belong to this upload");
 		const vm = vmOfJob(ctx.host, ctx.params.box);
@@ -55,6 +57,8 @@ export const isoUploadJob = defineJob({
 		try {
 			const size = (await stat(file)).size;
 			ctx.step(0, "running");
+			ctx.progress(null, "Checking the image");
+			const checked = await checkStagedImage(file, name);
 			ctx.progress(null, "Creating the image");
 			left.note(volume);
 			try {
@@ -79,7 +83,13 @@ export const isoUploadJob = defineJob({
 			ctx.step(1, "done");
 			// finished: nothing of it is left over, whatever happens to the process now
 			left.clear(volume);
-			return { name, sizeBytes: size };
+			const image = await seenImage(vm, name, checked);
+			return {
+				name,
+				sizeBytes: size,
+				...(sha256 ? { sha256 } : {}),
+				...(image ? { image } : {}),
+			};
 		} catch (error) {
 			if (created) {
 				const remove = () => vm.deleteVolume("neo-iso", name);

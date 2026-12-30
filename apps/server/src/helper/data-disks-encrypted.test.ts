@@ -506,7 +506,8 @@ describe("an encrypted disk in use", () => {
 			"UNAVAILABLE",
 			/still being checked/,
 		);
-		expect(steps(r)).toEqual(["systemctl start"]);
+		// the mount goes on; the next start of the host connects the disk too
+		expect(steps(r)).toEqual(["systemctl start", "systemctl enable"]);
 		expect(r.world.mapper("neo-disk1")).toBeDefined();
 		// one that did fail is closed, as before
 		r.world.unitStates.set(MOUNT, "failed");
@@ -516,6 +517,37 @@ describe("an encrypted disk in use", () => {
 			/did not mount/,
 		);
 		expect(r.world.mapper("neo-disk1")).toBeUndefined();
+	});
+
+	it("stopped and then not opened with its key: it is locked, not left alone, and the next start of the host tries it", async () => {
+		const r = await connected();
+		await r.call("datadisk.stop", { slot: "disk1" });
+		expect(await slot(r)).toMatchObject({ comesBack: false });
+		r.world.systemctlExit.set("start", 1);
+		r.world.unitStates.set(MOUNT, "inactive");
+		await refused(
+			r.call("datadisk.start", { slot: "disk1" }),
+			"UNAVAILABLE",
+			/did not mount/,
+		);
+		expect(await slot(r)).toMatchObject({
+			comesBack: true,
+			present: true,
+			locked: true,
+			mounted: false,
+		});
+		expect(r.world.mapper("neo-disk1")).toBeUndefined();
+		// and it can be put aside again, closed as it is
+		await r.call("datadisk.stop", { slot: "disk1" });
+		expect(await slot(r)).toMatchObject({ comesBack: false, mounted: false });
+	});
+
+	it("the mount on top at its place is compared with its open volume", async () => {
+		const r = await connected();
+		expect(await slot(r)).toMatchObject({ ours: true });
+		const place = /^Where=(.*)$/m.exec(unitText(MOUNT))?.[1] as string;
+		r.world.over.push([place, "8:32"]);
+		expect(await slot(r)).toMatchObject({ ours: false });
 	});
 
 	it("is closed by detach; its units go and its keys stay", async () => {
@@ -800,6 +832,7 @@ describe("a disk of an earlier system", () => {
 				...marker,
 			},
 			neodTaken: false,
+			neod: null,
 			totalBytes: 3000,
 			freeBytes: 1000,
 		});
@@ -817,7 +850,11 @@ describe("a disk of an earlier system", () => {
 	it("gets a key of this system and is then connected like any other", async () => {
 		const r = await earlier();
 		r.world.recoveryLeft = true;
-		const found = { uuid: U_NEW, fsType: "ext4", diskId: DISK_ID };
+		const found = {
+			uuid: U_NEW,
+			fsType: "ext4",
+			marker: { diskId: DISK_ID, slot: "disk3", fsUuid: U_NEW },
+		};
 		expect(await unlock(r)).toEqual(found);
 		expect(r.world.mapper("neo-disk1")).toBeUndefined();
 		// asked again, without a recovery key: this system has its own now

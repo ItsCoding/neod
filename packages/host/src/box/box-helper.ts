@@ -12,7 +12,7 @@ import {
 } from "@neo/shared";
 import type { HelperCallOptions, HelperClient } from "../ports.js";
 import type { BoxConnection } from "./connection.js";
-import { exactly, sendBytes } from "./stream-io.js";
+import { readExactly, sendBytes } from "./stream-io.js";
 
 // The neo-helper of a box, as a HelperClient on box 1: the operations of `AGENT_HELPER_OPS` go through the agent (`helper.call`), nothing
 // else does. Job code that works on a machine of that box (UEFI variables, TPM state, the QEMU log) takes its helper from here.
@@ -25,17 +25,6 @@ type BoxHelperConnection = Pick<
 	BoxConnection,
 	"call" | "state" | "stream" | "streamWithResult"
 >;
-
-async function readExactly(
-	stream: Readable,
-	bytes: number,
-	what: string,
-): Promise<Buffer> {
-	const parts: Buffer[] = [];
-	for await (const chunk of exactly(stream, bytes, what))
-		parts.push(chunk as Buffer);
-	return Buffer.concat(parts);
-}
 
 export function createBoxHelper(connection: BoxHelperConnection): HelperClient {
 	/** `vm.firmware.read`: the sizes come first, then the bytes of the NVRAM and of each TPM file. */

@@ -96,6 +96,16 @@ export const DataDiskMarker = z.strictObject({
 });
 export type DataDiskMarker = z.infer<typeof DataDiskMarker>;
 
+/**
+ * What is said of the marker of a disk that is not connected. Its `fsUuid` is the file system it was written for: on another one it came
+ * with files that were copied, and the disk is not the one it names.
+ */
+const FoundMarker = DataDiskMarker.pick({
+	diskId: true,
+	slot: true,
+	fsUuid: true,
+});
+
 export const DATA_DISK_NAME_MAX = 32;
 /** What the owner calls a disk. Shown only; never a path, a unit or a program argument. */
 export const DataDiskName = z
@@ -154,6 +164,20 @@ export const DataDiskKeepProblem = z.enum([
 ]);
 export type DataDiskKeepProblem = z.infer<typeof DataDiskKeepProblem>;
 
+/**
+ * What neod keeps in its own folder on a data disk, by the folder's name there; `other` is what it has no word for. A look says only
+ * which kinds have something in them, never a name of an app, a machine or a file.
+ */
+export const DATA_DISK_THINGS = [
+	"apps",
+	"machines",
+	"docker",
+	"drop",
+	"other",
+] as const;
+export const DataDiskThing = z.enum(DATA_DISK_THINGS);
+export type DataDiskThing = z.infer<typeof DataDiskThing>;
+
 export const DataDiskPeekResult = z.strictObject({
 	/** No partition table and no file system anywhere on the drive: there is nothing to lose. */
 	blank: z.boolean(),
@@ -169,10 +193,12 @@ export const DataDiskPeekResult = z.strictObject({
 	entries: z.array(z.string().max(255)).max(DATA_DISK_PEEK_NAMES),
 	/** How many names there are besides those. */
 	more: z.number().int().nonnegative(),
-	/** Nothing in the top folder (`lost+found` does not count). */
+	/** Nothing of the owner's in the top folder: `lost+found` and neod's own things (`neod`) do not count. */
 	empty: z.boolean(),
 	/** The disk says it was a data disk of neod. */
-	marker: z.strictObject({ diskId: DataDiskId, slot: DataSlot }).nullable(),
+	marker: FoundMarker.nullable(),
+	/** What is in neod's own folder on it; null when that is not there or has nothing in it, not even an empty folder. */
+	neod: z.array(DataDiskThing).max(DATA_DISK_THINGS.length).nullable(),
 	/** Null when the files can be kept. */
 	cannotKeep: DataDiskKeepProblem.nullable(),
 	/** Whether a disk that is erased here is encrypted, which goes by the system alone; null when that could not be told. */
@@ -269,8 +295,7 @@ export type DataDiskUnlockArgs = z.infer<typeof DataDiskUnlockArgs>;
 export const DataDiskUnlockResult = z.strictObject({
 	uuid: DataFsUuid,
 	fsType: DataDiskFs,
-	/** The disk id of its marker; null when it has none. */
-	diskId: DataDiskId.nullable(),
+	marker: FoundMarker.nullable(),
 });
 export type DataDiskUnlockResult = z.infer<typeof DataDiskUnlockResult>;
 
@@ -363,6 +388,11 @@ export const DataDiskSlotStatus = z.strictObject({
 	readOnly: z.boolean(),
 	/** The disk id of the marker at the slot, when mounted and readable. */
 	markerDiskId: DataDiskId.nullable(),
+	/**
+	 * The marker could not be read for an error of the disk, so nothing says whether it is this one's. Only there when it is so: during an
+	 * update one side can be of a release without it.
+	 */
+	markerUnread: z.literal(true).optional(),
 	/** That marker was written for this place and for the file system the unit names. */
 	markerFits: z.boolean(),
 	totalBytes: Bytes.nullable(),
@@ -381,7 +411,8 @@ export type DataDiskStatus = z.infer<typeof DataDiskStatus>;
 
 /**
  * How a data disk is now. `ready` and `read-only`: connected. `preparing`: being set up. `stopped`: the owner took it out of
- * use. `missing`: not there. `failed`: there, and not connected. `wrong`: something else is at its place. `not-set-up`: neod
+ * use. `missing`: not there. `failed`: there, and not connected. `wrong`: something else is at its place. `errors`: connected, and its
+ * file system had an error, so it can neither be read nor written until it is connected anew. `not-set-up`: neod
  * remembers it, but this system has no way to connect it (`neo disks repair`). `not-finished`: its set up was cut off; it
  * can be set up again or taken off. `unreadable`: the unit of its place was changed by hand.
  */
@@ -393,6 +424,7 @@ export const DataDiskState = z.enum([
 	"missing",
 	"failed",
 	"wrong",
+	"errors",
 	"not-set-up",
 	"not-finished",
 	"unreadable",

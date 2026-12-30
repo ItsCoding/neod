@@ -16,6 +16,8 @@ export const JobKind = z.enum([
 	"iso.upload",
 	"iso.download",
 	"disk.export",
+	// an image of the library from a machine's disk
+	"image.from-disk",
 	"vm.backup",
 	"vm.backup.verify",
 	"vm.restore",
@@ -94,6 +96,7 @@ export const APPS_OF_JOB: Record<JobKind, readonly [AppId, ...AppId[]]> = {
 	"iso.upload": ["machines"],
 	"iso.download": ["machines"],
 	"disk.export": ["machines"],
+	"image.from-disk": ["machines"],
 	"machine.move": ["machines"],
 	"machine.moveback": ["machines"],
 	"machine.disk-move": ["machines"],

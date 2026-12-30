@@ -138,12 +138,19 @@ export type DiskUseInput = z.infer<typeof DiskUseInput>;
 
 /** A box that cannot be asked now: its numbers are the stored ones. */
 export const BoxAway = z.strictObject({
-	/** `updating`: it runs another release than this server. */
-	why: z.enum(["offline", "updating"]),
+	/** `updating`: it runs another release and gets the one of this server; `old`: that has failed. */
+	why: z.enum(["offline", "updating", "old"]),
 	/** Its last good answer (epoch ms); null when it never gave one. */
 	lastAt: Count.nullable(),
 });
 export type BoxAway = z.infer<typeof BoxAway>;
+
+/** "box-2 is …" */
+export const BOX_AWAY_WORDS: Record<BoxAway["why"], string> = {
+	offline: "offline",
+	updating: "being updated",
+	old: "on another release",
+};
 
 /**
  * A row or part that read and wrote less than this is folded into one line with the others like it. The

@@ -923,10 +923,16 @@ debugfs -w -f journal ${own(disk)}`,
 			makeFs(
 				foreign,
 				"ext4",
-				`printf '{"format":"neod-disk","v":1,"diskId":"${"a".repeat(32)}","slot":"disk1","fsUuid":"00000000-0000-4000-8000-000000000000","createdAt":1}\\n' > .neod-disk`,
+				`mkdir -p neod/apps/shop neod/machines; printf '{"format":"neod-disk","v":1,"diskId":"${"a".repeat(32)}","slot":"disk1","fsUuid":"00000000-0000-4000-8000-000000000000","createdAt":1}\\n' > .neod-disk`,
 			);
 			expect(await peek(foreign)).toMatchObject({
-				marker: { diskId: "a".repeat(32), slot: "disk1" },
+				marker: {
+					diskId: "a".repeat(32),
+					slot: "disk1",
+					fsUuid: "00000000-0000-4000-8000-000000000000",
+				},
+				empty: true,
+				neod: ["apps"],
 				cannotKeep: null,
 			});
 			await refusesUnchanged(foreign, "disk4", /data disk of another neod/);

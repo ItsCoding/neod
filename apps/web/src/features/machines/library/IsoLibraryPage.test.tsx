@@ -139,12 +139,14 @@ beforeEach(() => {
 });
 
 describe("IsoLibraryPage", () => {
-	it("lists the six seed images with used-by chips", async () => {
+	it("lists the ISO files with used-by chips; the disk image has a tab of its own", async () => {
 		renderLibrary();
 		const table = await screen.findByRole("table");
-		for (const image of SIX) {
+		for (const image of SIX.filter((i) => i.kind !== "disk-image")) {
 			expect(within(table).getByText(image.name)).toBeTruthy();
 		}
+		expect(within(table).queryByText("haos_ova-14.0.qcow2.xz")).toBeNull();
+		expect(screen.getByRole("tab", { name: /Disk images/ })).toBeTruthy();
 		expect(
 			within(table).getAllByText("win11-desktop").length,
 		).toBeGreaterThanOrEqual(2);

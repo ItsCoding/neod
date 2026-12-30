@@ -26,6 +26,7 @@ import type { Db } from "../db/open.js";
 import { LookStore } from "../look/store.js";
 import { computeCapacity, DEFAULT_RESERVE_PERCENT } from "./capacity.js";
 import type { MachineEventLog } from "./event-log.js";
+import { FreedMemoryNotes } from "./freed-memory-notes.js";
 import type { DiskGuard } from "./guard.js";
 import { OriginalStore } from "./originals.js";
 import { type MachinePlaces, SYSTEM_PLACE } from "./places.js";
@@ -62,6 +63,8 @@ export interface MachineServiceOptions {
 	reservePercent?: () => number;
 	/** A reason a machine may not start right now (a hardware check holds most of the memory and disk), or null. */
 	startBlocked?: () => string | null;
+	/** Why nothing is started on a computer now: it is about to be restarted or switched off. */
+	goingDown?: (box: BoxId) => string | null;
 	/** neo-helper, for the RAM size of internal snapshots (2c.2). Without it those sizes are unknown. */
 	helper?: HelperClient;
 	/** How long a snapshot list waits for sizes (default 2 s). */
@@ -156,10 +159,13 @@ export class MachineService {
 	private readonly placesKnown?: MachinePlaces;
 	/** The originals of machines that were moved to another box: their volumes and names are kept (see `originals.ts`). */
 	readonly originals: OriginalStore;
+	/** Why neod left a machine's definition as it is (memory its guest frees): part of its detail. */
+	readonly freedMemory: FreedMemoryNotes;
 	/** The colours the owner gave machines: every view carries its own (`color`, null: like its box). */
 	private readonly look: LookStore;
 	private readonly reservePercent?: () => number;
 	private readonly startBlocked?: () => string | null;
+	private readonly goingDown?: (box: BoxId) => string | null;
 	private readonly snapshotSizes: SnapshotSizes;
 	readonly events = new EventEmitter<{ change: [MachinesEvent] }>();
 
@@ -177,6 +183,8 @@ export class MachineService {
 	private readonly queue: OpQueue;
 	private readonly cache = new Map<string, Machine>();
 	private readonly holds = new Map<string, Busy>();
+	/** The end of the work `aside` is at, by machine. */
+	private readonly asides = new Map<string, Promise<void>>();
 	private readonly waits = new Map<
 		string,
 		{ busy: Busy; timer: ReturnType<typeof setTimeout> }
@@ -202,6 +210,12 @@ export class MachineService {
 		return this.hasLoaded;
 	}
 
+	/**
+	 * Refuses `what` while a first set-up is still in the drive of a machine (`first-start.ts`, which sets it). Whoever keeps or copies a
+	 * machine asks, before the operation is queued: it may take the CD out itself, which is an operation too.
+	 */
+	assertSettled: (name: string, what: string) => Promise<void> = async () => {};
+
 	constructor(opts: MachineServiceOptions) {
 		// One listener per open `machines.watch` (tabs, a phone): more than ten is normal.
 		this.events.setMaxListeners(0);
@@ -209,9 +223,11 @@ export class MachineService {
 		this.guard = opts.guard;
 		this.placesKnown = opts.places;
 		this.originals = new OriginalStore(opts.db, opts.clock);
+		this.freedMemory = new FreedMemoryNotes(opts.db, opts.clock);
 		this.look = new LookStore(opts.db, opts.clock);
 		this.reservePercent = opts.reservePercent;
 		this.startBlocked = opts.startBlocked;
+		this.goingDown = opts.goingDown;
 		this.snapshotSizes = new SnapshotSizes({
 			driver: opts.driver,
 			helper: opts.helper,
@@ -310,8 +326,21 @@ export class MachineService {
 			...detail,
 			busy: this.busyOf(name),
 			...this.overlay(detail),
+			...this.freedMemoryOf(detail),
 			color: this.look.machineColors().get(detail.id) ?? null,
 		};
+	}
+
+	/** What becomes of memory the guest frees, with the reason where neod leaves the definition as it is. */
+	private freedMemoryOf({
+		id,
+		freedMemory,
+	}: MachineDetail): Pick<MachineDetail, "freedMemory"> {
+		if (!freedMemory) return {};
+		// the reason is this server's to give, whatever a box may have sent
+		const { why: _why, ...said } = freedMemory;
+		const why = said.next ? null : this.freedMemory.get(id);
+		return { freedMemory: { ...said, ...(why ? { why } : {}) } };
 	}
 
 	/** Gives the machine with this UUID a colour of its own, or none (`null`). Returns it as it is listed. */
@@ -363,8 +392,14 @@ export class MachineService {
 		op: MachineOp,
 		opId: string,
 		fn: () => Promise<T>,
-		opts: { quiet?: boolean } = {},
+		opts: { quiet?: boolean; byRestart?: boolean } = {},
 	): Promise<T> {
+		// going back to a snapshot may start the machine too
+		const down =
+			(op === "start" || op === "revert") && !opts.byRestart
+				? this.goingDown?.(this.boxOf(name))
+				: null;
+		if (down) return Promise.reject(new NeoError("CONFLICT", down));
 		const held = this.holds.get(name);
 		// A machine that is being created is not the owner's to start or change yet (the job would undo it under them).
 		if (op !== "create" && this.reserved.has(name)) {
@@ -395,6 +430,25 @@ export class MachineService {
 	}
 
 	/**
+	 * Runs a moment of neod's own work on a machine, beside what the owner does: the machine is not shown as busy, and a start or a job that
+	 * comes meanwhile is not refused, it goes on right after. CONFLICT when something has the machine already.
+	 */
+	async aside<T>(name: string, fn: () => Promise<T>): Promise<T> {
+		this.assertNotBusy(name);
+		const work = this.queue.aside(name, fn);
+		if (!work) throw new NeoError("CONFLICT", `${name} is busy`);
+		const over = work.then(
+			() => undefined,
+			() => undefined,
+		);
+		this.asides.set(name, over);
+		void over.then(() => {
+			if (this.asides.get(name) === over) this.asides.delete(name);
+		});
+		return await work;
+	}
+
+	/**
 	 * Marks a machine busy for a job (export, clone source) until the returned function is called. `box`: the computer the
 	 * machine is on, when the caller knows it; without it every computer that has a machine of this name is asked.
 	 */
@@ -403,6 +457,8 @@ export class MachineService {
 		const entry: Busy = { op, since: this.clock() };
 		this.holds.set(name, entry);
 		this.publish(name);
+		const aside = this.asides.get(name);
+		if (aside) await aside;
 		let released = false;
 		const release = () => {
 			if (released) return;
@@ -482,12 +538,12 @@ export class MachineService {
 		return this.reserved.has(name) || this.originals.nameReserved(name);
 	}
 
-	/** `quiet`: a failure is the caller's to log. */
+	/** `quiet`: a failure is the caller's to log. `byRestart`: the restart of the computer puts on again what it stopped. */
 	async power(
 		name: string,
 		action: PowerAction,
 		opId: string,
-		opts: { quiet?: boolean } = {},
+		opts: { quiet?: boolean; byRestart?: boolean } = {},
 	): Promise<void> {
 		if (action === "start") {
 			const blocked = this.startBlocked?.();
@@ -565,11 +621,13 @@ export class MachineService {
 		);
 	}
 
-	/** A machine an operation is under way on (running, held, being created or waited for), if there is one. */
-	busyWith(): string | null {
+	/** A machine an operation is under way on (running, held, being created or waited for), if there is one; with `box`, one of that computer. */
+	busyWith(box?: BoxId): string | null {
+		const there = (name: string) =>
+			box === undefined || this.boxOf(name) === box;
 		for (const names of [this.holds, this.waits, this.reserved])
-			for (const name of names.keys()) return name;
-		return this.queue.active();
+			for (const name of names.keys()) if (there(name)) return name;
+		return this.queue.active(there);
 	}
 
 	// ---- internals ----

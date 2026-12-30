@@ -70,7 +70,7 @@ import type { StorageService } from "../../storage/service.js";
 import type { ICloudAccount } from "./account.js";
 import { assertICloudFree } from "./driver.js";
 import { ensureICloudImage } from "./image.js";
-import { immichEndpoint, importPathOf } from "./immich.js";
+import { chosenImmich, immichEndpoint, importPathOf } from "./immich.js";
 import {
 	planStack,
 	type StackLook,
@@ -519,8 +519,9 @@ export class ICloudMover {
 		photos: Leg | undefined,
 	): Promise<StackLook2 | null> {
 		if (!settings.immich || !photos) return null;
-		const container = (await this.d.docker.containers({ all: true })).find(
-			(c) => c.name === settings.immich?.container,
+		const container = chosenImmich(
+			await this.d.docker.containers({ all: true }),
+			settings.immich,
 		);
 		if (!container) return null;
 		// where Docker mounts the pictures: the legacy folder's `Photos`, or the folder for Photos itself
@@ -1296,7 +1297,7 @@ export class ICloudMover {
 		// Immich must see the new folder now; where it sees it decides what its library imports
 		const containers = await this.d.docker.containers({ all: true });
 		const immich = settings.immich as ICloudImmich;
-		const container = containers.find((c) => c.name === immich.container);
+		const container = chosenImmich(containers, immich);
 		if (!container) return;
 		const newImport = importPathOf(container, found.newHost);
 		if (newImport === null)

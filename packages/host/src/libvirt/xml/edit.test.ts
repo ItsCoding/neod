@@ -458,4 +458,21 @@ describe("ejectCdroms (a machine that moves to another box)", () => {
 		expect(parsed.disks.map((d) => d.path)).toEqual(["/pool/m-disk0.qcow2"]);
 		expect(out).not.toContain("debian.iso");
 	});
+
+	test("only the files that are asked for go, whether the drive names a file or a volume", () => {
+		const two = XML.replace(
+			"</devices>",
+			"<disk type='volume' device='cdrom'><source pool='neo-iso' volume='seed.iso'/><target dev='sdb' bus='sata'/><readonly/></disk></devices>",
+		);
+		const paths = (out: string) =>
+			parseDomainXml(out).cdroms.map((c) => Boolean(c.path ?? c.image));
+		expect(
+			paths(editDomain(two, (doc) => doc.ejectCdroms((f) => f === "seed.iso"))),
+		).toEqual([true, false]);
+		expect(
+			paths(
+				editDomain(two, (doc) => doc.ejectCdroms((f) => f === "debian.iso")),
+			),
+		).toEqual([false, true]);
+	});
 });

@@ -69,16 +69,29 @@ come up, neod stops it and compares the copies again. Only when nothing was writ
 says so, and the old copy is still there. After a power cut it goes back only when no container has run on the new place.
 
 When the app has run on its new place and Docker then has another volume by that name, neod cannot tell which data is the newest. It stops
-the app and keeps both copies; the job or neod's log names the volume. Remove the app's containers and that volume, and neod goes on by itself.
+the app and keeps both copies; the job or neod's log names the volume. Remove the app's containers and that volume. neod tries again by
+itself, five times a minute apart; after that the move is ended (see below), and you deploy the app.
+
+**Docker can start an app that is off.** A container with `restart: always` that was stopped is started by Docker itself when Docker starts:
+after a power cut, a restart of the server or an update of Docker. That also goes for an app you had stopped, or neod for a move. Until the
+switch is done only the old place can be written to that way, and neod looks at Docker's start times: when the app ran there in between, the
+move is given up and the app keeps its old place, also when the disk of that place is away then. When Docker cannot tell, or the power went
+during the switch, neod compares both copies once more. The app is off for that, about as long as the first check took. Are they not the
+same, or can they not be compared, it goes back to the old place. Only when the disk of the old place is away by then does the app stay on
+the new one without that check: the job, neod's log and the Storage tab then say that the copy left there may be the newer one. neod has no
+way back to that one.
+
+With much data this comparison can take hours, and other moves that were cut off wait for it. The Storage tab shows how far it is. **End the
+open move** stops it, and the app goes back to its old place; the copy that was made stays on the list. When something else stops the
+comparison, neod begins it anew a minute later, three times in all, and goes back to the old place then.
 
 **After a power cut** neod looks at the move when it starts, starts what ran before and waits up to five minutes for it. When the cut came
 while Docker was replacing a container of the app, its container may keep a name with 12 characters in front, like `0123456789ab_app-db-1`.
-The app runs with its data, and the next deploy that makes the container again gives it its usual name. Should a
-service stay down, press Start when neod is done with the move. A move neod cannot finish does not hold the app for ever: after five tries,
-a minute apart, it is ended. Nothing is deleted. The app keeps the place its containers have, the other copy is on the Storage tab, neod's
-log says so, and the app can be started, stopped, deployed, restored and deleted.
-Two things may need you: for an Immich that the photo import uses, choose it there again; and an app that was off when the power went, and
-does not start afterwards, needs a deploy.
+The app runs with its data, and the next deploy that makes the container again gives it its usual name. Should a service stay down, press
+Start when neod is done with the move. A service that was paused in between runs again. A move neod cannot finish does not hold the app for ever: after five tries, a minute apart, it is
+ended; a try while Docker does not answer does not count. Nothing is deleted. The app keeps the place its containers have, the other copy is
+on the Storage tab, which also says where the app ran last when neod knows it, neod's log says that the move was ended, and the app can be
+started, stopped, deployed, restored and deleted.
 
 If the disk the app is on goes away meanwhile, the move ends, and the app waits for the disk like any other app. It can be stopped, and
 deleted.
@@ -86,8 +99,8 @@ deleted.
 A move that another version of neod began, and that this one cannot read, stops only a new move and the deletion of copies. **End the open
 move** on the Storage tab deletes nothing: the app keeps the place it uses, and the other one goes on the list.
 
-No app ever runs on a partial copy, and no two containers on two copies. An app that was off stays off; whether it runs from the new
-place shows at its next start.
+No app ever runs on a partial copy, and no two containers on two copies. An app that was off stays off, unless Docker starts it by
+itself, as it does with `restart: always` at every start of the system; whether it runs from the new place shows at its next start.
 
 A move is refused while another job works on the app, when the app is paused, when another container or app uses the same data, and when
 the app was changed while the move waited. It is refused, too, when **something else is mounted in the data** (a NAS share or another disk
@@ -111,6 +124,14 @@ has it. A copy on a disk neod does not know any more can only be **taken off the
 The app does not start and says which disk it waits for; it starts when the disk is back. Docker makes no empty folder in its place. While
 the app runs or waits, the disk cannot be stopped, ejected or forgotten. Forgetting a disk with data of an app that is off names the app
 and asks for `--yes`.
+
+The Storage tab says what the app waits for. When there is another whole copy of all its data on a disk that can be reached, **Go on with
+it…** lets the app use that one. neod says whether it is the older one. Nothing is deleted: the data on the disk that is away stays on the
+list, as what may be newer. **There is no way back from this**: neod cannot switch the app to that data again, also when the disk is back
+five minutes later, and does not bring the two together. If the disk may come back, wait for it. The parts of the app can be copies of
+different days, when you moved them one by one; the day neod names is the oldest. A folder that still lies in the project folder is not
+offered that way, nor is a copy neod does not know to be complete. When such a copy, or one on a disk that is away too, may be newer than
+the one offered, neod names it.
 
 If the disk is **broken for good**, the app goes on waiting: neod does not start it empty. The way out is to delete it and restore it:
 

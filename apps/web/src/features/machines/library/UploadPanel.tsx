@@ -26,7 +26,7 @@ export function UploadPanel({
 }: {
 	/** The box whose library the file goes into; none means this server. */
 	box?: string;
-	onDone: () => void;
+	onDone: (name: string) => void;
 }) {
 	const upload = useChunkedUpload();
 	const [file, setFile] = useState<File | null>(null);
@@ -49,7 +49,7 @@ export function UploadPanel({
 	const { job } = useWatchJob(jobId, {
 		invalidate: [isoListKey],
 		onDone: (ended) => {
-			if (ended.state === "succeeded") onDone();
+			if (ended.state === "succeeded") onDone(name);
 		},
 	});
 

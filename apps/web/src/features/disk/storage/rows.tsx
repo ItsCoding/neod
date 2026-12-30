@@ -105,6 +105,7 @@ const DATA_DISK_TROUBLE: Partial<Record<DataDiskView["state"], string>> = {
 	missing: "Missing",
 	failed: "Not connected",
 	wrong: "Another disk is there",
+	errors: "Has errors",
 	"not-set-up": "Not set up",
 	unreadable: "Cannot be read",
 	"read-only": "Read only",

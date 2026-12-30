@@ -68,11 +68,18 @@ interface Slot {
 
 /** What can be wrong with a data disk of the mock host. */
 export type MockDiskTrouble =
-	"missing" | "failed" | "read-only" | "wrong" | "connecting" | "unreadable";
+	| "missing"
+	| "failed"
+	| "read-only"
+	| "wrong"
+	| "errors"
+	| "connecting"
+	| "unreadable";
 export interface MockDataDiskTroubles {
 	slots: ReadonlyMap<DataSlot, MockDiskTrouble>;
-	/** What a look at a drive answers instead: why its files cannot be kept, or `foreign`, an encrypted disk this system has no key for. */
-	peek: DataDiskKeepProblem | "foreign" | null;
+	/** What a look at a drive answers instead: why its files cannot be kept, `foreign`, an encrypted disk this system has no key for, or
+	 * `things`, a disk with nothing but what neod kept on it. */
+	peek: DataDiskKeepProblem | "foreign" | "things" | null;
 }
 
 const TROUBLES: readonly string[] = [
@@ -80,13 +87,14 @@ const TROUBLES: readonly string[] = [
 	"failed",
 	"read-only",
 	"wrong",
+	"errors",
 	"connecting",
 	"unreadable",
 ] satisfies MockDiskTrouble[];
 
 /**
  * The file `NEO_MOCK_DATA_DISKS` names, read again at every look, so that a disk can be pulled out of the mock host while it runs. A line is
- * `disk1 missing` (or another `MockDiskTrouble`) or `peek errors` (a `DataDiskKeepProblem`, or `foreign`). No file: nothing is wrong.
+ * `disk1 missing` (or another `MockDiskTrouble`) or `peek errors` (a `DataDiskKeepProblem`, `foreign` or `things`). No file: nothing is wrong.
  */
 export function readMockDataDisks(
 	path: string | undefined,
@@ -105,8 +113,8 @@ export function readMockDataDisks(
 		if (slot && TROUBLES.includes(how)) slots.set(slot, how as MockDiskTrouble);
 		if (what === "peek")
 			peek =
-				how === "foreign"
-					? "foreign"
+				how === "foreign" || how === "things"
+					? how
 					: (DataDiskKeepProblem.safeParse(how).data ?? null);
 	}
 	return { slots, peek };
@@ -158,6 +166,10 @@ export function createMockDataDisks(
 	const appData = new Set<string>();
 	/** The marker on each file system neod connected once, by its id: it stays on the disk when the unit goes. */
 	const markers = new Map<string, { diskId: string; slot: DataSlot }>();
+	const markerOn = (fsUuid: string | null) => {
+		const marker = fsUuid === null ? undefined : markers.get(fsUuid);
+		return fsUuid !== null && marker ? { ...marker, fsUuid } : null;
+	};
 	/** What is in each encrypted volume, by its id. */
 	const inside = new Map<string, { uuid: string; fsType: DataDiskFs }>();
 	/** The volume the key of each place is for, and those this system has any key of: the real helper keeps the old ones. */
@@ -250,6 +262,7 @@ export function createMockDataDisks(
 				more: 0,
 				empty: false,
 				marker: null,
+				neod: null,
 				cannotKeep: !blank && withFs.length === 0 ? "type" : null,
 				encrypts: opts.encrypted === true,
 			};
@@ -260,7 +273,10 @@ export function createMockDataDisks(
 				label: part.label,
 				uuid: part.uuid,
 				sizeBytes: part.sizeBytes,
-				marker: (part.uuid && markers.get(part.uuid)) || null,
+				marker: markerOn(part.uuid),
+				neod: [...appData].some((made) => made.startsWith(`${part.uuid}/`))
+					? ["apps" as const]
+					: null,
 			};
 			const instead = opts.troubles?.().peek ?? null;
 			if (instead === "foreign" || instead === "key-here")
@@ -270,6 +286,13 @@ export function createMockDataDisks(
 					label: null,
 					marker: null,
 					cannotKeep: instead === "foreign" ? "type" : instead,
+				};
+			if (instead === "things")
+				return {
+					...found,
+					usedBytes: 40 * GIB,
+					empty: true,
+					neod: ["apps", "machines"],
 				};
 			if (instead !== null) return { ...found, cannotKeep: instead };
 			if (part.fsType === "crypto_LUKS" && known.has(part.uuid ?? ""))
@@ -429,16 +452,24 @@ export function createMockDataDisks(
 					"CONFLICT",
 					"neod remembers this disk at another place (sudo neo disks list). Use that place.",
 				);
-			return { ...found, diskId: markers.get(found.uuid)?.diskId ?? null };
+			return { ...found, marker: markerOn(found.uuid) };
 		},
 
 		start({ slot }) {
 			const state = slotAt(slot);
-			if (!whereIs(state) || troubleAt(slot) !== null)
+			const trouble = troubleAt(slot);
+			if (!whereIs(state) || trouble === "missing")
 				throw new NeoError(
 					"UNAVAILABLE",
 					"The disk did not mount. Check that it is connected.",
 				);
+			if (trouble !== null) {
+				state.stopped = false;
+				throw new NeoError(
+					"UNAVAILABLE",
+					"The disk did not mount, although it is there. It may have errors. The next start of the server tries it again.",
+				);
+			}
 			state.mounted = true;
 			state.stopped = false;
 			apply(slot, state);
@@ -526,10 +557,12 @@ export function createMockDataDisks(
 					if (
 						trouble !== null &&
 						trouble !== "read-only" &&
-						trouble !== "wrong"
+						trouble !== "wrong" &&
+						trouble !== "errors"
 					)
 						state.mounted = false;
 					const mounted = state.mounted && at !== null;
+					const unread = mounted && trouble === "errors";
 					return [
 						{
 							slot,
@@ -552,8 +585,10 @@ export function createMockDataDisks(
 							mounted,
 							ours: mounted && trouble !== "wrong",
 							readOnly: mounted && trouble === "read-only",
-							markerDiskId: mounted ? state.diskId : null,
-							markerFits: mounted && markers.get(state.uuid)?.slot === slot,
+							markerDiskId: mounted && !unread ? state.diskId : null,
+							...(unread ? { markerUnread: true as const } : {}),
+							markerFits:
+								mounted && !unread && markers.get(state.uuid)?.slot === slot,
 							totalBytes: mounted ? total : null,
 							freeBytes:
 								mounted && total !== null

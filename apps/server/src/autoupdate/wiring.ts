@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { DockerDriver, HelperClient } from "@neo/host";
-import { type AutoUpdateOutcome, type Machine, NeoError } from "@neo/shared";
+import {
+	type AutoUpdateOutcome,
+	holdsAutomaticRestart,
+	type Machine,
+	NeoError,
+} from "@neo/shared";
 import { writeAudit } from "../auth/audit.js";
 import type { DockerBackupService } from "../backups/docker/service.js";
 import { hostZone } from "../backups/time.js";
@@ -81,6 +86,8 @@ export interface AutoUpdateWiringOptions {
 	helper: Pick<HelperClient, "call">;
 	/** Whether neo's own update is running (the host run does not start meanwhile). */
 	neoUpdateRunning?: () => Promise<boolean>;
+	/** Debian's own daily package run, while it is at work. */
+	packageRun?: () => Promise<string | null>;
 	/** The state lock is configured: the host run never reboots by itself (the owner unlocks after a reboot). Absent: as before. */
 	stateLocked?: () => boolean;
 	/** `stateLocked`, read from the source right now (right before a reboot by the host run). Absent: `stateLocked` decides. */
@@ -119,39 +126,6 @@ const BACKUP_JOBS = [
 	"files.restore",
 	"backup.maintain",
 ];
-/** Jobs that a reboot would cut off in the middle (the reboot waits for them: the owner reboots when they are over). */
-const REBOOT_BLOCKING_JOBS = new Set([
-	"volume.backup",
-	"volume.restore",
-	"dump.restore",
-	"folder.backup",
-	"folder.restore",
-	"server.backup",
-	"server.restore",
-	"files.restore",
-	"neo.backup",
-	"neo.restore",
-	"backup.maintain",
-	"vm.backup",
-	"vm.backup.folder",
-	"vm.export.remove",
-	"vm.backup.prune",
-	"vm.backup.verify",
-	"vm.restore",
-	"image.build",
-	"image.pull",
-	"image.update",
-	"stack.deploy",
-	"stack.action",
-	"stack.delete",
-	"stack.data-move",
-	"stack.data-delete",
-	"machine.create",
-	"machine.disk-move",
-	"docker.images-move",
-	"disk.export",
-	"maintenance.vm.upgrade",
-]);
 
 /**
  * Cancels the job when it still runs and waits until it is over. A backup job is a runner job: cancelling returns when its
@@ -265,12 +239,15 @@ export function registerHost(
 					await machines.power(name, action, randomUUID());
 				},
 			},
+			// what cannot be read is judged by the root helper at the reboot itself
+			packageRun: async () =>
+				(await o.packageRun?.().catch(() => null)) ?? null,
 			rebootBlocker: async () => {
 				if (apt.busy()) return "An apt run is going";
 				if (await o.neoUpdateRunning?.()) return "neod is being updated";
 				const active = o.jobs
 					?.list({ active: true })
-					.find((j) => REBOOT_BLOCKING_JOBS.has(j.kind));
+					.find((j) => holdsAutomaticRestart(j.kind));
 				return active
 					? `A job is running (${active.kind}); a reboot would cut it off`
 					: null;

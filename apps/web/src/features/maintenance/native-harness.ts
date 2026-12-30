@@ -68,8 +68,6 @@ export const api = {
 			upgrade: { mutate: fn() },
 			runs: { query: fn() },
 			run: { query: fn() },
-			rebootImpact: { query: fn() },
-			reboot: { mutate: fn() },
 		},
 	},
 };
@@ -121,10 +119,6 @@ export function resetApi(rows = [HOST_ROW, VM_ROW, IMAGE_ROW, NEO_ROW]) {
 	});
 	api.updates.apt.status.query.mockResolvedValue(status());
 	api.updates.apt.runs.query.mockResolvedValue([run()]);
-	api.updates.apt.rebootImpact.query.mockResolvedValue({
-		machines: ["web-vm"],
-		containers: 4,
-	});
 	api.docker.images.list.query.mockResolvedValue([image()]);
 	// auto-update has no item until a test gives it one
 	api.autoUpdate.items.query.mockResolvedValue({

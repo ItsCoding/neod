@@ -8,6 +8,7 @@ import {
 	formatMemoryMiB,
 	formatMemorySlider,
 } from "@/features/machines/format";
+import { systemOf } from "@/features/machines/library/ready";
 import {
 	OS_DEFAULTS,
 	type WizardState,
@@ -22,17 +23,23 @@ type Props = {
 	boxName?: string;
 	/** What the box says now about this machine ("Fits. 20 GB of memory ... stay free."); only with a second box. */
 	fit?: string;
+	/** How the owner will sign in; only when the first start makes a user. */
+	signIn?: string;
+	/** Whether the copy gets an identity of its own; undefined where that is no question. */
+	identity?: boolean;
 	onChange: (patch: Partial<WizardState>) => void;
 };
 
 const SOURCE_TEXT = (state: WizardState) =>
-	state.source === "iso"
-		? `Install from ${state.image ?? "an image"}`
-		: state.source === "import"
-			? `Import ${state.image ?? "a disk image"}`
-			: state.source === "clone"
-				? `Clone of ${state.cloneOf ?? "a machine"} (full copy)`
-				: "Blank disk";
+	state.source === "ready"
+		? `${systemOf(state.system ?? "")?.label ?? "Ready system"} (${state.image ?? "not in the library"})`
+		: state.source === "iso"
+			? `Install from ${state.image ?? "an image"}`
+			: state.source === "import"
+				? `Import ${state.image ?? "a disk image"}`
+				: state.source === "clone"
+					? `Clone of ${state.cloneOf ?? "a machine"} (full copy)`
+					: "Blank disk";
 
 /** Step 6: the summary, the impact on the host, and "Start after creation". Create is the footer button. */
 export function StepReview({
@@ -41,6 +48,8 @@ export function StepReview({
 	placeName,
 	boxName,
 	fit,
+	signIn,
+	identity,
 	onChange,
 }: Props) {
 	const os = OS_DEFAULTS[state.os];
@@ -55,6 +64,17 @@ export function StepReview({
 						...(boxName ? [{ k: "Box", value: boxName }] : []),
 						...(boxName && fit ? [{ k: "Room on the box", value: fit }] : []),
 						{ k: "Source", value: SOURCE_TEXT(state) },
+						...(signIn ? [{ k: "Sign-in", value: signIn }] : []),
+						...(identity === undefined
+							? []
+							: [
+									{
+										k: "Identity",
+										value: identity
+											? "Its own name, machine ID and SSH host keys"
+											: "The same as the machine it is a copy of",
+									},
+								]),
 						{
 							k: "Guest OS",
 							value: `${os.label}${os.uefi ? " · UEFI" : " · BIOS"}${os.tpm ? " · TPM 2.0" : ""}`,
@@ -135,7 +155,9 @@ export function StepReview({
 						desc={
 							state.source === "iso"
 								? "Boots the installer and opens the console right away."
-								: "Boots the machine and opens its console."
+								: signIn
+									? "Starts it and opens its page, which says how far the first start is."
+									: "Boots the machine and opens its console."
 						}
 						checked={state.startAfter}
 						onChange={(event) => onChange({ startAfter: event.target.checked })}

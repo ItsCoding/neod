@@ -1,4 +1,10 @@
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { stackDataId } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
@@ -221,6 +227,24 @@ describe("a cut after the app ran on its new place, and its volume is not there 
 		expect(rig.docker.dataTrees.get(`${APP}_data`)?.content).toBe("rows");
 	});
 
+	test("ended by the owner while nothing else tells the place: the new one, for the app may have run there", async () => {
+		await pruned();
+		const { override } = rig.h.service.layoutOf(rig.row());
+		rmSync(override);
+		const next = rig.again();
+		await next.h.jobs.startup();
+		expect((await next.moves.endOpen(rig.row())).uses).toEqual(["disk1"]);
+		expect(rowOf(DATA)?.path).toBe(at(DATA));
+		expect(readFileSync(override, "utf8")).toContain(rowOf(DATA)?.volume);
+		// its containers are gone, so nobody knows for certain
+		expect(rig.moves.store.olds().map((o) => [o.place, o.why, o.ran])).toEqual([
+			["system", "tried", null],
+			["system", "tried", null],
+		]);
+		await rig.deploy();
+		expect(await rig.contentOf("db", DB)).toBe(NEWER);
+	});
+
 	test("Docker made a plain one of that name and the app runs on it: it is stopped, and no older copy is taken for the newest", async () => {
 		const name = await pruned();
 		await rig.docker.createVolume({
@@ -253,6 +277,13 @@ describe("a cut after the app ran on its new place, and its volume is not there 
 			expect(old.why).not.toBe("unused");
 		expect(rig.errors.length).toBeGreaterThan(0);
 
+		// ended all the same after some tries: no word that it ran on the new copy, for it did not
+		const all = rig.moves.notes.list();
+		await rig.again().moves.endOpen(rig.row());
+		expect(rig.moves.store.olds().map((o) => o.ran)).toEqual([null, null]);
+		for (const old of rig.moves.store.olds()) rig.moves.store.dropOld(old.id);
+		for (const note of all) rig.moves.notes.put(note);
+
 		// the way on that the sentence names
 		for (const c of await rig.containers())
 			await rig.docker.containerAction(c.id, "remove");
@@ -284,6 +315,25 @@ describe("a cut after the app ran on its new place, and its volume is not there 
 		]);
 		await next.moves.recover();
 		expect(rig.moves.notes.list()).toEqual([]);
+	});
+
+	test("another volume of that name stays there: after the last try nobody says that neod goes on by itself", async () => {
+		const name = await pruned();
+		await rig.docker.createVolume({
+			name,
+			driver: "local",
+			options: {},
+			labels: {},
+		});
+		const next = rig.again();
+		await next.h.jobs.startup();
+		for (let i = 0; i < 5; i += 1) await next.moves.recover();
+		expect(rig.moves.notes.list()).toEqual([]);
+		const last = rig.said.at(-1) ?? "";
+		expect(last).toContain("was ended");
+		expect(last).toContain(name);
+		expect(last).not.toMatch(/by itself|tries again/);
+		expect(last).toContain(`Then deploy ${APP}`);
 	});
 
 	test("back on the system disk one volume is gone and the other has what the app wrote: that one is not called unused", async () => {

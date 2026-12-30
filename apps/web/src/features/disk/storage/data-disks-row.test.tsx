@@ -78,6 +78,11 @@ describe("the Data disks row", () => {
 		await show("Data disks|Archive and 1 more|Missing|/disk/drives", "warn");
 	});
 
+	it("a disk with errors is said as that", async () => {
+		answer(disk("Archive", "errors", null));
+		await show("Data disks|Archive|Has errors|/disk/drives", "warn");
+	});
+
 	it("a disk the owner stopped is no problem", async () => {
 		answer(disk("Archive", "stopped", null));
 		await show("Data disks|Archive|Stopped|/disk/drives");

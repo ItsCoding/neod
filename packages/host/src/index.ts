@@ -18,7 +18,9 @@ import { createMockHelper, type MockHelperOptions } from "./mock/helper.js";
 import { createMockLan, type MockLanOptions } from "./mock/lan.js";
 import { createMockMetrics } from "./mock/metrics.js";
 import { createMockNetflows, type MockFlowOptions } from "./mock/netflows.js";
+import { createMockServices } from "./mock/ops-facts.js";
 import { createProcessScenario } from "./mock/process-scenario.js";
+import { mockQemuImg } from "./mock/qemu-img.js";
 import { createMockRemote } from "./mock/remote-server.js";
 import { createMockSshServers } from "./mock/ssh-servers.js";
 import {
@@ -48,6 +50,7 @@ import { createRealHostShell } from "./real/host-exec.js";
 import { createRealLan } from "./real/lan.js";
 import { createRealVm } from "./real/libvirt.js";
 import { createRealMetrics } from "./real/metrics.js";
+import { readOpsFacts } from "./real/ops-facts.js";
 import { createRealTailscale } from "./real/tailscale.js";
 import { createRealTerminal } from "./real/terminal.js";
 import { createRealTime } from "./real/time.js";
@@ -143,6 +146,7 @@ export {
 	onBackupLayer,
 } from "./libvirt/backup-layer.js";
 export { OwnerStep } from "./libvirt/backup-snapshot.js";
+export { freedMemoryReason, withFreedMemory } from "./libvirt/freed-memory.js";
 export {
 	assertReadable,
 	firmwareHoldersOf,
@@ -247,6 +251,12 @@ export {
 } from "./mock/netflows.js";
 export * from "./mock/netflows-packets.js";
 export {
+	createMockOpsFacts,
+	createMockServices,
+	type MockOpsEvent,
+	type MockOpsFactsOptions,
+} from "./mock/ops-facts.js";
+export {
 	createMockPreboot,
 	MOCK_ENCRYPTION_MODES,
 	type MockEncryptionMode,
@@ -300,6 +310,7 @@ export type {
 	DiskFacts,
 	DockerDriver,
 	DockerEvent,
+	DockerFollow,
 	DockerInfo,
 	DomainSpec,
 	DomainStats,
@@ -406,6 +417,7 @@ export { createRealHostShell } from "./real/host-exec.js";
 export { createRealLan } from "./real/lan.js";
 export { createRealVm } from "./real/libvirt.js";
 export { createRealMetrics } from "./real/metrics.js";
+export { type OpsFactsDeps, readOpsFacts } from "./real/ops-facts.js";
 export { createRealTailscale } from "./real/tailscale.js";
 export {
 	createRealTerminal,
@@ -603,6 +615,7 @@ export function createHost(
 			lan: createRealLan({ root: options.root }),
 			remote: createRealRemote(),
 			sshServers: createRealSshServers(),
+			opsFacts: () => readOpsFacts("panel"),
 			...(options.terminal && {
 				shell: createRealHostShell(options.terminal),
 			}),
@@ -622,6 +635,7 @@ export function createHost(
 	const dockers = createBoxedDocker({ local: () => docker });
 	// one set of pretend servers: what a session and what a test sees of them is the same
 	const sshServers = createMockSshServers();
+	const services = createMockServices();
 	return {
 		metrics: createMockMetrics(),
 		activity: createMockActivity({ docker, vm, processes }),
@@ -644,6 +658,7 @@ export function createHost(
 			...options.mockHelper,
 			processes,
 			vm,
+			onOps: services.on,
 			// After the spread: an explicit `undefined` in the options must not split the store from the mock Tailscale.
 			tailscaleRoutes: advertisedRoutes,
 			hostSettings,
@@ -652,9 +667,11 @@ export function createHost(
 		units: createMockUnits(),
 		addresses: createMockAddresses({ tailscale }),
 		time: createMockTime(hostSettings),
+		qemuImg: mockQemuImg,
 		netflows: createMockNetflows(options.mockNetflows),
 		lan: createMockLan(options.mockLan),
 		remote: createMockRemote(),
 		sshServers,
+		opsFacts: services.facts,
 	};
 }

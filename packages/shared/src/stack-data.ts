@@ -129,6 +129,11 @@ export const StackDataOld = z.strictObject({
 	 * part of the data at most.
 	 */
 	why: z.enum(["moved", "kept", "unused", "tried", "unfinished"]),
+	/**
+	 * Of a move that was ended in the middle, where neod knows that the app ran on the new place: `here`, that is this copy; `inUse`, that is
+	 * the one the app uses now. Null when nobody knows.
+	 */
+	ran: z.enum(["here", "inUse"]).nullable(),
 	/** neod does not know its disk any more: it can only be taken off the list. */
 	gone: z.boolean(),
 	/** The disk with the data the app uses now is away: this may be the last copy that can be reached. */
@@ -159,8 +164,25 @@ export const StackDataView = z.strictObject({
 	blocked: z.string().nullable(),
 	/** A move is not over and nothing works on it: the owner can end it. */
 	openMove: z.boolean(),
+	/** neod compares both copies once more after a move that was cut off, and the app is off for that. The owner can end it (`openMove`). */
+	comparing: z.object({ percent: z.number().nullable() }).nullable(),
 	/** New data was to go to a disk neod does not have any more: a place has to be chosen again. */
 	placeGone: z.boolean(),
+	/** Why the data the app uses now is not at hand, or null: the app waits for that disk. */
+	away: z.string().nullable(),
+	/**
+	 * While it is away: the other copy the app can go on with when the owner wants that (`useOther`), and since when that one is left as it
+	 * is. `older`: neod knows that it is the older one. `skipped`: which copy may be newer than that and why neod cannot use it, or null.
+	 * Null when there is none that can be reached for each piece.
+	 */
+	other: z
+		.object({
+			placeName: z.string(),
+			at: z.number(),
+			older: z.boolean(),
+			skipped: z.string().nullable(),
+		})
+		.nullable(),
 });
 export type StackDataView = z.infer<typeof StackDataView>;
 

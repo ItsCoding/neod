@@ -1300,11 +1300,11 @@ async function sizesOf(
 	paths: string[],
 ): Promise<Map<string, { size: number; at: number }>> {
 	const out = new Map<string, { size: number; at: number }>();
-	const roots = disk.roots().sort((a, b) => b.length - a.length);
+	const roots = disk.roots("local").sort((a, b) => b.length - a.length);
 	for (const path of paths) {
 		for (const root of roots) {
 			if (!inside(root, path)) continue;
-			const scan = disk.latest(root);
+			const scan = disk.latest("local", root);
 			const tree = scan ? await disk.tree(scan.id) : undefined;
 			const node = tree ? findNode(tree, path) : undefined;
 			if (scan && node) {

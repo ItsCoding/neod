@@ -10,8 +10,8 @@ Open it from the Dock (or the phone's app library). It is on every host. Only th
 
 | Section | What it shows |
 |---|---|
-| Overview | A bar per file system (used, free, percent; amber above 85 %, red above 95 %), when it was last scanned and how that ended, **Scan now**. |
-| Space | The Treemap, Sunburst or List of one scanned disk, folder by folder. |
+| Overview | A bar per file system (used, free, percent; amber above 85 %, red above 95 %), when it was last scanned and how that ended, **Scan now**. With a second box a switch chooses the computer ("The disks of a second box" below). |
+| Space | The Treemap, Sunburst or List of one scanned disk, folder by folder, of the computer chosen. |
 | NAS shares | The NFS shares neod mounts (add, mount, unmount, purposes, browse). Each share has a **role** (neod's share, the Home share, or none) and a **display name** under "Name and role"; the mount name never changes. Was Settings > Storage. |
 | Where things are | Every folder neod uses, in three tables by kind (yours, apps, neod): name, path (copyable), size and when it was scanned, what it is for, who uses it, and whether the backup holds it ("yes" only when nothing in it is left out, else "partly" or "no"; a folder no backup item speaks of is "not known"). System folders are marked **Fixed place**: the installer and updates expect them there, so they are not moved. This server's folder on neod's share is shown at the top; its name can be changed only while the folder is empty, and the server refuses the change otherwise. |
 | Drives | The physical drives of this server and of an added box: a card each with health, wear, what is written per day and how long it lasts ("Drive health" below), device, bus, size, what may be done with it, a partition bar and a table of partitions, the data disks with what uses them ("Data disks" below), and the mounted NAS shares (read-only). Was Mounts. |
@@ -46,7 +46,7 @@ uses, and **locked** with a sentence otherwise:
 A drive the helper cannot place is locked, never offered. The rule is one pure function (`apps/server/src/helper/drive-eligibility.ts`)
 so the operations that change a drive can run it again at the time of the operation. On the mock host `NEO_MOCK_DRIVES=usb` plugs
 in a USB stick (add `ext4only` for a host without the exFAT and FAT32 tools, `data` for an empty USB disk, `encrypted` for one whose system is encrypted).
-`NEO_MOCK_DATA_DISKS` names a file that is read at every look: a line `disk1 missing` (or `failed`, `read-only`, `wrong`, `connecting`,
+`NEO_MOCK_DATA_DISKS` names a file that is read at every look: a line `disk1 missing` (or `failed`, `read-only`, `wrong`, `errors`, `connecting`,
 `unreadable`) puts a data disk into that state, `peek errors` (or `foreign` and the other answers) sets what a look at a drive finds.
 
 ### Changing a drive
@@ -165,6 +165,37 @@ Files cannot open it by that name.
 Sizes are allocated bytes (what the disk really uses). A sparse file, such as a VM disk image, shows both: "128 GB, 48 GB on
 disk".
 
+### The disks of a second box
+
+With a second box ([second-box.md](second-box.md)) the Overview and Space have the same switch as Activity: a chip per computer
+with its name and colour, and the word for one that is off, being updated or too old. The other sections have none: Drives shows
+all computers, NAS shares, Where things are and VM reserve are about this server.
+
+- The address names the box (`/disk?box=<id>`, `/disk/space/…?box=<id>`), so a reload or a copied link shows the same computer. An
+  address without a box is this server's. One of a box that was removed goes back to this server's Overview.
+- **Scan now** scans every local file system of the computer shown, and **Scan this disk** one of a box. Each computer has one scan
+  at a time; the page of the other one says "box-2 is being scanned." with a link.
+- The box is scanned **every night at 04:00** too (this server's time), when it is on. neod does not wake it for that. A box that
+  is off at 04:00 is scanned when it answers before 10:00, else the night is left out, without a warning. The page always says when
+  the last scan was. The scan waits while a machine of the box is backed up, restored or moved, or its hardware is checked, and
+  gives up for the night after 3 hours, with a log line. A scan that fails is not repeated the same night. An update of the box's
+  neod waits until a scan of it is over.
+- After **Stop scan** the box may need up to a minute to end its walk and send what it has. A new scan is refused until then.
+- The walk is made by the box's own `neo-helper`, with the limits above, and the box decides itself what may be scanned: a network
+  share never is. The result is sent over the connection that is there already and kept in this server's database, so the last scan
+  can be looked at while the box is off. The bars then say from when they are, and nothing can be scanned.
+- What the box sends is checked and limited (8 MiB packed, at most 50 000 nodes, 40 minutes) before it is kept. A scan whose
+  connection breaks fails and leaves the earlier ones as they are.
+- The last 30 scans of each file system are kept, as here, but all scans of one box together take at most 256 MiB in the database:
+  beyond that the oldest go. A file system the box has not named for 30 days (a disk that was taken out) loses its scans.
+- **Who uses a folder** is asked from the box: its stacks, containers and machines. While it is off the folders are shown without.
+- There is no **Open in Files** for a folder of a box: Files is about this server.
+- A box on an older neod says that it has to be updated first.
+- Growth is raised on Home for each computer, with the box's name ("Warnings on Home" below).
+- Removing the box removes its scans.
+- What neod knows of a box's file systems comes with its Activity. Without the feature `activity` there is no switch, and only this
+  server's disks are shown and scanned.
+
 ## Reading the Space view
 
 - **Disk** picks the root; **Treemap | Sunburst | List** picks the view (remembered on this device; the treemap is the default).
@@ -227,6 +258,8 @@ box has no data disks.
 Open **Disk > Drives** and press **Set up as data disk...** on the card of a drive that nothing uses.
 
 1. neod looks at the disk, read only, and says what is on it: the size, and the names in its top folder. They are stored nowhere.
+   Of a disk that was a data disk of neod it says that too, and which things of neod are still on it (the data of apps, disks of machines,
+   Docker's images, files of Drop), without their names.
 2. You choose what happens to it:
    - **Keep the files**: for a disk that was made for Linux (ext4 or XFS) and has no errors. Your folders stay as they are. If the disk was not
      shut down cleanly, neod first finishes writing what was still waiting. Files that belong to another user can be read only for neod.
@@ -293,9 +326,10 @@ to do. neod looks every half a minute and connects the disk when it is back; **L
 |---|---|
 | Missing | The disk is not there. Check its cable and power |
 | Being checked | It is there and is being connected. That can take minutes on a large disk |
-| Not connected | It is there and could not be connected. It may have errors; neod does not repair disks |
+| Not connected | It is there and could not be connected, also after **Use again**. It may have errors; neod does not repair disks. **Look again** and every start of the server try it once more, until you press **Stop using...** |
 | Locked | It is encrypted, and this server's key does not open it. See "An encrypted data disk" |
-| Read only | It had errors and can only be read now. Copy what you need, and look at **Health details** |
+| Read only | It had errors, and nothing new is saved on it. Copy what can still be read, and look at **Health details** |
+| Errors | It had errors, and neod cannot read it now. Restart the server: that connects it anew. When nothing uses the disk, **Stop using...** and then **Use again** does the same. If neither helps, copy what can still be read off it in the terminal of the server (its files are at `/srv/disks/disk1`), then look at **Health details**: the drive may be broken |
 | Wrong disk | Another disk is in its place. neod does not touch it |
 | Not set up here | neod remembers it, but this system does not connect it, for example after the system was installed again: `sudo neo disks repair` |
 | Cannot be read | The file that connects it was changed by hand. The card says which one to remove |
@@ -316,7 +350,7 @@ keeps the old copies.
    command line can do that.
 5. Drop then asks for another place. Now you can set up a new disk.
 
-The card of a disk that is missing or cannot be connected says the same and shows the command of step 4.
+The card of a disk that is missing, cannot be connected or has errors says the same and shows the command of step 4.
 
 A disk that you set up afterwards may get the same place (`/srv/disks/disk1`). It is another disk for neod: Drop does not go to it until you
 choose it, with the tick when it is not encrypted, and a stack that waited for the old one is not started on it by itself. Start the stack
@@ -325,6 +359,10 @@ once its files are there.
 When you connect the **same disk** again with its files kept, neod knows it by the mark on it as long as an app's data, an old copy or Drop
 is still to be found there. It gets its place back when that is free, and what neod put there can be used again. When another disk has the
 place by then, it gets a free one, and the app says how to bring it back. Erased, it is a new disk.
+
+The mark (the file `.neod-disk`) counts only on the file system it was made for. Files that you copied to another drive, with the mark among
+them, make that drive a disk of its own: no app starts on the copy by itself. A copy of the whole drive, block by block, cannot be told from the
+drive: do not connect the copy first.
 
 ### Take it out
 
@@ -466,9 +504,12 @@ the wrong partition makes that partition unreadable, so compare the ids first:
    `sudo neo disks read-header /tmp/copy /root/disk1.header`. It asks for the recovery key of the disk and says the id.
 2. `sudo cryptsetup luksUUID /dev/sdb1` must say the same id. When the damaged disk says none, find it by its model and serial number
    (Disk > Drives) and go on only when you are sure that it is this disk.
-3. `sudo systemctl stop srv-disks-disk1.mount neo-data-disk-open@disk1.service`, then
+3. Press **Stop using...** in Disk > Drives first, also when the card says "Locked": otherwise neod may connect the disk again while
+   you work on it. When the card has no such button, go on without it. Then
+   `sudo systemctl stop srv-disks-disk1.mount neo-data-disk-open@disk1.service` and
    `sudo cryptsetup luksHeaderRestore /dev/sdb1 --header-backup-file <the header>`.
-4. `sudo systemctl start srv-disks-disk1.mount` connects the disk again. Remove the files you made in step 1.
+4. Press **Use again**, or **Look again** when you did not stop it. After "Stop using" only **Use again** makes it stay: a disk that was
+   connected by hand is off again after the next restart of the server. Remove the files you made in step 1.
 
 ## Drive health
 
@@ -540,9 +581,20 @@ before today that go with the situation; `NEO_MOCK_DISK_USE=fresh` leaves them o
   (`disk-growth:<root>:<path>`), at most 5, the biggest growth first. A scan you start by hand (Scan now) is not one of the
   two, so it does not hide the night's growth; a NAS share, which is only scanned by hand, compares its last two scans.
 
+Of a second box the same two are raised, under the name you gave the box. The names of folders and mount points there are the box's
+own text, which may be meant for whoever reads it:
+
+- Home names a folder or mount point only when its path is an ordinary one, and only to you in the panel. The Assistant, MCP and API
+  tokens read "A folder" or "A file system" there.
+- The scan job (its message, steps, target and log, which the Assistant, MCP and API tokens read too) never names a folder of the box
+  and does not repeat why the box's scan failed. It names a mount point only when that is an ordinary path of at most 64 characters,
+  else "a file system". The reason of a failure is at the disk on the Overview.
+- The scans themselves do hold the names. The Assistant and MCP have no way to those of a box. An API token that may read the panel can
+  ask for them (`disk.node`, `disk.compare`, `disk.scan.status`), as for this server's.
+
 Both link into the Disk app at that disk or folder. The existing warning about the machines' pool stays.
 
 ## Assistant and MCP
 
 The Assistant tool `disk_usage` (read) gives the file systems and the biggest folders under a path with owners and growth since
-the previous scan; it is offered over MCP like the other read tools.
+the previous scan; it is offered over MCP like the other read tools. It is about this server only.

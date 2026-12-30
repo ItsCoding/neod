@@ -53,7 +53,7 @@ import type { DiskAttention } from "./disk/attention.js";
 import type { DataDisks } from "./disk/data-disks/service.js";
 import type { DockerStore } from "./disk/docker-store/service.js";
 import type { DriveHealthService } from "./disk/health/service.js";
-import type { DiskOwners } from "./disk/owners.js";
+import type { OwnersByBox } from "./disk/owners.js";
 import type { DiskService } from "./disk/service.js";
 import type { DiskStore } from "./disk/store.js";
 import type { DiskUseService } from "./diskuse/service.js";
@@ -86,6 +86,7 @@ import type { JobService } from "./jobs/service.js";
 import type { LanOptions, LanParts } from "./lan/wire.js";
 import type { DiskMoves } from "./machines/disk-move.js";
 import type { MachineEventLog } from "./machines/event-log.js";
+import type { FirstStarts } from "./machines/first-start.js";
 import type { DiskGuard } from "./machines/guard.js";
 import type { Moves } from "./machines/move-wiring.js";
 import type { MachineService } from "./machines/service.js";
@@ -170,6 +171,8 @@ export interface AppServices {
 	jobs: JobService;
 	/** What a restart of neod would cut off, and whether new work is held back for one. Always present in the app. */
 	restart?: RestartGate;
+	/** Restart and switch-off of this server and the boxes, and their services. Always present in the app; tests may leave it out. */
+	ops?: import("./hostops/wire.js").HostOps;
 	/** What is open and follows the access policy (`access/follow.ts`). Always present in the app; tests may leave it out. */
 	follow?: Follow;
 	/** The network access policy at run time: the network classifier. Always present in the app; tests may leave it out. */
@@ -184,6 +187,8 @@ export interface AppServices {
 	preboot?: PrebootHost;
 	/** Present when `machines` is in the features list. */
 	machines?: MachineService;
+	/** The first starts neod set up: new systems and copies of machines; present with `machines`. */
+	firstStarts?: FirstStarts;
 	/** Moving a machine to the other box (start deps and the recovery); present with `machines` and the boxes. */
 	moves?: Moves;
 	/** Moving one disk of a machine to another place of this server. */
@@ -371,7 +376,7 @@ export interface DiskParts {
 	dockerStore?: DockerStore;
 	service: DiskService;
 	store: DiskStore;
-	owners: Pick<DiskOwners, "of">;
+	owners: Pick<OwnersByBox, "of">;
 	attention: DiskAttention;
 }
 

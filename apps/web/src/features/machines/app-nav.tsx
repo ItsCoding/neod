@@ -91,7 +91,7 @@ export const machinesNav: AppNav = {
 		{ id: "machines", label: "Machines", href: "/machines", icon: "monitor" },
 		{
 			id: "library",
-			label: "ISO library",
+			label: "Disk image library",
 			href: "/machines/library",
 			icon: "cd",
 		},

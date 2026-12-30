@@ -1,5 +1,6 @@
 import { pipeline, Writable } from "node:stream";
 import { pipeline as pipelineDone } from "node:stream/promises";
+import { withFreedMemory } from "@neo/host";
 import {
 	type BoxId,
 	formatSize,
@@ -85,6 +86,8 @@ export interface MoveJobDeps {
 	/** Cancels a job (the backup of a move that is cancelled). */
 	cancelJob?(jobId: string): Promise<void>;
 	boxLabel(box: BoxId): string;
+	/** The machine is defined on its new box and not started yet: its first-start CD is made there (`machines/first-start.ts`). */
+	arrived?(machine: { uuid: string; name: string }, box: BoxId): Promise<void>;
 	/** Remembers the speed that was measured, for the estimate of the next move. */
 	rememberSpeed(from: BoxId, to: BoxId, bytesPerSecond: number): void;
 	awayWait?: AwayWait;
@@ -534,6 +537,8 @@ async function moveMachine(
 			await assertDisksSelfContained(to, xml);
 		}
 		row = { ...row, xml };
+		// asked before anything is given up: what the box knows decides whether the machine gives freed memory back there
+		const targetKnows = await onSide(env, to, () => to.vm.capabilities());
 		// Both boxes say that what was written is on their disks before anything is given up: a copy torn by a power cut right after the
 		// retire would otherwise be the only machine. A box that cannot say so ends the move here, before the retire.
 		await flushBoth(env, sentBytes, deps.flushWaitMs, poolsOf(volumes));
@@ -564,7 +569,7 @@ async function moveMachine(
 			row = { ...row, xml: retiredXml };
 			deps.originals.update(p.uuid, { xml: retiredXml });
 		}
-		const forTarget = definitionToSend(row.xml);
+		const forTarget = withFreedMemory(definitionToSend(row.xml), targetKnows);
 		try {
 			await to.vm.defineXml(forTarget, "create");
 		} catch (error) {
@@ -635,6 +640,13 @@ async function moveMachine(
 	// ---- 5. start ----
 	const warnings: string[] = [];
 	let address: string | null = null;
+	await deps
+		.arrived?.({ uuid: p.uuid, name: p.name }, p.to)
+		.catch((error: unknown) =>
+			ctx.log(
+				`The CD of its first start could not be put into its drive on ${to.label}: ${error instanceof Error ? error.message : "?"}`,
+			),
+		);
 	if (wasRunning) {
 		step("Start", "running");
 		ctx.progress(97, `Starting ${p.name} on ${to.label}`);

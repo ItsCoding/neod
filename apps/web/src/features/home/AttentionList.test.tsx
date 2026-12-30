@@ -35,9 +35,13 @@ vi.mock("@/features/auth/ConfirmDialog", () => ({
 }));
 
 // The dialog itself is tested with Settings > Updates; here only that the button opens it.
-vi.mock("@/features/settings/updates/RebootDialog", () => ({
-	RebootDialog: ({ onClose }: { onClose: () => void }) => (
-		<div role="dialog" aria-label="Reboot the host?">
+vi.mock("@/lib/host", () => ({
+	panelName: () => "neo-host",
+	useHostInfo: () => ({ data: { hostname: "neo-host" } }),
+}));
+vi.mock("@/features/settings/power/PowerDialog", () => ({
+	PowerDialog: ({ onClose }: { onClose: () => void }) => (
+		<div role="dialog" aria-label="Restart?">
 			<button type="button" onClick={onClose}>
 				Close dialog
 			</button>
@@ -190,7 +194,7 @@ describe("AttentionList", () => {
 		);
 	});
 
-	it("an item that waits for a reboot has a Reboot button that opens the reboot confirmation, and no other item has one", async () => {
+	it("an item that waits for a reboot has a Restart button that opens the confirmation, and no other item has one", async () => {
 		const user = userEvent.setup();
 		const reboot: AttentionItem = {
 			id: "autoupdate-reboot:h1",
@@ -201,17 +205,15 @@ describe("AttentionList", () => {
 			action: "reboot",
 		};
 		render(<AttentionList items={[warn, reboot]} />);
-		expect(screen.getAllByRole("button", { name: /Reboot/ })).toHaveLength(1);
+		expect(screen.getAllByRole("button", { name: "Restart…" })).toHaveLength(1);
 		expect(screen.queryByRole("dialog")).toBeNull();
-		await user.click(screen.getByRole("button", { name: /Reboot/ }));
-		expect(
-			screen.getByRole("dialog", { name: "Reboot the host?" }),
-		).toBeTruthy();
+		await user.click(screen.getByRole("button", { name: "Restart…" }));
+		expect(screen.getByRole("dialog", { name: "Restart?" })).toBeTruthy();
 		await user.click(screen.getByRole("button", { name: "Close dialog" }));
 		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
-	it("the Reboot button sits in the row of its item, next to Open", () => {
+	it("the Restart button sits in the row of its item, next to Open", () => {
 		const reboot: AttentionItem = {
 			...warn,
 			id: "autoupdate-reboot:h1",
@@ -222,7 +224,7 @@ describe("AttentionList", () => {
 		const rows = screen.getAllByRole("listitem");
 		expect(within(rows[0] as HTMLElement).queryByRole("button")).toBeNull();
 		const row = rows[1] as HTMLElement;
-		expect(within(row).getByRole("button", { name: /Reboot/ })).toBeTruthy();
+		expect(within(row).getByRole("button", { name: "Restart…" })).toBeTruthy();
 		expect(within(row).getByRole("link", { name: /Open/ })).toBeTruthy();
 	});
 

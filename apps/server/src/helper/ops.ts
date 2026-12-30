@@ -48,6 +48,7 @@ import {
 	defaultFirmwareDeps,
 	type FirmwareDeps,
 } from "./firmware.js";
+import { createHostPowerModule, type HostPowerDeps } from "./host-power.js";
 import {
 	createHostSettingsModule,
 	type HostSettingsDeps,
@@ -57,6 +58,7 @@ import {
 	defaultHwcheckDeps,
 	type HwcheckDeps,
 } from "./hwcheck.js";
+import { createJournalModule, type JournalDeps } from "./journal.js";
 import { FIXED, LIMITS, runChild } from "./limits.js";
 import {
 	createMachineDiskFetchModule,
@@ -88,6 +90,7 @@ import {
 	defaultNotesBindDeps,
 	type NotesBindDeps,
 } from "./notes-bind.js";
+import { createOpGate } from "./op-gate.js";
 import { openConfined, procResolveFd, type ResolveFd } from "./paths.js";
 import {
 	createPowerModule,
@@ -100,6 +103,10 @@ import {
 	type PrebootDeps,
 } from "./preboot.js";
 import { createProcModule, defaultProcDeps, type ProcDeps } from "./proc.js";
+import {
+	createServiceRestartModule,
+	type ServiceRestartDeps,
+} from "./service-restart.js";
 import {
 	createShareFilesModule,
 	defaultShareFilesDeps,
@@ -176,7 +183,7 @@ export interface OpsDeps {
 	/** The bind mount of the Notes folder of a NAS share (same unit directory and mount root as `mounts`). */
 	notesBind?: NotesBindDeps;
 	memoryBind?: MemoryBindDeps;
-	/** The apt units and the reboot (Settings > Updates). Default: the installed units. */
+	/** The apt units (Settings > Updates). Default: the installed units. */
 	apt?: AptDeps;
 	/** The host bundles of auto-update (`autoupdate.bundle.*`); tests use a temporary folder. */
 	autoUpdate?: AutoUpdateDeps;
@@ -192,7 +199,13 @@ export interface OpsDeps {
 	sockets?: SocketsDeps;
 	/** `power.read` (the RAPL energy counters); tests use a temporary folder for /sys/class/powercap. */
 	power?: PowerDeps;
-	/** `system.poweroff` and `box.release` (a box only); tests use temporary files and a stand-in for systemd. */
+	/** `system.reboot` and `system.poweroff`. Without it they refuse: only main.ts gives them the real systemd (`realHost`). */
+	hostPower?: HostPowerDeps;
+	/** `service.restart`; the same. */
+	serviceRestart?: ServiceRestartDeps;
+	/** `journal.read` and `journal.boots`; the same: no test reads the log of the computer it runs on. */
+	journal?: JournalDeps;
+	/** `box.release` and `box.terminal.set` (a box only); tests use temporary files. */
 	box?: BoxOpsDeps;
 	/** `tailscale.routes.set` (the routes the NUC advertises); tests use a stand-in for the CLI. */
 	tailscale?: TailscaleDeps;
@@ -234,6 +247,22 @@ export const defaultOpsDeps = (version: () => string): OpsDeps => ({
 	limits: LIMITS,
 	mounts: defaultMountDeps(),
 });
+
+/**
+ * What acts on the whole host and must never happen by accident, in a test above all: without these the operations refuse, and
+ * nothing but the helper's own start (main.ts) adds them.
+ */
+export const realHost = (): Pick<
+	OpsDeps,
+	"hostPower" | "serviceRestart" | "journal"
+> => ({
+	journal: {},
+	hostPower: {},
+	serviceRestart: {},
+});
+const notTheRealHost = async (): Promise<never> => {
+	throw new NeoError("UNAVAILABLE", "This helper does not act on the host");
+};
 
 /**
  * What the protocol gives an operation besides its arguments: a signal that ends a long operation (`disk.scan`). It aborts
@@ -286,6 +315,8 @@ function complete(handlers: Partial<Handlers>): Handlers {
 			throw new Error(`no handler for operation ${op}`);
 	return handlers as Handlers;
 }
+
+const STARTED_AT = Math.round(Date.now() - process.uptime() * 1000);
 
 const PEM_END = /-----END [A-Z ]*PRIVATE KEY-----/;
 const PEM_BEGIN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
@@ -343,9 +374,14 @@ export function createOps(
 	deps: OpsDeps,
 	atStart: (() => Promise<void>)[] = [],
 ): Handlers {
+	const gate = createOpGate();
 	const handlers: Partial<Handlers> = {
 		async "helper.ping"() {
-			return { version: deps.version() };
+			return {
+				version: deps.version(),
+				startedAt: STARTED_AT,
+				atWork: gate.atWork().slice(0, 100),
+			};
 		},
 
 		async "qemu.log.tail"(args) {
@@ -502,7 +538,28 @@ export function createOps(
 		handlers,
 		createTailscaleModule(deps.tailscale ?? defaultTailscaleDeps()),
 	);
-	registerOps(handlers, createHostSettingsModule(deps.hostSettings));
+	registerOps(
+		handlers,
+		createHostSettingsModule({ gate, ...deps.hostSettings }),
+	);
+	registerOps(
+		handlers,
+		createHostPowerModule({
+			gate,
+			...(deps.hostPower ?? { run: notTheRealHost }),
+		}),
+	);
+	registerOps(
+		handlers,
+		createServiceRestartModule({
+			gate,
+			...(deps.serviceRestart ?? { run: notTheRealHost }),
+		}),
+	);
+	registerOps(
+		handlers,
+		createJournalModule(deps.journal ?? { run: notTheRealHost }),
+	);
 	registerOps(
 		handlers,
 		createUnlockTlsModule(deps.unlockTls ?? defaultUnlockTlsDeps()),
@@ -555,7 +612,7 @@ export function createOps(
 		handlers,
 		createSmartModule(deps.smart ?? defaultSmartDeps(deps.drives)),
 	);
-	return complete(handlers);
+	return gate.watch(complete(handlers));
 }
 
 /** Runs one operation: args are parsed by the operation's own schema first. */

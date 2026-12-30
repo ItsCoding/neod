@@ -16,7 +16,7 @@ import {
 	watched,
 } from "./volume-stream.js";
 
-// A library image copied from one box to another (from the ISO library or a NAS share of the source into the ISO library of the
+// A library image copied from one box to another (from the disk image library or a NAS share of the source into the disk image library of the
 // target). The source is only read. The volume on the target has its final name and full size from the first byte, so its size says
 // nothing about whether it is whole: it is read back and compared by SHA-256, and a copy that broke off is removed.
 
@@ -90,7 +90,7 @@ export const imageSha256 = (
 export interface CopyImageInput {
 	from: ImageSide;
 	to: ImageSide;
-	/** Where the image lies on the source; on the target it goes into the ISO library under the same name. */
+	/** Where the image lies on the source; on the target it goes into the disk image library under the same name. */
 	image: ImageRef;
 	/** The notes of the job about what it leaves on the target. */
 	left: LeftoverNotes;

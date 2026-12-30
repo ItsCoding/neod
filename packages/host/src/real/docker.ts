@@ -14,6 +14,7 @@ import { dockerError } from "../docker/errors.js";
 import { createDockerEvents, type DockerEvents } from "../docker/events.js";
 import { dockerExec } from "../docker/exec.js";
 import { dockerExecStream } from "../docker/exec-stream.js";
+import { followDocker } from "../docker/follow.js";
 import {
 	assertBuildSpec,
 	assertDockerId,
@@ -615,6 +616,12 @@ export function createRealDocker(
 				timeoutMs: DOCKER_TIMEOUTS.action,
 			});
 		},
+
+		follow: () =>
+			followDocker({
+				run: (args) => cli.run(args),
+				open: (args) => cli.open(args),
+			}),
 
 		watch(listener) {
 			listeners.add(listener);

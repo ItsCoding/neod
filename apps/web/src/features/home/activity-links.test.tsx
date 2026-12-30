@@ -153,7 +153,15 @@ describe("a link from Home into Activity names this server", () => {
 		expect(attentionHref(item("/activity/system?box=box-00000b02"))).toBe(
 			"/activity/system?box=box-00000b02",
 		);
-		expect(attentionHref(item("/disk"))).toBe("/disk");
+		// the Disk app stays open with a computer of its own chosen too
+		expect(attentionHref(item("/disk"))).toBe("/disk?box=local");
+		expect(attentionHref(item("/disk?box=box-00000b02"))).toBe(
+			"/disk?box=box-00000b02",
+		);
+		expect(attentionHref(item("/disk/space/%2F/%2Fsrv"))).toBe(
+			"/disk/space/%2F/%2Fsrv",
+		);
+		expect(attentionHref(item("/disk/drives"))).toBe("/disk/drives");
 		expect(attentionMenu([item("/activity/system")])).toContainEqual(
 			expect.objectContaining({ href: "/activity/system?box=local" }),
 		);

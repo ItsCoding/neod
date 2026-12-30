@@ -2,6 +2,7 @@ import { statSync } from "node:fs";
 import { join } from "node:path";
 import { type BoxId, poolOfPlace, type VmPoolName } from "@neo/shared";
 import { DiskExportParams } from "../jobs/kinds/disk-export.js";
+import { ImageFromDiskParams } from "../jobs/kinds/image-from-disk.js";
 import {
 	copiedBytes,
 	MachineCreateParams,
@@ -66,6 +67,9 @@ export const exportWritten =
 	(reserveBytes: number) =>
 	(percent: number): number =>
 		reserveBytes / 2 + (reserveBytes / 2) * (percent / 100);
+
+/** Making an image writes the copy of the disk first, then the image next to it (the progress). */
+export const imageWritten = exportWritten;
 
 /** Bytes a file holds on disk (a sparse file counts what it uses); 0 when it is not there. */
 function allocated(path: string): number {
@@ -168,6 +172,46 @@ export async function restoreCreateClaims(
 			room?.();
 			image?.();
 			unhold?.();
+		});
+	}
+	// A job that makes an image of a disk holds its machine too, and the room in the staging folder and in the library.
+	for (const { id, params } of jobs.activeParams("image.from-disk")) {
+		const parsed = ImageFromDiskParams.safeParse(params);
+		if (!parsed.success) continue;
+		const p = parsed.data;
+		const held: (Release | undefined)[] = [];
+		try {
+			held.push(await machines.hold(p.machine, "export", p.machineBox));
+		} catch {
+			// busy for another reason: the job looks at the machine again itself
+		}
+		held.push(
+			await restoreRoom(
+				jobs,
+				id,
+				machines,
+				p.reserveBytes,
+				{
+					purpose: "export",
+					staging: p.stagingDir,
+					output: p.stagingDir,
+				},
+				imageWritten(p.reserveBytes),
+				allocated(join(p.stagingDir, id, "disk.img")) +
+					allocated(join(p.stagingDir, id, "image.qcow2")),
+			),
+			await restoreRoom(
+				jobs,
+				id,
+				machines,
+				p.imageBytes,
+				{ purpose: "image", ...boxNeed(p.box ?? "local") },
+				() => 0,
+				0,
+			),
+		);
+		holdUntilEnded(jobs, id, () => {
+			for (const give of held) give?.();
 		});
 	}
 	// An export job holds its machine for as long as it runs; its unit outlives a restart of neo too.

@@ -117,7 +117,8 @@ page and Home then say not to deploy, update or change apps whose data was moved
 
 **Roll back** on the page goes back to the release the last update left, and asks you to type the version. Going back to
 v0.1.0-beta.2 or older: first set every box and saved ssh server to one of the eight colours that release knows (see "Names and
-colours" in `second-box.md`).
+colours" in `second-box.md`). Before you go back to v0.1.0-beta.12 or older, let new machines finish their first start: an older neod does
+not know the CD with the hash of their password and leaves it in the machine until the next update.
 
 ## Debian security kernels
 
@@ -146,7 +147,7 @@ other one.
 
 While this computer runs an older kernel than one that was already installed at the last start, auto-update does not reboot it, for
 whatever reason a reboot is wanted: updates are still installed, neod does not ask you to reboot, Home and the run say which kernel
-runs, and the Reboot button stays yours. This ends when you reboot into the newer one, or when a still newer kernel is installed.
+runs, and the Restart button stays yours. This ends when you reboot into the newer one, or when a still newer kernel is installed.
 With the default pinned to an older kernel this stays so after the next one; remove the pin to get automatic restarts back.
 
 The same holds while a newer kernel has no initramfs: Home says not to reboot. `sudo dpkg --configure -a` finishes an interrupted
@@ -155,7 +156,8 @@ cannot list `/boot` (a stock Debian lets everybody list it), because it cannot t
 `sudo chmod 755 /boot` allows it again; where `/boot` is a FAT partition, that changes nothing, so set `umask=0022` for it in
 `/etc/fstab` and mount it again.
 
-With the encrypted state the kernel is installed and the reboot waits for you. A second server gets no package updates through neod,
+You restart the server in Settings > Power & services, or with Restart… on Home and in Maintenance: the same dialog, which says what
+stops (`docs/power-logs.md`). With the encrypted state the kernel is installed and the reboot waits for you. A second server gets no package updates through neod,
 and neod never reboots it by itself.
 
 The switch "automatic security updates" in Settings > Updates is Debian's `unattended-upgrades`: it installs security kernels by

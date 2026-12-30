@@ -273,6 +273,7 @@ describe("the runner", () => {
 			createOnly: true,
 			wait: true,
 			waitTimeoutS: 90,
+			noDeps: true,
 			services: ["web"],
 			onLine: () => {},
 		});
@@ -283,6 +284,7 @@ describe("the runner", () => {
 			"--pull",
 			"never",
 			"--no-start",
+			"--no-deps",
 			"--",
 			"web",
 		]);

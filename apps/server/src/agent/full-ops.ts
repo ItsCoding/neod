@@ -8,6 +8,7 @@ import {
 	createMockHardware,
 	createMockHelper,
 	createMockMetrics,
+	createMockOpsFacts,
 	createMockVm,
 	createRealActivity,
 	createRealDocker,
@@ -18,6 +19,7 @@ import {
 	dockerShellSpawner,
 	localShellSpawner,
 	readDiskCounters,
+	readOpsFacts,
 } from "@neo/host";
 import type { HelperOp } from "@neo/shared";
 import { offlineInaccessiblePaths } from "../jobs/offline-paths.js";
@@ -162,7 +164,11 @@ function activityDeps(
 	return {
 		activity:
 			mock && docker
-				? createMockActivity({ docker, vm: vm ?? createMockVm() })
+				? createMockActivity({
+						docker,
+						vm: vm ?? createMockVm(),
+						secondBox: true,
+					})
 				: createRealActivity(),
 		metrics: mock ? createMockMetrics() : createRealMetrics(),
 		hardware: mock ? createMockHardware() : createHardwareDriver(),
@@ -191,6 +197,10 @@ export async function createFullOps(release: string) {
 		diskCounters: mockActivity
 			? () => mockActivity.diskCounters()
 			: () => readDiskCounters(),
+		opsFacts:
+			process.env.NEO_AGENT_MOCK === "1"
+				? createMockOpsFacts({ role: "worker" })
+				: () => readOpsFacts("worker"),
 		info: () =>
 			readBoxInfo({
 				...realInfoSources,

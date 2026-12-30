@@ -16,7 +16,6 @@ import { useToast } from "@/components/ui/toast";
 import { formatDuration, formatWhen } from "@/features/docker/format";
 import { lineClass, useJob, useJobLog } from "@/features/docker/JobLog";
 import { Highlight } from "@/features/docker/logs/LogView";
-import { downloadText } from "@/features/docker/StackMenu";
 import {
 	BODY_PAD,
 	findMatches,
@@ -27,6 +26,7 @@ import {
 	windowOf,
 } from "@/features/docker/stack/deployment-log-lines";
 import { StateBadge } from "@/features/docker/stack/deployment-text";
+import { downloadText } from "@/lib/download";
 import { copyText } from "@/lib/hooks";
 
 /** Closer to the bottom than this (px) counts as "at the bottom": the log follows again. */

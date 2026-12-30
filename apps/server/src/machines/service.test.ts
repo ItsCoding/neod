@@ -14,6 +14,7 @@ function setup(
 		silentEvents?: boolean;
 		pollMs?: number;
 		startBlocked?: () => string | null;
+		goingDown?: (box: string) => string | null;
 	} = {},
 ) {
 	const mock = createMockVm({ clock: Date.now });
@@ -45,6 +46,7 @@ function setup(
 		guard: permissiveGuard,
 		pollMs: options.pollMs,
 		startBlocked: options.startBlocked,
+		goingDown: options.goingDown,
 		onError: (e) => errors.push(e),
 		onLog: (name, level, message) => logs.push(`${level} ${name}: ${message}`),
 	});
@@ -256,6 +258,56 @@ describe("MachineService", () => {
 		blocked = null;
 		await service.power("haos", "start", randomUUID());
 		expect(power).toHaveBeenCalledTimes(2);
+	});
+
+	test("nothing starts on a computer that is going down, but what the restart itself starts again", async () => {
+		const why = "box-2 is about to be restarted or switched off";
+		let down: string | null = "box-2";
+		const { service, driver } = setup({
+			goingDown: (box) => (box === down ? why : null),
+		});
+		await service.start();
+		const box = vi.spyOn(service, "boxOf").mockReturnValue("box-2");
+		const power = vi.spyOn(driver, "power");
+		const refused = { code: "CONFLICT", message: why };
+		await expect(
+			service.power("haos", "start", randomUUID()),
+		).rejects.toMatchObject(refused);
+		const back = vi.fn(async () => {});
+		await expect(
+			service.run("haos", "revert", randomUUID(), back),
+		).rejects.toMatchObject(refused);
+		expect(back).not.toHaveBeenCalled();
+		expect(power).not.toHaveBeenCalled();
+		// it is being shut down, after all
+		await service.power("win11-desktop", "shutdown", randomUUID());
+		await service.power("haos", "start", randomUUID(), { byRestart: true });
+		expect(power).toHaveBeenCalledTimes(2);
+		down = null;
+		box.mockRestore();
+	});
+
+	test("says which machine of a computer is worked on", async () => {
+		const { service } = setup();
+		await service.start();
+		const boxOf = vi
+			.spyOn(service, "boxOf")
+			.mockImplementation((name) => (name === "haos" ? "box-2" : "local"));
+		let done = () => {};
+		const work = service.run(
+			"haos",
+			"snapshot",
+			randomUUID(),
+			() => new Promise<void>((over) => (done = over)),
+		);
+		await vi.waitFor(() => expect(service.busyWith("box-2")).toBe("haos"));
+		expect(service.busyWith("box-3")).toBeNull();
+		// for this server it counts wherever it is: neod does it
+		expect(service.busyWith()).toBe("haos");
+		done();
+		await work;
+		await vi.waitFor(() => expect(service.busyWith("box-2")).toBeNull());
+		boxOf.mockRestore();
 	});
 
 	test("power of an unknown machine is NOT_FOUND", async () => {
@@ -486,5 +538,89 @@ describe("MachineService", () => {
 		const list = vi.spyOn(driver, "list");
 		await vi.advanceTimersByTimeAsync(5000);
 		expect(list).not.toHaveBeenCalled();
+	});
+});
+
+describe("short work of neod's own beside the owner's (`aside`)", () => {
+	const started = async () => {
+		const r = setup();
+		await r.service.start();
+		let end: () => void = () => {};
+		const order: string[] = [];
+		const work = r.service.aside("haos", async () => {
+			order.push("aside");
+			await new Promise<void>((done) => {
+				end = done;
+			});
+			order.push("aside done");
+		});
+		await settle();
+		return { ...r, order, work, end: () => end() };
+	};
+
+	test("nobody sees the machine as busy", async () => {
+		const r = await started();
+		expect(r.service.list().find((m) => m.name === "haos")?.busy).toBeNull();
+		expect(() => r.service.assertNotBusy("haos")).not.toThrow();
+		r.end();
+		await r.work;
+	});
+
+	test("a start and a job are not refused: they go on right after it", async () => {
+		const r = await started();
+		const held = r.service.hold("haos", "backup").then((release) => {
+			r.order.push("held");
+			return release;
+		});
+		await settle();
+		expect(r.order).toEqual(["aside"]);
+		r.end();
+		(await held)();
+		expect(r.order).toEqual(["aside", "aside done", "held"]);
+
+		const again = await started();
+		const start = again.service.power("haos", "start", randomUUID());
+		await settle();
+		expect((await again.mock.get("haos"))?.state).toBe("stopped");
+		again.end();
+		await start;
+		expect((await again.mock.get("haos"))?.state).toBe("running");
+	});
+
+	test("it does not begin while something has the machine", async () => {
+		const r = setup();
+		await r.service.start();
+		const fn = vi.fn(async () => {});
+		const release = await r.service.hold("haos", "backup");
+		await expect(r.service.aside("haos", fn)).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+		release();
+		let end: () => void = () => {};
+		const op = r.service.run("haos", "hardware", randomUUID(), async () => {
+			await new Promise<void>((done) => {
+				end = done;
+			});
+		});
+		// also in the moment before the operation runs
+		await expect(r.service.aside("haos", fn)).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+		await settle();
+		end();
+		await op;
+		expect(fn).not.toHaveBeenCalled();
+	});
+
+	test("one that fails leaves nothing behind", async () => {
+		const r = setup();
+		await r.service.start();
+		await expect(
+			r.service.aside("haos", async () => {
+				throw new Error("no");
+			}),
+		).rejects.toThrow("no");
+		await r.service.power("haos", "start", randomUUID());
+		expect((await r.mock.get("haos"))?.state).toBe("running");
 	});
 });

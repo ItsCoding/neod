@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, readFileSync, unlinkSync } from "node:fs";
 import { endProcess } from "./held-up.js";
 import { FIXED, LIMITS } from "./limits.js";
-import { createOps, defaultOpsDeps } from "./ops.js";
+import { createOps, defaultOpsDeps, realHost } from "./ops.js";
 import { createHelperServer } from "./protocol.js";
 
 /**
@@ -29,7 +29,7 @@ const audit = (line: string): void => {
 
 const atStart: (() => Promise<void>)[] = [];
 const helper = createHelperServer({
-	handlers: createOps(defaultOpsDeps(version), atStart),
+	handlers: createOps({ ...defaultOpsDeps(version), ...realHost() }, atStart),
 	audit,
 });
 

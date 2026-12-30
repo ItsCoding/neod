@@ -111,8 +111,13 @@ export interface ApplyEnv extends StepSink {
 	kill?: KillPoint;
 	/** With the action `up`: every container is made anew, and none is started. */
 	noStart?: boolean;
-	/** With the action `up`: only what `up` does before it starts anything. A container that is as it should be stays as it is. */
-	createOnly?: boolean;
+	/**
+	 * With the action `up`: only what `up` does before it starts anything. A container that is as it should be stays as it is, a paused one
+	 * too. For these services and none they depend on, or for all (null).
+	 */
+	createOnly?: { services: string[] | null };
+	/** With the action `up`: told directly before Compose is run. An error of it ends the action, and nothing was changed. */
+	beforeUp?: () => Promise<void>;
 	/** Why the data disk of this Docker volume is not the one that is there now, or null: then nothing of the app starts. */
 	dataNotHere?: (volume: string) => string | null;
 	/** This is the unit of another box: only the deploy of an inline stack, and nothing that runs outside its containers. */
@@ -405,7 +410,8 @@ async function applyAction(
 	const layout = needLayout(env);
 	const project = composeProjectOf(input.name, layout);
 	const compose = env.docker.compose;
-	const services = input.service ? [input.service] : undefined;
+	const services =
+		env.createOnly?.services ?? (input.service ? [input.service] : undefined);
 	// without a frozen model Compose reads the folder's compose file
 	const unsafe = existsSync(layout.frozen)
 		? null
@@ -428,7 +434,7 @@ async function applyAction(
 				env.dataNotHere,
 			);
 		// a stack that sleeps paused: Compose starts nothing that is frozen, and a frozen process cannot stop cleanly
-		if (action !== "pause" && action !== "unpause")
+		if (action !== "pause" && action !== "unpause" && !env.createOnly)
 			await unpausePaused(compose, project, log);
 		if (action === "down") {
 			await compose.down(project, {
@@ -441,12 +447,14 @@ async function applyAction(
 			if (wall && !wall.on) log(wallLine(wall));
 			const { builds, closed } = await upBuilds(env, layout, project, log);
 			if (closed) log(`${closed} A missing image is not built.`);
+			await env.beforeUp?.();
 			try {
 				await compose.up(project, {
 					...(builds ? { builds } : {}),
 					...(closed ? { noBuild: true } : {}),
 					...(env.noStart ? { noStart: true } : {}),
 					...(env.createOnly ? { createOnly: true } : {}),
+					...(env.createOnly?.services ? { noDeps: true } : {}),
 					pull: input.recreate ? "missing" : "never",
 					build: false,
 					...(input.recreate === "started" ? { recreate: true } : {}),

@@ -80,7 +80,7 @@ async function boot(features: string[]) {
 				if (fetchFails) throw new DownloadError(fetchFails);
 				writeFileSync(file, Buffer.alloc(2048, 1));
 				opts.onProgress(2048, 2048);
-				return { bytes: 2048, sha256: "c".repeat(64) };
+				return { bytes: 2048, sha256: "c".repeat(64), lastModified: null };
 			},
 		}) as JobImpl<unknown>,
 	);

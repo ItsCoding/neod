@@ -57,6 +57,7 @@ const EVENTS = {
 	"disk.failing": true,
 	"disk.missing": true,
 	"disk.wear": true,
+	"service.down": true,
 } as const;
 const view = (over: Partial<NotificationsView> = {}): NotificationsView => ({
 	smtp: null,
@@ -468,6 +469,25 @@ describe("Settings > Notifications > Reminders of to-dos", () => {
 		expect(
 			screen.queryByRole("region", { name: "Reminders of to-dos" }),
 		).toBeNull();
+	});
+});
+
+describe("Settings > Notifications > Services", () => {
+	beforeEach(() => mockViewport(true));
+
+	it("switches the message about a service that stopped", async () => {
+		const user = userEvent.setup();
+		renderIn(<NotificationsPage />);
+		const card = await screen.findByRole("region", { name: "Services" });
+		await user.click(
+			within(card).getByRole("switch", { name: "A service of neod stopped" }),
+		);
+		await waitFor(() =>
+			expect(api.notifications.events.set.mutate).toHaveBeenCalledWith({
+				event: "service.down",
+				enabled: false,
+			}),
+		);
 	});
 });
 

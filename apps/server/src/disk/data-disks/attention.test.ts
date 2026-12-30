@@ -30,6 +30,11 @@ describe("data disk items", () => {
 			"The disk Films had errors and can only be read now",
 		],
 		[
+			"errors",
+			"data-disk-errors",
+			"The disk Films had errors and cannot be used now",
+		],
+		[
 			"not-set-up",
 			"data-disk-not-set-up",
 			"The disk Films is not set up in this system",
@@ -53,6 +58,16 @@ describe("data disk items", () => {
 				href: "/disk/drives",
 			}),
 		]);
+	});
+
+	test("a disk with errors: what is the matter, what to do, and no word that its files are whole", () => {
+		const detail = dataDiskAttention(
+			[disk({ state: "errors" })],
+			new Map([["disk1", 1]]),
+		)[0]?.detail;
+		expect(detail).toBe(
+			"1 app waits for it. neod cannot read it. Restart the server. When nothing uses the disk, you can stop using it and use it again instead. If that does not help, copy what can still be read off it in the terminal and look at its Health details: the drive may be broken.",
+		);
 	});
 
 	test("says how many apps wait for it", () => {

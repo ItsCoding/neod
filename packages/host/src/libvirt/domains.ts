@@ -124,6 +124,8 @@ export interface DomainSnapshotData {
 	pausedReason: PausedReason | null;
 	offReason?: OffReason;
 	autostart: boolean;
+	/** Its memory was saved when it went off (`libvirt-guests` at a shutdown of the host): the next start goes on from there. */
+	managedSave: boolean;
 	disks: Disk[];
 }
 
@@ -133,7 +135,9 @@ export const onDataDisks = (
 ): number =>
 	disks.reduce((sum, d) => sum + (slotOfPool(d.pool) ? d.capacityBytes : 0), 0);
 
-export function toMachine(data: DomainSnapshotData): Machine {
+export function toMachine(
+	data: Omit<DomainSnapshotData, "managedSave">,
+): Machine {
 	const { parsed, disks } = data;
 	const writable = disks.filter((d) => !d.readonly);
 	const dataDiskBytes = onDataDisks(writable);
@@ -177,6 +181,8 @@ export function toDetail(
 		pendingRestart?: MachineDetail["pendingRestart"];
 		/** The saved setting of a running machine (its live XML says what the machine has now). */
 		clipboard?: boolean;
+		/** Of a machine that runs or has its memory saved: what it goes on with, and what its saved definition says. */
+		freedMemory?: MachineDetail["freedMemory"];
 		snapshotCount?: number;
 		snapshots?: SnapshotSupport;
 	} = {},
@@ -205,6 +211,10 @@ export function toDetail(
 		clipboard: extra.clipboard ?? parsed.vdagent,
 		bootOrder: parsed.bootOrder,
 		pendingRestart: extra.pendingRestart ?? [],
+		freedMemory: extra.freedMemory ?? {
+			now: parsed.freedMemory === "on",
+			next: parsed.freedMemory === "on",
+		},
 		snapshots: extra.snapshots ?? NO_SNAPSHOTS,
 		snapshotCount: extra.snapshotCount ?? 0,
 	};
@@ -354,6 +364,7 @@ export function createDomains(
 			pausedReason,
 			...(offReason ? { offReason } : {}),
 			autostart: /^Autostart:\s+enable/m.test(info),
+			managedSave: /^Managed save:\s+yes/m.test(info),
 			disks,
 		};
 	}

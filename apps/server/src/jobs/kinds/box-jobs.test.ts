@@ -6,6 +6,7 @@ import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { AgentHelper } from "../../agent/ops.js";
 import { startTestHost, type TestHost } from "../../agent/test-rig.js";
+import { createImageFromDiskJob } from "./image-from-disk.js";
 import { createIsoDownloadJob } from "./iso-download.js";
 import { isoUploadJob } from "./iso-upload.js";
 import {
@@ -75,6 +76,44 @@ describe("jobs on box 2", () => {
 			(await host.local.volumes("neo-iso")).some((v) => v.name === "up.iso"),
 		).toBe(false);
 		expect(existsSync(file)).toBe(false);
+	});
+
+	test("an image of a disk on box 2 goes into the library that was named", async () => {
+		const job = createImageFromDiskJob({
+			runTool: async (_file, args) =>
+				JSON.stringify({
+					"virtual-size": 1024,
+					format: args[args.indexOf("-f") + 1],
+				}),
+		});
+		const disk = (await host.box.vm.get("box-vm-1"))?.disks[0];
+		for (const box of [undefined, host.box.id]) {
+			const params = job.params.parse({
+				name: "from-two.qcow2",
+				...(box ? { box } : {}),
+				origin: { kind: "machine", ref: "box-vm-1" },
+				machine: "box-vm-1",
+				machineBox: host.box.id,
+				target: disk?.target,
+				pool: disk?.pool,
+				volume: disk?.volume,
+				sourceFormat: "qcow2",
+				stagingDir: dir,
+				reserveBytes: 0,
+				imageBytes: 0,
+			});
+			expect(job.boxes?.(params)).toEqual([host.box.id]);
+			await job.run({
+				...noop,
+				id: "abcdef012345",
+				params,
+				host: hostOf(),
+			} as never);
+			const has = async (vm: typeof host.local) =>
+				(await vm.volumes("neo-iso")).some((v) => v.name === "from-two.qcow2");
+			expect(await has(host.local)).toBe(true);
+			expect(await has(host.box.vm)).toBe(box !== undefined);
+		}
 	});
 
 	test("a machine is made on box 2 with its disk in box 2's pool", async () => {

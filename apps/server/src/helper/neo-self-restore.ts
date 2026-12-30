@@ -8,6 +8,7 @@ import { preflightSwap, SwapRefused } from "../backups/neo-self/swap.js";
 import { lookupUser } from "../backups/neo-self/system.js";
 import { FIXED, type RunChild, runChild } from "./limits.js";
 import type { Handlers, OpsModule } from "./ops.js";
+import { createRunGuard, type RunGuard } from "./run-guard.js";
 
 // `neo.self.restore { stagingId }` (milestone B2), the root side of a restore of neo in place. The operation takes one validated
 // name and nothing else. It re-checks, as root and at the time of the call, that the staged restore is what neo's restore job
@@ -31,6 +32,7 @@ export interface NeoSelfRestoreDeps {
 	script: string;
 	envFile: string;
 	run: RunChild;
+	guard?: RunGuard;
 }
 
 export const defaultNeoSelfRestoreDeps = (): NeoSelfRestoreDeps => ({
@@ -49,18 +51,9 @@ export const defaultNeoSelfRestoreDeps = (): NeoSelfRestoreDeps => ({
 export function createNeoSelfRestoreModule(
 	deps: NeoSelfRestoreDeps,
 ): OpsModule {
+	const guard =
+		deps.guard ?? createRunGuard({ run: deps.run, systemctl: deps.systemctl });
 	let busy = false;
-
-	const active = async (unit: string): Promise<boolean> => {
-		const out = await deps.run({
-			file: deps.systemctl,
-			args: ["--no-pager", "--no-ask-password", "is-active", "--quiet", unit],
-			timeoutMs: 15_000,
-			maxOutputBytes: 1024,
-			label: "systemctl",
-		});
-		return out.code === 0;
-	};
 
 	async function restore({ stagingId }: { stagingId: string }) {
 		if (busy)
@@ -85,14 +78,7 @@ export function createNeoSelfRestoreModule(
 					throw new NeoError("INVALID", error.message);
 				throw error;
 			}
-			if (
-				(await active(`${UNIT}.service`)) ||
-				(await active("neo-update.service"))
-			)
-				throw new NeoError(
-					"CONFLICT",
-					"An update or a restore of neod is already running",
-				);
+			await guard.refuse("host");
 			const out = await deps.run({
 				file: deps.systemdRun,
 				args: [

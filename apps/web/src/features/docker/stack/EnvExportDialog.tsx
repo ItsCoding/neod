@@ -8,8 +8,8 @@ import {
 	ConfirmCancelledError,
 	useRetryAfterConfirm,
 } from "@/features/auth/ConfirmDialog";
-import { downloadText } from "@/features/docker/StackMenu";
 import { messageOf } from "@/features/docker/useStacks";
+import { downloadText } from "@/lib/download";
 import { trpcClient } from "@/lib/trpc";
 
 /** `.env` text of the stack. Secrets are masked; including them asks for a signed-in session and warns about plain text. */

@@ -1,11 +1,5 @@
-import {
-	createReadStream,
-	mkdtempSync,
-	readdirSync,
-	rmSync,
-	statSync,
-} from "node:fs";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { open, readFile, stat, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -49,17 +43,21 @@ import {
 	MergeRefused,
 	retireOnLayer,
 } from "../libvirt/backup-layer.js";
+import { type DiscLookHooks, refuseLinkedDiscs } from "../libvirt/disc-look.js";
 import { onDataDisks } from "../libvirt/domains.js";
+import { freedMemoryAnswer, planFreedMemory } from "../libvirt/freed-memory.js";
 import {
 	firmwareHoldersOf,
 	holdersIn,
 	holdingsOf,
 } from "../libvirt/holdings.js";
 import {
+	type FreedMemoryState,
 	type ParsedDomain,
 	parseDomainXml,
 	poolDir,
 } from "../libvirt/parse.js";
+import { copyOut, imageFiles } from "../libvirt/plain-image.js";
 import { qcow2Header } from "../libvirt/qcow2-fixture.js";
 import { buildDomainXml } from "../libvirt/xml/build.js";
 import type {
@@ -119,11 +117,13 @@ function nasFiles(
 		return readdirSync(dir, { withFileTypes: true })
 			.filter(
 				(e) =>
-					e.isFile() &&
+					(e.isFile() || e.isSymbolicLink()) &&
 					IMAGE_FILE.test(e.name) &&
 					IsoName.safeParse(e.name).success,
 			)
 			.map((e) => {
+				// a link is listed as the real driver lists it: with no size, as nobody looked at what it points to
+				if (e.isSymbolicLink()) return { name: e.name, sizeBytes: 0, mtime: 0 };
 				const info = statSync(join(dir, e.name));
 				return {
 					name: e.name,
@@ -170,6 +170,30 @@ interface Rec {
 	savedState?: boolean;
 	/** What its definition says of the UEFI variables and the TPM that the builder would not (see `MockVm.setFirmwarePlace`). */
 	place?: FirmwarePlace;
+	/** Memory the guest frees: what its saved definition says of it, and whether the running machine gives it back. */
+	freed: Freed;
+}
+
+interface Freed {
+	saved: FreedMemoryState;
+	live: boolean;
+}
+const NOT_SAID: Freed = { saved: "unset", live: false };
+
+const BALLOON = /<memballoon model='virtio'[^>]*>/;
+
+/** The built definition with what the machine's own says about freed memory. */
+function withBalloon(xml: string, said: FreedMemoryState): string {
+	const model = said === "none" ? "none" : "virtio";
+	const reports =
+		said === "on" || said === "off" ? ` freePageReporting='${said}'` : "";
+	const out = xml.replace(BALLOON, `<memballoon model='${model}'${reports}>`);
+	return said === "fixed"
+		? out.replace(
+				"  <features>",
+				"  <memoryBacking>\n    <locked/>\n  </memoryBacking>\n  <features>",
+			)
+		: out;
 }
 
 /** Where a definition puts the UEFI variables and the TPM state; what is not set is as neod makes it. */
@@ -280,6 +304,8 @@ function checkPool(pool: string): void {
 
 /** What an external snapshot's overlay file takes before the guest writes (a qcow2 header and tables). */
 const OVERLAY_BYTES = 196_608;
+/** How much of an uploaded library image the mock keeps: enough for what its head says. */
+const KEPT_IMAGE_BYTES = 4 * 1024 * 1024;
 
 const conflict = (message: string) => new NeoError("CONFLICT", message);
 const invalid = (message: string) => new NeoError("INVALID", message);
@@ -397,6 +423,8 @@ export interface MockVm extends VmDriver, VmKeptDefinitions, VmLayerFacts {
 	putVolume(pool: VmPoolName, name: string, data: Buffer): void;
 	/** The machine goes off without anybody turning it off: its start failed, or it crashed. */
 	goesOff(name: string, reason: OffReason): void;
+	/** What the saved definition of a machine says about memory its guest frees (`ParsedDomain.freedMemory`). */
+	setFreedMemory(name: string, said: FreedMemoryState): void;
 	/** Gives a machine that is off a saved state, as `libvirt-guests` makes one when the host shuts down. */
 	setSavedState(name: string, saved: boolean): void;
 	/** Somebody else merges the backup layer of one disk (a `blockcommit` by hand) while the machine is on the layers. */
@@ -434,6 +462,8 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 	const volumes = new Map<string, Vol>();
 	/** What libvirt would keep with each snapshot (`<domainsnapshot>`), by `<machine>/<snapshot>`. */
 	const snapshotXml = new Map<string, string>();
+	/** What each snapshot keeps of `Rec.freed`; one of the seed is from before neod set anything about it. */
+	const snapshotFreed = new WeakMap<Snapshot, Freed>();
 	const listeners = new Set<(e: VmEvent) => void>();
 	const timers = new Set<ReturnType<typeof setTimeout>>();
 	let baseUsedBytes = 0;
@@ -545,6 +575,8 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				pending: {},
 				knownIp: m.detail.ip,
 				moving: false,
+				// made before neod set anything about it
+				freed: { ...NOT_SAID },
 			});
 			addSeedVolume(m.volume);
 			seeded += m.volume.allocationBytes;
@@ -725,6 +757,13 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			.filter((f): f is HardwareField => f !== undefined);
 		// `detail.clipboard` is what the running machine has; the saved setting is what the view shows.
 		d.clipboard = r.pending.clipboard ?? r.detail.clipboard;
+		const next = r.freed.saved === "on";
+		const resumes = !isActive(d) && r.savedState === true;
+		d.freedMemory = {
+			now: isActive(d) || resumes ? r.freed.live : next,
+			next,
+			...(resumes ? { resumes } : {}),
+		};
 		d.snapshots = support(r);
 		d.snapshotCount = r.snapshots.length;
 		return d;
@@ -754,6 +793,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		d.pausedReason = null;
 		delete d.offReason;
 		delete r.live;
+		r.freed.live = r.freed.saved === "on";
 		d.startedAt = clock();
 		d.stoppedAt = null;
 		d.cpuPercent = 1;
@@ -897,6 +937,13 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		return parsed.data;
 	};
 
+	let discHooks: DiscLookHooks = {};
+	/** As the real driver: no machine gets a disc that is a link. */
+	const lookAtImage = async (image: ImageRef): Promise<void> => {
+		if (isNasPool(image.pool))
+			await imageFiles.look(imageDir(image.pool), image.volume);
+	};
+
 	const nextFree = (r: Rec, prefix: string): string => {
 		const taken = new Set([
 			...r.detail.disks.map((x) => x.target),
@@ -945,7 +992,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 					`'${vmPoolDir("neo-vms")}/${outside(disk.target)}'`,
 					`'${disk.path}'`,
 				);
-		return withPlace(xml, r.place);
+		return withPlace(withBalloon(xml, r.freed.saved), r.place);
 	};
 
 	const api: MockVm = {
@@ -997,6 +1044,9 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				mtime: clock(),
 				data,
 			});
+		},
+		setFreedMemory(name, said) {
+			recOf(name).freed.saved = said;
 		},
 		setSavedState(name, saved) {
 			recOf(name).savedState = saved;
@@ -1133,6 +1183,10 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			return r ? view(r) : null;
 		},
 
+		onDiscLook(hooks) {
+			discHooks = hooks;
+		},
+
 		async power(name, action: PowerAction) {
 			const r = recOf(name);
 			const d = r.detail;
@@ -1148,9 +1202,18 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 								"INTERNAL",
 								`Cannot access storage file '${disk.path}': No such file or directory`,
 							);
+					await refuseLinkedDiscs({
+						machine: name,
+						discs: async () => d.cdroms.map((cd) => cd.image),
+						look: lookAtImage,
+						hooks: discHooks,
+					});
+					const resumed = r.savedState ? r.freed.live : null;
 					r.savedState = false;
 					await adrift();
 					setRunning(r);
+					// it goes on with what it was saved with
+					if (resumed !== null) r.freed.live = resumed;
 					emit(name, "lifecycle", "Started Booted");
 					return;
 				}
@@ -1227,7 +1290,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			}
 			for (const cd of spec.cdroms) {
 				driveTarget(cd.target);
-				if (cd.image) checkImage(cd.image);
+				if (cd.image) await lookAtImage(checkImage(cd.image));
 			}
 			if (machines.has(spec.name))
 				throw conflict(`a machine named ${spec.name} already exists`);
@@ -1330,6 +1393,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				pending: {},
 				knownIp: null,
 				moving: false,
+				freed: { saved: "on", live: false },
 			});
 			emit(spec.name, "lifecycle", "Defined Added");
 		},
@@ -1367,6 +1431,16 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			const r = recOf(name);
 			if (r.detail.state !== "stopped" && r.detail.state !== "crashed")
 				throw conflict("Shut the machine down first");
+		},
+
+		async returnFreedMemory(name) {
+			const r = recOf(name);
+			const xml = xmlOf(r);
+			const plan = planFreedMemory(xml, null, await api.capabilities());
+			if (plan.outcome !== "add") return freedMemoryAnswer(name, plan);
+			r.freed.saved = "on";
+			emit(name, "lifecycle", "Defined Updated");
+			return { outcome: "added", reason: null };
 		},
 
 		async setTitle(name, title) {
@@ -1586,11 +1660,32 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			if (!info?.isFile()) throw notFound(`no file ${file}`);
 			if (info.size > v.capacityBytes)
 				throw invalid("the file is larger than the volume");
+			// Of an image of the library the start is kept, so that a machine can be made from what was put there; the mock holds no data
+			// of the disks that are uploaded.
+			if (v.pool === "neo-iso") {
+				const handle = await open(file, "r");
+				try {
+					const head = Buffer.alloc(Math.min(info.size, KEPT_IMAGE_BYTES));
+					const { bytesRead } = await handle.read(head, 0, head.length, 0);
+					v.data = head.subarray(0, bytesRead);
+				} finally {
+					await handle.close();
+				}
+			}
 			v.mtime = clock();
 		},
 
 		async downloadVolume(pool, name, file) {
 			hostFile(file);
+			if (isNasPool(pool)) {
+				const { handle } = await imageFiles.open(imageDir(pool), name);
+				try {
+					await copyOut(handle, file);
+				} finally {
+					await handle.close();
+				}
+				return;
+			}
 			// What a qcow2 volume holds: the bytes written to it or a header's worth, as `readVolume` gives it (a disk file is never
 			// empty on a real host). The mock holds no data of a raw volume: its file is empty.
 			const v = volumeOf(pool, name);
@@ -1601,6 +1696,8 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 						? qcow2Header({ sizeBytes: v.capacityBytes })
 						: ""),
 			);
+			// a raw volume is as long as its capacity: what was kept of it, then zeros
+			if (v.data && v.format === "raw") await truncate(file, v.capacityBytes);
 		},
 
 		async readVolume(pool, name, opts) {
@@ -1615,11 +1712,13 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 						: nasFiles(dir).find((i) => i.name === name);
 				if (dir === undefined || !file)
 					throw notFound(`no volume ${name} in ${pool}`);
-				const stream = createReadStream(join(dir, file.name), {
+				const { handle, bytes } = await imageFiles.open(dir, file.name);
+				const stream = handle.createReadStream({
+					start: 0,
 					signal: opts?.signal,
 				});
 				stream.on("error", () => {});
-				return { bytes: file.sizeBytes, stream };
+				return { bytes, stream };
 			}
 			const v = volumeOf(pool, name);
 			// What the file holds: a raw volume is its capacity long (what was written first, zeros after it); a qcow2 volume is the
@@ -1935,6 +2034,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			if (target !== null) driveTarget(target);
 			const r = recOf(name);
 			const checked = image ? checkImage(image) : null;
+			if (checked) await lookAtImage(checked);
 			let drive = target
 				? r.detail.cdroms.find((cd) => cd.target === target)
 				: r.detail.cdroms[0];
@@ -2245,6 +2345,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				memoryBytes: null,
 			};
 			r.snapshots.push(snapshot);
+			snapshotFreed.set(snapshot, { ...r.freed });
 			if (external) {
 				for (const file of externalFiles(r, input.snapshot, withMemory)) {
 					const isMemory = file.name.endsWith(".mem");
@@ -2298,6 +2399,8 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 					d.pausedReason = null;
 				}
 			}
+			// the definition of that time comes back with it
+			r.freed = { ...(snapshotFreed.get(target) ?? NOT_SAID) };
 			for (const s of r.snapshots) s.current = s.name === snapshot;
 		},
 
@@ -2411,9 +2514,16 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			hostFile(dst);
 			if (!(await stat(src).catch(() => null))?.isFile())
 				throw notFound(`no file ${src}`);
-			// The mock holds no disk data: the output is a small file that says what it stands for.
+			// The mock holds no disk data: the output is a small file that says what it stands for, or an empty QCOW2 image, which the
+			// library takes.
 			onProgress?.(50);
-			await writeFile(dst, `mock ${format} image\n`, { mode: 0o600 });
+			await writeFile(
+				dst,
+				format === "qcow2-compressed"
+					? qcow2Header({ sizeBytes: 8 * 2 ** 30 })
+					: `mock ${format} image\n`,
+				{ mode: 0o600 },
+			);
 			onProgress?.(100);
 		},
 
@@ -2458,6 +2568,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 					throw conflict("a machine with this UUID already exists");
 				await api.define(specOfParsed(parsed));
 				const made = machines.get(parsed.name) as Rec;
+				made.freed.saved = parsed.freedMemory;
 				made.place = placeOf(xml, xmlOf(made));
 				return { name: parsed.name, uuid: parsed.uuid };
 			}
@@ -2487,6 +2598,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				throw error;
 			}
 			const next = machines.get(parsed.name) as Rec;
+			next.freed = { saved: parsed.freedMemory, live: previous.freed.live };
 			next.place = placeOf(xml, xmlOf(next));
 			if (standsIn) next.detail.disks = [];
 			// a disk outside the pools is not in the spec: it is as the definition says, with the size it had

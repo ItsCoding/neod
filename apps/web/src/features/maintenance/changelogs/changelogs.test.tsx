@@ -55,8 +55,6 @@ const api = vi.hoisted(() => ({
 			upgrade: { mutate: vi.fn() },
 			runs: { query: vi.fn() },
 			run: { query: vi.fn() },
-			rebootImpact: { query: vi.fn() },
-			reboot: { mutate: vi.fn() },
 		},
 	},
 }));

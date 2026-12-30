@@ -13,7 +13,7 @@ neod is a self-hosted web panel for one small Linux server. One owner signs in; 
 
 ## What it does today
 
-- **Machines:** virtual machines on libvirt/QEMU, with an ISO library, consoles, snapshots and disk changes.
+- **Machines:** virtual machines on libvirt/QEMU, with a library of ISO files, disk images and ready systems ([how](docs/images-and-ready-systems.md)), consoles, snapshots and disk changes.
 - **Docker:** Compose stacks (written in the panel, or pulled from git), with logs, updates and rollback, and an App Store with catalogs of ready-made apps.
 - **Files and Disk:** a file browser (also inside VMs), network shares, drives and what uses the space.
 - **Backups:** restic backups of folders, VMs and Docker data, other servers over SSH, an iCloud copy and an import of Google Photos exports.

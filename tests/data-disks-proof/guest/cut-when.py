@@ -1,10 +1,10 @@
 """Resets the guest of the data disks proof the moment something is true, without a flush: what was not on its disks is lost.
 
-    cut-when.py CONDITION [SECONDS [kill]]     looks every millisecond; SECONDS: how long after that the power goes;
-                                               kill: only neod is killed, the guest goes on
+    cut-when.py CONDITION [SECONDS [kill|docker]]     looks every millisecond; SECONDS: how long after that the power goes;
+                                               kill: only neod is killed, the guest goes on; docker: Docker restarts
 
 A condition is an expression over: there(path), says(path, text), bytes_in(path), runs(text of a command line), on(unit),
-and container(pattern of a name).
+container(pattern of a name) and running(pattern of a name).
 """
 
 import glob
@@ -61,16 +61,21 @@ def on(unit):
         return False
 
 
-def container(pattern):
+def container(pattern, also=""):
     """Docker has a container of that name, as it wrote it down."""
     for path in glob.glob("/var/lib/docker/containers/*/config.v2.json"):
         try:
             with open(path, errors="replace") as f:
-                if re.search('"Name":"/' + pattern + '"', f.read()):
+                text = f.read()
+                if re.search('"Name":"/' + pattern + '"', text) and also in text:
                     return True
         except OSError:
             pass
     return False
+
+
+def running(pattern):
+    return container(pattern, '"Running":true')
 
 
 was = False
@@ -94,5 +99,8 @@ time.sleep(wait)
 if sys.argv[3:] == ["kill"]:
     subprocess.run(["systemctl", "kill", "-s", "KILL", "neo.service"], check=True)
     print("killed", flush=True)
+elif sys.argv[3:] == ["docker"]:
+    subprocess.run(["systemctl", "restart", "docker.service"], check=True)
+    print("restarted", flush=True)
 else:
     os.write(trigger, b"b")
