@@ -519,7 +519,7 @@ export function ended(group) {
 	])
 		group.case(
 			`A19.${++n}`,
-			`power cut on the way to ${to} while the db is replaced, the app was ${off ? "off" : "on"}; ${killed ? "the comparison is killed once" : "the owner ends the open move while neod compares"}`,
+			`power cut on the way to ${to} while the writer is replaced, the app was ${off ? "off" : "on"}; ${killed ? "the comparison is killed once" : "the owner ends the open move while neod compares"}`,
 			() => {
 				const { vm } = ctx;
 				vm.back(to === "disk1" ? "system" : "disk1");
@@ -534,7 +534,8 @@ export function ended(group) {
 				hold(vm);
 				assert(
 					vm.cutWhen(
-						`${ctx.switched(to)} and ${between} and not container('pg-db-1')`,
+						// the db is on the new place already: with an old one there neod goes back without comparing
+						`${ctx.switched(to)} and container('[0-9a-f]{12}_pg-writer-1') and not ${between}`,
 						() => begin(vm, to),
 					),
 					"the moment did not come",
@@ -551,7 +552,14 @@ done
 PROOF
 systemd-run --quiet --unit=proof-halt -p StandardOutput=file:/run/proof-halt.log bash /root/proof/halt-compare.sh`);
 				release(vm);
-				vm.until("neod compares", "grep -q halted /run/proof-halt.log", 120);
+				try {
+					vm.until("neod compares", "grep -q halted /run/proof-halt.log", 120);
+				} catch (error) {
+					group.note(
+						`it did not compare: ${settled(vm, 5)}\n${said(vm)}\n${vm.sh("docker ps -a --format '{{.Names}} {{.Status}}'")}`,
+					);
+					throw error;
+				}
 				pause(3000);
 				const during = view(vm);
 				group.note(
