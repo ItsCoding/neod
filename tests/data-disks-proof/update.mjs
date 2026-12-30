@@ -426,10 +426,33 @@ virsh pool-list --all --name | sort | tr '\\n' ' '; echo; virsh net-list --all -
 				change("tried");
 				assert.equal(offered(), null, "one that may be a part is not");
 				change("moved");
-				vm.plug(two);
-				vm.dev("two");
-				pause(15_000);
+				/** Plugged in, and "Look again" when neod did not connect it by itself. */
+				const again = (when) => {
+					const at = vm.sh("date '+%F %T'");
+					vm.plug(two);
+					vm.dev("two");
+					pause(45_000);
+					const { state: now } = vm
+						.neod("query", "disk.data.list")
+						.disks.find((d) => d.slot === "disk1");
+					group.note(
+						`${when}, 45 s after it was plugged in: ${now}\n${vm.sh(
+							`journalctl --since '${at}' --no-pager -o short-precise | grep -v 'op=datadisk.status' | grep -i 'op=datadisk\\|did not connect\\|srv-disks\\|EXT4-fs\\|Attached SCSI disk' | cut -c1-300 | tail -n 20 || true`,
+						)}`,
+					);
+					if (now !== "ready")
+						vm.neod("mutate", "disk.data.retry", { slot: "disk1" });
+				};
+				again("the app's container still had the dead mount open");
 				whole("after its disk was away");
+				const dev = vm.sh(
+					'basename "$(readlink -f "$(findmnt -no SOURCE /srv/disks/disk1)")"',
+				);
+				vm.unplug("two");
+				waitState(vm, "missing");
+				vm.until("the dead mount is gone", `[ ! -e /sys/fs/ext4/${dev} ]`, 180);
+				again("the dead mount was gone");
+				whole("after its disk was away once more");
 				goTo(OLD);
 				whole(`back to ${OLD}`);
 				done("stacks.deploy", { name: "pg", opId: "auto", acknowledge: [] });
